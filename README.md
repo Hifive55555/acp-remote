@@ -21,6 +21,7 @@ pnpm dev
 ```
 
 > 在 Linux 上首次运行会为 Electron 的沙箱问题自动加上 `--no-sandbox`（`scripts/start.mjs`）。
+> 如果 Electron 二进制没有自动下载，执行一次 `node node_modules/electron/install.js`。
 
 第一次打开时会出现「服务器设置」：
 
