@@ -177,6 +177,8 @@ export type Conversation = {
   hostSessionActive?: boolean;
   running?: boolean;
   cancelling?: boolean;
+  /** Non-null when the conversation cannot run on the currently selected server. */
+  blockedReason?: string | null;
 };
 
 export type AppSnapshot = {

@@ -23,9 +23,11 @@ const SUGGESTIONS = [
 function StatusPill({
   conversation,
   connected,
+  blocked,
 }: {
   conversation: Conversation;
   connected: boolean;
+  blocked: boolean;
 }) {
   const status = conversation.status;
   if (status === "running") {
@@ -49,6 +51,14 @@ function StatusPill({
       <span className="pill err">
         <AlertTriangle size={11} />
         出错
+      </span>
+    );
+  }
+  if (blocked) {
+    return (
+      <span className="pill warn">
+        <AlertTriangle size={11} />
+        无法继续
       </span>
     );
   }
@@ -98,6 +108,8 @@ export function ConversationView({
   const [draft, setDraft] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
   const connected = connection.status === "online";
+  const blockedReason = connected ? conversation.blockedReason || null : null;
+  const blocked = Boolean(blockedReason);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
@@ -155,7 +167,7 @@ export function ConversationView({
           </div>
         </div>
         <div className="header-right">
-          <StatusPill conversation={conversation} connected={connected} />
+          <StatusPill conversation={conversation} connected={connected} blocked={blocked} />
           <button
             className="icon-btn"
             title="删除对话"
@@ -185,7 +197,12 @@ export function ConversationView({
               </div>
               <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
                 {SUGGESTIONS.map((text) => (
-                  <button key={text} className="btn sm" onClick={() => setDraft(text)} disabled={!connected || busy}>
+                  <button
+                    key={text}
+                    className="btn sm"
+                    onClick={() => setDraft(text)}
+                    disabled={!connected || busy || blocked}
+                  >
                     {text}
                   </button>
                 ))}
@@ -260,7 +277,14 @@ export function ConversationView({
             </div>
           ) : null}
 
-          {conversation.status === "disconnected" && !conversation.error ? (
+          {blockedReason ? (
+            <div className="banner warn">
+              <AlertTriangle size={14} />
+              <div style={{ wordBreak: "break-word" }}>{blockedReason}</div>
+            </div>
+          ) : null}
+
+          {!blockedReason && conversation.status === "disconnected" && !conversation.error ? (
             <div className="banner warn">
               <AlertTriangle size={14} />
               <div>
@@ -275,7 +299,8 @@ export function ConversationView({
 
       <Composer
         conversation={conversation}
-        disabled={!connected}
+        disabled={!connected || blocked}
+        blockedReason={blockedReason}
         draft={draft}
         onDraftChange={setDraft}
         onSend={handleSend}

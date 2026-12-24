@@ -153,6 +153,9 @@ export function Sidebar({
         ) : (
           conversations.map((conv) => {
             const active = conv.id === selectedId;
+            const foreignServer = conv.profileId !== snapshot.activeProfileId;
+            const serverName =
+              profiles.find((p) => p.id === conv.profileId)?.name || conv.hostName || "";
             return (
               <div
                 key={conv.id}
@@ -173,7 +176,9 @@ export function Sidebar({
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{conv.title}</span>
                   </span>
                   <span className="chat-item-sub">
-                    {conv.harnessKind.toUpperCase()} · {baseName(filesPathOf(conv)) || "—"} · {timeAgo(conv.updatedAt)}
+                    {foreignServer && serverName ? `${serverName} · ` : ""}
+                    {conv.harnessKind.toUpperCase()} · {baseName(filesPathOf(conv)) || "—"} ·{" "}
+                    {timeAgo(conv.updatedAt)}
                   </span>
                 </span>
                 <button

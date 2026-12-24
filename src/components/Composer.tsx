@@ -13,6 +13,7 @@ export function Composer({
   onCancel,
   onSetOption,
   connected,
+  blockedReason,
 }: {
   conversation: Conversation;
   disabled: boolean;
@@ -22,11 +23,13 @@ export function Composer({
   onCancel: () => void;
   onSetOption: (configId: string, value: string) => void;
   connected: boolean;
+  blockedReason?: string | null;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
-  const canSend = connected && !disabled && !busy && !running && draft.trim().length > 0;
+  const blocked = Boolean(blockedReason);
+  const canSend = connected && !blocked && !disabled && !busy && !running && draft.trim().length > 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
 
   useEffect(() => {
@@ -45,7 +48,14 @@ export function Composer({
   };
 
   let hint = null;
-  if (running) {
+  if (blocked) {
+    hint = (
+      <>
+        <AlertTriangle size={12} style={{ color: "var(--destructive)" }} />
+        <span style={{ color: "var(--destructive)" }}>当前会话无法继续</span>
+      </>
+    );
+  } else if (running) {
     hint = (
       <>
         <Spinner size={12} />
@@ -88,11 +98,13 @@ export function Composer({
             value={draft}
             onChange={(event) => onDraftChange(event.target.value)}
             placeholder={
-              connected
+              blocked
+                ? "此会话当前无法继续"
+                : connected
                 ? `给 ${harnessName} 发送消息…（Enter 发送，Shift+Enter 换行）`
                 : "未连接服务器，请先连接"
             }
-            disabled={!connected || disabled}
+            disabled={!connected || disabled || blocked}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -110,7 +122,7 @@ export function Composer({
                   <select
                     className="composer-select"
                     value={option.currentValue ?? ""}
-                    disabled={running || busy || !connected}
+                    disabled={running || busy || !connected || blocked}
                     title={option.name}
                     onChange={(event) => onSetOption(option.id, event.target.value)}
                   >

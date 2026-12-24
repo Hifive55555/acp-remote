@@ -289,7 +289,41 @@ export class Controller extends EventEmitter {
       ...conv,
       hostSessionActive: Boolean(rt?.hostSessionId),
       running: Boolean(rt?.running),
+      blockedReason: this.conversationBlockedReason(conv),
     };
+  }
+
+  /**
+   * Why a conversation cannot run against the currently selected server, or
+   * null when it can. Conversations stay bound to the server they were created
+   * on (their native session and workspace paths belong to that machine); a
+   * harness may also have disappeared or become unavailable on its own server.
+   */
+  conversationBlockedReason(conv) {
+    const activeId = this.state.activeProfileId;
+    const activeProfile = activeId ? this.state.profiles.find((p) => p.id === activeId) : null;
+    const convProfile = this.state.profiles.find((p) => p.id === conv.profileId);
+    const convServerName = convProfile?.name || conv.hostName || "原服务器";
+    const harnessLabel = conv.harnessLabel || conv.harnessId || "Harness";
+    if (conv.profileId !== activeId) {
+      const activeName = activeProfile?.name || (activeProfile ? profileLabel(activeProfile) : "");
+      if (activeName) {
+        return `此会话属于服务器「${convServerName}」，使用 Harness「${harnessLabel}」。当前连接的是「${activeName}」，无法在这里继续；请切回原服务器，或新建会话。`;
+      }
+      return `此会话属于服务器「${convServerName}」，使用 Harness「${harnessLabel}」。当前未连接该服务器；请先连接它，或新建会话。`;
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return "Host 未连接，请先重新连接服务器";
+    }
+    const harness = (rt.info?.harnesses || []).find((h) => h.id === conv.harnessId);
+    if (!harness) {
+      return `当前服务器上没有这个会话使用的 Harness「${harnessLabel}」，无法继续；请切回原服务器，或新建会话。`;
+    }
+    if (!harness.available) {
+      return `当前服务器上的 Harness「${harness.name}」不可用：${harness.error || "未找到命令"}，无法继续这个会话。`;
+    }
+    return null;
   }
 
   emitState() {
@@ -690,6 +724,8 @@ export class Controller extends EventEmitter {
 
   /** Ensure a live remote session exists for a conversation, resuming if possible. */
   async ensureSession(conv) {
+    const blocked = this.conversationBlockedReason(conv);
+    if (blocked) throw new Error(blocked);
     const state = this.runtime.get(conv.id);
     if (state?.hostSessionId) {
       const rt = this.connectionFor(conv.profileId);
@@ -764,6 +800,8 @@ export class Controller extends EventEmitter {
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "消息不能为空" };
+    const blocked = this.conversationBlockedReason(conv);
+    if (blocked) return { ok: false, error: blocked };
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: "Host 未连接，请先重新连接服务器" };
