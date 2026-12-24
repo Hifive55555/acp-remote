@@ -43,6 +43,22 @@ function collect(child) {
   });
 }
 
+/**
+ * Wait for a process that streams binary data through stdout. Its stdout must
+ * never be decoded or consumed here; only stderr is captured for diagnostics.
+ */
+function waitWithStderr(child) {
+  return new Promise((resolve) => {
+    let stderr = "";
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (c) => {
+      if (stderr.length < 200000) stderr += c;
+    });
+    child.on("error", (error) => resolve({ code: -1, stderr: String(error.message || error) }));
+    child.on("close", (code) => resolve({ code: code ?? -1, stderr }));
+  });
+}
+
 async function ensureRemoteDir(profile, remoteDir) {
   const result = await sshExec(profile, `mkdir -p ${shellQuote(remoteDir)}`, { timeoutMs: 20000 });
   if (result.code !== 0) {
@@ -99,13 +115,14 @@ export async function pushWorkspace(profile, { localDir, remoteDir, remoteTools 
   // tar fallback: local tar -> stdout -> ssh stdin -> remote tar.
   const remoteCommand = `mkdir -p ${shellQuote(remoteDir)} && tar -xzf - -C ${shellQuote(remoteDir)}`;
   const ssh = spawn("ssh", [...sshArgs(profile), remoteCommand], { stdio: ["pipe", "pipe", "pipe"] });
-  const sshResult = collect(ssh);
+  const sshResult = waitWithStderr(ssh);
+  ssh.stdout.resume();
   const tar = spawn(
     "tar",
     ["-czf", "-", "-C", localDir, ...SYNC_EXCLUDES.flatMap((name) => [`--exclude=${name}`]), "."],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
-  const tarResult = collect(tar);
+  const tarResult = waitWithStderr(tar);
   tar.stdout.pipe(ssh.stdin);
   ssh.stdin.on("error", () => {});
   const [tarDone, sshDone] = await Promise.all([tarResult, sshResult]);
@@ -134,9 +151,9 @@ export async function pullWorkspace(profile, { localDir, remoteDir, remoteTools 
   const ssh = spawn("ssh", [...sshArgs(profile), `tar -czf - -C ${shellQuote(remoteDir)} .`], {
     stdio: ["ignore", "pipe", "pipe"],
   });
-  const sshResult = collect(ssh);
+  const sshResult = waitWithStderr(ssh);
   const tar = spawn("tar", ["-xzf", "-", "-C", localDir], { stdio: ["pipe", "ignore", "pipe"] });
-  const tarResult = collect(tar);
+  const tarResult = waitWithStderr(tar);
   ssh.stdout.pipe(tar.stdin);
   tar.stdin.on("error", () => {});
   const [sshDone, tarDone] = await Promise.all([sshResult, tarResult]);

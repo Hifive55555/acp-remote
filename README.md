@@ -33,6 +33,8 @@ pnpm dev
 
 对话结束后（或点击右上角「写回本地」），工作区改动会同步回本地。原始工作区目录不会被替换，只做增量同步。
 
+本机已预置服务器 B（`203.0.113.10`，用户 `root`，密钥 `~/.ssh/id_ed25519_grea_192.168.1.13`）的连接配置；直接 `pnpm start` 会自动连接，无需重新填写。
+
 ## 服务器 B 需要什么
 
 - 已配置好的 SSH 登录（**密钥登录、非交互**；不支持密码登录），你可以在 `~/.ssh/config` 里定义一个 `Host` 别名，或直接填写 IP/端口/私钥路径。
@@ -48,6 +50,19 @@ pnpm dev
   ```
 
   该文件权限应为 `600`，Host 只在启动时加载。
+
+### 在服务器 B（203.0.113.10）上的当前配置
+
+测试时已在这台服务器上准备好以下内容（均为服务器本机环境，不依赖客户端）：
+
+- Node.js v24.12.0（`/usr/local/bin/node`）
+- DSH `0.3.0-rc.4` 安装在 `/opt/dsh`，启动器 `/usr/local/bin/dsh`
+- `~/.dsh/profiles/acp/cordis.patch.yml`：将 `llm-deepseek` 指向 `https://api.example.com/anthropic`，把 `acp` 会话默认模型设为 `deepseek-flash`（该网关只接受这个模型名）
+- `~/.acp-remote/env`（`600`）：`GATEWAY_API_KEY=...`
+- `~/.acp-remote/host.mjs`：由客户端自动上传
+- `~/.acp-remote/workspaces/`：每个对话对应的服务器工作区副本
+
+验证结果：DSH 握手正常，真实模型回复正常（`deepseek-flash`），工作区经 `tar` 流同步往返正常。
 
 ### 自定义 Harness 实例
 
