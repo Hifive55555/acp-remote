@@ -1,0 +1,788 @@
+#!/usr/bin/env node
+// Quota Commons ACP Platform — deterministic mock ACP agent for tests.
+//
+// Newline-delimited JSON-RPC 2.0 over stdio. Deterministic IDs and payloads
+// (no randomness, no timestamps, no clock-dependent behaviour). This mock is
+// for tests ONLY; it is never evidence of real harness capability. Probe
+// evidence must come from real harnesses (scripts/probe-harnesses.mjs).
+//
+// Spawn as a child process (Rust host tests, Node tests, manual debugging):
+//
+//   node tests/v1/mock-acp-agent.mjs [options]
+//
+//   initialize                 -> protocolVersion, agentInfo, agentCapabilities, authMethods
+//   session/options            -> { configOptions }            (basic/permission scenarios)
+//   session/new                -> { sessionId: "mock-session-1", configOptions }
+//   session/prompt             -> session/update notifications + { stopReason }
+//       agent_message_chunk "Hello "
+//       agent_message_chunk "from mock ACP agent."
+//       tool_call "mock-tool-1" (pending)
+//       [session/request_permission roundtrip when --permission / --scenario permission]
+//       tool_call_update "mock-tool-1" (completed)
+//       agent_message_chunk "Done."
+//       -> { stopReason: "end_turn" }  (or "cancelled" / "refusal")
+//   session/cancel             -> stops the in-flight prompt and answers it with
+//                                 stopReason "cancelled" (needs --prompt-delay-ms > 0
+//                                 or --scenario cancelable so cancel can land mid-turn)
+//   session/list / resume / load / close / delete / fork / set_config_option
+//
+// Deterministic constants:
+//   session ids      mock-session-1, mock-session-2, ... (per process, from 1)
+//   permission ids   9001, 9002, ... (agent -> client request ids)
+//   tool call id     mock-tool-1
+//   prompt chunks    "Hello ", "from mock ACP agent.", "Done."
+//   config options   model=mock-model, reasoning_effort=medium
+//
+// Scenarios (--scenario):
+//   basic (default)    full capabilities, normal prompt turn
+//   minimal            only list/resume/close; loadSession=false; mcp {http}
+//   permission         basic + session/request_permission roundtrip in prompt
+//   cancelable         basic + 40ms prompt delay so session/cancel can arrive
+//   auth-required      initialize ok; session/new -> -32000 "Authentication required"
+//   crash-on-prompt    exit non-zero immediately on session/prompt (no response)
+//   disconnect-on-prompt  emit one session/update then exit without response
+//   error-on-prompt    session/prompt -> JSON-RPC error -32000 "mock prompt failure"
+//   hang-on-prompt     never answer session/prompt (keeps process alive)
+//
+// Generic hooks:
+//   --permission            same as --scenario permission (adds the roundtrip)
+//   --crash-on <method>     exit non-zero before handling <method>
+//   --disconnect-on <method> exit non-zero before handling <method>
+//   --prompt-delay-ms <n>   delay between prompt chunks (default 0; needed for cancel)
+//   --exit-code <n>         exit code used by crash/disconnect scenarios (default 1)
+//   --no-config-options     omit configOptions from session/new and session/options
+//   --protocol-version <n>  protocolVersion in initialize (default 1)
+//   --agent-name <name>, --agent-version <version>
+//   --version, --help
+//
+// Programmatic use:
+//   import { MockAcpAgent } from "./mock-acp-agent.mjs";
+//   const agent = new MockAcpAgent({ scenario: "permission" }, { emit: (m) => out.push(m), fatal: (c) => {...} });
+//   await agent.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {...} });
+//
+// For an unknown-result test (request accepted by the host, connection dies
+// before the host learns the result):
+//   node tests/v1/mock-acp-agent.mjs --scenario disconnect-on-prompt
+//   node tests/v1/mock-acp-agent.mjs --scenario crash-on-prompt
+//   node tests/v1/mock-acp-agent.mjs --crash-on session/prompt
+// The process exits non-zero; the prompt request never receives a response.
+
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+
+export const MOCK_AGENT_NAME = "qc-mock-acp-agent";
+export const MOCK_AGENT_VERSION = "0.1.0";
+export const MOCK_PROTOCOL_VERSION = 1;
+
+export const SCENARIOS = [
+  "basic",
+  "minimal",
+  "permission",
+  "cancelable",
+  "auth-required",
+  "crash-on-prompt",
+  "disconnect-on-prompt",
+  "error-on-prompt",
+  "hang-on-prompt",
+];
+
+const SESSION_CAPABILITIES_FULL = {
+  list: {},
+  resume: {},
+  close: {},
+  delete: {},
+  fork: {},
+  additionalDirectories: {},
+  options: {},
+};
+
+const SESSION_CAPABILITIES_MINIMAL = {
+  list: {},
+  resume: {},
+  close: {},
+};
+
+const DEFAULT_CONFIG_OPTIONS = [
+  {
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue: "mock-model",
+    options: [
+      { value: "mock-model", name: "Mock Model" },
+      { value: "mock-model-pro", name: "Mock Model Pro" },
+    ],
+  },
+  {
+    id: "reasoning_effort",
+    name: "Reasoning effort",
+    category: "thought_level",
+    type: "select",
+    currentValue: "medium",
+    options: [
+      { value: "low", name: "Low" },
+      { value: "medium", name: "Medium" },
+      { value: "high", name: "High" },
+    ],
+  },
+];
+
+const PERMISSION_OPTIONS = [
+  { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+  { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
+];
+
+const PROMPT_CHUNKS = ["Hello ", "from mock ACP agent."];
+const TOOL_CALL_ID = "mock-tool-1";
+
+const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+const clone = (value) => JSON.parse(JSON.stringify(value));
+
+export function parseMockArgs(argv = []) {
+  const opts = {
+    scenario: "basic",
+    permission: false,
+    crashOn: null,
+    disconnectOn: null,
+    promptDelayMs: 0,
+    exitCode: 1,
+    configOptions: true,
+    protocolVersion: MOCK_PROTOCOL_VERSION,
+    agentName: MOCK_AGENT_NAME,
+    agentVersion: MOCK_AGENT_VERSION,
+    help: false,
+    version: false,
+  };
+  const need = (i, name) => {
+    if (i + 1 >= argv.length) throw new Error(`${name} requires a value`);
+    return argv[i + 1];
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    switch (arg) {
+      case "--scenario":
+        opts.scenario = need(i, arg);
+        i++;
+        break;
+      case "--permission":
+        opts.permission = true;
+        break;
+      case "--crash-on":
+        opts.crashOn = need(i, arg);
+        i++;
+        break;
+      case "--disconnect-on":
+        opts.disconnectOn = need(i, arg);
+        i++;
+        break;
+      case "--prompt-delay-ms":
+        opts.promptDelayMs = Number(need(i, arg));
+        i++;
+        break;
+      case "--exit-code":
+        opts.exitCode = Number(need(i, arg));
+        i++;
+        break;
+      case "--no-config-options":
+        opts.configOptions = false;
+        break;
+      case "--protocol-version":
+        opts.protocolVersion = Number(need(i, arg));
+        i++;
+        break;
+      case "--agent-name":
+        opts.agentName = need(i, arg);
+        i++;
+        break;
+      case "--agent-version":
+        opts.agentVersion = need(i, arg);
+        i++;
+        break;
+      case "--help":
+      case "-h":
+        opts.help = true;
+        break;
+      case "--version":
+      case "-V":
+        opts.version = true;
+        break;
+      default:
+        throw new Error(`unknown option: ${arg}`);
+    }
+  }
+  if (!SCENARIOS.includes(opts.scenario)) {
+    throw new Error(`unknown scenario: ${opts.scenario} (expected: ${SCENARIOS.join(", ")})`);
+  }
+  if (!Number.isFinite(opts.promptDelayMs) || opts.promptDelayMs < 0) {
+    throw new Error("--prompt-delay-ms must be a non-negative number");
+  }
+  if (!Number.isFinite(opts.exitCode)) throw new Error("--exit-code must be a number");
+  // Scenario-derived defaults.
+  if (opts.scenario === "permission") opts.permission = true;
+  if (opts.scenario === "cancelable" && opts.promptDelayMs === 0) opts.promptDelayMs = 40;
+  if (opts.scenario === "minimal") opts.configOptions = false;
+  return opts;
+}
+
+export class MockAcpAgent {
+  constructor(options = {}, { emit, fatal } = {}) {
+    this.options = {
+      scenario: "basic",
+      permission: false,
+      crashOn: null,
+      disconnectOn: null,
+      promptDelayMs: 0,
+      exitCode: 1,
+      configOptions: true,
+      protocolVersion: MOCK_PROTOCOL_VERSION,
+      agentName: MOCK_AGENT_NAME,
+      agentVersion: MOCK_AGENT_VERSION,
+      ...options,
+    };
+    if (this.options.scenario === "permission") this.options.permission = true;
+    if (this.options.scenario === "cancelable" && this.options.promptDelayMs === 0) this.options.promptDelayMs = 40;
+    if (this.options.scenario === "minimal") this.options.configOptions = false;
+    this.emit = emit ?? (() => {});
+    this.fatal = fatal ?? (() => {});
+    this.sessions = new Map();
+    this.nextSession = 0;
+    this.nextPermissionId = 9000;
+    this.pendingPermissions = new Map();
+    this.cancelled = new Set();
+    this.fatalCalled = false;
+    this.output = []; // recorded for programmatic tests
+  }
+
+  // ── Low-level senders ────────────────────────────────────────────────────
+  send(message) {
+    this.output.push(message);
+    this.emit(message);
+  }
+
+  sendResponse(id, result) {
+    this.send({ jsonrpc: "2.0", id, result });
+  }
+
+  sendError(id, code, message, data = undefined) {
+    const error = { code, message };
+    if (data !== undefined) error.data = data;
+    this.send({ jsonrpc: "2.0", id, error });
+  }
+
+  notify(method, params) {
+    this.send({ jsonrpc: "2.0", method, params });
+  }
+
+  agentCapabilities() {
+    const minimal = this.options.scenario === "minimal";
+    return {
+      loadSession: !minimal,
+      promptCapabilities: { image: false, audio: false, embeddedContext: false },
+      mcpCapabilities: minimal ? { http: true } : { stdio: true, http: true, sse: true, acp: true },
+      sessionCapabilities: clone(minimal ? SESSION_CAPABILITIES_MINIMAL : SESSION_CAPABILITIES_FULL),
+      authMethods: [],
+      _meta: { "qc.mock": { scenario: this.options.scenario } },
+    };
+  }
+
+  hasCapability(name) {
+    const caps = this.agentCapabilities();
+    return Boolean(caps.sessionCapabilities && caps.sessionCapabilities[name]);
+  }
+
+  // ── Lifecycle hooks ──────────────────────────────────────────────────────
+  crash(code = this.options.exitCode) {
+    if (this.fatalCalled) return;
+    this.fatalCalled = true;
+    this.fatal(code);
+  }
+
+  // ── Main dispatch ────────────────────────────────────────────────────────
+  async handleMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    const { id, method, params } = msg;
+    const isRequest = id !== undefined && id !== null;
+
+    // Response from the client to one of our agent -> client requests
+    // (currently only session/request_permission).
+    if (method === undefined) {
+      if (isRequest) this.handleResponse(msg);
+      return;
+    }
+
+    // Generic crash / disconnect hooks (fire before any handling).
+    if (this.options.crashOn === method) {
+      this.crash();
+      return;
+    }
+    if (this.options.disconnectOn === method) {
+      this.crash();
+      return;
+    }
+
+    // Notifications from the client.
+    if (!isRequest) {
+      if (method === "session/cancel") {
+        this.handleCancel(params);
+      }
+      return;
+    }
+
+    switch (method) {
+      case "initialize":
+        return this.handleInitialize(id, params);
+      case "session/options":
+        return this.handleSessionOptions(id, params);
+      case "session/new":
+        return this.handleSessionNew(id, params);
+      case "session/prompt":
+        return this.handleSessionPrompt(id, params);
+      case "session/list":
+        return this.handleSessionList(id, params);
+      case "session/load":
+        return this.handleSessionLoad(id, params);
+      case "session/resume":
+        return this.handleSessionResume(id, params);
+      case "session/close":
+        return this.handleSessionClose(id, params);
+      case "session/delete":
+        return this.handleSessionDelete(id, params);
+      case "session/fork":
+        return this.handleSessionFork(id, params);
+      case "session/set_config_option":
+        return this.handleSetConfigOption(id, params);
+      default:
+        return this.sendError(id, -32601, `Method not found: ${method}`);
+    }
+  }
+
+  // ── initialize ───────────────────────────────────────────────────────────
+  handleInitialize(id, params) {
+    this.sendResponse(id, {
+      protocolVersion: this.options.protocolVersion,
+      agentInfo: { name: this.options.agentName, version: this.options.agentVersion },
+      agentCapabilities: this.agentCapabilities(),
+      authMethods: [],
+    });
+  }
+
+  // ── session/options ──────────────────────────────────────────────────────
+  handleSessionOptions(id, params) {
+    if (!this.hasCapability("options")) {
+      return this.sendError(id, -32601, "Method not found: session/options");
+    }
+    if (!params || typeof params.cwd !== "string" || !params.cwd.startsWith("/")) {
+      return this.sendError(id, -32602, "cwd must be an absolute path");
+    }
+    const result = {};
+    if (this.options.configOptions) result.configOptions = clone(DEFAULT_CONFIG_OPTIONS);
+    return this.sendResponse(id, result);
+  }
+
+  // ── session/new ──────────────────────────────────────────────────────────
+  handleSessionNew(id, params) {
+    if (this.options.scenario === "auth-required") {
+      return this.sendError(id, -32000, "Authentication required");
+    }
+    if (!params || typeof params.cwd !== "string" || !params.cwd.startsWith("/")) {
+      return this.sendError(id, -32602, "cwd must be an absolute path");
+    }
+    if (params.mcpServers !== undefined && !Array.isArray(params.mcpServers)) {
+      return this.sendError(id, -32602, "mcpServers must be an array");
+    }
+    const sessionId = `mock-session-${++this.nextSession}`;
+    const session = {
+      sessionId,
+      cwd: params.cwd,
+      mcpServers: clone(params.mcpServers ?? []),
+      additionalDirectories: clone(params.additionalDirectories ?? []),
+      configOptions: this.options.configOptions ? clone(DEFAULT_CONFIG_OPTIONS) : null,
+      title: "Mock session",
+      promptCount: 0,
+      closed: false,
+      history: [],
+    };
+    this.sessions.set(sessionId, session);
+    const result = { sessionId };
+    if (session.configOptions) result.configOptions = clone(session.configOptions);
+    return this.sendResponse(id, result);
+  }
+
+  // ── session/prompt ───────────────────────────────────────────────────────
+  async handleSessionPrompt(id, params) {
+    const sessionId = params && typeof params.sessionId === "string" ? params.sessionId : null;
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session) return this.sendError(id, -32000, "Session not found");
+    if (!Array.isArray(params.prompt)) return this.sendError(id, -32602, "prompt must be an array");
+    if (session.closed) return this.sendError(id, -32000, "Session is closed");
+
+    switch (this.options.scenario) {
+      case "crash-on-prompt":
+        this.crash();
+        return;
+      case "disconnect-on-prompt":
+        // One update is delivered, then the process dies without a prompt
+        // response: the host cannot know whether the turn completed.
+        this.notify("session/update", {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Starting work..." } },
+        });
+        this.crash();
+        return;
+      case "error-on-prompt":
+        return this.sendError(id, -32000, "mock prompt failure");
+      case "hang-on-prompt":
+        // Deliberately never respond; keeps the process alive until killed.
+        return;
+      default:
+        break;
+    }
+
+    this.cancelled.delete(sessionId);
+    const isCancelled = () => this.cancelled.has(sessionId);
+    const finishCancelled = () => {
+      this.cancelled.delete(sessionId);
+      this.sendResponse(id, { stopReason: "cancelled" });
+    };
+    const delay = this.options.promptDelayMs;
+
+    // 1. Stream two assistant text chunks.
+    for (const text of PROMPT_CHUNKS) {
+      if (isCancelled()) return finishCancelled();
+      this.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+      });
+      if (delay > 0) await sleep(delay);
+    }
+    if (isCancelled()) return finishCancelled();
+
+    // 2. Start a tool call.
+    this.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: TOOL_CALL_ID,
+        title: "Mock tool",
+        kind: "read",
+        status: "pending",
+        rawInput: { path: "mock.txt" },
+      },
+    });
+    if (delay > 0) await sleep(delay);
+    if (isCancelled()) return finishCancelled();
+
+    // 3. Optional permission roundtrip: agent -> client request, wait for the
+    //    client's selected option (or cancel/error).
+    if (this.options.permission) {
+      const permission = await this.requestPermission(sessionId);
+      if (permission.cancelled || isCancelled()) return finishCancelled();
+      if (permission.selected !== "allow_once") {
+        // Client denied the tool: report the failed tool call and end the turn
+        // with stopReason "refusal" (the prompt is not executed).
+        this.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: TOOL_CALL_ID,
+            status: "failed",
+            content: [{ type: "content", content: { type: "text", text: "Permission denied" } }],
+          },
+        });
+        session.history.push({ role: "assistant", text: "Permission denied" });
+        return this.sendResponse(id, { stopReason: "refusal" });
+      }
+    }
+    if (isCancelled()) return finishCancelled();
+
+    // 4. Complete the tool call.
+    this.notify("session/update", {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: TOOL_CALL_ID,
+        status: "completed",
+        content: [{ type: "content", content: { type: "text", text: "mock tool result" } }],
+      },
+    });
+    if (delay > 0) await sleep(delay);
+    if (isCancelled()) return finishCancelled();
+
+    // 5. Final assistant chunk and end the turn.
+    this.notify("session/update", {
+      sessionId,
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } },
+    });
+    session.promptCount += 1;
+    session.history.push({ role: "user", text: "mock prompt" });
+    session.history.push({ role: "assistant", text: "Hello from mock ACP agent. Done." });
+    return this.sendResponse(id, { stopReason: "end_turn" });
+  }
+
+  requestPermission(sessionId) {
+    const requestId = ++this.nextPermissionId;
+    return new Promise((resolvePromise) => {
+      this.pendingPermissions.set(requestId, { resolve: resolvePromise, sessionId });
+      this.send({
+        jsonrpc: "2.0",
+        id: requestId,
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          toolCall: {
+            toolCallId: TOOL_CALL_ID,
+            title: "Mock tool",
+            kind: "read",
+            status: "pending",
+            rawInput: { path: "mock.txt" },
+          },
+          options: clone(PERMISSION_OPTIONS),
+        },
+      });
+    });
+  }
+
+  handleResponse(msg) {
+    const pending = this.pendingPermissions.get(msg.id);
+    if (!pending) return;
+    this.pendingPermissions.delete(msg.id);
+    if (msg.error) {
+      pending.resolve({ cancelled: true });
+      return;
+    }
+    const outcome = msg.result && msg.result.outcome;
+    if (outcome && outcome.outcome === "selected" && typeof outcome.optionId === "string") {
+      pending.resolve({ selected: outcome.optionId });
+    } else {
+      // "cancelled" or malformed outcome
+      pending.resolve({ cancelled: true });
+    }
+  }
+
+  handleCancel(params) {
+    const sessionId = params && typeof params.sessionId === "string" ? params.sessionId : null;
+    if (!sessionId) return;
+    this.cancelled.add(sessionId);
+    for (const [id, pending] of [...this.pendingPermissions.entries()]) {
+      if (pending.sessionId === sessionId) {
+        this.pendingPermissions.delete(id);
+        pending.resolve({ cancelled: true });
+      }
+    }
+  }
+
+  // ── Native session operations ────────────────────────────────────────────
+  handleSessionList(id, params) {
+    if (!this.hasCapability("list")) return this.sendError(id, -32601, "Method not found: session/list");
+    const cwd = params && typeof params.cwd === "string" ? params.cwd : null;
+    const sessions = [...this.sessions.values()]
+      .filter((s) => !cwd || s.cwd === cwd)
+      .map((s) => ({ sessionId: s.sessionId, cwd: s.cwd, title: s.title }));
+    return this.sendResponse(id, { sessions });
+  }
+
+  handleSessionResume(id, params) {
+    if (!this.hasCapability("resume")) return this.sendError(id, -32601, "Method not found: session/resume");
+    if (!params || typeof params.sessionId !== "string" || typeof params.cwd !== "string") {
+      return this.sendError(id, -32602, "sessionId and cwd are required");
+    }
+    const session = this.sessions.get(params.sessionId);
+    if (!session) return this.sendError(id, -32000, "Session not found");
+    if (session.cwd !== params.cwd) return this.sendError(id, -32000, "Session cwd mismatch");
+    session.closed = false;
+    const result = {};
+    if (session.configOptions) result.configOptions = clone(session.configOptions);
+    return this.sendResponse(id, result);
+  }
+
+  handleSessionLoad(id, params) {
+    if (!this.agentCapabilities().loadSession) {
+      return this.sendError(id, -32601, "Method not found: session/load");
+    }
+    if (!params || typeof params.sessionId !== "string" || typeof params.cwd !== "string") {
+      return this.sendError(id, -32602, "sessionId and cwd are required");
+    }
+    const session = this.sessions.get(params.sessionId);
+    if (!session) return this.sendError(id, -32000, "Session not found");
+    if (session.cwd !== params.cwd) return this.sendError(id, -32000, "Session cwd mismatch");
+    session.closed = false;
+    // Replay history as session/update notifications before the response.
+    for (const entry of session.history) {
+      this.notify("session/update", {
+        sessionId: session.sessionId,
+        update: {
+          sessionUpdate: entry.role === "user" ? "user_message_chunk" : "agent_message_chunk",
+          content: { type: "text", text: entry.text },
+        },
+      });
+    }
+    const result = {};
+    if (session.configOptions) result.configOptions = clone(session.configOptions);
+    return this.sendResponse(id, result);
+  }
+
+  handleSessionClose(id, params) {
+    if (!this.hasCapability("close")) return this.sendError(id, -32601, "Method not found: session/close");
+    if (!params || typeof params.sessionId !== "string") {
+      return this.sendError(id, -32602, "sessionId is required");
+    }
+    const session = this.sessions.get(params.sessionId);
+    if (!session) return this.sendError(id, -32000, "Session not found");
+    session.closed = true;
+    // Cancel any in-flight prompt for the closed session.
+    this.cancelled.add(session.sessionId);
+    return this.sendResponse(id, {});
+  }
+
+  handleSessionDelete(id, params) {
+    if (!this.hasCapability("delete")) return this.sendError(id, -32601, "Method not found: session/delete");
+    if (!params || typeof params.sessionId !== "string") {
+      return this.sendError(id, -32602, "sessionId is required");
+    }
+    if (!this.sessions.has(params.sessionId)) return this.sendError(id, -32000, "Session not found");
+    this.sessions.delete(params.sessionId);
+    this.cancelled.delete(params.sessionId);
+    return this.sendResponse(id, {});
+  }
+
+  handleSessionFork(id, params) {
+    if (!this.hasCapability("fork")) return this.sendError(id, -32601, "Method not found: session/fork");
+    if (!params || typeof params.sessionId !== "string") {
+      return this.sendError(id, -32602, "sessionId is required");
+    }
+    const source = this.sessions.get(params.sessionId);
+    if (!source) return this.sendError(id, -32000, "Session not found");
+    const sessionId = `mock-session-${++this.nextSession}`;
+    const forked = {
+      ...clone(source),
+      sessionId,
+      title: `Mock session (fork of ${source.sessionId})`,
+      history: clone(source.history),
+      closed: false,
+    };
+    this.sessions.set(sessionId, forked);
+    return this.sendResponse(id, { sessionId });
+  }
+
+  handleSetConfigOption(id, params) {
+    if (!this.options.configOptions) {
+      return this.sendError(id, -32601, "Method not found: session/set_config_option");
+    }
+    if (
+      !params ||
+      typeof params.sessionId !== "string" ||
+      typeof params.configId !== "string" ||
+      typeof params.value !== "string"
+    ) {
+      return this.sendError(id, -32602, "sessionId, configId and value are required");
+    }
+    const session = this.sessions.get(params.sessionId);
+    if (!session) return this.sendError(id, -32000, "Session not found");
+    const option = (session.configOptions ?? []).find((o) => o.id === params.configId);
+    if (!option) return this.sendError(id, -32602, `Unknown config option: ${params.configId}`);
+    option.currentValue = params.value;
+    return this.sendResponse(id, { configOptions: clone(session.configOptions) });
+  }
+}
+
+// ── CLI ─────────────────────────────────────────────────────────────────────
+const HELP = `Deterministic mock ACP agent (newline-delimited JSON-RPC over stdio) — tests only.
+
+Usage: node tests/v1/mock-acp-agent.mjs [options]
+
+Scenarios (--scenario):
+  basic (default)        full capabilities, normal prompt turn
+  minimal                list/resume/close only; loadSession=false; mcp {http}
+  permission             basic + session/request_permission roundtrip
+  cancelable             basic + 40ms prompt delay (use with session/cancel)
+  auth-required          initialize ok; session/new -> -32000 "Authentication required"
+  crash-on-prompt        exit non-zero immediately on session/prompt (unknown result)
+  disconnect-on-prompt   emit one session/update, then exit without response (unknown result)
+  error-on-prompt        session/prompt -> JSON-RPC error -32000
+  hang-on-prompt         never answer session/prompt
+
+Options:
+  --permission            Add the permission roundtrip (same as --scenario permission).
+  --crash-on <method>     Exit non-zero before handling <method>.
+  --disconnect-on <method> Exit non-zero before handling <method>.
+  --prompt-delay-ms <ms>  Delay between prompt chunks (default 0; cancel needs > 0).
+  --exit-code <n>         Exit code for crash/disconnect (default 1).
+  --no-config-options     Omit configOptions from session/new and session/options.
+  --protocol-version <n>  protocolVersion returned by initialize (default 1).
+  --agent-name <name>     agentInfo.name (default ${MOCK_AGENT_NAME}).
+  --agent-version <ver>   agentInfo.version (default ${MOCK_AGENT_VERSION}).
+  --version, -V           Print mock version.
+  --help, -h              This help.
+
+Deterministic values: session ids mock-session-1..N; permission request ids
+9001..; tool call id mock-tool-1; chunks "Hello " / "from mock ACP agent." / "Done.".
+`;
+
+async function runCli(argv) {
+  let opts;
+  try {
+    opts = parseMockArgs(argv);
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    process.exitCode = 2;
+    return;
+  }
+  if (opts.help) {
+    process.stdout.write(HELP);
+    return;
+  }
+  if (opts.version) {
+    process.stdout.write(`${MOCK_AGENT_VERSION}\n`);
+    return;
+  }
+
+  let exitScheduled = false;
+  const fatal = (code) => {
+    if (exitScheduled) return;
+    exitScheduled = true;
+    // Flush anything already queued on stdout (e.g. the single update in
+    // disconnect-on-prompt) before exiting.
+    process.stdout.write("", () => process.exit(code));
+  };
+  const agent = new MockAcpAgent(opts, {
+    emit: (message) => {
+      process.stdout.write(JSON.stringify(message) + "\n");
+    },
+    fatal,
+  });
+
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", (line) => {
+    if (!line.trim()) return;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }) + "\n");
+      return;
+    }
+    agent.handleMessage(msg).catch((err) => {
+      const id = msg && msg.id !== undefined ? msg.id : null;
+      process.stdout.write(
+        JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: `Internal error: ${err?.message ?? err}` } }) + "\n",
+      );
+    });
+  });
+  rl.on("close", () => {
+    // Parent closed stdin (or exited): stop cleanly. A pending permission or
+    // delayed prompt is abandoned.
+    if (exitScheduled) return;
+    exitScheduled = true;
+    process.exit(0);
+  });
+}
+
+const isDirectRun = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isDirectRun) {
+  runCli(process.argv.slice(2)).catch((err) => {
+    process.stderr.write(`mock-acp-agent failed: ${err?.stack ?? err}\n`);
+    process.exitCode = 1;
+  });
+}

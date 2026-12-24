@@ -1,0 +1,269 @@
+import { AlertTriangle, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createDemoBridge, type AcpRemoteBridge } from "./lib/bridge";
+import type { ActionResult, AppSnapshot, ServerProfile } from "./lib/types";
+import { EMPTY_SNAPSHOT } from "./lib/types";
+import { ConversationView } from "./components/ConversationView";
+import { EmptyState } from "./components/EmptyState";
+import { NewConversationModal } from "./components/NewConversationModal";
+import { ServerModal } from "./components/ServerModal";
+import { Sidebar } from "./components/Sidebar";
+import { Spinner } from "./components/ui";
+
+type Toast = { text: string; error?: boolean };
+
+function initialTheme(): "light" | "dark" {
+  const saved = localStorage.getItem("acp-remote-theme");
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+export default function App() {
+  const demo = !window.acpRemote;
+  const api: AcpRemoteBridge = useMemo(() => window.acpRemote ?? createDemoBridge(), []);
+  const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
+  const [loaded, setLoaded] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
+  const [newConvOpen, setNewConvOpen] = useState(false);
+  const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
+  const [serverOpen, setServerOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoOpenedServer = useRef(false);
+
+  const showToast = useCallback((text: string, error = false) => {
+    setToast({ text, error });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4500);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    localStorage.setItem("acp-remote-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    let alive = true;
+    void api.getState().then((state) => {
+      if (!alive) return;
+      setSnapshot(state);
+      setLoaded(true);
+    });
+    const off = api.onState((state) => {
+      if (alive) setSnapshot(state);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [api]);
+
+  useEffect(() => {
+    if (!loaded || autoOpenedServer.current || demo) return;
+    autoOpenedServer.current = true;
+    if (snapshot.profiles.length === 0 && snapshot.connection.status === "offline") {
+      setServerOpen(true);
+    }
+  }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    if (!selectedId && snapshot.conversations.length > 0) {
+      const first = snapshot.conversations[0];
+      setSelectedId(first.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+
+  const selectConversation = useCallback((id: string) => {
+    setSelectedId(id);
+    localStorage.setItem("acp-remote-selected", id);
+  }, []);
+
+  const selected = useMemo(
+    () => snapshot.conversations.find((conv) => conv.id === selectedId) ?? snapshot.conversations[0] ?? null,
+    [snapshot.conversations, selectedId],
+  );
+  const effectiveSelectedId = selected?.id ?? null;
+  const connected = snapshot.connection.status === "online";
+
+  const withBusy = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
+    setBusy(true);
+    try {
+      return await fn();
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const connectProfile = useCallback(
+    async (profile: ServerProfile): Promise<ActionResult> => {
+      const existing = profile.id
+        ? snapshot.profiles.find((p) => p.id === profile.id)
+        : snapshot.profiles.find(
+            (p) =>
+              p.mode === profile.mode &&
+              (profile.mode === "alias"
+                ? p.alias === profile.alias
+                : p.host === profile.host &&
+                  Number(p.port || 22) === Number(profile.port || 22) &&
+                  p.user === profile.user &&
+                  p.identityFile === profile.identityFile),
+          );
+      const payload: ServerProfile = { ...profile, id: existing?.id || profile.id || "" };
+      const result = await withBusy(() => api.connect(payload));
+      if (result.ok) {
+        showToast(`已连接到 ${snapshot.connection.label || profile.alias || profile.host || "服务器"}`);
+      } else {
+        showToast(result.error || "连接失败", true);
+      }
+      return result;
+    },
+    [api, snapshot.profiles, snapshot.connection.label, withBusy, showToast],
+  );
+
+  const quickConnect = useCallback(
+    (profileId: string) => {
+      const profile = snapshot.profiles.find((p) => p.id === profileId);
+      if (profile) void connectProfile(profile);
+    },
+    [snapshot.profiles, connectProfile],
+  );
+
+  const openNewConversation = useCallback((harnessId?: string | null) => {
+    setPreselectHarness(harnessId ?? null);
+    setNewConvOpen(true);
+  }, []);
+
+  const createConversation = useCallback(
+    async (opts: { harnessId: string; localWorkspace: string; title?: string }): Promise<ActionResult> => {
+      const result = await api.createConversation(opts);
+      if (result.id) selectConversation(result.id);
+      if (result.ok) showToast("对话已创建，远程 Harness 已就绪");
+      else if (result.id) showToast(result.error || "创建对话时出错", true);
+      return result;
+    },
+    [api, selectConversation, showToast],
+  );
+
+  const deleteConversation = useCallback(
+    async (id: string) => {
+      const conv = snapshot.conversations.find((c) => c.id === id);
+      if (!conv) return;
+      if (!window.confirm(`删除对话「${conv.title}」？本机工作区文件不会删除。`)) return;
+      const result = await api.deleteConversation(id);
+      if (!result.ok) {
+        showToast(result.error || "删除失败", true);
+        return;
+      }
+      if (selectedId === id) {
+        const next = snapshot.conversations.find((c) => c.id !== id);
+        setSelectedId(next?.id ?? null);
+        if (next) localStorage.setItem("acp-remote-selected", next.id);
+        else localStorage.removeItem("acp-remote-selected");
+      }
+      showToast("已删除对话");
+    },
+    [api, snapshot.conversations, selectedId, showToast],
+  );
+
+  const refreshHarnesses = useCallback(async () => {
+    const result = await withBusy(() => api.refreshHarnesses());
+    if (result.ok) showToast("已刷新服务器上的 Harness 列表");
+    else showToast(result.error || "刷新失败", true);
+  }, [api, withBusy, showToast]);
+
+  const reconnect = useCallback(() => {
+    const active = snapshot.profiles.find((p) => p.id === snapshot.activeProfileId);
+    if (active) void connectProfile(active);
+    else setServerOpen(true);
+  }, [snapshot.profiles, snapshot.activeProfileId, connectProfile]);
+
+  const disconnect = useCallback(async () => {
+    const result = await withBusy(() => api.disconnect());
+    if (!result.ok) showToast(result.error || "断开失败", true);
+    else showToast("已断开服务器连接");
+  }, [api, withBusy, showToast]);
+
+  if (!loaded) {
+    return (
+      <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
+        <Spinner size={20} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        snapshot={snapshot}
+        selectedId={effectiveSelectedId}
+        onSelect={selectConversation}
+        onNew={() => openNewConversation(null)}
+        onOpenServer={() => setServerOpen(true)}
+        onDelete={(id) => void deleteConversation(id)}
+        onReconnect={reconnect}
+        onDisconnect={() => void disconnect()}
+        onRefresh={() => void refreshHarnesses()}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        demo={demo}
+        busy={busy}
+      />
+
+      <main className="main">
+        {selected ? (
+          <ConversationView
+            key={selected.id}
+            conversation={selected}
+            connection={snapshot.connection}
+            onSend={(text) => api.sendPrompt(selected.id, text)}
+            onCancel={() => api.cancelTurn(selected.id)}
+            onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
+            onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
+            onSyncBack={() => api.syncBack(selected.id)}
+            onDelete={() => void deleteConversation(selected.id)}
+            onToast={showToast}
+          />
+        ) : (
+          <EmptyState
+            snapshot={snapshot}
+            onOpenServer={() => setServerOpen(true)}
+            onQuickConnect={quickConnect}
+            onPickHarness={(harnessId) => openNewConversation(harnessId)}
+            onRefresh={() => void refreshHarnesses()}
+            busy={busy}
+          />
+        )}
+      </main>
+
+      <ServerModal
+        open={serverOpen}
+        snapshot={snapshot}
+        onClose={() => setServerOpen(false)}
+        onConnect={connectProfile}
+      />
+      <NewConversationModal
+        open={newConvOpen}
+        connection={snapshot.connection}
+        preselectHarnessId={preselectHarness}
+        onClose={() => setNewConvOpen(false)}
+        onCreate={createConversation}
+        onPickDirectory={() => api.pickDirectory()}
+        onCreated={selectConversation}
+      />
+
+      {toast ? (
+        <div className={`toast ${toast.error ? "error" : ""}`} role="status">
+          {toast.error ? <AlertTriangle size={14} /> : null}
+          <div style={{ flex: 1, wordBreak: "break-word" }}>{toast.text}</div>
+          <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setToast(null)} aria-label="关闭">
+            <X size={13} />
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

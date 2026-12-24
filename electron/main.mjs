@@ -1,0 +1,125 @@
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { mkdirSync } from "node:fs";
+import { Controller } from "./lib/controller.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const projectRoot = dirname(__dirname);
+
+app.setName("ACP Remote");
+
+let controller = null;
+let mainWindow = null;
+
+function stateDir() {
+  if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
+  return app.getPath("userData");
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 880,
+    minWidth: 1000,
+    minHeight: 640,
+    show: false,
+    title: "ACP Remote",
+    backgroundColor: "#f7f7f5",
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  if (process.env.VITE_DEV_SERVER_URL) {
+    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else {
+    mainWindow.loadFile(join(projectRoot, "dist", "index.html"));
+  }
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpc() {
+  const handle = (channel, fn) => {
+    ipcMain.handle(channel, async (_event, ...args) => {
+      try {
+        return await fn(...args);
+      } catch (error) {
+        return { ok: false, error: error?.message ? String(error.message) : String(error) };
+      }
+    });
+  };
+
+  handle("app:state", () => controller.getSnapshot());
+  handle("host:connect", (profile) => controller.connectProfile(profile));
+  handle("host:disconnect", () => controller.disconnect());
+  handle("host:refresh", () => controller.refreshHarnesses());
+  handle("conversation:create", (opts) => controller.createConversation(opts));
+  handle("conversation:prompt", ({ conversationId, text }) => controller.sendPrompt(conversationId, text));
+  handle("conversation:cancel", (conversationId) => controller.cancelTurn(conversationId));
+  handle("conversation:permission", ({ conversationId, requestId, optionId }) =>
+    controller.replyPermission(conversationId, requestId, optionId),
+  );
+  handle("conversation:setOption", ({ conversationId, configId, value }) =>
+    controller.setOption(conversationId, configId, value),
+  );
+  handle("conversation:syncBack", (conversationId) => controller.syncBack(conversationId));
+  handle("conversation:delete", (conversationId) => controller.deleteConversation(conversationId));
+  ipcMain.handle("app:pickDirectory", async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "选择本地工作区",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+  ipcMain.handle("app:openExternal", async (_event, url) => {
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) await shell.openExternal(url);
+    return { ok: true };
+  });
+}
+
+app.whenReady().then(async () => {
+  mkdirSync(stateDir(), { recursive: true });
+  controller = new Controller({
+    statePath: join(stateDir(), "state.json"),
+    hostScriptPath: join(projectRoot, "host", "host.mjs"),
+  });
+  controller.on("state", (snapshot) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send("state", snapshot);
+  });
+  controller.load();
+  registerIpc();
+  createWindow();
+
+  if (process.env.ACP_REMOTE_NO_AUTOCONNECT !== "1") {
+    controller.autoConnect().catch(() => {});
+  }
+});
+
+app.on("before-quit", () => {
+  try {
+    controller?.dispose();
+  } catch {
+    /* ignore */
+  }
+});
+
+app.on("window-all-closed", () => {
+  app.quit();
+});
+
+app.on("activate", () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});

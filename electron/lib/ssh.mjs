@@ -1,0 +1,238 @@
+// Thin wrapper around the local OpenSSH client. The SSH connection is the
+// transport and the authentication boundary between the desktop client and
+// the remote host agent.
+
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const SSH_BASE_ARGS = [
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=12",
+  "-o",
+  "ServerAliveInterval=30",
+  "-o",
+  "ServerAliveCountMax=3",
+  "-o",
+  "StrictHostKeyChecking=accept-new",
+];
+
+function parsePort(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
+}
+
+/** Parse ~/.ssh/config Host aliases (first block settings only). */
+export function listSshAliases(file = join(homedir(), ".ssh", "config")) {
+  if (!existsSync(file)) return [];
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const aliases = [];
+  let current = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^(\S+)\s+(.+)$/);
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim().replace(/^"(.*)"$/, "$1");
+    if (key === "host") {
+      const names = value.split(/\s+/).filter((name) => name && !name.includes("*") && !name.includes("?") && !name.startsWith("!"));
+      current = names.length ? { alias: names[0], hostname: null, user: null, port: null, identityFile: null } : null;
+      if (current) {
+        // First name is display; multiple names rarely matter for a picker.
+        aliases.push(current);
+      }
+      continue;
+    }
+    if (!current) continue;
+    if (key === "hostname" && !current.hostname) current.hostname = value;
+    else if (key === "user" && !current.user) current.user = value;
+    else if (key === "port" && !current.port) current.port = parsePort(value);
+    else if (key === "identityfile" && !current.identityFile) current.identityFile = value.replace(/^~(?=\/)/, homedir());
+  }
+  return aliases.filter((item) => item && item.alias);
+}
+
+/**
+ * A host profile is either an SSH config alias or explicit connection fields.
+ * @typedef {{ id?: string, name?: string, mode?: "alias"|"manual", alias?: string,
+ *   host?: string, port?: number|string, user?: string, identityFile?: string }} HostProfile
+ */
+
+/** Options for the local ssh binary (no target host; used by rsync -e). */
+export function sshOptionArgs(profile) {
+  const args = [...SSH_BASE_ARGS];
+  if (profile.knownHostsFile) {
+    args.push("-o", `UserKnownHostsFile=${profile.knownHostsFile}`);
+  }
+  if (profile.mode === "manual") {
+    const port = parsePort(profile.port);
+    if (port) args.push("-p", String(port));
+    if (profile.identityFile) args.push("-i", String(profile.identityFile).replace(/^~(?=\/)/, homedir()));
+  }
+  return args;
+}
+
+/** Build the argv passed to the local ssh binary (excluding the command). */
+export function sshArgs(profile) {
+  const args = sshOptionArgs(profile);
+  if (profile.mode !== "manual" && profile.alias) {
+    args.push("--", profile.alias);
+    return args;
+  }
+  const host = String(profile.host || "").trim();
+  if (!host) throw new Error("缺少主机地址");
+  const user = String(profile.user || "").trim();
+  args.push("--", user ? `${user}@${host}` : host);
+  return args;
+}
+
+/**
+ * How rsync -e should invoke ssh. rsync appends the remote host and its
+ * server command itself, so this must not include the host.
+ */
+export function sshCommandString(profile) {
+  return ["ssh", ...sshOptionArgs(profile).map(shellQuote)].join(" ");
+}
+
+export function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/** Target part for scp/rsync remote specs. */
+export function remoteSpec(profile) {
+  if (profile.mode !== "manual" && profile.alias) return profile.alias;
+  const user = String(profile.user || "").trim();
+  const host = String(profile.host || "").trim();
+  return user ? `${user}@${host}` : host;
+}
+
+function normalizeProfile(profile) {
+  return {
+    mode: profile.mode === "manual" ? "manual" : "alias",
+    alias: profile.alias || "",
+    host: profile.host || "",
+    port: profile.port ? Number(profile.port) : undefined,
+    user: profile.user || "",
+    identityFile: profile.identityFile || "",
+    knownHostsFile: profile.knownHostsFile || "",
+  };
+}
+
+export function profileLabel(profile) {
+  if (profile.mode !== "manual" && profile.alias) return profile.alias;
+  const user = profile.user ? `${profile.user}@` : "";
+  const port = profile.port ? `:${profile.port}` : "";
+  return `${user}${profile.host}${port}`;
+}
+
+export function publicProfile(profile) {
+  const n = normalizeProfile(profile);
+  return {
+    ...n,
+    id: profile.id,
+    name: profile.name || profileLabel(n),
+  };
+}
+
+/** Run a command over SSH and collect its output. */
+export function sshExec(profile, command, { input, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024 } = {}) {
+  return new Promise((resolve) => {
+    const args = [...sshArgs(profile), command];
+    let child;
+    try {
+      child = spawn("ssh", args, { stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    } catch (error) {
+      resolve({ code: -1, stdout: "", stderr: String(error.message || error) });
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      finish({ code: -2, stdout, stderr: stderr || "timeout" });
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      if (stdout.length < maxBytes) stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < maxBytes) stderr += chunk;
+    });
+    child.on("error", (error) => finish({ code: -1, stdout, stderr: String(error.message || error) }));
+    child.on("close", (code) => finish({ code: code ?? -1, stdout, stderr }));
+    if (input !== undefined) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(typeof input === "string" ? input : input);
+    }
+  });
+}
+
+/** Start a long-lived command over SSH (used for the remote host agent). */
+export function sshSpawn(profile, command) {
+  return spawn("ssh", [...sshArgs(profile), command], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+/** Probe the remote server: shell, node, and sync tools. */
+export async function probeServer(profile) {
+  const script = [
+    "printf 'ACP_REMOTE_PROBE\\n'",
+    "printf 'uname='; uname -sm 2>/dev/null || true",
+    "NODE_BIN=$(command -v node 2>/dev/null || bash -lc 'command -v node' 2>/dev/null || true)",
+    "printf 'node=%s\\n' \"$NODE_BIN\"",
+    "if [ -n \"$NODE_BIN\" ]; then printf 'nodeVersion='; \"$NODE_BIN\" -v 2>/dev/null || true; fi",
+    "printf 'rsync=%s\\n' \"$(command -v rsync 2>/dev/null || true)\"",
+    "printf 'tar=%s\\n' \"$(command -v tar 2>/dev/null || true)\"",
+    "printf 'home=%s\\n' \"$HOME\"",
+  ].join("; ");
+  const result = await sshExec(profile, script, { timeoutMs: 30000 });
+  if (!result.stdout.includes("ACP_REMOTE_PROBE")) {
+    return {
+      ok: false,
+      error: (result.stderr || "").trim() || `SSH 连接失败 (code ${result.code})`,
+    };
+  }
+  const parse = (key) => {
+    const match = result.stdout.match(new RegExp(`^${key}=(.*)$`, "m"));
+    return match ? match[1].trim() : null;
+  };
+  const nodePath = parse("node") || null;
+  if (!nodePath) {
+    return {
+      ok: false,
+      error: "服务器上未找到 Node.js (>=18)。请先在服务器安装 Node.js，或把 node 加入 PATH。",
+      raw: result.stdout,
+    };
+  }
+  return {
+    ok: true,
+    nodePath,
+    nodeVersion: parse("nodeVersion"),
+    rsync: parse("rsync") || null,
+    tar: parse("tar") || null,
+    uname: parse("uname") || null,
+    home: parse("home") || null,
+  };
+}
