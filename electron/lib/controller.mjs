@@ -94,6 +94,34 @@ function localProbe() {
   };
 }
 
+/** Harness type is the stable identity across servers; ids may differ. */
+function harnessKindKey(kind) {
+  return String(kind || "").trim().toLowerCase();
+}
+
+function harnessLabelOf(harness) {
+  return `${harness.name}${harness.version ? ` · ${harness.version}` : ""}`;
+}
+
+/**
+ * Find a harness on this server that can host the conversation: same harness
+ * type, available, preferring the exact harness id the conversation used.
+ */
+function matchHarnessOnServer(rt, conv) {
+  const list = rt?.info?.harnesses || [];
+  const kind = harnessKindKey(conv.harnessKind || conv.harnessId);
+  const sameType = list.filter((h) => harnessKindKey(h.kind) === kind);
+  const available = sameType.filter((h) => h.available);
+  if (available.length) {
+    return {
+      ok: true,
+      harness: available.find((h) => h.id === conv.harnessId) || available[0],
+    };
+  }
+  if (sameType.length) return { ok: false, code: "unavailable", harness: sameType[0] };
+  return { ok: false, code: "missing", harness: null };
+}
+
 function normalizeToolStatus(raw) {
   switch (raw) {
     case "pending":
@@ -295,35 +323,196 @@ export class Controller extends EventEmitter {
 
   /**
    * Why a conversation cannot run against the currently selected server, or
-   * null when it can. Conversations stay bound to the server they were created
-   * on (their native session and workspace paths belong to that machine); a
-   * harness may also have disappeared or become unavailable on its own server.
+   * null when it can. A conversation follows the active server when the new
+   * server has the same harness type and can host the same storage model
+   * (workspace files on A; files on a server stay on that server).
    */
   conversationBlockedReason(conv) {
     const activeId = this.state.activeProfileId;
-    const activeProfile = activeId ? this.state.profiles.find((p) => p.id === activeId) : null;
-    const convProfile = this.state.profiles.find((p) => p.id === conv.profileId);
-    const convServerName = convProfile?.name || conv.hostName || "原服务器";
-    const harnessLabel = conv.harnessLabel || conv.harnessId || "Harness";
+    const originName = this.conversationOriginName(conv);
     if (conv.profileId !== activeId) {
-      const activeName = activeProfile?.name || (activeProfile ? profileLabel(activeProfile) : "");
-      if (activeName) {
-        return `此会话属于服务器「${convServerName}」，使用 Harness「${harnessLabel}」。当前连接的是「${activeName}」，无法在这里继续；请切回原服务器，或新建会话。`;
+      const activeRt = this.connectionFor(activeId);
+      if (!activeRt || activeRt.status !== "online" || !activeRt.agent) {
+        return `此会话属于服务器「${originName}」，当前未连接服务器；请先连接服务器，或新建会话。`;
       }
-      return `此会话属于服务器「${convServerName}」，使用 Harness「${harnessLabel}」。当前未连接该服务器；请先连接它，或新建会话。`;
+      const target = this.conversationTargetOnServer(conv, activeRt);
+      if (!target.ok) return target.reason;
+      return null;
     }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       return "Host 未连接，请先重新连接服务器";
     }
-    const harness = (rt.info?.harnesses || []).find((h) => h.id === conv.harnessId);
-    if (!harness) {
-      return `当前服务器上没有这个会话使用的 Harness「${harnessLabel}」，无法继续；请切回原服务器，或新建会话。`;
+    const match = matchHarnessOnServer(rt, conv);
+    if (!match.ok) {
+      if (match.code === "missing") {
+        return `当前服务器上没有这个会话使用的 Harness「${conv.harnessLabel || conv.harnessId}」，无法继续；请安装同类型 Harness，或新建会话。`;
+      }
+      return `当前服务器上的 Harness「${match.harness.name}」不可用：${match.harness.error || "未找到命令"}，无法继续这个会话。`;
     }
-    if (!harness.available) {
-      return `当前服务器上的 Harness「${harness.name}」不可用：${harness.error || "未找到命令"}，无法继续这个会话。`;
+    if (
+      !conv.local &&
+      normalizeFilesSide(conv.filesSide) === "A" &&
+      normalizeEnvAllow(conv.envAllow) === "A" &&
+      !match.harness.supportsOnlyA
+    ) {
+      return `当前服务器上的 Harness「${match.harness.name}」不支持“仅 A 环境”，无法继续这个会话。`;
     }
     return null;
+  }
+
+  conversationOriginName(conv) {
+    const profile = this.state.profiles.find((p) => p.id === conv.profileId);
+    return profile?.name || conv.hostName || "原服务器";
+  }
+
+  serverDisplayName(rt) {
+    if (isLocalProfile(rt.profile)) return rt.profile.name || "本机 (localhost)";
+    return rt.profile.name || rt.info?.hostname || profileLabel(rt.profile);
+  }
+
+  /**
+   * Can this conversation move to a different server? Requires the same
+   * harness type (available there) and a storage model the server can host.
+   */
+  conversationTargetOnServer(conv, rt) {
+    const targetName = this.serverDisplayName(rt);
+    const originName = this.conversationOriginName(conv);
+    const files = normalizeFilesSide(conv.filesSide);
+    if (files !== "A") {
+      return {
+        ok: false,
+        reason: `此会话的工作区文件保存在服务器「${originName}」上，当前服务器「${targetName}」无法访问这些文件，因此不能切换；请切回原服务器，或新建会话。`,
+      };
+    }
+    const workspaceLocal = conv.workspaceLocal;
+    if (typeof workspaceLocal !== "string" || !workspaceLocal || !existsSync(workspaceLocal)) {
+      return {
+        ok: false,
+        reason: `此会话的本地工作区目录不存在：${workspaceLocal || "(未设置)"}，无法在「${targetName}」上继续；请恢复该目录，或新建会话。`,
+      };
+    }
+    const match = matchHarnessOnServer(rt, conv);
+    if (!match.ok) {
+      if (match.code === "missing") {
+        return {
+          ok: false,
+          reason: `当前服务器「${targetName}」上没有与这个会话相同类型（${conv.harnessKind || conv.harnessId || "未知"}）的 Harness，无法切换；请切回原服务器，或新建会话。`,
+        };
+      }
+      return {
+        ok: false,
+        reason: `当前服务器「${targetName}」上的 Harness「${match.harness.name}」不可用：${match.harness.error || "未找到命令"}，无法切换；请切回原服务器，或新建会话。`,
+      };
+    }
+    const targetLocal = isLocalProfile(rt.profile);
+    // A localhost conversation is "workspace and environment on one machine"
+    // (stored as A/A). On a remote server the same local workspace is reached
+    // by the remote harness itself plus the A bridge, i.e. shared mode.
+    // A localhost conversation is "workspace and environment on one machine"
+    // (stored as A/A). On a remote server, keep only-A when the harness can
+    // hide its native tools, otherwise use the shared A+B environment.
+    const envAllow = targetLocal
+      ? "A"
+      : conv.local
+        ? match.harness.supportsOnlyA
+          ? "A"
+          : "AB"
+        : normalizeEnvAllow(conv.envAllow);
+    if (!targetLocal && envAllow === "A" && !match.harness.supportsOnlyA) {
+      return {
+        ok: false,
+        reason: `当前服务器上的 Harness「${match.harness.name}」不支持“仅 A 环境”，无法切换这个会话；请切回原服务器，或新建会话。`,
+      };
+    }
+    const workspaceRemote = targetLocal
+      ? workspaceLocal
+      : `${rt.info?.home || "~"}/.acp-remote/workspaces/${conv.id}`;
+    return {
+      ok: true,
+      harness: match.harness,
+      model: { local: targetLocal, filesSide: "A", envAllow, workspaceLocal, workspaceRemote },
+    };
+  }
+
+  /** Keep a conversation's harness id/label current when its server changes. */
+  syncConversationHarness(conv, rt) {
+    const match = matchHarnessOnServer(rt, conv);
+    if (!match.ok) return false;
+    const harness = match.harness;
+    let changed = false;
+    if (conv.harnessId !== harness.id) {
+      conv.harnessId = harness.id;
+      changed = true;
+    }
+    if (conv.harnessKind !== harness.kind) {
+      conv.harnessKind = harness.kind;
+      changed = true;
+    }
+    const label = harnessLabelOf(harness);
+    if (conv.harnessLabel !== label) {
+      conv.harnessLabel = label;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Move a conversation onto another server (same harness type + storage). */
+  portConversation(conv, rt, target) {
+    const originName = this.conversationOriginName(conv);
+    const targetName = this.serverDisplayName(rt);
+    const model = target.model;
+    this.runtime.delete(conv.id);
+    conv.profileId = rt.profile.id;
+    conv.hostName = rt.info?.hostname || rt.profile.name;
+    conv.local = model.local;
+    conv.filesSide = model.filesSide;
+    conv.envAllow = model.envAllow;
+    conv.workspaceLocal = model.workspaceLocal;
+    conv.workspaceRemote = model.workspaceRemote;
+    conv.harnessId = target.harness.id;
+    conv.harnessKind = target.harness.kind;
+    conv.harnessLabel = harnessLabelOf(target.harness);
+    conv.nativeSessionId = null;
+    conv.agentInfo = null;
+    conv.configOptions = [];
+    conv.usage = null;
+    conv.currentModeId = null;
+    conv.pendingPermission = null;
+    conv.status = "idle";
+    conv.statusText = null;
+    conv.error = null;
+    conv.cancelling = false;
+    conv.updatedAt = nowIso();
+    const envNote = model.local
+      ? ""
+      : model.envAllow === "A"
+        ? "（仅 A 环境）"
+        : model.envAllow === "B"
+          ? "（仅 B 环境）"
+          : "（A+B 共享环境）";
+    this.pushSystemMessage(
+      conv,
+      `已从「${originName}」切换到「${targetName}」，使用 Harness「${harnessLabelOf(target.harness)}」继续此会话${envNote}；新服务器会新建原生会话，不会自动带入之前的上下文。`,
+    );
+  }
+
+  /** After connecting/refreshing, move compatible conversations to this server. */
+  portCompatibleConversations(rt) {
+    let changed = false;
+    for (const conv of this.state.conversations) {
+      if (this.runtime.get(conv.id)?.running) continue;
+      if (conv.profileId === rt.profile.id) {
+        if (this.syncConversationHarness(conv, rt)) changed = true;
+        continue;
+      }
+      const target = this.conversationTargetOnServer(conv, rt);
+      if (!target.ok) continue;
+      this.portConversation(conv, rt, target);
+      changed = true;
+    }
+    if (changed) this.save();
+    return changed;
   }
 
   emitState() {
@@ -427,6 +616,7 @@ export class Controller extends EventEmitter {
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
+      this.portCompatibleConversations(rt);
       this.save();
       this.emitState();
       return { ok: true, info: publicHostInfo(info) };
@@ -454,6 +644,7 @@ export class Controller extends EventEmitter {
     try {
       const result = await active.agent.request("harness.list", {}, 20000);
       active.info = { ...active.info, harnesses: result.harnesses, warnings: result.warnings || [] };
+      this.portCompatibleConversations(active);
       this.emitState();
       return { ok: true };
     } catch (error) {
@@ -735,6 +926,7 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       throw new Error("Host 未连接，请先重新连接服务器");
     }
+    if (this.syncConversationHarness(conv, rt)) this.save();
     conv.status = "starting";
     conv.statusText = conv.nativeSessionId ? "正在恢复会话…" : "正在启动 Harness…";
     this.emitState();
@@ -800,6 +992,20 @@ export class Controller extends EventEmitter {
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "消息不能为空" };
+    // A conversation from another server moves here when the active server has
+    // the same harness type and can host its storage model.
+    const activeId = this.state.activeProfileId;
+    if (conv.profileId !== activeId) {
+      const activeRt = this.connectionFor(activeId);
+      if (activeRt && activeRt.status === "online" && activeRt.agent) {
+        const target = this.conversationTargetOnServer(conv, activeRt);
+        if (target.ok) {
+          this.portConversation(conv, activeRt, target);
+          this.save();
+          this.emitState();
+        }
+      }
+    }
     const blocked = this.conversationBlockedReason(conv);
     if (blocked) return { ok: false, error: blocked };
     const rt = this.connectionFor(conv.profileId);
