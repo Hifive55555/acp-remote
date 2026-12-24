@@ -23,6 +23,13 @@ function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
 }
 
+/** Drop bogus version strings (e.g. a `--version` error line) saved by older hosts. */
+function cleanHarnessLabel(label) {
+  if (typeof label !== "string") return label;
+  if (/·\s*(error:|WARNING:|unexpected argument)/i.test(label)) return label.split(" · ")[0].trim();
+  return label;
+}
+
 function normalizeToolStatus(raw) {
   switch (raw) {
     case "pending":
@@ -107,6 +114,7 @@ export class Controller extends EventEmitter {
     // Anything that was mid-flight when the previous process exited is not
     // running anymore.
     for (const conv of this.state.conversations) {
+      conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
       if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
         conv.status = "disconnected";
         conv.statusText = null;
@@ -607,8 +615,13 @@ export class Controller extends EventEmitter {
       this.pushSystemMessage(conv, "已停止本轮生成。");
     }
     if (promptError) {
-      conv.error = promptError;
-      this.pushSystemMessage(conv, `远程执行失败：${promptError}`);
+      let message = promptError;
+      if (/^internal error$/i.test(message.trim())) {
+        message =
+          "Internal error（Harness 内部错误；常见原因是当前所选模型不被服务端网关支持，可在输入框下方切换模型，或新建会话）";
+      }
+      conv.error = message;
+      this.pushSystemMessage(conv, `远程执行失败：${message}`);
     }
     // Write workspace changes back even if the turn errored or was cancelled,
     // because the harness may already have modified files.

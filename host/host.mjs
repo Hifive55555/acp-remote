@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 
-export const HOST_VERSION = "0.1.0";
+export const HOST_VERSION = "0.2.0";
 
 const KNOWN_HARNESSES = [
   {

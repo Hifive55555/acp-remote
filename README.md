@@ -74,6 +74,17 @@ pnpm dev
 - `~/.acp-remote/host.mjs`：由客户端自动上传
 - `~/.acp-remote/workspaces/`：每个对话对应的服务器工作区副本
 - Codex ACP `0.16.0` 安装在 `/opt/codex-acp`，启动器 `/usr/local/bin/codex-acp`；`~/.codex/config.toml` 通过 `https://api.example.com/v1`（Responses API）使用 `gpt-6.3-astra`
+- `~/.codex/model-catalog.json`：从网关 `GET /v1/models` 同步得到的 Codex 模型目录（`model_catalog_json` 指过去），所以 Codex 的模型下拉框只列出网关真正支持的模型；模板是 `/root/.codex/model-catalog.template.json`，同步脚本是 `/root/.acp-remote/sync-codex-models.mjs`（仓库中的 `scripts/sync-codex-models.mjs`）：
+
+  ```sh
+  node ~/.acp-remote/sync-codex-models.mjs \
+    --base-url https://api.example.com/v1 \
+    --api-key-env GATEWAY_API_KEY \
+    --template ~/.codex/model-catalog.template.json \
+    --config ~/.codex/config.toml
+  ```
+
+  这里只保留 `/v1/models` 返回且模板里有的非图像模型；网关新增模型时，更新模板后重跑即可。
 
 验证结果：DSH 握手正常，真实模型回复正常（`deepseek-flash`），工作区经 `tar` 流同步往返正常。
 
@@ -115,6 +126,15 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 整个过程不需要新的端口、反向隧道或 SSH 连接；任一端断开时挂起的桥接请求会被拒绝，Harness 会收到工具错误。Tool 卡片会把它们显示为「在电脑 A 上执行命令 / 读取电脑 A 上的文件」等。
 
+### 模型列表从哪里来
+
+客户端不直接访问模型网关，也不硬编码模型名。它显示的模型和推理强度选项来自 ACP `session/new`（以及运行中的 `config_option_update`）返回的 `configOptions`，也就是每个 Harness 自己报告的选项：
+
+- DSH 的选项来自 DSH 的 provider/model 配置（服务器 B 上 `deepseek-flash` / `deepseek-v4-pro`）。
+- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。因此服务器 B 用上面的脚本把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。
+
+模型是否能真正调用由服务器 B 上的 Harness 配置（base URL、密钥、模型名）决定；客户端只负责把 Harness 报告的选项呈现出来并通过 `session/set_config_option` 切换。
+
 ## 架构
 
 ```
@@ -147,6 +167,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sync.mjs` | rsync / tar 工作区双向同步 |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限、写回的状态机 |
+| `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试 |
 
