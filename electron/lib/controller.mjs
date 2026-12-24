@@ -1,6 +1,6 @@
 // Application state + vertical flow: connect to a remote server over SSH, list
-// its harnesses, create a conversation backed by a local workspace mirrored to
-// the server, stream ACP events, and write workspace changes back.
+// its harnesses, create a conversation whose workspace lives on A or B and
+// whose tools run on A, B, or both, and stream ACP events.
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -8,8 +8,8 @@ import { basename, dirname } from "node:path";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import { listSshAliases, probeServer, profileLabel, publicProfile } from "./ssh.mjs";
-import { pullWorkspace, pushWorkspace } from "./sync.mjs";
 import { handleBridgeRpc } from "./bridge-a.mjs";
+import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 
 const STATUS_LABELS = {
   idle: "就绪",
@@ -43,8 +43,8 @@ function envIncludes(conv, side) {
   return env === "AB" || env === side;
 }
 
-/** Mirroring is only needed while the single workspace is on A and B may run commands. */
-function usesWorkspaceSync(conv) {
+/** Files live on A while B's harness may run commands: B mounts A's workspace. */
+function usesWorkspaceMount(conv) {
   return normalizeFilesSide(conv.filesSide) === "A" && envIncludes(conv, "B");
 }
 
@@ -113,6 +113,7 @@ export class Controller extends EventEmitter {
     super();
     this.statePath = statePath;
     this.hostScriptPath = hostScriptPath;
+    this.stateDir = dirname(statePath);
     this.state = { version: 1, profiles: [], activeProfileId: null, conversations: [] };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
@@ -301,7 +302,9 @@ export class Controller extends EventEmitter {
       const hostScript = readFileSync(this.hostScriptPath, "utf8");
       await ensureHostScript(entry, hostScript);
 
-      const agent = new HostAgent(entry, probe.nodePath);
+      const agent = new HostAgent(entry, probe.nodePath, {
+        reverseForwardPort: localSshdPort(),
+      });
       rt.agent = agent;
       agent.on("notification", (msg) => this.onHostNotification(entry.id, msg));
       agent.on("rpc", (msg) => this.onHostRpc(agent, entry.id, msg));
@@ -430,6 +433,41 @@ export class Controller extends EventEmitter {
     return this.state.conversations.find((conv) => conv.id === id) || null;
   }
 
+  /**
+   * Mount the conversation's workspace from computer A onto server B through
+   * the reverse tunnel, so B's harness sees A's real files without copying.
+   */
+  async ensureWorkspaceMount(rt, conv) {
+    if (!usesWorkspaceMount(conv)) return { keyAdded: false };
+    const agent = rt.agent;
+    if (!agent) throw new Error("Host 未连接，请先重新连接服务器");
+    const tunnelPort = await agent.waitTunnelPort();
+    if (!tunnelPort) {
+      throw new Error(
+        "反向隧道不可用：服务器可能禁用了 TCP 端口转发，或电脑 A 的 SSH 连接未允许远程转发",
+      );
+    }
+    const key = ensureSftpKey(this.stateDir);
+    if (!rt.sftpInstalled) {
+      const installed = await agent.request("sftp.installKey", { key: key.privateKey }, 15000);
+      if (!installed?.sshfs) {
+        throw new Error("服务器 B 上没有安装 sshfs，请先安装（例如 apt-get install sshfs）");
+      }
+      rt.sftpInstalled = true;
+    }
+    await agent.request(
+      "mount.create",
+      {
+        mountPoint: conv.workspaceRemote,
+        user: key.user,
+        path: conv.workspaceLocal,
+        port: tunnelPort,
+      },
+      70000,
+    );
+    return { keyAdded: key.added };
+  }
+
   async createConversation({ harnessId, localWorkspace, remoteWorkspace, filesSide, envAllow, title }) {
     const rt = this.activeConnection();
     if (!rt) return { ok: false, error: "尚未连接服务器，请先连接服务器 B" };
@@ -462,7 +500,20 @@ export class Controller extends EventEmitter {
         return { ok: false, error: "服务器 B 上的工作区路径必须是绝对路径（以 / 开头）" };
       }
     }
-    const sync = files === "A" && (env === "B" || env === "AB");
+    let mountKeyAdded = false;
+    if (usesWorkspaceMount({ filesSide: files, envAllow: env })) {
+      try {
+        const mounted = await this.ensureWorkspaceMount(rt, {
+          filesSide: files,
+          envAllow: env,
+          workspaceLocal: localDir,
+          workspaceRemote: remoteDir,
+        });
+        mountKeyAdded = mounted.keyAdded;
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
+    }
     const conv = {
       id,
       title: (title && title.trim()) || (localDir ? basename(localDir) : basename(remoteDir)) || "新会话",
@@ -483,18 +534,23 @@ export class Controller extends EventEmitter {
       usage: null,
       currentModeId: null,
       pendingPermission: null,
-      status: sync ? "syncing" : "starting",
-      statusText: sync ? "正在把工作区同步到服务器…" : "正在启动 Harness…",
+      status: "starting",
+      statusText: "正在启动 Harness…",
       error: null,
       lastSyncedAt: null,
       messages: [],
     };
     this.state.conversations.unshift(conv);
+    if (mountKeyAdded) {
+      this.pushSystemMessage(
+        conv,
+        "已在电脑 A 的 ~/.ssh/authorized_keys 添加只允许 SFTP 的公钥；服务器 B 通过 SSHFS 挂载电脑 A 的工作区，不再复制同步。",
+      );
+    }
     this.emitState();
     this.save();
 
     try {
-      if (sync) await pushWorkspace(rt.profile, { localDir, remoteDir, remoteTools: rt.probe });
       conv.status = "starting";
       conv.statusText = "正在启动 Harness…";
       conv.updatedAt = nowIso();
@@ -541,13 +597,7 @@ export class Controller extends EventEmitter {
     conv.statusText = conv.nativeSessionId ? "正在恢复会话…" : "正在启动 Harness…";
     this.emitState();
     try {
-      if (usesWorkspaceSync(conv)) {
-        await pushWorkspace(rt.profile, {
-          localDir: conv.workspaceLocal,
-          remoteDir: conv.workspaceRemote,
-          remoteTools: rt.probe,
-        });
-      }
+      if (usesWorkspaceMount(conv)) await this.ensureWorkspaceMount(rt, conv);
       let result;
       let resumed = false;
       if (conv.nativeSessionId) {
@@ -680,32 +730,8 @@ export class Controller extends EventEmitter {
       conv.error = message;
       this.pushSystemMessage(conv, `远程执行失败：${message}`);
     }
-    if (usesWorkspaceSync(conv)) {
-      // Write workspace changes back even if the turn errored or was cancelled,
-      // because the harness may already have modified files.
-      conv.status = "syncing-back";
-      conv.statusText = "正在把变更写回本地…";
-      this.emitState();
-      try {
-        const rt = this.connectionFor(conv.profileId) || { probe: null };
-        await pullWorkspace(profile, {
-          localDir: conv.workspaceLocal,
-          remoteDir: conv.workspaceRemote,
-          remoteTools: rt.probe,
-        });
-        conv.lastSyncedAt = nowIso();
-        conv.status = promptError ? "error" : "idle";
-        conv.statusText = null;
-      } catch (error) {
-        conv.status = "error";
-        conv.statusText = null;
-        conv.error = `写回本地工作区失败：${errorMessage(error)}`;
-        this.pushSystemMessage(conv, conv.error);
-      }
-    } else {
-      conv.status = promptError ? "error" : "idle";
-      conv.statusText = null;
-    }
+    conv.status = promptError ? "error" : "idle";
+    conv.statusText = null;
     conv.updatedAt = nowIso();
     this.save();
     this.emitState();
@@ -924,39 +950,6 @@ export class Controller extends EventEmitter {
     }
   }
 
-  async syncBack(conversationId) {
-    const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
-    const rt = this.connectionFor(conv.profileId);
-    if (!rt) return { ok: false, error: "会话未连接" };
-    if (this.runtime.get(conv.id)?.running) return { ok: false, error: "当前回合仍在运行" };
-    if (!usesWorkspaceSync(conv)) {
-      return { ok: false, error: "这个会话不使用同步副本，没有需要写回的内容" };
-    }
-    conv.status = "syncing-back";
-    conv.statusText = "正在把变更写回本地…";
-    this.emitState();
-    try {
-      await pullWorkspace(rt.profile, {
-        localDir: conv.workspaceLocal,
-        remoteDir: conv.workspaceRemote,
-        remoteTools: rt.probe,
-      });
-      conv.lastSyncedAt = nowIso();
-      conv.status = "idle";
-      conv.statusText = null;
-      conv.error = null;
-    } catch (error) {
-      conv.status = "error";
-      conv.statusText = null;
-      conv.error = errorMessage(error);
-    }
-    conv.updatedAt = nowIso();
-    this.save();
-    this.emitState();
-    return { ok: conv.status === "idle", error: conv.error || null };
-  }
-
   async deleteConversation(conversationId) {
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
@@ -964,6 +957,9 @@ export class Controller extends EventEmitter {
     const rt = this.connectionFor(conv.profileId);
     if (entry?.hostSessionId && rt?.agent) {
       await rt.agent.request("session.close", { sessionId: entry.hostSessionId }, 10000).catch(() => {});
+    }
+    if (rt?.agent && usesWorkspaceMount(conv)) {
+      await rt.agent.request("mount.remove", { mountPoint: conv.workspaceRemote }, 15000).catch(() => {});
     }
     this.runtime.delete(conv.id);
     this.state.conversations = this.state.conversations.filter((c) => c.id !== conversationId);

@@ -214,9 +214,9 @@ export function NewConversationModal({
           {filesSide === "A" && envAllow === "A"
             ? "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。"
             : filesSide === "A" && envAllow === "B"
-              ? "命令只在服务器 B 上执行。工作区文件在 A：目前会把它复制到 B，每轮开始同步到 B，结束后写回 A。"
+              ? "命令只在服务器 B 上执行。服务器 B 会用 SSHFS 挂载电脑 A 的工作区（经现有 SSH 连接的反向隧道），两侧看到同一份文件，无需同步。需要电脑 A 运行 sshd、服务器 B 安装 sshfs。"
               : filesSide === "A"
-                ? "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。工作区文件在 A，目前会复制到 B 并在每轮后写回。"
+                ? "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。B 通过 SSHFS 挂载 A 的工作区，两侧看到同一份文件，无需同步。"
                 : "工作区文件直接放在服务器 B 上，命令也在 B 上执行；不再同步回本地，也没有电脑 A 的工具。"}
           {envAllow === "A" && !supportsOnlyA ? "（当前 Harness 不支持仅 A 环境）" : ""}
         </div>
@@ -261,7 +261,7 @@ export function NewConversationModal({
             <div className="field-hint">
               {envAllow === "A"
                 ? "文件直接留在电脑 A 上，不需要同步。"
-                : `会在服务器上创建一个独立副本（${connection.info?.home || "~"}/.acp-remote/workspaces/…），回合结束后把改动写回这个本地目录。`}
+                : `服务器 B 会把这个目录挂载到 ${connection.info?.home || "~"}/.acp-remote/workspaces/<会话 id>（SSHFS 经反向隧道），文件只保存在你的电脑上。首次使用会在 ~/.ssh/authorized_keys 追加一把只允许 SFTP 的公钥。`}
             </div>
           </>
         ) : (

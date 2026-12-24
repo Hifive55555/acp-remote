@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  ArrowDownToLine,
   Check,
   FolderOpen,
   Loader2,
@@ -8,7 +7,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionResult, Conversation, Connection } from "../lib/types";
-import { envAllowOf, envLabel, filesPathOf, harnessInitial, harnessTone, shortenPath, timeAgo, usesWorkspaceSync } from "../lib/format";
+import { envAllowOf, envLabel, filesPathOf, harnessInitial, harnessTone, shortenPath } from "../lib/format";
 import { BlockView } from "./Blocks";
 import { Composer } from "./Composer";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -70,7 +69,6 @@ export function ConversationView({
   onCancel,
   onReplyPermission,
   onSetOption,
-  onSyncBack,
   onDelete,
   onToast,
 }: {
@@ -80,7 +78,6 @@ export function ConversationView({
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onSetOption: (configId: string, value: string) => Promise<ActionResult>;
-  onSyncBack: () => Promise<ActionResult>;
   onDelete: () => void;
   onToast: (text: string, error?: boolean) => void;
 }) {
@@ -88,10 +85,9 @@ export function ConversationView({
   const transcriptRef = useRef<HTMLDivElement>(null);
   const connected = connection.status === "online";
   const running = conversation.status === "running";
-  const busy = ["starting", "syncing", "syncing-back"].includes(conversation.status);
+  const busy = conversation.status === "starting";
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const workspacePath = filesPathOf(conversation);
-  const syncEnabled = usesWorkspaceSync(conversation);
 
   const lastAssistant = useMemo(() => {
     for (let i = conversation.messages.length - 1; i >= 0; i--) {
@@ -117,12 +113,6 @@ export function ConversationView({
     return true;
   };
 
-  const handleSync = async () => {
-    const result = await onSyncBack();
-    if (!result.ok) onToast(result.error || "写回失败", true);
-    else onToast("已把服务器上的改动写回本地工作区");
-  };
-
   return (
     <>
       <header className="main-header">
@@ -145,32 +135,11 @@ export function ConversationView({
               <span>
                 文件 {conversation.filesSide === "B" ? "B" : "A"} · {envLabel(envAllowOf(conversation))}
               </span>
-              {syncEnabled && conversation.lastSyncedAt ? (
-                <>
-                  <span className="dot">·</span>
-                  <span>已写回 {timeAgo(conversation.lastSyncedAt)}</span>
-                </>
-              ) : null}
             </div>
           </div>
         </div>
         <div className="header-right">
           <StatusPill conversation={conversation} />
-          {syncEnabled ? (
-            <button
-              className="btn sm"
-              onClick={() => void handleSync()}
-              disabled={!connected || running || busy}
-              title="把服务器上的工作区改动写回本地"
-            >
-              {conversation.status === "syncing-back" ? (
-                <Spinner size={12} />
-              ) : (
-                <ArrowDownToLine size={13} />
-              )}
-              写回本地
-            </button>
-          ) : null}
           <button
             className="icon-btn"
             title="删除对话"

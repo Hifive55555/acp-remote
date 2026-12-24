@@ -6,20 +6,22 @@
 // harness instances installed on this server, and proxies ACP session events
 // and permission requests back to the client. Each ACP session also gets a
 // localhost MCP endpoint ("acp_remote_a") whose tools run on the user's own
-// computer (the desktop client) over the same stdio channel. The client uses
-// separate SSH commands for workspace sync.
+// computer (the desktop client) over the same stdio channel. When files live
+// on A while the harness runs on B, B mounts A's workspace via sshfs through
+// the reverse tunnel opened by the client's SSH connection.
 //
 // Zero dependencies. Node.js >= 18.
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { dirname, join, isAbsolute } from "node:path";
+import { dirname, join, isAbsolute, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 export const HOST_VERSION = "0.2.0";
+export const HOST_WORKSPACE_ROOT = () => join(homedir(), ".acp-remote", "workspaces");
 
 const KNOWN_HARNESSES = [
   {
@@ -288,6 +290,99 @@ function onlyAPatchPath() {
     writeFileSync(file, DSH_ONLY_A_PATCH);
   }
   return file;
+}
+
+// ---------------------------------------------------------------------------
+// Workspace mount: when the files live on computer A but the harness runs its
+// commands on this server (B), B mounts A's workspace with sshfs through the
+// reverse tunnel the client opened on its SSH connection to B. Both sides then
+// see the same files, so no copy/sync is needed.
+// ---------------------------------------------------------------------------
+
+const activeMounts = new Map(); // mountPoint -> { port, path }
+
+function mountTablePaths() {
+  const out = new Set();
+  try {
+    for (const line of readFileSync("/proc/mounts", "utf8").split(/\r?\n/)) {
+      if (!line) continue;
+      // /proc/mounts columns: <source> <mountpoint> <fstype> <options> ...
+      const field = line.split(" ")[1] || "";
+      out.add(field.replace(/\\([0-7]{3})/g, (_m, oct) => String.fromCharCode(parseInt(oct, 8))));
+    }
+  } catch {
+    /* ignore */
+  }
+  return out;
+}
+
+function isMounted(mountPoint) {
+  return mountTablePaths().has(resolve(mountPoint));
+}
+
+function unmountPath(mountPoint) {
+  const target = resolve(mountPoint);
+  if (!isMounted(target)) {
+    activeMounts.delete(target);
+    return;
+  }
+  for (const [bin, args] of [
+    ["fusermount3", ["-u", target]],
+    ["fusermount3", ["-uz", target]],
+    ["fusermount", ["-u", target]],
+    ["umount", [target]],
+    ["umount", ["-l", target]],
+  ]) {
+    try {
+      spawnSync(bin, args, { timeout: 8000, stdio: "ignore" });
+    } catch {
+      /* ignore */
+    }
+    if (!isMounted(target)) break;
+  }
+  activeMounts.delete(target);
+}
+
+function workspaceMountPoint(value) {
+  if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0")) {
+    throw acpError("EINVAL", "挂载点必须是绝对路径");
+  }
+  const base = resolve(HOST_WORKSPACE_ROOT());
+  const target = resolve(value);
+  const rel = relative(base, target);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    throw acpError("EINVAL", "挂载点必须位于 ~/.acp-remote/workspaces 内");
+  }
+  mkdirSync(target, { recursive: true });
+  return target;
+}
+
+function waitForMount(child, mountPoint, timeoutMs = 20000) {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(poll);
+      clearTimeout(deadline);
+      resolvePromise(ok);
+    };
+    const poll = setInterval(() => {
+      if (isMounted(mountPoint)) finish(true);
+    }, 200);
+    const deadline = setTimeout(() => finish(false), timeoutMs);
+    child.once("error", () => finish(false));
+    child.once("exit", (code) => {
+      if (code === 0) {
+        setTimeout(() => {
+          if (isMounted(mountPoint)) finish(true);
+          else finish(false);
+        }, 200);
+      } else {
+        finish(false);
+      }
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +1010,98 @@ async function handleRequest(msg) {
         send({ id, result: { harnesses, warnings } });
         return;
       }
+      case "sftp.installKey": {
+        const { key } = params;
+        if (typeof key !== "string" || !key.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----")) {
+          throw acpError("EINVAL", "无效的 SFTP 私钥");
+        }
+        const dir = join(homedir(), ".acp-remote");
+        mkdirSync(dir, { recursive: true });
+        const file = join(dir, "sftp_key");
+        writeFileSync(file, key, { mode: 0o600 });
+        chmodSync(file, 0o600);
+        const sshfs = whichSync("sshfs");
+        const fusermount = whichSync("fusermount3") || whichSync("fusermount");
+        send({ id, result: { ok: true, sshfs, fusermount } });
+        return;
+      }
+      case "mount.create": {
+        const { mountPoint, user, path, port } = params;
+        const mountDir = workspaceMountPoint(mountPoint);
+        if (typeof user !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
+          throw acpError("EINVAL", "无效的 SFTP 用户名");
+        }
+        if (typeof path !== "string" || !isAbsolute(path) || /[\0\r\n]/.test(path)) {
+          throw acpError("EINVAL", "电脑 A 上的工作区路径必须是绝对路径");
+        }
+        const tunnelPort = Number(port);
+        if (!Number.isInteger(tunnelPort) || tunnelPort < 1 || tunnelPort > 65535) {
+          throw acpError("EINVAL", "无效的反向隧道端口");
+        }
+        const sshfs = whichSync("sshfs");
+        if (!sshfs) {
+          throw acpError("EUNSUPPORTED", "服务器上没有安装 sshfs，请先在服务器安装（例如 apt-get install sshfs）");
+        }
+        const keyFile = join(homedir(), ".acp-remote", "sftp_key");
+        if (!existsSync(keyFile)) throw acpError("EINVAL", "尚未安装 SFTP 私钥（请先调用 sftp.installKey）");
+        unmountPath(mountDir);
+        mkdirSync(mountDir, { recursive: true });
+        const args = [
+          `${user}@127.0.0.1:${path}`,
+          mountDir,
+          "-p",
+          String(tunnelPort),
+          "-o",
+          "StrictHostKeyChecking=no",
+          "-o",
+          "UserKnownHostsFile=/dev/null",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          `IdentityFile=${keyFile}`,
+          "-o",
+          "IdentitiesOnly=yes",
+          "-o",
+          "ConnectTimeout=15",
+          "-o",
+          "ServerAliveInterval=15",
+          "-o",
+          "ServerAliveCountMax=3",
+          "-o",
+          "reconnect",
+          "-o",
+          "idmap=user",
+        ];
+        const child = spawn(sshfs, args, { stdio: ["ignore", "ignore", "pipe"] });
+        let stderr = "";
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (chunk) => {
+          if (stderr.length < 4000) stderr += chunk;
+        });
+        const mounted = await waitForMount(child, mountDir);
+        if (!mounted) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* ignore */
+          }
+          const detail = stderr.trim().slice(-500);
+          throw acpError(
+            "EMOUNT",
+            `挂载电脑 A 的工作区失败${detail ? `: ${detail}` : "（sshfs 未在超时内完成挂载）"}`,
+          );
+        }
+        activeMounts.set(mountDir, { port: tunnelPort, path });
+        send({ id, result: { ok: true, mountPoint: mountDir } });
+        return;
+      }
+      case "mount.remove": {
+        const { mountPoint } = params;
+        const mountDir = workspaceMountPoint(mountPoint);
+        unmountPath(mountDir);
+        send({ id, result: { ok: true } });
+        return;
+      }
       case "session.create": {
         const { harnessId, cwd, resumeNativeId, envAllow } = params;
         if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", "缺少 harnessId");
@@ -1081,6 +1268,14 @@ async function handleRequest(msg) {
 }
 
 function cleanupAndExit(code) {
+  for (const mountPoint of [...activeMounts.keys()]) {
+    try {
+      unmountPath(mountPoint);
+    } catch {
+      /* ignore */
+    }
+  }
+  activeMounts.clear();
   bridge.ids.clear();
   for (const entry of bridge.pending.values()) {
     clearTimeout(entry.timer);

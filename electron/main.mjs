@@ -73,7 +73,6 @@ function registerIpc() {
   handle("conversation:setOption", ({ conversationId, configId, value }) =>
     controller.setOption(conversationId, configId, value),
   );
-  handle("conversation:syncBack", (conversationId) => controller.syncBack(conversationId));
   handle("conversation:delete", (conversationId) => controller.deleteConversation(conversationId));
   ipcMain.handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;

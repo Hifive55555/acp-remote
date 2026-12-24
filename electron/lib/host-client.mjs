@@ -31,10 +31,14 @@ export async function ensureHostScript(profile, content) {
 }
 
 export class HostAgent extends EventEmitter {
-  constructor(profile, nodePath) {
+  constructor(profile, nodePath, options = {}) {
     super();
     this.profile = profile;
     this.nodePath = nodePath;
+    /** Port on A that B's localhost should tunnel back to (A's sshd). */
+    this.reverseForwardPort = Number(options.reverseForwardPort) || null;
+    this.tunnelPort = null;
+    this.tunnelWaiters = [];
     this.child = null;
     this.nextId = 0;
     this.pending = new Map();
@@ -45,13 +49,24 @@ export class HostAgent extends EventEmitter {
 
   start() {
     const command = `${shellQuote(this.nodePath)} ${HOST_FILE}`;
-    this.child = sshSpawn(this.profile, command);
+    const extra = this.reverseForwardPort
+      ? ["-R", `0:127.0.0.1:${this.reverseForwardPort}`]
+      : [];
+    this.child = sshSpawn(this.profile, command, extra);
     this.alive = true;
     this.stderrTail = "";
 
     this.child.stderr.setEncoding("utf8");
     this.child.stderr.on("data", (chunk) => {
       this.stderrTail = (this.stderrTail + chunk).slice(-4000);
+      const allocated = this.stderrTail.match(/Allocated port (\d+) for remote forward/);
+      if (allocated && !this.tunnelPort) {
+        this.tunnelPort = Number(allocated[1]);
+        this.resolveTunnel(this.tunnelPort);
+      }
+      if (/remote port forwarding failed/i.test(chunk) && !this.tunnelPort) {
+        this.resolveTunnel(null);
+      }
     });
     this.child.on("error", (error) => this.handleExit(null, null, String(error.message || error)));
     this.child.on("close", (code, signal) => this.handleExit(code, signal));
@@ -63,6 +78,7 @@ export class HostAgent extends EventEmitter {
   handleExit(code, signal, extra) {
     if (!this.alive) return;
     this.alive = false;
+    this.resolveTunnel(null);
     const tail = (this.stderrTail || "").trim().slice(-800);
     const error = new Error(
       `远程 Host 连接已断开 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
@@ -74,6 +90,29 @@ export class HostAgent extends EventEmitter {
     }
     this.pending.clear();
     this.emit("exit", { code, signal, error });
+  }
+
+  resolveTunnel(port) {
+    const waiters = this.tunnelWaiters;
+    this.tunnelWaiters = [];
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(port);
+    }
+  }
+
+  /** Resolve the allocated reverse-forward port on B (or null when unavailable). */
+  waitTunnelPort(timeoutMs = 8000) {
+    if (this.tunnelPort) return Promise.resolve(this.tunnelPort);
+    if (!this.alive || !this.reverseForwardPort) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const waiter = { resolve };
+      waiter.timer = setTimeout(() => {
+        this.tunnelWaiters = this.tunnelWaiters.filter((w) => w !== waiter);
+        resolve(null);
+      }, timeoutMs);
+      this.tunnelWaiters.push(waiter);
+    });
   }
 
   onLine(line) {

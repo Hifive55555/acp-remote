@@ -22,16 +22,29 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 1. **工作区文件放在哪里**：`我的电脑 A` 或 `服务器 B`。
 2. **Harness 允许在哪台机器上执行命令**：`仅 A`、`仅 B`、`A 和 B`（共享）。
 
-| 组合 | 工作区文件 | Harness 可用工具 | 是否同步副本 |
+| 组合 | 工作区文件 | Harness 可用工具 | 文件共享方式 |
 | --- | --- | --- | --- |
-| 文件 A · 仅 B 环境 | A 的目录，复制到 B 的会话目录 | 仅 B 的原生工具（不挂载 A 桥接） | 每轮 A→B / B→A 增量同步 |
-| 文件 B · 仅 B 环境 | B 上的目录（默认 `~/.acp-remote/workspaces/<id>`，也可填已有绝对路径） | 仅 B 的原生工具（不挂载 A 桥接） | 不同步；文件只保存在 B |
-| 文件 A · 仅 A 环境 | A 的目录，不复制到 B | 仅 A 的桥接工具；B 原生工具被隐藏（目前仅 DSH 支持） | 不同步 |
-| 文件 A · A+B 共享环境 | A 的目录，复制到 B 的会话目录 | B 原生工具 + A 桥接工具 | 每轮双向增量同步 |
+| 文件 A · 仅 B 环境 | A 的目录 | 仅 B 的原生工具（不挂载 A 桥接） | B 用 SSHFS 挂载 A 的目录（经反向隧道） |
+| 文件 B · 仅 B 环境 | B 上的目录（默认 `~/.acp-remote/workspaces/<id>`，也可填已有绝对路径） | 仅 B 的原生工具（不挂载 A 桥接） | 文件只保存在 B |
+| 文件 A · 仅 A 环境 | A 的目录，不复制到 B | 仅 A 的桥接工具；B 原生工具被隐藏（目前仅 DSH 支持） | 文件只在 A，命令也只在 A |
+| 文件 A · A+B 共享环境 | A 的目录 | B 原生工具 + A 桥接工具 | B 用 SSHFS 挂载 A 的目录（经反向隧道） |
 
 “仅 A 环境”的实现：Host 给 DSH 的启动参数追加 `--patch ~/.acp-remote/patches/only-a.yml`，该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。自定义 Harness 可在 `~/.acp-remote/harnesses.json` 里声明 `"supportsOnlyA": true`。
 
-“文件 B · 仅 B 环境”时 `cwd` 是 B 上的目录，Host 会在不存在时创建它（`mkdir -p` 语义）；`workspaceLocal` 为空，客户端不显示“写回本地”，也不会做任何同步。
+“文件 B · 仅 B 环境”时 `cwd` 是 B 上的目录，Host 会在不存在时创建它（`mkdir -p` 语义）；`workspaceLocal` 为空。
+
+### 文件在 A 而 B 要用：SSHFS 挂载（无副本、无同步）
+
+当选择“文件在 A”且环境包含 B 时：
+
+1. 客户端在连到 B 的那条 SSH 连接上追加 `-R 0:127.0.0.1:22`，OpenSSH 在 B 的 `127.0.0.1` 上分配一个临时端口，转回电脑 A 的 sshd（`ssh -V` 新版会在 stderr 打印 `Allocated port <n> for remote forward`，客户端读取该端口）。
+2. 客户端生成一把专用 ed25519 密钥（存放在应用的 state 目录 `sftp_key`），并把它的公钥以 `restrict,command="internal-sftp"` 形式追加到电脑 A 的 `~/.ssh/authorized_keys`——只能做 SFTP，不能开 shell、不能转发端口。首次添加会在会话里显示一条系统消息。
+3. Host 通过已建立的 stdio JSON-RPC 让 B 上的 `sshfs` 把 `user@127.0.0.1:<A 的目录>` 挂载到 B 上的会话目录（`~/.acp-remote/workspaces/<会话id>`），SSH 端口是隧道端口，私钥是刚上传的 `sftp_key`。
+4. Harness 的 `cwd` 就是这个挂载点。B 的原生工具、A 上的编辑器、A 桥接工具看到的都是同一份文件：B 写文件会立刻出现在 A 上，不再需要任何复制或写回。
+
+对话删除、Host 退出（SSH 断开、`bye`）时会自动 `fusermount3 -u` 卸载。
+
+环境要求：电脑 A 运行 sshd 且允许 TCP 转发（本地 NixOS 的 `/etc/ssh/sshd_config` 默认允许）；服务器 B 安装 `sshfs`（`apt-get install sshfs`）且 `/dev/fuse` 可用（测试的服务器 B 已安装）。如果 A 的 sshd 不在 22 端口，用环境变量 `ACP_REMOTE_A_SSHD_PORT` 指定；用户名用 `ACP_REMOTE_A_USER` 覆盖（默认取当前系统用户）。
 
 ## 使用
 
@@ -60,15 +73,13 @@ pnpm dev
 4. 选择本地工作区目录，点击「开始对话」。
 5. 在输入框里发送消息。需要审批的工具调用会出现在消息流里，直接点「允许/拒绝」。
 
-对“文件 A + B 环境可用”的会话，对话结束后（或点击右上角「写回本地」）会把 B 上的改动增量写回 A。其他组合不做同步。
-
 本机已预置服务器 B（`203.0.113.10`，用户 `root`，密钥 `~/.ssh/id_ed25519_grea_192.168.1.13`）的连接配置；直接 `pnpm start` 会自动连接，无需重新填写。
 
 ## 服务器 B 需要什么
 
 - 已配置好的 SSH 登录（**密钥登录、非交互**；不支持密码登录），你可以在 `~/.ssh/config` 里定义一个 `Host` 别名，或直接填写 IP/端口/私钥路径。
 - Node.js **>= 18**（服务器上 `command -v node` 能找到）。
-- `rsync` 或 `tar`，用于同步工作区（有 `rsync` 时使用增量同步，否则回退到 tar 流）。
+- `sshfs` 与 `/dev/fuse`，用于把电脑 A 的工作区挂载到 B（仅“文件 A + 允许 B 环境”的会话需要）。
 - 要使用的 Harness 已安装在服务器上并可直接运行：
   - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）
   - Codex：`codex-acp`（`npm i -g @zed-industries/codex-acp`，或解包后把 `codex-acp` 链接到 PATH）
@@ -104,7 +115,7 @@ pnpm dev
 
   这里只保留 `/v1/models` 返回且模板里有的非图像模型；网关新增模型时，更新模板后重跑即可。
 
-验证结果：DSH 握手正常，真实模型回复正常（`deepseek-flash`），工作区经 `tar` 流同步往返正常。
+验证结果：DSH 握手正常，真实模型回复正常（`deepseek-flash`）；SSHFS 挂载后 B 上的 DSH 直接读写电脑 A 的工作区（A 侧立即看到 B 写入的文件），同一份文件无需同步。
 
 ### 自定义 Harness 实例
 
@@ -125,12 +136,13 @@ pnpm dev
 
 `versionArgs` 是传给 `command` 的参数（默认 `["--version"]`），用来在列表中显示版本。`env` 可选，用于给这个 Harness 附加环境变量。
 
-## 工作区同步
+## 工作区
 
-- 只对“文件在 A 且允许 B 环境”的会话做同步（即 文件 A · 仅 B、文件 A · A+B 共享）：创建对话时把本地工作区复制到 B 的 `~/.acp-remote/workspaces/<conversation-id>/`；每轮发送前 A→B 增量同步（追加/更新，不删除文件）；每轮结束后 B→A 增量同步。
-- 文件 B · 仅 B 会话完全在 B 上工作，没有本地副本，也没有同步；文件 A · 仅 A 会话没有 B 副本。
-- 默认排除：`node_modules`、`target`、`.qc`、`.venv`、`.DS_Store`。
-- 删除对话只清理本机的会话记录，不会删除服务器上的目录或本地文件。
+- 文件在 A、环境含 B：B 通过 SSHFS 挂载 A 的目录，只有一份文件，没有副本、没有同步；挂载依赖上面的反向隧道，SSH 连接断开后挂载点自动卸载。
+- 文件在 B：文件只在 B 上（默认 `~/.acp-remote/workspaces/<conversation-id>`），没有本地副本。
+- 文件在 A、仅 A 环境：文件只在 A 上，不复制到 B；B 上的 Harness 通过 `acp_remote_a` 桥接工具读写。
+- 删除对话会结束远程会话并卸载对应挂载点，不删除 A 或 B 上的实际文件。
+- 旧的“每轮同步 + 写回本地”已移除（`electron/lib/sync.mjs` 删除）。
 
 ## 电脑 A 桥接工具的工作方式
 
@@ -161,7 +173,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 │   ↕ IPC (preload.cjs)         │               │   Node 零依赖 Host       │
 │ Controller (electron/lib/)    │  ssh stdio    │   ↕ JSON-RPC over stdio  │
 │  - HostAgent ─────────────────┼──────────────▶│ ACP child process        │
-│  - sync.mjs (rsync/tar) ──────┼─ ssh 命令 ───▶│  dsh --profile acp       │
+│  - HostAgent (-R 反向端口) ───┼─ ssh 转发 ───▶│  sshfs 挂载 A 的目录     │
 │  - ssh.mjs (OpenSSH)          │               │ ~/.acp-remote/workspaces │
 └───────────────────────────────┘               └──────────────────────────┘
 ```
@@ -171,7 +183,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 1. 客户端通过 `ssh <host> 'node ~/.acp-remote/host.mjs'` 启动 Host，Host 的标准输入/输出是换行分隔的 JSON-RPC。
 2. `hello` / `harness.list` 让服务器返回它能启动的 Harness 实例（内置 + 自定义）。
 3. `session.create` 启动 `dsh --profile acp`，并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/update`、`session/request_permission`、`session/cancel`。
-4. 工作区通过独立 SSH 命令（rsync/tar）同步，不占用上述 JSON-RPC 通道。
+4. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
 没有多主机 fabric、没有 FUSE、没有数据库、没有插件系统、没有设备配对——这个原型只保留上面这一条纵向场景。
 
@@ -182,8 +194,8 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `host/host.mjs` | 部署到服务器上的零依赖 Host，发现 Harness 并代理 ACP 会话 |
 | `electron/lib/ssh.mjs` | OpenSSH 参数构造、SSH 执行/探测 |
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
-| `electron/lib/sync.mjs` | rsync / tar 工作区双向同步 |
-| `electron/lib/controller.mjs` | 连接、对话、回合、权限、写回的状态机 |
+| `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
+| `electron/lib/controller.mjs` | 连接、对话、回合、权限、挂载的状态机 |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试 |
@@ -194,7 +206,8 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 pnpm test
 ```
 
-- `tests/vertical.test.mjs`：用临时 sshd（只监听 `127.0.0.1`，独立 `HOME`，不动个人 SSH 配置）连接、发现 mock Harness、创建工作区、发送消息、审批工具权限、流式回复、写回本地文件。
+- `tests/vertical.test.mjs`：用临时 sshd（只监听 `127.0.0.1`，独立 `HOME`，不动个人 SSH 配置）连接、发现 mock Harness、创建会话、发送消息、审批工具权限、流式回复。
+- `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。
 - `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
 
 手动冒烟（可选，需要本地能跑 `dsh`）：
@@ -208,8 +221,8 @@ node --test tests/vertical.test.mjs
 
 - 同一时刻只保持一个服务器连接。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
-- 同步只做追加/更新，不做删除传播；仅适用于文件在 A 且允许 B 环境的会话。
-- “文件 A · B 环境可用”目前仍是副本同步，不是挂载：回合中途在 A 改的文件 B 看不到，B 的改动回写时可能覆盖 A 的改动。
+- 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
+- SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。
 - “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote_a` 工具的相对路径定位到 A 的工作区）；只有 DSH 支持该受限模式，Codex 会明确拒绝。
 - 对话标题、工作区列表等保持最小化；没有文件浏览器、diff 视图和独立终端面板（需要终端时可让 Harness 调用 `a_shell`）。
 - 远程 Harness 进程在 SSH 断开时会由 Host 结束；重新连接后发送消息会尝试用 DSH 的 `session/resume` 恢复会话，失败则自动新建。

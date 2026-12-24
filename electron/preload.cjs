@@ -15,7 +15,6 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("conversation:permission", { conversationId, requestId, optionId }),
   setOption: (conversationId, configId, value) =>
     ipcRenderer.invoke("conversation:setOption", { conversationId, configId, value }),
-  syncBack: (conversationId) => ipcRenderer.invoke("conversation:syncBack", conversationId),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
   onState: (callback) => {
     const listener = (_event, snapshot) => callback(snapshot);

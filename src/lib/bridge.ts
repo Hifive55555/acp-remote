@@ -13,7 +13,6 @@ export type AcpRemoteBridge = {
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
-  syncBack(conversationId: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
 };
@@ -188,7 +187,6 @@ export function createDemoBridge(): AcpRemoteBridge {
     cancelTurn: reply,
     replyPermission: reply,
     setOption: reply,
-    syncBack: reply,
     deleteConversation: reply,
     onState: (callback) => {
       listeners.add(callback);

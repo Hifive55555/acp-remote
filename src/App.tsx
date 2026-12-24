@@ -223,7 +223,6 @@ export default function App() {
             onCancel={() => api.cancelTurn(selected.id)}
             onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
             onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
-            onSyncBack={() => api.syncBack(selected.id)}
             onDelete={() => void deleteConversation(selected.id)}
             onToast={showToast}
           />

@@ -1,7 +1,7 @@
-import { AlertTriangle, Check, Cpu, Send, Square } from "lucide-react";
+import { AlertTriangle, Cpu, Send, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Conversation } from "../lib/types";
-import { envLabel, filesPathOf, timeAgo, usesWorkspaceSync } from "../lib/format";
+import { envLabel, filesPathOf, usesFilesMount } from "../lib/format";
 import { Spinner } from "./ui";
 
 export function Composer({
@@ -25,7 +25,7 @@ export function Composer({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const running = conversation.status === "running";
-  const busy = ["starting", "syncing", "syncing-back"].includes(conversation.status);
+  const busy = conversation.status === "starting";
   const canSend = connected && !disabled && !busy && !running && draft.trim().length > 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
 
@@ -56,7 +56,7 @@ export function Composer({
     hint = (
       <>
         <Spinner size={12} />
-        <span>{conversation.statusText || "同步中…"}</span>
+        <span>{conversation.statusText || "启动中…"}</span>
       </>
     );
   } else if (conversation.status === "error") {
@@ -66,15 +66,8 @@ export function Composer({
         <span style={{ color: "var(--destructive)" }}>上一回合出错</span>
       </>
     );
-  } else if (usesWorkspaceSync(conversation) && conversation.lastSyncedAt) {
-    hint = (
-      <>
-        <Check size={12} style={{ color: "var(--ok)" }} />
-        <span>工作区已写回本地 · {timeAgo(conversation.lastSyncedAt)}</span>
-      </>
-    );
-  } else if (usesWorkspaceSync(conversation)) {
-    hint = <span>工作区会在回合结束后自动写回本地</span>;
+  } else if (usesFilesMount(conversation)) {
+    hint = <span>服务器 B 通过 SSHFS 挂载电脑 A 的工作区，文件只有一份，无需同步</span>;
   } else if (conversation.filesSide === "B") {
     hint = <span>工作区在服务器 B，文件改动直接保存在 B，不会回写本地</span>;
   } else {

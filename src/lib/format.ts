@@ -50,11 +50,10 @@ export function envLabel(envAllow?: "A" | "B" | "AB"): string {
   }
 }
 
-/** Whether the workspace is mirrored between A and B (only files-on-A + B env). */
-export function usesWorkspaceSync(conv: { filesSide?: "A" | "B"; envAllow?: "A" | "B" | "AB" }): boolean {
+/** Files on A while B may run commands: B mounts A's workspace with sshfs. */
+export function usesFilesMount(conv: { filesSide?: "A" | "B"; envAllow?: "A" | "B" | "AB" }): boolean {
   const files = conv.filesSide === "B" ? "B" : "A";
-  const env = envAllowOf(conv);
-  return files === "A" && (env === "B" || env === "AB");
+  return files === "A" && envAllowOf(conv) !== "A";
 }
 
 export function harnessInitial(kind: string): string {

@@ -121,7 +121,7 @@ export function EmptyState({
         <h1>选择一个 Harness 开始对话</h1>
         <p>
           已连接到 <strong>{info?.hostname || connection.label}</strong>
-          {connection.label ? `（${connection.label}）` : ""}。Harness 在服务器上运行，工作区先同步到服务器的独立目录，回合结束后自动写回本机。
+          {connection.label ? `（${connection.label}）` : ""}。Harness 在服务器上运行；每个会话可以选择工作区文件放在 A 还是 B、命令允许在哪台机器上执行。文件在 A 而命令在 B 时，B 通过 SSHFS 挂载 A 的目录，不复制同步。
         </p>
 
         {harnesses.length === 0 ? (

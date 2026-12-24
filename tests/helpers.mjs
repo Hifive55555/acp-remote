@@ -56,6 +56,9 @@ export async function startSshd({ home } = {}) {
       `PermitRootLogin no`,
       `LogLevel ERROR`,
       `SetEnv HOME=${isolatedHome}`,
+      `Subsystem sftp internal-sftp`,
+      `AllowTcpForwarding yes`,
+      `GatewayPorts no`,
       "",
     ].join("\n"),
   );

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startSshd, writeMockHarness } from "./helpers.mjs";
@@ -16,10 +16,10 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-test("vertical: connect over SSH, run a remote mock harness, stream reply, write back", { timeout: 120000 }, async (t) => {
+test("vertical: connect over SSH, run a remote mock harness, stream reply", { timeout: 120000 }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
-  writeMockHarness(sshd.home, { scenario: "basic" });
+  writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
 
   const localDir = mkdtempSync(join(tmpdir(), "acp-remote-ws-"));
   writeFileSync(join(localDir, "hello.txt"), "hello from local\n");
@@ -43,14 +43,18 @@ test("vertical: connect over SSH, run a remote mock harness, stream reply, write
   const created = await controller.createConversation({
     harnessId: "mock",
     localWorkspace: localDir,
+    filesSide: "A",
+    envAllow: "A",
     title: "test chat",
   });
   assert.equal(created.ok, true, created.error);
   const convId = created.id;
 
-  const remoteFile = join(sshd.home, ".acp-remote", "workspaces", convId, "hello.txt");
-  assert.ok(existsSync(remoteFile), "workspace was pushed to the server");
-  assert.equal(readFileSync(remoteFile, "utf8"), "hello from local\n");
+  assert.equal(
+    existsSync(join(sshd.home, ".acp-remote", "workspaces", convId, "hello.txt")),
+    false,
+    "only-A sessions do not copy the workspace to B",
+  );
 
   const sent = await controller.sendPrompt(convId, "hello");
   assert.equal(sent.ok, true, sent.error);
@@ -74,12 +78,6 @@ test("vertical: connect over SSH, run a remote mock harness, stream reply, write
     ),
     "completed tool call is rendered",
   );
-
-  // A change made on the server is written back to the local workspace.
-  writeFileSync(remoteFile, "changed on remote\n");
-  const synced = await controller.syncBack(convId);
-  assert.equal(synced.ok, true, synced.error);
-  assert.equal(readFileSync(join(localDir, "hello.txt"), "utf8"), "changed on remote\n");
 
   // Closing the conversation removes the live session but keeps history.
   const deleted = await controller.deleteConversation(convId);
@@ -125,9 +123,6 @@ test("vertical: files on B with env B needs no sync and has no A bridge", { time
     const c = controller.findConversation(created.id);
     return c && c.status === "idle" && c.messages.some((m) => m.role === "assistant") ? c : null;
   });
-  const sync = await controller.syncBack(created.id);
-  assert.equal(sync.ok, false);
-  assert.match(sync.error, /不使用同步副本/);
 });
 
 test("vertical: env only A is rejected when the harness cannot hide native tools", { timeout: 60000 }, async (t) => {
@@ -187,6 +182,4 @@ test("vertical: env only A with a capable harness mounts the A bridge and does n
     false,
     "no workspace copy on B when only A env is allowed",
   );
-  const sync = await controller.syncBack(created.id);
-  assert.equal(sync.ok, false);
 });

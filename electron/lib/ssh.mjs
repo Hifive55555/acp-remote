@@ -68,7 +68,7 @@ export function listSshAliases(file = join(homedir(), ".ssh", "config")) {
  */
 
 /** Options for the local ssh binary (no target host; used by rsync -e). */
-export function sshOptionArgs(profile) {
+export function sshOptionArgs(profile, extraOptions = []) {
   const args = [...SSH_BASE_ARGS];
   if (profile.knownHostsFile) {
     args.push("-o", `UserKnownHostsFile=${profile.knownHostsFile}`);
@@ -78,12 +78,13 @@ export function sshOptionArgs(profile) {
     if (port) args.push("-p", String(port));
     if (profile.identityFile) args.push("-i", String(profile.identityFile).replace(/^~(?=\/)/, homedir()));
   }
+  if (extraOptions.length) args.push(...extraOptions);
   return args;
 }
 
 /** Build the argv passed to the local ssh binary (excluding the command). */
-export function sshArgs(profile) {
-  const args = sshOptionArgs(profile);
+export function sshArgs(profile, extraOptions = []) {
+  const args = sshOptionArgs(profile, extraOptions);
   if (profile.mode !== "manual" && profile.alias) {
     args.push("--", profile.alias);
     return args;
@@ -189,8 +190,8 @@ export function sshExec(profile, command, { input, timeoutMs = 60000, maxBytes =
 }
 
 /** Start a long-lived command over SSH (used for the remote host agent). */
-export function sshSpawn(profile, command) {
-  return spawn("ssh", [...sshArgs(profile), command], {
+export function sshSpawn(profile, command, extraOptions = []) {
+  return spawn("ssh", [...sshArgs(profile, extraOptions), command], {
     stdio: ["pipe", "pipe", "pipe"],
   });
 }
