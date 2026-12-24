@@ -3,9 +3,17 @@
 // whose tools run on A, B, or both, and stream ACP events.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { arch, homedir, platform } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import {
@@ -122,6 +130,36 @@ function matchHarnessOnServer(rt, conv) {
   return { ok: false, code: "missing", harness: null };
 }
 
+/**
+ * Read one conversation's message log. Each line is a complete message
+ * snapshot; later snapshots for the same message id win, so in-place updates
+ * (streaming assistant text, tool status) can be appended without rewriting
+ * the file. A torn trailing line is ignored.
+ */
+export function readConversationLog(file) {
+  if (!existsSync(file)) return [];
+  const byId = new Map();
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (record?.type === "message" && record.message && typeof record.message.id === "string") {
+      byId.set(record.message.id, record.message);
+    }
+  }
+  return [...byId.values()];
+}
+
 function normalizeToolStatus(raw) {
   switch (raw) {
     case "pending":
@@ -176,7 +214,10 @@ export class Controller extends EventEmitter {
     this.statePath = statePath;
     this.hostScriptPath = hostScriptPath;
     this.stateDir = dirname(statePath);
-    this.state = { version: 1, profiles: [], activeProfileId: null, conversations: [] };
+    this.conversationsDir = join(this.stateDir, "conversations");
+    /** convId -> Map(messageId -> last persisted JSON string) */
+    this.persistedMessages = new Map();
+    this.state = { version: 3, profiles: [], activeProfileId: null, conversations: [] };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
     this.saveTimer = null;
@@ -196,14 +237,14 @@ export class Controller extends EventEmitter {
         const parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
         previousVersion = Number(parsed.version) || 1;
         this.state = {
-          version: 2,
+          version: 3,
           profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
           activeProfileId: parsed.activeProfileId ?? null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         };
       }
     } catch (error) {
-      this.state = { version: 2, profiles: [], activeProfileId: null, conversations: [] };
+      this.state = { version: 3, profiles: [], activeProfileId: null, conversations: [] };
       this.lastLoadError = errorMessage(error);
     }
     this.ensureLocalProfile();
@@ -213,6 +254,20 @@ export class Controller extends EventEmitter {
     // Anything that was mid-flight when the previous process exited is not
     // running anymore.
     for (const conv of this.state.conversations) {
+      // v3: messages live in per-conversation JSONL logs, not state.json.
+      if (Array.isArray(conv.messages)) {
+        const legacyMessages = conv.messages;
+        this.writeConversationLog(conv, legacyMessages);
+        conv.messages = legacyMessages;
+      } else {
+        const file = this.conversationLogPath(conv.id);
+        conv.messages = readConversationLog(file);
+        const cache = new Map();
+        for (const message of conv.messages) {
+          if (message?.id) cache.set(message.id, JSON.stringify(message));
+        }
+        this.persistedMessages.set(conv.id, cache);
+      }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
       if (conv.profileId === LOCAL_PROFILE_ID) conv.local = true;
       if (conv.local) {
@@ -234,6 +289,76 @@ export class Controller extends EventEmitter {
     this.emitState();
   }
 
+  conversationLogPath(id) {
+    const safe = String(id).replace(/[^A-Za-z0-9._-]/g, "_");
+    return join(this.conversationsDir, `${safe}.jsonl`);
+  }
+
+  /** Replace a conversation's log with the given messages (migration only). */
+  writeConversationLog(conv, messages) {
+    mkdirSync(this.conversationsDir, { recursive: true });
+    const cache = new Map();
+    const lines = [
+      JSON.stringify({ type: "header", version: 1, conversationId: conv.id, createdAt: nowIso() }),
+    ];
+    for (const message of messages) {
+      if (!message?.id) continue;
+      const json = JSON.stringify(message);
+      cache.set(message.id, json);
+      lines.push(JSON.stringify({ type: "message", message }));
+    }
+    writeFileSync(this.conversationLogPath(conv.id), `${lines.join("\n")}\n`, { mode: 0o600 });
+    this.persistedMessages.set(conv.id, cache);
+  }
+
+  /**
+   * Append message snapshots that changed since the last append. Call this
+   * when a message is created, completed, or about to be lost (disconnect /
+   * quit); streaming token updates in between are kept in memory.
+   */
+  persistMessages(conv, messages = conv.messages) {
+    if (!this.loaded || !conv?.id || !Array.isArray(messages)) return;
+    let cache = this.persistedMessages.get(conv.id);
+    if (!cache) {
+      cache = new Map();
+      this.persistedMessages.set(conv.id, cache);
+    }
+    const lines = [];
+    for (const message of messages) {
+      if (!message?.id) continue;
+      const json = JSON.stringify(message);
+      if (cache.get(message.id) === json) continue;
+      cache.set(message.id, json);
+      lines.push(JSON.stringify({ type: "message", message }));
+    }
+    if (!lines.length) return;
+    try {
+      mkdirSync(this.conversationsDir, { recursive: true });
+      const file = this.conversationLogPath(conv.id);
+      if (!existsSync(file)) {
+        appendFileSync(
+          file,
+          JSON.stringify({ type: "header", version: 1, conversationId: conv.id, createdAt: nowIso() }) + "\n",
+          { mode: 0o600 },
+        );
+      }
+      appendFileSync(file, lines.join("\n") + "\n", { mode: 0o600 });
+    } catch {
+      /* persistence failures must not break the session */
+    }
+  }
+
+  /** Persist the newest assistant message (partial or complete). */
+  persistLatestAssistant(conv) {
+    if (!conv || !Array.isArray(conv.messages)) return;
+    for (let i = conv.messages.length - 1; i >= 0; i--) {
+      if (conv.messages[i]?.role === "assistant") {
+        this.persistMessages(conv, [conv.messages[i]]);
+        return;
+      }
+    }
+  }
+
   /** The client always offers itself as a localhost server (mode "local"). */
   ensureLocalProfile() {
     let entry = this.state.profiles.find((p) => p.id === LOCAL_PROFILE_ID || p.mode === "local");
@@ -252,7 +377,13 @@ export class Controller extends EventEmitter {
     try {
       mkdirSync(dirname(this.statePath), { recursive: true });
       const tmp = `${this.statePath}.tmp`;
-      writeFileSync(tmp, JSON.stringify(this.state, null, 2), { mode: 0o600 });
+      // Messages are stored separately in per-conversation JSONL logs.
+      const metadata = {
+        ...this.state,
+        version: 3,
+        conversations: this.state.conversations.map(({ messages, ...meta }) => meta),
+      };
+      writeFileSync(tmp, JSON.stringify(metadata, null, 2), { mode: 0o600 });
       renameSync(tmp, this.statePath);
     } catch {
       /* persistence failures must not break the session */
@@ -714,6 +845,7 @@ export class Controller extends EventEmitter {
         conv.status = "disconnected";
         conv.statusText = null;
       }
+      this.persistLatestAssistant(conv);
     }
   }
 
@@ -985,7 +1117,9 @@ export class Controller extends EventEmitter {
   }
 
   pushSystemMessage(conv, text) {
-    conv.messages.push({ id: randomUUID(), role: "system", text, at: nowIso() });
+    const message = { id: randomUUID(), role: "system", text, at: nowIso() };
+    conv.messages.push(message);
+    this.persistMessages(conv, [message]);
   }
 
   async sendPrompt(conversationId, text) {
@@ -1018,10 +1152,11 @@ export class Controller extends EventEmitter {
       const hostSessionId = await this.ensureSession(conv);
       const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
-      conv.messages.push(
-        { id: randomUUID(), role: "user", text, at: nowIso() },
-        assistant,
-      );
+      const userMessage = { id: randomUUID(), role: "user", text, at: nowIso() };
+      conv.messages.push(userMessage, assistant);
+      // The user message is durable immediately; the assistant message is
+      // appended when the turn finishes (or on disconnect / quit).
+      this.persistMessages(conv, [userMessage]);
       conv.updatedAt = nowIso();
       conv.error = null;
       conv.cancelling = false;
@@ -1083,6 +1218,7 @@ export class Controller extends EventEmitter {
     conv.status = promptError ? "error" : "idle";
     conv.statusText = null;
     conv.updatedAt = nowIso();
+    this.persistLatestAssistant(conv);
     this.save();
     this.emitState();
   }
@@ -1203,6 +1339,7 @@ export class Controller extends EventEmitter {
         } else if (conv.status === "idle") {
           conv.status = "disconnected";
         }
+        this.persistLatestAssistant(conv);
         this.save();
         this.emitState();
       }
@@ -1312,7 +1449,13 @@ export class Controller extends EventEmitter {
       await rt.agent.request("mount.remove", { mountPoint: conv.workspaceRemote }, 15000).catch(() => {});
     }
     this.runtime.delete(conv.id);
+    this.persistedMessages.delete(conv.id);
     this.state.conversations = this.state.conversations.filter((c) => c.id !== conversationId);
+    try {
+      unlinkSync(this.conversationLogPath(conversationId));
+    } catch {
+      /* the log may not exist yet */
+    }
     this.save();
     this.emitState();
     return { ok: true };
@@ -1326,6 +1469,9 @@ export class Controller extends EventEmitter {
   }
 
   dispose() {
+    for (const conv of this.state.conversations) {
+      this.persistLatestAssistant(conv);
+    }
     for (const rt of this.connections.values()) {
       try {
         rt.agent?.stop();
