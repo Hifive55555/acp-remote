@@ -1,8 +1,13 @@
 import { AlertTriangle, FolderOpen, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ActionResult, Connection, CreateConversationOptions } from "../lib/types";
+import type { ActionResult, Connection, CreateConversationOptions, HarnessInstance } from "../lib/types";
 import { baseName, harnessInitial, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
+
+const MOUNT_UNSUPPORTED_REASON =
+  "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）";
+const MOUNT_UNSUPPORTED_HINT =
+  "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）。请选择“仅 A 环境”，或把工作区放到服务器 B。";
 
 export function NewConversationModal({
   open,
@@ -32,18 +37,41 @@ export function NewConversationModal({
   const [title, setTitle] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const selectedHarness = harnesses.find((h) => h.id === harnessId);
+  const supportsOnlyA = Boolean(selectedHarness?.supportsOnlyA);
+  // Legacy hosts report no capabilities at all; keep the old behavior (mount available).
+  const capabilitiesAbsent =
+    connection.info?.capabilities == null && connection.clientCapabilities == null;
+  const mountSupported =
+    local ||
+    capabilitiesAbsent ||
+    (connection.clientCapabilities?.mount !== false && connection.info?.capabilities?.mount !== false);
+  const mountUnsupported = !mountSupported;
   useEffect(() => {
     if (!open) return;
     setError(null);
     setCreating(false);
     setTitle("");
-    setFilesSide("A");
-    setEnvAllow("AB");
     setRemoteWorkspace("");
-    if (preselectHarnessId && harnesses.some((h) => h.id === preselectHarnessId && h.available)) {
-      setHarnessId(preselectHarnessId);
+    const nextHarnessId =
+      preselectHarnessId && harnesses.some((h) => h.id === preselectHarnessId && h.available)
+        ? preselectHarnessId
+        : available[0]?.id || "";
+    setHarnessId(nextHarnessId);
+    const nextSupportsOnlyA = Boolean(harnesses.find((h) => h.id === nextHarnessId)?.supportsOnlyA);
+    if (!local && mountUnsupported) {
+      if (nextSupportsOnlyA) {
+        // Only A remains possible when shared mount is unavailable.
+        setFilesSide("A");
+        setEnvAllow("A");
+      } else {
+        // Fall back to a file-on-B conversation so the user can still create one.
+        setFilesSide("B");
+        setEnvAllow("B");
+      }
     } else {
-      setHarnessId(available[0]?.id || "");
+      setFilesSide("A");
+      setEnvAllow("AB");
     }
     const saved = localStorage.getItem("acp-remote-last-workspace") || "";
     setWorkspace(saved);
@@ -52,8 +80,22 @@ export function NewConversationModal({
 
   if (!open) return null;
 
-  const selectedHarness = harnesses.find((h) => h.id === harnessId);
-  const supportsOnlyA = Boolean(selectedHarness?.supportsOnlyA);
+  const selectHarness = (harness: HarnessInstance) => {
+    setHarnessId(harness.id);
+    if (local) return;
+    if (mountUnsupported) {
+      if (filesSide === "A") {
+        if (harness.supportsOnlyA) {
+          setEnvAllow("A");
+        } else {
+          setFilesSide("B");
+          setEnvAllow("B");
+        }
+      }
+      return;
+    }
+    if (!harness.supportsOnlyA && envAllow === "A") setEnvAllow("AB");
+  };
 
   const pick = async () => {
     const dir = await onPickDirectory();
@@ -139,10 +181,7 @@ export function NewConversationModal({
               type="button"
               className={`harness-option ${harnessId === harness.id ? "selected" : ""}`}
               disabled={!harness.available || creating}
-              onClick={() => {
-                setHarnessId(harness.id);
-                if (!harness.supportsOnlyA && envAllow === "A") setEnvAllow("AB");
-              }}
+              onClick={() => selectHarness(harness)}
             >
               <span className={`harness-icon ${harnessTone(harness.kind)}`} style={{ width: 30, height: 30 }}>
                 {harnessInitial(harness.kind)}
@@ -181,8 +220,16 @@ export function NewConversationModal({
               <button
                 type="button"
                 className={filesSide === "A" ? "active" : ""}
-                disabled={creating}
-                onClick={() => setFilesSide("A")}
+                disabled={creating || (mountUnsupported && !supportsOnlyA)}
+                title={
+                  mountUnsupported && !supportsOnlyA
+                    ? `${MOUNT_UNSUPPORTED_REASON}，请把工作区放到服务器 B。`
+                    : undefined
+                }
+                onClick={() => {
+                  setFilesSide("A");
+                  if (mountUnsupported) setEnvAllow("A");
+                }}
               >
                 我的电脑 A
               </button>
@@ -218,7 +265,10 @@ export function NewConversationModal({
               <button
                 type="button"
                 className={envAllow === "B" ? "active" : ""}
-                disabled={creating}
+                disabled={creating || (mountUnsupported && filesSide === "A")}
+                title={
+                  mountUnsupported && filesSide === "A" ? MOUNT_UNSUPPORTED_REASON : undefined
+                }
                 onClick={() => setEnvAllow("B")}
               >
                 仅 B
@@ -226,13 +276,19 @@ export function NewConversationModal({
               <button
                 type="button"
                 className={envAllow === "AB" ? "active" : ""}
-                disabled={creating || filesSide === "B"}
+                disabled={creating || filesSide === "B" || mountUnsupported}
+                title={mountUnsupported ? MOUNT_UNSUPPORTED_REASON : undefined}
                 onClick={() => setEnvAllow("AB")}
               >
                 A 和 B
               </button>
             </div>
             <div className="field-hint">
+              {mountUnsupported ? (
+                <div style={{ color: "var(--warn)", marginBottom: 4 }}>
+                  {MOUNT_UNSUPPORTED_HINT}
+                </div>
+              ) : null}
               {filesSide === "A" && envAllow === "A"
                 ? "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。"
                 : filesSide === "A" && envAllow === "B"

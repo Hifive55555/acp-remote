@@ -20,6 +20,15 @@ export type HostInfo = {
   hostVersion: string;
   harnesses: HarnessInstance[];
   warnings: string[];
+  /** Protocol version advertised by the controller; absent on legacy hosts. */
+  protocol?: number | null;
+  /** Capabilities advertised by the controller; null/undefined on legacy hosts. */
+  capabilities?: {
+    localExec?: { shell?: string } | null;
+    clientBridge?: boolean;
+    processTreeKill?: boolean;
+    mount?: boolean;
+  } | null;
 };
 
 export type ServerProfile = {
@@ -53,6 +62,13 @@ export type Connection = {
   error: string | null;
   info: HostInfo | null;
   probe: { nodeVersion: string | null; rsync: boolean; tar: boolean; uname: string | null } | null;
+  /** Capabilities of this client machine; absent when the client has not reported them. */
+  clientCapabilities?: {
+    platform: string;
+    localExec?: { shell?: string };
+    mount: boolean;
+    fileService?: boolean;
+  };
 };
 
 export type PermissionOption = {

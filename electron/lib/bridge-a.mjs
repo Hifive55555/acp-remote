@@ -4,7 +4,8 @@
 
 import { spawn } from "node:child_process";
 import { readdir, readFile, realpath, writeFile, mkdir } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { dirname, relative, resolve } from "node:path";
+import { isPathInside, resolveWorkspacePath, shellInvocation, terminateProcessTree } from "./platform.mjs";
 
 const MAX_OUTPUT = 60_000;
 const MAX_READ_BYTES = 2 * 1024 * 1024;
@@ -14,22 +15,8 @@ function truncate(text) {
   return `${text.slice(0, MAX_OUTPUT)}\n…(输出已截断，共 ${text.length} 字符)`;
 }
 
-/** Resolve `input` inside `root`, rejecting traversal outside the workspace. */
-function resolveInside(root, input, { allowRoot = false } = {}) {
-  if (typeof input !== "string") throw new Error("path 必须是字符串");
-  const target = resolve(root, input);
-  const rel = relative(root, target);
-  if (rel === "") {
-    if (allowRoot) return target;
-    throw new Error("路径不能是工作区根目录");
-  }
-  if (rel.startsWith("..") || rel.includes(`${sep}..${sep}`) || rel === "..") {
-    throw new Error(`路径超出工作区范围: ${input}`);
-  }
-  return target;
-}
-
 async function assertWithin(root, target, { allowRoot = false } = {}) {
+  const platform = process.platform;
   const realRoot = await realpath(root);
   let probe = target;
   // Walk up to the first existing ancestor so writes to new files are checked too.
@@ -38,9 +25,12 @@ async function assertWithin(root, target, { allowRoot = false } = {}) {
     try {
       const real = await realpath(probe);
       const full = tail.length ? resolve(real, ...tail) : real;
-      const rel = relative(realRoot, full);
-      if (rel === "" && !allowRoot) throw new Error("路径不能是工作区根目录");
-      if (rel.startsWith("..") || rel === "..") throw new Error("路径通过符号链接超出了工作区范围");
+      // Compare resolved paths with the platform's own path rules so drive
+      // letters and case differences on Windows are handled correctly.
+      if (!isPathInside(realRoot, full, { platform })) {
+        throw new Error("路径通过符号链接超出了工作区范围");
+      }
+      if (relative(realRoot, full) === "" && !allowRoot) throw new Error("路径不能是工作区根目录");
       return target;
     } catch (error) {
       if (error && error.code !== "ENOENT") throw error;
@@ -52,29 +42,29 @@ async function assertWithin(root, target, { allowRoot = false } = {}) {
   }
 }
 
-export function runShellOnA({ workspace, command, timeoutMs }) {
+export function runShellOnA({ workspace, command, timeoutMs, platform = process.platform }) {
   return new Promise((resolvePromise) => {
     const limit = Math.min(Math.max(Number(timeoutMs) || 60_000, 1_000), 600_000);
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const child = spawn("bash", ["-lc", command], {
+    const shell = shellInvocation(command, { platform });
+    const child = spawn(shell.file, shell.args, {
       cwd: workspace,
       env: { ...process.env, ACP_REMOTE_ON: "A" },
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        /* ignore */
-      }
-      resolvePromise({
-        text: truncate(`命令超时（${limit} ms）\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`),
-        isError: true,
-      });
+      // Kill the whole process tree (taskkill /T on Windows) before reporting.
+      const reportTimeout = () =>
+        resolvePromise({
+          text: truncate(`命令超时（${limit} ms）\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`),
+          isError: true,
+        });
+      void terminateProcessTree(child, { platform }).then(reportTimeout, reportTimeout);
     }, limit + 2_000);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -88,7 +78,7 @@ export function runShellOnA({ workspace, command, timeoutMs }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolvePromise({ text: `无法在电脑 A 上启动 bash: ${error.message}`, isError: true });
+      resolvePromise({ text: `无法在电脑 A 上启动 ${shell.file}: ${error.message}`, isError: true });
     });
     child.on("close", (code, signal) => {
       if (settled) return;
@@ -104,7 +94,7 @@ export function runShellOnA({ workspace, command, timeoutMs }) {
 }
 
 export async function readFileOnA({ workspace, path, offset, limit }) {
-  const target = resolveInside(workspace, path);
+  const target = resolveWorkspacePath(workspace, path);
   await assertWithin(workspace, target);
   const buffer = await readFile(target);
   if (buffer.length > MAX_READ_BYTES) {
@@ -123,7 +113,7 @@ export async function readFileOnA({ workspace, path, offset, limit }) {
 
 export async function writeFileOnA({ workspace, path, content }) {
   if (typeof content !== "string") throw new Error("content 必须是字符串");
-  const target = resolveInside(workspace, path);
+  const target = resolveWorkspacePath(workspace, path);
   await assertWithin(workspace, target);
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, content, "utf8");
@@ -131,7 +121,7 @@ export async function writeFileOnA({ workspace, path, content }) {
 }
 
 export async function listDirOnA({ workspace, path }) {
-  const target = resolveInside(workspace, path ?? ".", { allowRoot: true });
+  const target = resolveWorkspacePath(workspace, path ?? ".", { allowRoot: true });
   await assertWithin(workspace, target, { allowRoot: true });
   const entries = await readdir(target, { withFileTypes: true });
   const lines = entries

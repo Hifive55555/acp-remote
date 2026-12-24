@@ -17,10 +17,22 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { dirname, join, isAbsolute, relative, resolve } from "node:path";
+import { dirname, join, isAbsolute, posix as pathPosix, relative, resolve, win32 as pathWin32 } from "node:path";
 import { createInterface } from "node:readline";
 
-export const HOST_VERSION = "0.2.0";
+export const HOST_PROTOCOL = 2;
+export const HOST_VERSION = "0.3.0";
+
+/** Capabilities advertised to the client in the hello handshake. */
+export function hostCapabilities({ platform = process.platform, hasSshfs } = {}) {
+  return {
+    localExec: { shell: platform === "win32" ? "powershell" : "bash" },
+    clientBridge: true,
+    processTreeKill: true,
+    mount: platform === "linux" && Boolean(hasSshfs),
+  };
+}
+
 export const HOST_WORKSPACE_ROOT = () => join(homedir(), ".acp-remote", "workspaces");
 
 const KNOWN_HARNESSES = [
@@ -75,22 +87,145 @@ function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
-function whichSync(command) {
-  if (command.includes("/")) {
-    return isAbsolute(command) && existsSync(command) ? command : null;
-  }
-  const path = process.env.PATH || "";
-  for (const dir of path.split(":")) {
-    if (!dir) continue;
-    const candidate = join(dir, command);
+const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+const CMD_ARG_NEEDS_QUOTES = /[\s"&|<>^()%!;,=]/;
+
+function pathApiFor(platform) {
+  return platform === "win32" ? pathWin32 : pathPosix;
+}
+
+function pathextExtensions(env) {
+  const raw = env && typeof env.PATHEXT === "string" && env.PATHEXT.trim() ? env.PATHEXT : DEFAULT_PATHEXT;
+  return [
+    ...new Set(
+      raw
+        .split(";")
+        .map((ext) => ext.trim())
+        .filter(Boolean)
+        .map((ext) => (ext.startsWith(".") ? ext : `.${ext}`)),
+    ),
+  ];
+}
+
+/**
+ * Pure command lookup used by whichSync. Uses POSIX or Windows path semantics
+ * according to `platform` so it can be unit-tested on any host:
+ * - commands containing "/" or "\\" (or absolute paths) are resolved against cwd;
+ * - bare names are searched in PATH (";" on win32, ":" elsewhere);
+ * - on win32, PATHEXT extensions are tried when the name has no extension
+ *   (and after the exact name for bare names).
+ */
+export function resolveCommandOnPath(
+  command,
+  { platform = process.platform, envPath = process.env.PATH || "", env = process.env, exists = existsSync, cwd = process.cwd() } = {},
+) {
+  if (typeof command !== "string" || !command) return null;
+  const pathApi = pathApiFor(platform);
+  const check = (candidate) => {
     try {
-      if (existsSync(candidate)) return candidate;
+      return Boolean(exists(candidate));
     } catch {
-      /* ignore */
+      return false;
+    }
+  };
+  const withExtension = (base, ext) => {
+    // Windows is case-insensitive, but injected exists() functions may not be.
+    for (const variant of new Set([ext, ext.toLowerCase(), ext.toUpperCase()])) {
+      const candidate = base + variant;
+      if (check(candidate)) return candidate;
+    }
+    return null;
+  };
+  const extensions = platform === "win32" ? pathextExtensions(env) : [];
+  const searchBase = (base, { tryExtensions }) => {
+    if (check(base)) return base;
+    if (!tryExtensions) return null;
+    for (const ext of extensions) {
+      const match = withExtension(base, ext);
+      if (match) return match;
+    }
+    return null;
+  };
+
+  if (command.includes("/") || command.includes("\\") || pathApi.isAbsolute(command)) {
+    const resolved = pathApi.resolve(cwd, command);
+    return searchBase(resolved, {
+      tryExtensions: platform === "win32" && !pathWin32.extname(resolved),
+    });
+  }
+
+  for (const rawDir of envPath.split(platform === "win32" ? ";" : ":")) {
+    const dir = rawDir.trim();
+    if (!dir) continue;
+    const candidate = pathApi.resolve(cwd, dir, command);
+    const match = searchBase(candidate, { tryExtensions: platform === "win32" });
+    if (match) return match;
+  }
+  return null;
+}
+
+function quoteCmdArg(value) {
+  const text = String(value);
+  return text === "" || CMD_ARG_NEEDS_QUOTES.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text;
+}
+
+/**
+ * Build the spawn spec for a harness command. On Windows, `.cmd`/`.bat` shims
+ * cannot be spawned directly by Node; run them through `cmd.exe /d /s /c`
+ * with a fully quoted command line. Other platforms/commands pass through.
+ */
+export function buildSpawnSpec(
+  command,
+  args = [],
+  { platform = process.platform, comspec = process.env.ComSpec || "cmd.exe" } = {},
+) {
+  if (platform !== "win32" || typeof command !== "string" || !/\.(?:cmd|bat)$/i.test(command)) {
+    return { file: command, args };
+  }
+  const quotedCommand = `"${command.replace(/"/g, '\\"')}"`;
+  const commandLine = [quotedCommand, ...args.map(quoteCmdArg)].join(" ");
+  // cmd.exe /s strips the outer pair of quotes before running the command line.
+  return { file: comspec, args: ["/d", "/s", "/c", `"${commandLine}"`] };
+}
+
+/**
+ * Terminate a spawned process. On POSIX send SIGTERM (callers may follow up
+ * with SIGKILL). On Windows kill the whole process tree with taskkill /T /F,
+ * because Node's kill only terminates the direct child and leaves
+ * grandchildren running. Returns true when a termination was attempted.
+ */
+export function killProcessTree(proc, { platform = process.platform, spawnTaskkill = spawnSync } = {}) {
+  if (!proc) return false;
+  if (platform === "win32") {
+    const pid = proc.pid;
+    if (!pid) return false;
+    try {
+      spawnTaskkill("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 5000,
+      });
+      return true;
+    } catch {
+      return false;
     }
   }
+  try {
+    proc.kill("SIGTERM");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function whichSync(command) {
+  const resolved = resolveCommandOnPath(command);
+  if (resolved) return resolved;
   // Fall back to a login shell: npm/nix global bins often live on the profile
-  // PATH, which a non-interactive SSH session may not include.
+  // PATH, which a non-interactive SSH session may not include. Windows has no
+  // bash by default, so only do this on POSIX, and not for explicit paths.
+  const isPathLike = typeof command === "string" && (command.includes("/") || command.includes("\\") || isAbsolute(command));
+  if (process.platform === "win32" || isPathLike) return null;
   try {
     const out = execFileSync("bash", ["-lc", `command -v ${shQuote(command)}`], {
       timeout: 5000,
@@ -147,7 +282,10 @@ function firstLine(text) {
 
 function versionOf(binary, versionArgs) {
   try {
-    const out = execFileSync(binary, versionArgs && versionArgs.length ? versionArgs : ["--version"], {
+    // On Windows a harness resolved to a .cmd/.bat shim must run through
+    // cmd.exe; buildSpawnSpec passes non-Windows commands through unchanged.
+    const spec = buildSpawnSpec(binary, versionArgs && versionArgs.length ? versionArgs : ["--version"]);
+    const out = execFileSync(spec.file, spec.args, {
       timeout: 8000,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -407,13 +545,17 @@ const A_TOOLS = [
   {
     name: "a_shell",
     description:
-      "Run a shell command on computer A, the user's own desktop machine (the machine running the ACP Remote client), " +
+      "Run a shell command on computer A (bash -lc on Linux/macOS, PowerShell on Windows), the user's own desktop machine " +
+      "(the machine running the ACP Remote client), " +
       "with its working directory set to the conversation's local workspace. Use this when a command must run on A " +
       "rather than on this server B. Returns stdout, stderr and the exit code.",
     inputSchema: {
       type: "object",
       properties: {
-        command: { type: "string", description: "Shell command executed with bash -lc on computer A" },
+        command: {
+          type: "string",
+          description: "Shell command executed on computer A (bash -lc on Linux/macOS, PowerShell on Windows)",
+        },
         timeoutMs: { type: "number", description: "Optional timeout in milliseconds (default 60000, max 600000)" },
       },
       required: ["command"],
@@ -655,7 +797,8 @@ class AcpSession {
 
   start() {
     const env = { ...process.env, ...(this.harness.env || {}) };
-    this.proc = spawn(this.harness.command, this.harness.args || [], {
+    const spec = buildSpawnSpec(this.harness.command, this.harness.args || []);
+    this.proc = spawn(spec.file, spec.args, {
       cwd: this.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -899,8 +1042,8 @@ class AcpSession {
         await this.request("session/close", { sessionId: this.acpSessionId }, 3000).catch(() => {});
       }
     } finally {
-      try {
-        this.proc?.kill("SIGTERM");
+      killProcessTree(this.proc);
+      if (process.platform !== "win32") {
         setTimeout(() => {
           try {
             this.proc?.kill("SIGKILL");
@@ -908,8 +1051,6 @@ class AcpSession {
             /* ignore */
           }
         }, 1500).unref?.();
-      } catch {
-        /* ignore */
       }
     }
   }
@@ -988,17 +1129,31 @@ async function handleRequest(msg) {
   try {
     switch (method) {
       case "hello": {
+        const platform = process.platform;
+        // Protocol v2 clients may send params.clientCapabilities. Accept the
+        // object and ignore unknown fields; absent or malformed values are
+        // tolerated so older/newer clients keep working.
+        const clientCapabilities = params?.clientCapabilities;
+        if (
+          clientCapabilities !== undefined &&
+          (clientCapabilities === null || typeof clientCapabilities !== "object" || Array.isArray(clientCapabilities))
+        ) {
+          log("ignoring malformed clientCapabilities");
+        }
         const { harnesses, warnings } = discoverHarnesses();
+        const hasSshfs = platform === "linux" && Boolean(whichSync("sshfs"));
         send({
           id,
           result: {
             hostId: process.env.HOSTNAME || "remote",
             hostname: (await import("node:os")).hostname(),
-            platform: process.platform,
+            platform,
             arch: process.arch,
             node: process.version,
             home: homedir(),
             hostVersion: HOST_VERSION,
+            protocol: HOST_PROTOCOL,
+            capabilities: hostCapabilities({ hasSshfs }),
             harnesses,
             warnings,
           },
@@ -1289,7 +1444,7 @@ function cleanupAndExit(code) {
   }
   for (const session of sessions.values()) {
     try {
-      session.proc?.kill("SIGTERM");
+      killProcessTree(session.proc);
     } catch {
       /* ignore */
     }

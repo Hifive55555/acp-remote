@@ -6,6 +6,43 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveCommand } from "./platform.mjs";
+
+/** User-facing hint when the system OpenSSH client is not available. */
+export const SSH_MISSING_MESSAGE =
+  "未找到 SSH 客户端（ssh）。Windows 请在“设置 → 应用 → 可选功能”中安装 OpenSSH 客户端，或将 ssh 加入 PATH。";
+
+/** Name/path of the ssh binary to execute. Overridable for tests/packaging. */
+export function sshBinary() {
+  return process.env.ACP_REMOTE_SSH_BIN || "ssh";
+}
+
+/**
+ * Resolve the ssh executable on `platform` (PATH lookup, plus PATHEXT on
+ * Windows). Returns the absolute path or null when not found. All inputs are
+ * injectable so the Windows branch can be unit-tested on Linux.
+ */
+export function findSshBinary({ platform = process.platform, envPath, env, exists = existsSync, cwd } = {}) {
+  // An injected env may override the binary (same variable sshBinary() reads).
+  let binary;
+  if (env && Object.prototype.hasOwnProperty.call(env, "ACP_REMOTE_SSH_BIN")) {
+    binary = env.ACP_REMOTE_SSH_BIN || "ssh";
+  } else {
+    binary = sshBinary();
+  }
+  const options = { platform, exists };
+  if (envPath !== undefined) options.envPath = envPath;
+  if (env !== undefined) options.env = env;
+  if (cwd !== undefined) options.cwd = cwd;
+  return resolveCommand(binary, options);
+}
+
+function sshErrorMessage(error) {
+  const code = error?.code;
+  const message = String(error?.message || error);
+  if (code === "ENOENT" || /\bENOENT\b/.test(message)) return SSH_MISSING_MESSAGE;
+  return message;
+}
 
 export const SSH_BASE_ARGS = [
   "-o",
@@ -166,14 +203,20 @@ export function publicProfile(profile) {
 }
 
 /** Run a command over SSH and collect its output. */
-export function sshExec(profile, command, { input, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024 } = {}) {
+export function sshExec(
+  profile,
+  command,
+  { input, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024, binary } = {},
+) {
   return new Promise((resolve) => {
     const args = [...sshArgs(profile), command];
     let child;
     try {
-      child = spawn("ssh", args, { stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+      child = spawn(binary || sshBinary(), args, {
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      });
     } catch (error) {
-      resolve({ code: -1, stdout: "", stderr: String(error.message || error) });
+      resolve({ code: -1, stdout: "", stderr: sshErrorMessage(error) });
       return;
     }
     let stdout = "";
@@ -201,7 +244,7 @@ export function sshExec(profile, command, { input, timeoutMs = 60000, maxBytes =
     child.stderr.on("data", (chunk) => {
       if (stderr.length < maxBytes) stderr += chunk;
     });
-    child.on("error", (error) => finish({ code: -1, stdout, stderr: String(error.message || error) }));
+    child.on("error", (error) => finish({ code: -1, stdout, stderr: sshErrorMessage(error) }));
     child.on("close", (code) => finish({ code: code ?? -1, stdout, stderr }));
     if (input !== undefined) {
       child.stdin.on("error", () => {});
@@ -211,10 +254,16 @@ export function sshExec(profile, command, { input, timeoutMs = 60000, maxBytes =
 }
 
 /** Start a long-lived command over SSH (used for the remote host agent). */
-export function sshSpawn(profile, command, extraOptions = []) {
-  return spawn("ssh", [...sshArgs(profile, extraOptions), command], {
+export function sshSpawn(profile, command, extraOptions = [], { binary } = {}) {
+  const child = spawn(binary || sshBinary(), [...sshArgs(profile, extraOptions), command], {
     stdio: ["pipe", "pipe", "pipe"],
   });
+  // Registered before the caller's listeners so a missing ssh binary reaches
+  // them with a clear, actionable message instead of a bare ENOENT.
+  child.on("error", (error) => {
+    if (error && error.code === "ENOENT") error.message = SSH_MISSING_MESSAGE;
+  });
+  return child;
 }
 
 /** Probe the remote server: shell, node, and sync tools. */

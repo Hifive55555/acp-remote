@@ -16,8 +16,11 @@ import { arch, homedir, platform } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
+import { clientCapabilities } from "./platform.mjs";
 import {
   LOCAL_PROFILE_ID,
+  SSH_MISSING_MESSAGE,
+  findSshBinary,
   isLocalProfile,
   listSshAliases,
   localProfile,
@@ -64,6 +67,34 @@ function envIncludes(conv, side) {
 function usesWorkspaceMount(conv) {
   if (conv.local) return false;
   return normalizeFilesSide(conv.filesSide) === "A" && envIncludes(conv, "B");
+}
+
+export const SHARED_MOUNT_WINDOWS_REASON =
+  "Windows 客户端暂不支持把电脑 A 的工作区共享给服务器 B（需要电脑 A 提供 SSH/SFTP 服务）；请选择“仅 A 环境”，或把工作区放到服务器 B。";
+export const SHARED_MOUNT_HOST_REASON =
+  "服务器没有可用的工作区挂载能力（需要 Linux 服务器并安装 sshfs）；请选择“仅 A 环境”，或把工作区放到服务器 B。";
+
+/**
+ * Why the shared workspace mount (workspace files on A, harness/tools allowed
+ * on B) cannot be offered on this client/server pair, or null when it can.
+ * Legacy hosts report no capabilities and keep the historical behavior.
+ */
+export function sharedMountUnavailableReason({
+  local = false,
+  filesSide,
+  envAllow,
+  clientPlatform = process.platform,
+  remoteInfo,
+} = {}) {
+  if (local) return null;
+  if (normalizeFilesSide(filesSide) !== "A") return null;
+  if (!envIncludes({ envAllow }, "B")) return null;
+  if (clientPlatform === "win32") return SHARED_MOUNT_WINDOWS_REASON;
+  const capabilities = remoteInfo?.capabilities;
+  if (capabilities && typeof capabilities === "object" && capabilities.mount === false) {
+    return SHARED_MOUNT_HOST_REASON;
+  }
+  return null;
 }
 
 function sessionCreateParams(conv, extra = {}) {
@@ -413,7 +444,16 @@ export class Controller extends EventEmitter {
 
   connectionSnapshot(profileId) {
     if (!profileId) {
-      return { status: "offline", profileId: null, label: null, local: false, error: null, info: null, probe: null };
+      return {
+        status: "offline",
+        profileId: null,
+        label: null,
+        local: false,
+        error: null,
+        info: null,
+        probe: null,
+        clientCapabilities: clientCapabilities(),
+      };
     }
     const rt = this.connections.get(profileId);
     const profile = this.state.profiles.find((p) => p.id === profileId);
@@ -427,6 +467,7 @@ export class Controller extends EventEmitter {
       probe: rt?.probe
         ? { nodeVersion: rt.probe.nodeVersion, rsync: Boolean(rt.probe.rsync), tar: Boolean(rt.probe.tar), uname: rt.probe.uname }
         : null,
+      clientCapabilities: clientCapabilities(),
     };
   }
 
@@ -488,6 +529,15 @@ export class Controller extends EventEmitter {
       !match.harness.supportsOnlyA
     ) {
       return `当前服务器上的 Harness「${match.harness.name}」不支持“仅 A 环境”，无法继续这个会话。`;
+    }
+    if (usesWorkspaceMount(conv)) {
+      const reason = sharedMountUnavailableReason({
+        local: conv.local,
+        filesSide: conv.filesSide,
+        envAllow: conv.envAllow,
+        remoteInfo: rt.info,
+      });
+      if (reason) return reason;
     }
     return null;
   }
@@ -555,6 +605,15 @@ export class Controller extends EventEmitter {
         ok: false,
         reason: `当前服务器上的 Harness「${match.harness.name}」不支持“仅 A 环境”，无法切换这个会话；请切回原服务器，或新建会话。`,
       };
+    }
+    if (!targetLocal) {
+      const mountReason = sharedMountUnavailableReason({
+        local: targetLocal,
+        filesSide: files,
+        envAllow,
+        remoteInfo: rt.info,
+      });
+      if (mountReason) return { ok: false, reason: mountReason };
     }
     const workspaceRemote = targetLocal
       ? workspaceLocal
@@ -726,6 +785,9 @@ export class Controller extends EventEmitter {
           hostScriptPath: this.hostScriptPath,
         });
       } else {
+        // Fail early with an actionable message when the system ssh client is
+        // not installed (common on a fresh Windows for shared mount).
+        if (!findSshBinary()) throw new Error(SSH_MISSING_MESSAGE);
         const probe = await probeServer(entry);
         if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
         rt.probe = probe;
@@ -944,6 +1006,15 @@ export class Controller extends EventEmitter {
           error: `该 Harness（${harness.name}）无法隐藏服务器 B 的原生工具，不支持“仅 A 环境”`,
         };
       }
+    }
+    if (!local) {
+      const mountReason = sharedMountUnavailableReason({
+        local,
+        filesSide: files,
+        envAllow: env,
+        remoteInfo: rt.info,
+      });
+      if (mountReason) return { ok: false, error: mountReason };
     }
     let localDir = "";
     if (local || files === "A") {
@@ -1492,6 +1563,8 @@ function publicHostInfo(info) {
     node: info.node,
     home: info.home,
     hostVersion: info.hostVersion,
+    protocol: info.protocol ?? null,
+    capabilities: info.capabilities ?? null,
     harnesses: (info.harnesses || []).map((h) => ({
       id: h.id,
       kind: h.kind,

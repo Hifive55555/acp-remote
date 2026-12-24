@@ -8,7 +8,7 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 
 | 工具 | 作用 |
 | --- | --- |
-| `a_shell` | 在电脑 A 上以工作区为当前目录运行 `bash -lc` 命令 |
+| `a_shell` | 在电脑 A 上以工作区为当前目录运行 shell 命令（Linux 用 `bash -lc`，Windows 用 PowerShell） |
 | `a_read_file` | 读取电脑 A 上的工作区文件（支持行偏移/行数） |
 | `a_write_file` | 写入/创建电脑 A 上的工作区文件 |
 | `a_list_dir` | 列出电脑 A 上的工作区目录 |
@@ -46,6 +46,8 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 
 环境要求：电脑 A 运行 sshd 且允许 TCP 转发（本地 NixOS 的 `/etc/ssh/sshd_config` 默认允许）；服务器 B 安装 `sshfs`（`apt-get install sshfs`）且 `/dev/fuse` 可用（测试的服务器 B 已安装）。如果 A 的 sshd 不在 22 端口，用环境变量 `ACP_REMOTE_A_SSHD_PORT` 指定；用户名用 `ACP_REMOTE_A_USER` 覆盖（默认取当前系统用户）。
 
+> **Windows 客户端注意**：以上共享挂载方案需要电脑 A 运行 sshd 并写入 `authorized_keys`，本版本在 Windows 客户端上**不支持**（新建会话时“A 和 B”选项会置灰并说明原因，控制器也会明确拒绝），`ACP_REMOTE_A_*` 环境变量仅在 Linux 客户端上生效。Windows 客户端请选“仅 A 环境”或把工作区放到服务器 B。详见 [docs/windows.md](docs/windows.md)。
+
 ## 使用
 
 首次安装并启动：
@@ -64,6 +66,18 @@ pnpm dev
 
 > 在 Linux 上首次运行会为 Electron 的沙箱问题自动加上 `--no-sandbox`（`scripts/start.mjs`）。
 > 如果 Electron 二进制没有自动下载，执行一次 `node node_modules/electron/install.js`。
+
+### Windows 客户端
+
+本分支已支持 Windows 客户端（本机模式 + 连接 Linux 服务器 B），当前**只能从源码运行**，没有安装包：
+
+- 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
+- **本机模式**：在 Windows 上安装要用的 Harness（如 `dsh`，npm 安装后是 `.cmd` 包装，Host 会自动找到并经 `cmd.exe` 启动），打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
+- **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会给出中文提示。服务器 B 仍需是 Linux（Node.js >= 18）。
+- **桥接工具**：`a_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
+- **共享挂载（文件在 A + A+B 共享）在 Windows 客户端上暂不支持**；请选“仅 A 环境”（DSH）或“文件在 B · 仅 B 环境”。Linux 客户端保持原有行为。
+
+完整步骤、PowerShell 差异、排错与验证清单见 **[docs/windows.md](docs/windows.md)**；协议与能力协商见 [docs/protocol.md](docs/protocol.md)。
 
 默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。本机需要已安装要用的 Harness（例如 `dsh --profile acp` 在终端可运行）；如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
 
@@ -93,9 +107,11 @@ pnpm dev
 
 ## 服务器 B 需要什么
 
+- 客户端可以是 **Linux 或 Windows**（本版本按这两个平台设计；macOS 未作为目标平台验证）。下面要求针对服务器 B，与客户端平台无关。
 - 已配置好的 SSH 登录（**密钥登录、非交互**；不支持密码登录），你可以在 `~/.ssh/config` 里定义一个 `Host` 别名，或直接填写 IP/端口/私钥路径。
 - Node.js **>= 18**（服务器上 `command -v node` 能找到）。
-- `sshfs` 与 `/dev/fuse`，用于把电脑 A 的工作区挂载到 B（仅“文件 A + 允许 B 环境”的会话需要）。
+- `sshfs` 与 `/dev/fuse`，用于把电脑 A 的工作区挂载到 B（仅“文件 A + 允许 B 环境”的会话需要；**仅 Linux 客户端可用**，Windows 客户端不支持共享挂载）。
+- **服务器 B 本身要求是 Linux**；本版本不支持 Windows 服务器。
 - 要使用的 Harness 已安装在服务器上并可直接运行：
   - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）
   - Codex：`codex-acp`（`npm i -g @zed-industries/codex-acp`，或解包后把 `codex-acp` 链接到 PATH）
@@ -165,7 +181,7 @@ pnpm dev
 Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HTTP）端点，每个 ACP 会话注册一个随机路径的端点，并在 `session/new` / `session/resume` 时通过 `mcpServers` 交给 Harness。Harness 调用这些工具时：
 
 1. B 上的 Host 收到 MCP `tools/call`；
-2. Host 通过已有的 SSH stdio JSON-RPC 通道向客户端 A 发一个 `{type:"rpc", method, params}` 请求；
+2. Host 通过已有的 SSH stdio JSON-RPC 通道向客户端 A 发一个 `{type:"rpc", id, method, params}` 请求；
 3. 客户端 A 在对话的本地工作区中执行命令或读写文件，把结果原样返回；
 4. Host 把结果作为 MCP 工具结果返回给 Harness。
 
@@ -201,6 +217,8 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 3. `session.create` 启动 `dsh --profile acp`，并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/update`、`session/request_permission`、`session/cancel`。
 4. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
+> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`），客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
+
 没有多主机 fabric、没有 FUSE、没有数据库、没有插件系统、没有设备配对——这个原型只保留上面这一条纵向场景。
 
 ## 文件
@@ -209,12 +227,17 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | --- | --- |
 | `host/host.mjs` | 部署到服务器上的零依赖 Host，发现 Harness 并代理 ACP 会话 |
 | `electron/lib/ssh.mjs` | OpenSSH 参数构造、SSH 执行/探测 |
+| `electron/lib/transport.mjs` | 连接抽象：`OpenSshConnection`（系统 ssh）/ `InProcessConnection`（本机）与 `createConnection` |
+| `electron/lib/platform.mjs` | 平台相关纯函数：命令查找（PATH/PATHEXT）、shell 选择、进程树终止、工作区路径边界、客户端能力 |
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限、挂载的状态机 |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
+| `docs/protocol.md` | 客户端 ↔ Host 协议（v2）：分帧、消息、方法、能力协商与兼容规则 |
+| `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
+| `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
 | `src/` | React 界面（参考 Codeg 风格） |
-| `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试 |
+| `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
 
 ## 测试
 
@@ -225,6 +248,7 @@ pnpm test
 - `tests/vertical.test.mjs`：用临时 sshd（只监听 `127.0.0.1`，独立 `HOME`，不动个人 SSH 配置）连接、发现 mock Harness、创建会话、发送消息、审批工具权限、流式回复。
 - `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。
 - `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
+- `tests/platform.test.mjs`、`tests/bridge-windows.test.mjs`、`tests/host-platform.test.mjs`、`tests/transport.test.mjs`：Windows 平台语义（命令查找、`cmd.exe` 启动 `.cmd`/`.bat`、PowerShell 桥接、win32 路径边界、进程树终止、协议 v2 握手与共享挂载拦截）。在 Linux 上通过注入平台语义运行；真实 Windows 机器的人工验证清单见 [docs/windows.md](docs/windows.md)。
 
 手动冒烟（可选，需要本地能跑 `dsh`）：
 
@@ -235,9 +259,11 @@ node --test tests/vertical.test.mjs
 
 ## 已知边界
 
+- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。没有 Windows 安装包/代码签名/自动更新，只能从源码运行。Windows 客户端的自动测试是在 Linux 上以注入平台语义的方式运行的，尚未在真实 Windows 机器上验收（清单见 [docs/windows.md](docs/windows.md)）。
+- **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
-- 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
+- 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。
 - “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote_a` 工具的相对路径定位到 A 的工作区）；只有 DSH 支持该受限模式，Codex 会明确拒绝。
 - 对话标题、工作区列表等保持最小化；没有文件浏览器、diff 视图和独立终端面板（需要终端时可让 Harness 调用 `a_shell`）。

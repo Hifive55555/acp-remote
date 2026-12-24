@@ -1,17 +1,44 @@
 // Client side of the remote host agent: uploads host/host.mjs over SSH once
 // (when its checksum changes), then runs it with stdio JSON-RPC.
 
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { EventEmitter } from "node:events";
-import { shellQuote, sshExec, sshSpawn } from "./ssh.mjs";
+import { clientCapabilities } from "./platform.mjs";
+import { SSH_MISSING_MESSAGE, shellQuote, sshExec } from "./ssh.mjs";
+import { createConnection } from "./transport.mjs";
 
 const HOST_DIR = '"$HOME/.acp-remote"';
 const HOST_FILE = '"$HOME/.acp-remote/host.mjs"';
 
 export function hostChecksum(content) {
   return createHash("sha256").update(content).digest("hex");
+}
+
+/**
+ * Normalize the protocol/capabilities advertised in the host's hello result.
+ * Legacy hosts omit both: protocol becomes null and capabilities stay null so
+ * callers can preserve the old behavior. Malformed values are ignored safely.
+ */
+export function normalizeHostCapabilities(info) {
+  const protocol = Number.isInteger(info?.protocol) ? info.protocol : null;
+  const raw = info?.capabilities;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { protocol, capabilities: null };
+  }
+  const localExec =
+    raw.localExec && typeof raw.localExec === "object" && !Array.isArray(raw.localExec)
+      ? { shell: typeof raw.localExec.shell === "string" ? raw.localExec.shell : null }
+      : null;
+  return {
+    protocol,
+    capabilities: {
+      localExec,
+      clientBridge: raw.clientBridge === true,
+      processTreeKill: raw.processTreeKill === true,
+      mount: raw.mount === true,
+    },
+  };
 }
 
 /** Upload host/host.mjs to the server when the remote copy differs. */
@@ -41,6 +68,15 @@ export class HostAgent extends EventEmitter {
     this.hostScriptPath = options.hostScriptPath || null;
     /** Port on A that B's localhost should tunnel back to (A's sshd). */
     this.reverseForwardPort = Number(options.reverseForwardPort) || null;
+    /** Transport used to start the host process; injectable for future transports/tests. */
+    this.connection =
+      options.connection ||
+      createConnection(profile, {
+        nodePath,
+        hostScriptPath: this.hostScriptPath,
+        env: options.env,
+        local: this.local,
+      });
     this.tunnelPort = null;
     this.tunnelWaiters = [];
     this.child = null;
@@ -53,19 +89,13 @@ export class HostAgent extends EventEmitter {
 
   start() {
     if (this.local) {
-      const env = { ...process.env };
-      // Under Electron, process.execPath is the app binary; run it as Node.
-      if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
-      this.child = spawn(this.nodePath, [this.hostScriptPath], {
-        stdio: ["pipe", "pipe", "pipe"],
-        env,
-      });
+      this.child = this.connection.spawnLocal(this.nodePath, [this.hostScriptPath]);
     } else {
       const command = `${shellQuote(this.nodePath)} ${HOST_FILE}`;
       const extra = this.reverseForwardPort
         ? ["-R", `0:127.0.0.1:${this.reverseForwardPort}`]
         : [];
-      this.child = sshSpawn(this.profile, command, extra);
+      this.child = this.connection.spawnRemote(command, { extraArgs: extra });
     }
     this.alive = true;
     this.stderrTail = "";
@@ -82,7 +112,13 @@ export class HostAgent extends EventEmitter {
         this.resolveTunnel(null);
       }
     });
-    this.child.on("error", (error) => this.handleExit(null, null, String(error.message || error)));
+    this.child.on("error", (error) => {
+      const message =
+        !this.local && error?.code === "ENOENT"
+          ? SSH_MISSING_MESSAGE
+          : String(error?.message || error);
+      this.handleExit(null, null, message);
+    });
     this.child.on("close", (code, signal) => this.handleExit(code, signal));
 
     this.rl = createInterface({ input: this.child.stdout });
@@ -204,7 +240,7 @@ export class HostAgent extends EventEmitter {
   }
 
   async hello() {
-    return this.request("hello", {}, 30000);
+    return this.request("hello", { clientCapabilities: clientCapabilities() }, 30000);
   }
 
   stop() {
