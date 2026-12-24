@@ -2,7 +2,18 @@
 
 一个极简的桌面原型：**工作区留在你的电脑上，Harness（如 DSH）在你自己的服务器上运行。**
 
-个人电脑 A 打开桌面客户端，通过 SSH 连接到服务器 B；在 B 上发现可用的 Harness 实例（测试用 DSH），选一个本地工作区，然后像平常一样和它对话。回合结束时，服务器上的改动会写回本地工作区。
+个人电脑 A 打开桌面客户端，通过 SSH 连接到服务器 B；在 B 上发现可用的 Harness 实例（DSH、Codex 等），选一个本地工作区，然后像平常一样和它对话。回合结束时，服务器上的改动会写回本地工作区。
+
+Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执行；同时每个会话都会自动附加一组 `acp_remote_a` 工具，让 B 上的 Harness 能在你的电脑 A 上执行命令和读写工作区文件：
+
+| 工具 | 作用 |
+| --- | --- |
+| `a_shell` | 在电脑 A 上以工作区为当前目录运行 `bash -lc` 命令 |
+| `a_read_file` | 读取电脑 A 上的工作区文件（支持行偏移/行数） |
+| `a_write_file` | 写入/创建电脑 A 上的工作区文件 |
+| `a_list_dir` | 列出电脑 A 上的工作区目录 |
+
+路径被限制在当前对话的本地工作区内（包括符号链接解析后），越界请求会被拒绝。
 
 ## 使用
 
@@ -42,7 +53,8 @@ pnpm dev
 - `rsync` 或 `tar`，用于同步工作区（有 `rsync` 时使用增量同步，否则回退到 tar 流）。
 - 要使用的 Harness 已安装在服务器上并可直接运行：
   - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）
-  - 可选的内置探测：`codex-acp`、`claude-agent-acp`、`agy acp ...`
+  - Codex：`codex-acp`（`npm i -g @zed-industries/codex-acp`，或解包后把 `codex-acp` 链接到 PATH）
+  - 可选的内置探测：`claude-agent-acp`、`agy acp ...`
 - **DSH 的 API 密钥**：Harness 进程继承远程 SSH 会话的环境。如果 `dsh` 在你的服务器上需要 `DEEPSEEK_API_KEY`，把它放到服务器的 `~/.acp-remote/env`（每行 `KEY=VALUE`，支持 `#` 注释和引号），例如：
 
   ```sh
@@ -61,6 +73,7 @@ pnpm dev
 - `~/.acp-remote/env`（`600`）：`GATEWAY_API_KEY=...`
 - `~/.acp-remote/host.mjs`：由客户端自动上传
 - `~/.acp-remote/workspaces/`：每个对话对应的服务器工作区副本
+- Codex ACP `0.16.0` 安装在 `/opt/codex-acp`，启动器 `/usr/local/bin/codex-acp`；`~/.codex/config.toml` 通过 `https://api.example.com/v1`（Responses API）使用 `gpt-6.3-astra`
 
 验证结果：DSH 握手正常，真实模型回复正常（`deepseek-flash`），工作区经 `tar` 流同步往返正常。
 
@@ -90,6 +103,17 @@ pnpm dev
 - 每轮结束后做一次 服务器 → 本地 的增量同步。
 - 默认排除：`node_modules`、`target`、`.qc`、`.venv`、`.DS_Store`。
 - 删除对话只清理本机的会话记录，不会删除服务器上的目录或本地文件。
+
+## 电脑 A 桥接工具的工作方式
+
+Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HTTP）端点，每个 ACP 会话注册一个随机路径的端点，并在 `session/new` / `session/resume` 时通过 `mcpServers` 交给 Harness。Harness 调用这些工具时：
+
+1. B 上的 Host 收到 MCP `tools/call`；
+2. Host 通过已有的 SSH stdio JSON-RPC 通道向客户端 A 发一个 `{type:"rpc", method, params}` 请求；
+3. 客户端 A 在对话的本地工作区中执行命令或读写文件，把结果原样返回；
+4. Host 把结果作为 MCP 工具结果返回给 Harness。
+
+整个过程不需要新的端口、反向隧道或 SSH 连接；任一端断开时挂起的桥接请求会被拒绝，Harness 会收到工具错误。Tool 卡片会把它们显示为「在电脑 A 上执行命令 / 读取电脑 A 上的文件」等。
 
 ## 架构
 
@@ -147,6 +171,6 @@ node --test tests/vertical.test.mjs
 - 同一时刻只保持一个服务器连接。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
 - 同步只做追加/更新，不做删除传播。
-- 对话标题、工作区列表等保持最小化；没有文件浏览器、diff 视图和终端。
+- 对话标题、工作区列表等保持最小化；没有文件浏览器、diff 视图和独立终端面板（需要终端时可让 Harness 调用 `a_shell`）。
 - 远程 Harness 进程在 SSH 断开时会由 Host 结束；重新连接后发送消息会尝试用 DSH 的 `session/resume` 恢复会话，失败则自动新建。
 - 取消对话只清理本机记录，不删除服务器上的工作区目录。

@@ -86,7 +86,7 @@ export function NewConversationModal({
   return (
     <Modal
       title="新对话"
-      subtitle={`Harness 在 ${connection.info?.hostname || "服务器"} 上运行，工作区留在你的电脑`}
+      subtitle={`Harness 在 ${connection.info?.hostname || "服务器"} 上运行，工作区留在你的电脑；它也能通过 acp_remote_a 工具在你的电脑上执行命令和读写文件`}
       onClose={creating ? () => {} : onClose}
       wide
       footer={

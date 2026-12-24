@@ -140,7 +140,13 @@ export function Composer({
         </div>
         <div className="composer-foot">
           <div className="composer-hint">{hint}</div>
-          <div style={{ flex: "none", display: "flex", gap: 8 }}>
+          <div style={{ flex: "none", display: "flex", gap: 8, alignItems: "center" }}>
+            <span
+              title="Harness 运行在服务器 B；会话里的 acp_remote_a 工具（a_shell / a_read_file / a_write_file / a_list_dir）会在你的电脑 A 上执行，路径限制在当前工作区"
+              style={{ whiteSpace: "nowrap" }}
+            >
+              A · B 工具
+            </span>
             {showUsage ? (
               <span>
                 上下文 {usage.contextUsed ?? "—"}

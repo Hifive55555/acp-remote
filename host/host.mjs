@@ -4,16 +4,19 @@
 //
 // It owns remote harness processes (ACP agents such as DSH), exposes the
 // harness instances installed on this server, and proxies ACP session events
-// and permission requests back to the client. No ports are opened and no
-// files are served: the client uses separate SSH commands for workspace sync.
+// and permission requests back to the client. Each ACP session also gets a
+// localhost MCP endpoint ("acp_remote_a") whose tools run on the user's own
+// computer (the desktop client) over the same stdio channel. The client uses
+// separate SSH commands for workspace sync.
 //
 // Zero dependencies. Node.js >= 18.
 
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { join, isAbsolute } from "node:path";
+import { dirname, join, isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 
 export const HOST_VERSION = "0.1.0";
@@ -150,8 +153,34 @@ function versionOf(binary, versionArgs) {
     return firstLine(out) || null;
   } catch (error) {
     const out = firstLine(error?.stdout) || firstLine(error?.stderr);
+    const raw = `${error?.stderr || ""}\n${error?.stdout || ""}`;
+    if (/unexpected argument/i.test(raw) || /--version.*(?:not found|unsupported)/i.test(raw) || (out && /^error:/i.test(out))) {
+      return packageVersionNear(binary);
+    }
     return out || null;
   }
+}
+
+/** Some ACP adapters (codex-acp) have no --version flag; read their package.json. */
+function packageVersionNear(binary) {
+  try {
+    let dir = dirname(realpathSync(binary));
+    for (let i = 0; i < 6; i++) {
+      const pkg = join(dir, "package.json");
+      if (existsSync(pkg)) {
+        const parsed = JSON.parse(readFileSync(pkg, "utf8"));
+        if (parsed && typeof parsed.version === "string" && String(parsed.name || "").includes("codex-acp")) {
+          return parsed.version;
+        }
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
 }
 
 function readCustomHarnesses() {
@@ -219,11 +248,261 @@ function acpError(code, message) {
   return error;
 }
 
+// ---------------------------------------------------------------------------
+// Computer-A bridge (MCP over localhost HTTP)
+//
+// ACP agents run on this server (B). DSH and codex-acp do not use the ACP
+// client's fs/terminal capabilities, so we hand each session an MCP server
+// whose tools forward work to the desktop client (A) over the existing stdio
+// channel. The agent keeps its native tools on B and also gains tools that
+// run on A.
+// ---------------------------------------------------------------------------
+
+const bridge = {
+  server: null,
+  port: null,
+  ids: new Set(),
+  pending: new Map(),
+  nextId: 1,
+};
+
+const A_TOOLS = [
+  {
+    name: "a_shell",
+    description:
+      "Run a shell command on computer A, the user's own desktop machine (the machine running the ACP Remote client), " +
+      "with its working directory set to the conversation's local workspace. Use this when a command must run on A " +
+      "rather than on this server B. Returns stdout, stderr and the exit code.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "Shell command executed with bash -lc on computer A" },
+        timeoutMs: { type: "number", description: "Optional timeout in milliseconds (default 60000, max 600000)" },
+      },
+      required: ["command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "a_read_file",
+    description:
+      "Read a UTF-8 text file on computer A. Paths are relative to the conversation's local workspace on A " +
+      "(or an absolute path inside it). This reads the user's real local files, not the copy on server B.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to the workspace on A" },
+        offset: { type: "number", description: "Optional 1-based line offset" },
+        limit: { type: "number", description: "Optional maximum number of lines" },
+      },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "a_write_file",
+    description:
+      "Write a UTF-8 text file on computer A inside the conversation's local workspace. " +
+      "Use this to create or replace a file in the user's real local workspace on A.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "File path relative to the workspace on A" },
+        content: { type: "string", description: "Full new file content" },
+      },
+      required: ["path", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "a_list_dir",
+    description:
+      "List entries of a directory on computer A inside the conversation's local workspace. " +
+      "Returns names and whether each entry is a directory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Directory path relative to the workspace on A (default '.')" },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+/** Send a request from the server Host to the desktop client (A). */
+function callClient(method, params, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const id = `srv-${bridge.nextId++}`;
+    const timer = setTimeout(() => {
+      bridge.pending.delete(id);
+      reject(new Error(`${method} 在电脑 A 上执行超时`));
+    }, timeoutMs);
+    bridge.pending.set(id, { resolve, reject, timer });
+    send({ type: "rpc", id, method, params });
+  });
+}
+
+function handleClientRpcResult(msg) {
+  const entry = bridge.pending.get(msg.id);
+  if (!entry) return;
+  bridge.pending.delete(msg.id);
+  clearTimeout(entry.timer);
+  if (msg.error) entry.reject(new Error(msg.error.message || String(msg.error)));
+  else entry.resolve(msg.result ?? null);
+}
+
+async function handleMcpMessage(bridgeId, msg) {
+  if (!msg || typeof msg !== "object") return null;
+  // Notifications (no id) get no response body.
+  if (msg.id === undefined || msg.id === null) return null;
+  const ok = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
+  const err = (code, message) => ({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
+  switch (msg.method) {
+    case "initialize": {
+      const requested =
+        msg.params && typeof msg.params.protocolVersion === "string" ? msg.params.protocolVersion : "2025-06-18";
+      return ok({
+        protocolVersion: requested,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "acp-remote-a", version: HOST_VERSION },
+      });
+    }
+    case "ping":
+      return ok({});
+    case "tools/list":
+      return ok({ tools: A_TOOLS });
+    case "resources/list":
+      return ok({ resources: [] });
+    case "prompts/list":
+      return ok({ prompts: [] });
+    case "logging/setLevel":
+      return ok({});
+    case "tools/call": {
+      const name = msg.params?.name;
+      const args = msg.params?.arguments || {};
+      try {
+        const result = await runATool(bridgeId, name, args);
+        return ok({ content: [{ type: "text", text: String(result?.text ?? "") }], isError: Boolean(result?.isError) });
+      } catch (error) {
+        return ok({
+          content: [{ type: "text", text: `error: ${error?.message ? String(error.message) : String(error)}` }],
+          isError: true,
+        });
+      }
+    }
+    default:
+      return err(-32601, `Method not found: ${msg.method}`);
+  }
+}
+
+async function runATool(bridgeId, name, args) {
+  if (name === "a_shell") {
+    if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command is required");
+    const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 60000, 1000), 600000);
+    return callClient("bridge.shell", { bridgeId, command: args.command, timeoutMs }, timeoutMs + 10000);
+  }
+  if (name === "a_read_file") {
+    return callClient(
+      "bridge.readFile",
+      { bridgeId, path: args.path, offset: args.offset, limit: args.limit },
+      30000,
+    );
+  }
+  if (name === "a_write_file") {
+    return callClient("bridge.writeFile", { bridgeId, path: args.path, content: args.content }, 30000);
+  }
+  if (name === "a_list_dir") {
+    return callClient("bridge.listDir", { bridgeId, path: args.path ?? "." }, 30000);
+  }
+  throw new Error(`unknown tool: ${name}`);
+}
+
+function startMcpServer() {
+  if (bridge.server) return Promise.resolve(bridge.port);
+  bridge.server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      const match = url.pathname.match(/^\/mcp\/([A-Za-z0-9-]+)$/);
+      const bridgeId = match ? match[1] : null;
+      if (!bridgeId || !bridge.ids.has(bridgeId)) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("not found");
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(405, { Allow: "POST" });
+        res.end();
+        return;
+      }
+      if (req.method === "DELETE") {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      if (req.method !== "POST") {
+        res.writeHead(405, { Allow: "POST" });
+        res.end();
+        return;
+      }
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 4 * 1024 * 1024) {
+          res.writeHead(413);
+          res.end();
+          return;
+        }
+      }
+      let payload;
+      try {
+        payload = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }));
+        return;
+      }
+      const items = Array.isArray(payload) ? payload : [payload];
+      const responses = [];
+      for (const item of items) {
+        const response = await handleMcpMessage(bridgeId, item);
+        if (response) responses.push(response);
+      }
+      if (!responses.length) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      const out = Array.isArray(payload) ? responses : responses[0];
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(out));
+    } catch (error) {
+      try {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message: String(error?.message || error) } }),
+        );
+      } catch {
+        /* ignore */
+      }
+    }
+  });
+  return new Promise((resolve, reject) => {
+    bridge.server.once("error", reject);
+    bridge.server.listen(0, "127.0.0.1", () => {
+      const address = bridge.server.address();
+      bridge.port = typeof address === "object" && address ? address.port : 0;
+      resolve(bridge.port);
+    });
+  });
+}
+
 class AcpSession {
-  constructor({ id, harness, cwd }) {
+  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null }) {
     this.id = id;
     this.harness = harness;
     this.cwd = cwd;
+    this.mcpServers = mcpServers;
+    this.bridgeId = bridgeId;
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -445,7 +724,7 @@ class AcpSession {
   async newSession() {
     const result = await this.request(
       "session/new",
-      { cwd: this.cwd, mcpServers: [] },
+      { cwd: this.cwd, mcpServers: this.mcpServers },
       60000,
     );
     if (!result || typeof result.sessionId !== "string" || !result.sessionId) {
@@ -468,7 +747,7 @@ class AcpSession {
     const method = capabilities.sessionCapabilities?.resume ? "session/resume" : "session/load";
     const result = await this.request(
       method,
-      { sessionId: nativeSessionId, cwd: this.cwd, mcpServers: [] },
+      { sessionId: nativeSessionId, cwd: this.cwd, mcpServers: this.mcpServers },
       60000,
     );
     this.acpSessionId = nativeSessionId;
@@ -602,7 +881,27 @@ async function handleRequest(msg) {
         const harness = harnesses.find((h) => h.id === harnessId);
         if (!harness || !harness.available) throw acpError("EUNSUPPORTED", "指定的 harness 实例不可用");
         const sessionId = randomUUID();
-        const session = new AcpSession({ id: sessionId, harness, cwd });
+        // Give the agent a localhost MCP endpoint whose tools execute on the
+        // desktop client (computer A) through the existing stdio channel.
+        const useBridge = params.clientBridge !== false;
+        let bridgeId = null;
+        const mcpServers = [];
+        if (useBridge) {
+          try {
+            const port = await startMcpServer();
+            bridgeId = `b-${randomUUID()}`;
+            bridge.ids.add(bridgeId);
+            mcpServers.push({
+              type: "http",
+              name: "acp_remote_a",
+              url: `http://127.0.0.1:${port}/mcp/${bridgeId}`,
+              headers: [],
+            });
+          } catch (error) {
+            log("failed to start A bridge", error.message);
+          }
+        }
+        const session = new AcpSession({ id: sessionId, harness, cwd, mcpServers, bridgeId });
         session.start();
         try {
           const init = await session.initialize();
@@ -623,10 +922,12 @@ async function handleRequest(msg) {
               capabilities: session.capabilities,
               configOptions: session.configOptions,
               initResult: init ?? null,
+              bridge: bridgeId ? { id: bridgeId, tools: A_TOOLS.map((t) => t.name) } : null,
             },
           });
         } catch (error) {
           await session.close().catch(() => {});
+          if (bridgeId) bridge.ids.delete(bridgeId);
           throw error;
         }
         return;
@@ -704,6 +1005,7 @@ async function handleRequest(msg) {
       case "session.close": {
         const session = requireSession(params.sessionId);
         sessions.delete(params.sessionId);
+        if (session.bridgeId) bridge.ids.delete(session.bridgeId);
         await session.close().catch(() => {});
         send({ id, result: { ok: true } });
         return;
@@ -722,6 +1024,17 @@ async function handleRequest(msg) {
 }
 
 function cleanupAndExit(code) {
+  bridge.ids.clear();
+  for (const entry of bridge.pending.values()) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error("连接已关闭"));
+  }
+  bridge.pending.clear();
+  try {
+    bridge.server?.close();
+  } catch {
+    /* ignore */
+  }
   for (const session of sessions.values()) {
     try {
       session.proc?.kill("SIGTERM");
@@ -745,6 +1058,10 @@ function main() {
       return;
     }
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "rpc") {
+      handleClientRpcResult(msg);
+      return;
+    }
     if (typeof msg.method !== "string") return;
     handleRequest(msg).catch((error) => fail(error, msg.id));
   });

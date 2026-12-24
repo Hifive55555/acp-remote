@@ -100,7 +100,31 @@ export class HostAgent extends EventEmitter {
       return;
     }
     if (typeof msg.method === "string") {
-      this.emit("notification", msg);
+      if (msg.type === "rpc") this.emit("rpc", msg);
+      else this.emit("notification", msg);
+      return;
+    }
+  }
+
+  /** Answer a Host -> client RPC (the "computer A" bridge). */
+  sendRpcResult(id, result) {
+    if (!this.alive || !this.child?.stdin?.writable) return;
+    try {
+      this.child.stdin.write(JSON.stringify({ type: "rpc", id, result }) + "\n");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  sendRpcError(id, error) {
+    if (!this.alive || !this.child?.stdin?.writable) return;
+    try {
+      this.child.stdin.write(
+        JSON.stringify({ type: "rpc", id, error: { message: error?.message ? String(error.message) : String(error) } }) +
+          "\n",
+      );
+    } catch {
+      /* ignore */
     }
   }
 

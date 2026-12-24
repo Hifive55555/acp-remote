@@ -9,6 +9,7 @@ import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import { listSshAliases, probeServer, profileLabel, publicProfile } from "./ssh.mjs";
 import { pullWorkspace, pushWorkspace } from "./sync.mjs";
+import { handleBridgeRpc } from "./bridge-a.mjs";
 
 const STATUS_LABELS = {
   idle: "就绪",
@@ -58,6 +59,16 @@ function toolSummary(content) {
     return text || null;
   }
   return null;
+}
+
+/** Friendlier labels for the MCP tools that run on the desktop computer A. */
+function prettyToolTitle(title) {
+  if (typeof title !== "string") return title;
+  if (/a_shell\b/.test(title)) return "在电脑 A 上执行命令";
+  if (/a_read_file\b/.test(title)) return "读取电脑 A 上的文件";
+  if (/a_write_file\b/.test(title)) return "写入电脑 A 上的文件";
+  if (/a_list_dir\b/.test(title)) return "列出电脑 A 上的目录";
+  return title;
 }
 
 export class Controller extends EventEmitter {
@@ -253,6 +264,7 @@ export class Controller extends EventEmitter {
       const agent = new HostAgent(entry, probe.nodePath);
       rt.agent = agent;
       agent.on("notification", (msg) => this.onHostNotification(entry.id, msg));
+      agent.on("rpc", (msg) => this.onHostRpc(agent, entry.id, msg));
       agent.on("exit", (info) => this.onAgentExit(entry.id, info, agent));
       agent.start();
       const info = await agent.hello();
@@ -431,7 +443,12 @@ export class Controller extends EventEmitter {
       conv.status = "idle";
       conv.statusText = null;
       conv.updatedAt = nowIso();
-      this.runtime.set(id, { hostSessionId: result.sessionId, turnId: null, running: false });
+      this.runtime.set(id, {
+        hostSessionId: result.sessionId,
+        turnId: null,
+        running: false,
+        bridgeId: result.bridge?.id || null,
+      });
       this.save();
       this.emitState();
       return { ok: true, id };
@@ -498,7 +515,12 @@ export class Controller extends EventEmitter {
       conv.status = "idle";
       conv.statusText = null;
       conv.error = null;
-      const entry = { hostSessionId: result.sessionId, turnId: null, running: false };
+      const entry = {
+        hostSessionId: result.sessionId,
+        turnId: null,
+        running: false,
+        bridgeId: result.bridge?.id || null,
+      };
       this.runtime.set(conv.id, entry);
       this.save();
       this.emitState();
@@ -663,7 +685,7 @@ export class Controller extends EventEmitter {
           block = { type: "tool", toolCallId, title: "工具调用", status: "pending", kind: null, summary: null };
           blocks.push(block);
         }
-        if (typeof update.title === "string" && update.title) block.title = update.title;
+        if (typeof update.title === "string" && update.title) block.title = prettyToolTitle(update.title);
         if (typeof update.kind === "string") block.kind = update.kind;
         if (update.status) block.status = normalizeToolStatus(update.status);
         if (update.rawInput !== undefined) block.rawInput = typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
@@ -742,6 +764,28 @@ export class Controller extends EventEmitter {
       if (rt?.hostSessionId === hostSessionId) return conv;
     }
     return null;
+  }
+
+  /**
+   * A Host -> client RPC: the remote harness asked for a tool that must run on
+   * computer A. The workspace is resolved from the bridged conversation so
+   * both file tools and the shell stay inside that local workspace.
+   */
+  onHostRpc(agent, profileId, msg) {
+    const { id, method, params } = msg;
+    let workspace = null;
+    const bridgeId = params?.bridgeId;
+    for (const conv of this.state.conversations) {
+      if (conv.profileId !== profileId) continue;
+      const entry = this.runtime.get(conv.id);
+      if (entry?.bridgeId && entry.bridgeId === bridgeId) {
+        workspace = conv.workspaceLocal;
+        break;
+      }
+    }
+    handleBridgeRpc(method, params, () => workspace)
+      .then((result) => agent.sendRpcResult(id, result ?? null))
+      .catch((error) => agent.sendRpcError(id, error));
   }
 
   // -------------------------------------------------------------------------
