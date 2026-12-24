@@ -25,7 +25,7 @@ export type HostInfo = {
 export type ServerProfile = {
   id: string;
   name?: string;
-  mode: "alias" | "manual";
+  mode: "alias" | "manual" | "local";
   alias: string;
   host: string;
   port?: number;
@@ -48,6 +48,8 @@ export type Connection = {
   status: ConnectionStatus;
   profileId: string | null;
   label: string | null;
+  /** True when the active server is the built-in localhost (this very app). */
+  local?: boolean;
   error: string | null;
   info: HostInfo | null;
   probe: { nodeVersion: string | null; rsync: boolean; tar: boolean; uname: string | null } | null;
@@ -151,6 +153,8 @@ export type Conversation = {
   updatedAt: string;
   profileId: string;
   hostName: string;
+  /** Localhost conversation: workspace and environment are the same machine. */
+  local?: boolean;
   harnessId: string;
   harnessKind: string;
   harnessLabel: string;
@@ -190,6 +194,7 @@ export const EMPTY_CONNECTION: Connection = {
   status: "offline",
   profileId: null,
   label: null,
+  local: false,
   error: null,
   info: null,
   probe: null,

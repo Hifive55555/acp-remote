@@ -20,7 +20,13 @@ const SUGGESTIONS = [
   "为这个目录补一份 README",
 ];
 
-function StatusPill({ conversation }: { conversation: Conversation }) {
+function StatusPill({
+  conversation,
+  connected,
+}: {
+  conversation: Conversation;
+  connected: boolean;
+}) {
   const status = conversation.status;
   if (status === "running") {
     return (
@@ -47,6 +53,14 @@ function StatusPill({ conversation }: { conversation: Conversation }) {
     );
   }
   if (status === "disconnected") {
+    if (connected) {
+      return (
+        <span className="pill warn">
+          <AlertTriangle size={11} />
+          待恢复
+        </span>
+      );
+    }
     return (
       <span className="pill err">
         <AlertTriangle size={11} />
@@ -133,13 +147,15 @@ export function ConversationView({
               <span>{conversation.hostName}</span>
               <span className="dot">·</span>
               <span>
-                文件 {conversation.filesSide === "B" ? "B" : "A"} · {envLabel(envAllowOf(conversation))}
+                {conversation.local
+                  ? "本机 · 工作区与环境统一"
+                  : `文件 ${conversation.filesSide === "B" ? "B" : "A"} · ${envLabel(envAllowOf(conversation))}`}
               </span>
             </div>
           </div>
         </div>
         <div className="header-right">
-          <StatusPill conversation={conversation} />
+          <StatusPill conversation={conversation} connected={connected} />
           <button
             className="icon-btn"
             title="删除对话"
@@ -248,7 +264,9 @@ export function ConversationView({
             <div className="banner warn">
               <AlertTriangle size={14} />
               <div>
-                与服务器的连接已断开，当前会话处于暂停状态。请在左侧重新连接服务器；重连后发送消息会自动恢复这个远程会话。
+                {connected
+                  ? "远程会话已结束，当前处于暂停状态。发送消息会自动恢复这个远程会话；若无法恢复，将自动新建一个会话。"
+                  : "与服务器的连接已断开，当前会话处于暂停状态。请在左侧重新连接服务器；重连后发送消息会自动恢复这个远程会话。"}
               </div>
             </div>
           ) : null}
@@ -257,7 +275,7 @@ export function ConversationView({
 
       <Composer
         conversation={conversation}
-        disabled={!connected || conversation.status === "disconnected"}
+        disabled={!connected}
         draft={draft}
         onDraftChange={setDraft}
         onSend={handleSend}

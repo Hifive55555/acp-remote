@@ -51,7 +51,12 @@ export function envLabel(envAllow?: "A" | "B" | "AB"): string {
 }
 
 /** Files on A while B may run commands: B mounts A's workspace with sshfs. */
-export function usesFilesMount(conv: { filesSide?: "A" | "B"; envAllow?: "A" | "B" | "AB" }): boolean {
+export function usesFilesMount(conv: {
+  filesSide?: "A" | "B";
+  envAllow?: "A" | "B" | "AB";
+  local?: boolean;
+}): boolean {
+  if (conv.local) return false;
   const files = conv.filesSide === "B" ? "B" : "A";
   return files === "A" && envAllowOf(conv) !== "A";
 }

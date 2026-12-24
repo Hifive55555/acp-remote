@@ -1,6 +1,7 @@
 // Client side of the remote host agent: uploads host/host.mjs over SSH once
 // (when its checksum changes), then runs it with stdio JSON-RPC.
 
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { EventEmitter } from "node:events";
@@ -35,6 +36,9 @@ export class HostAgent extends EventEmitter {
     super();
     this.profile = profile;
     this.nodePath = nodePath;
+    /** Localhost mode: run host/host.mjs as a local child instead of over SSH. */
+    this.local = Boolean(options.local);
+    this.hostScriptPath = options.hostScriptPath || null;
     /** Port on A that B's localhost should tunnel back to (A's sshd). */
     this.reverseForwardPort = Number(options.reverseForwardPort) || null;
     this.tunnelPort = null;
@@ -48,11 +52,21 @@ export class HostAgent extends EventEmitter {
   }
 
   start() {
-    const command = `${shellQuote(this.nodePath)} ${HOST_FILE}`;
-    const extra = this.reverseForwardPort
-      ? ["-R", `0:127.0.0.1:${this.reverseForwardPort}`]
-      : [];
-    this.child = sshSpawn(this.profile, command, extra);
+    if (this.local) {
+      const env = { ...process.env };
+      // Under Electron, process.execPath is the app binary; run it as Node.
+      if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+      this.child = spawn(this.nodePath, [this.hostScriptPath], {
+        stdio: ["pipe", "pipe", "pipe"],
+        env,
+      });
+    } else {
+      const command = `${shellQuote(this.nodePath)} ${HOST_FILE}`;
+      const extra = this.reverseForwardPort
+        ? ["-R", `0:127.0.0.1:${this.reverseForwardPort}`]
+        : [];
+      this.child = sshSpawn(this.profile, command, extra);
+    }
     this.alive = true;
     this.stderrTail = "";
 
@@ -81,7 +95,7 @@ export class HostAgent extends EventEmitter {
     this.resolveTunnel(null);
     const tail = (this.stderrTail || "").trim().slice(-800);
     const error = new Error(
-      `远程 Host 连接已断开 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
+      `Host 连接已断开 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
         (extra ? `: ${extra}` : tail ? `: ${tail}` : ""),
     );
     for (const entry of this.pending.values()) {
@@ -170,7 +184,7 @@ export class HostAgent extends EventEmitter {
   request(method, params = {}, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
       if (!this.alive) {
-        reject(new Error("远程 Host 未连接"));
+        reject(new Error("Host 未连接"));
         return;
       }
       const id = ++this.nextId;

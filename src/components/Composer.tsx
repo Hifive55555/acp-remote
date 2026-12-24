@@ -66,6 +66,8 @@ export function Composer({
         <span style={{ color: "var(--destructive)" }}>上一回合出错</span>
       </>
     );
+  } else if (conversation.local) {
+    hint = <span>本机服务：工作区与命令环境都在同一台电脑上</span>;
   } else if (usesFilesMount(conversation)) {
     hint = <span>服务器 B 通过 SSHFS 挂载电脑 A 的工作区，文件只有一份，无需同步</span>;
   } else if (conversation.filesSide === "B") {
@@ -139,10 +141,16 @@ export function Composer({
           <div className="composer-hint">{hint}</div>
           <div style={{ flex: "none", display: "flex", gap: 8, alignItems: "center" }}>
             <span
-              title={`文件 ${conversation.filesSide === "B" ? "B" : "A"} (${filesPathOf(conversation)}) · ${envLabel(conversation.envAllow)}`}
+              title={
+                conversation.local
+                  ? `本机 (${filesPathOf(conversation)})`
+                  : `文件 ${conversation.filesSide === "B" ? "B" : "A"} (${filesPathOf(conversation)}) · ${envLabel(conversation.envAllow)}`
+              }
               style={{ whiteSpace: "nowrap" }}
             >
-              {conversation.filesSide === "B" ? "文件 B" : "文件 A"} · {envLabel(conversation.envAllow)}
+              {conversation.local
+                ? "本机"
+                : `${conversation.filesSide === "B" ? "文件 B" : "文件 A"} · ${envLabel(conversation.envAllow)}`}
             </span>
             {showUsage ? (
               <span>

@@ -79,7 +79,9 @@ export function Sidebar({
           <span className={`conn-dot ${connection.status}`} />
           <span className="conn-name">
             {online
-              ? info?.hostname || connection.label || "服务器"
+              ? connection.local
+                ? connection.label || "本机 (localhost)"
+                : info?.hostname || connection.label || "服务器"
               : connection.status === "connecting"
                 ? connection.label || "正在连接服务器…"
                 : connection.label || "未连接服务器"}
@@ -97,7 +99,7 @@ export function Sidebar({
         ) : connection.status === "connecting" ? (
           <div className="conn-meta">
             <Spinner size={12} />
-            <span>正在通过 SSH 连接并启动 Host…</span>
+            <span>{connection.local ? "正在启动本机 Host…" : "正在通过 SSH 连接并启动 Host…"}</span>
           </div>
         ) : connection.error ? (
           <div className="conn-meta" style={{ color: "var(--destructive)" }}>
@@ -107,7 +109,7 @@ export function Sidebar({
         ) : (
           <div className="conn-meta">
             <Unplug size={12} />
-            <span>工作区与命令环境由每个会话决定</span>
+            <span>{connection.local ? "本机工作区与命令环境统一" : "工作区与命令环境由每个会话决定"}</span>
           </div>
         )}
         {online ? (
@@ -146,7 +148,7 @@ export function Sidebar({
           <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: 12 }}>
             <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
             <div>还没有对话</div>
-            <div style={{ marginTop: 2 }}>连接服务器后点击「新对话」</div>
+            <div style={{ marginTop: 2 }}>连接本机或服务器后点击「新对话」</div>
           </div>
         ) : (
           conversations.map((conv) => {

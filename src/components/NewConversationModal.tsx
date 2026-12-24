@@ -23,6 +23,7 @@ export function NewConversationModal({
 }) {
   const harnesses = connection.info?.harnesses || [];
   const available = harnesses.filter((h) => h.available);
+  const local = Boolean(connection.local);
   const [harnessId, setHarnessId] = useState<string>("");
   const [workspace, setWorkspace] = useState("");
   const [remoteWorkspace, setRemoteWorkspace] = useState("");
@@ -62,23 +63,32 @@ export function NewConversationModal({
     }
   };
 
-  const canCreate =
-    Boolean(harnessId) && (filesSide === "B" || Boolean(workspace.trim())) && !creating;
+  const canCreate = Boolean(harnessId) && (local || filesSide === "B" || Boolean(workspace.trim())) && !creating;
 
   const submit = async () => {
     if (!canCreate) return;
     setCreating(true);
     setError(null);
     try {
-      const result = await onCreate({
-        harnessId,
-        localWorkspace: filesSide === "A" ? workspace.trim() : undefined,
-        remoteWorkspace: filesSide === "B" ? remoteWorkspace.trim() || undefined : undefined,
-        filesSide,
-        envAllow,
-        title: title.trim() || undefined,
-      });
-      if (result.id && filesSide === "A") {
+      const result = await onCreate(
+        local
+          ? {
+              harnessId,
+              localWorkspace: workspace.trim(),
+              filesSide: "A",
+              envAllow: "A",
+              title: title.trim() || undefined,
+            }
+          : {
+              harnessId,
+              localWorkspace: filesSide === "A" ? workspace.trim() : undefined,
+              remoteWorkspace: filesSide === "B" ? remoteWorkspace.trim() || undefined : undefined,
+              filesSide,
+              envAllow,
+              title: title.trim() || undefined,
+            },
+      );
+      if (result.id && (local || filesSide === "A")) {
         onCreated(result.id);
         localStorage.setItem("acp-remote-last-workspace", workspace.trim());
       } else if (result.id) {
@@ -101,7 +111,11 @@ export function NewConversationModal({
   return (
     <Modal
       title="新对话"
-      subtitle={`Harness 在 ${connection.info?.hostname || "服务器"} 上运行；先选好工作区文件放在哪台机器、Harness 的命令允许在哪台机器上执行`}
+      subtitle={
+        local
+          ? "本机（localhost）：Harness 和你的工作区在同一台电脑上运行，文件与环境统一"
+          : `Harness 在 ${connection.info?.hostname || "服务器"} 上运行；先选好工作区文件放在哪台机器、Harness 的命令允许在哪台机器上执行`
+      }
       onClose={creating ? () => {} : onClose}
       wide
       footer={
@@ -147,86 +161,96 @@ export function NewConversationModal({
           {harnesses.length === 0 ? (
             <div className="hint-box">
               <Server size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-              服务器上没有发现可用的 Harness 实例。
+              {local ? "本机" : "服务器"}上没有发现可用的 Harness 实例。
             </div>
           ) : null}
         </div>
       </div>
 
-      <div className="field">
-        <div className="field-label">工作区文件放在哪里</div>
-        <div className="segmented">
-          <button
-            type="button"
-            className={filesSide === "A" ? "active" : ""}
-            disabled={creating}
-            onClick={() => setFilesSide("A")}
-          >
-            我的电脑 A
-          </button>
-          <button
-            type="button"
-            className={filesSide === "B" ? "active" : ""}
-            disabled={creating}
-            onClick={() => {
-              setFilesSide("B");
-              setEnvAllow("B");
-            }}
-          >
-            服务器 B
-          </button>
+      {local ? (
+        <div className="field">
+          <div className="hint-box">
+            本机服务：工作区文件、Harness 进程和 Harness 的命令都在这一台电脑上，不需要 SSH、SSHFS 或桥接。
+          </div>
         </div>
-      </div>
+      ) : (
+        <>
+          <div className="field">
+            <div className="field-label">工作区文件放在哪里</div>
+            <div className="segmented">
+              <button
+                type="button"
+                className={filesSide === "A" ? "active" : ""}
+                disabled={creating}
+                onClick={() => setFilesSide("A")}
+              >
+                我的电脑 A
+              </button>
+              <button
+                type="button"
+                className={filesSide === "B" ? "active" : ""}
+                disabled={creating}
+                onClick={() => {
+                  setFilesSide("B");
+                  setEnvAllow("B");
+                }}
+              >
+                服务器 B
+              </button>
+            </div>
+          </div>
 
-      <div className="field">
-        <div className="field-label">Harness 允许在哪台机器上执行命令</div>
-        <div className="segmented three">
-          <button
-            type="button"
-            className={envAllow === "A" ? "active" : ""}
-            disabled={creating || filesSide === "B" || !supportsOnlyA}
-            title={!supportsOnlyA ? "该 Harness 无法隐藏服务器 B 的原生工具" : undefined}
-            onClick={() => {
-              setFilesSide("A");
-              setEnvAllow("A");
-            }}
-          >
-            仅 A
-          </button>
-          <button
-            type="button"
-            className={envAllow === "B" ? "active" : ""}
-            disabled={creating}
-            onClick={() => setEnvAllow("B")}
-          >
-            仅 B
-          </button>
-          <button
-            type="button"
-            className={envAllow === "AB" ? "active" : ""}
-            disabled={creating || filesSide === "B"}
-            onClick={() => setEnvAllow("AB")}
-          >
-            A 和 B
-          </button>
-        </div>
-        <div className="field-hint">
-          {filesSide === "A" && envAllow === "A"
-            ? "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。"
-            : filesSide === "A" && envAllow === "B"
-              ? "命令只在服务器 B 上执行。服务器 B 会用 SSHFS 挂载电脑 A 的工作区（经现有 SSH 连接的反向隧道），两侧看到同一份文件，无需同步。需要电脑 A 运行 sshd、服务器 B 安装 sshfs。"
-              : filesSide === "A"
-                ? "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。B 通过 SSHFS 挂载 A 的工作区，两侧看到同一份文件，无需同步。"
-                : "工作区文件直接放在服务器 B 上，命令也在 B 上执行；不再同步回本地，也没有电脑 A 的工具。"}
-          {envAllow === "A" && !supportsOnlyA ? "（当前 Harness 不支持仅 A 环境）" : ""}
-        </div>
-      </div>
+          <div className="field">
+            <div className="field-label">Harness 允许在哪台机器上执行命令</div>
+            <div className="segmented three">
+              <button
+                type="button"
+                className={envAllow === "A" ? "active" : ""}
+                disabled={creating || filesSide === "B" || !supportsOnlyA}
+                title={!supportsOnlyA ? "该 Harness 无法隐藏服务器 B 的原生工具" : undefined}
+                onClick={() => {
+                  setFilesSide("A");
+                  setEnvAllow("A");
+                }}
+              >
+                仅 A
+              </button>
+              <button
+                type="button"
+                className={envAllow === "B" ? "active" : ""}
+                disabled={creating}
+                onClick={() => setEnvAllow("B")}
+              >
+                仅 B
+              </button>
+              <button
+                type="button"
+                className={envAllow === "AB" ? "active" : ""}
+                disabled={creating || filesSide === "B"}
+                onClick={() => setEnvAllow("AB")}
+              >
+                A 和 B
+              </button>
+            </div>
+            <div className="field-hint">
+              {filesSide === "A" && envAllow === "A"
+                ? "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。"
+                : filesSide === "A" && envAllow === "B"
+                  ? "命令只在服务器 B 上执行。服务器 B 会用 SSHFS 挂载电脑 A 的工作区（经现有 SSH 连接的反向隧道），两侧看到同一份文件，无需同步。需要电脑 A 运行 sshd、服务器 B 安装 sshfs。"
+                  : filesSide === "A"
+                    ? "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。B 通过 SSHFS 挂载 A 的工作区，两侧看到同一份文件，无需同步。"
+                    : "工作区文件直接放在服务器 B 上，命令也在 B 上执行；不再同步回本地，也没有电脑 A 的工具。"}
+              {envAllow === "A" && !supportsOnlyA ? "（当前 Harness 不支持仅 A 环境）" : ""}
+            </div>
+          </div>
+        </>
+      )}
 
       <div className="field">
         <div className="field-label">
-          {filesSide === "A" ? "本地工作区" : "服务器 B 上的工作区路径"}
+          {local ? "工作区目录" : filesSide === "A" ? "本地工作区" : "服务器 B 上的工作区路径"}
         </div>
-        {filesSide === "A" ? (
+        {local || filesSide === "A" ? (
           <>
             {workspace ? (
               <div className="workspace-box filled">
@@ -259,9 +283,11 @@ export function NewConversationModal({
               </div>
             )}
             <div className="field-hint">
-              {envAllow === "A"
-                ? "文件直接留在电脑 A 上，不需要同步。"
-                : `服务器 B 会把这个目录挂载到 ${connection.info?.home || "~"}/.acp-remote/workspaces/<会话 id>（SSHFS 经反向隧道），文件只保存在你的电脑上。首次使用会在 ~/.ssh/authorized_keys 追加一把只允许 SFTP 的公钥。`}
+              {local
+                ? "Harness 直接在这个目录里运行，文件只有一份，不复制、不挂载、不同步。"
+                : envAllow === "A"
+                  ? "文件直接留在电脑 A 上，不需要同步。"
+                  : `服务器 B 会把这个目录挂载到 ${connection.info?.home || "~"}/.acp-remote/workspaces/<会话 id>（SSHFS 经反向隧道），文件只保存在你的电脑上。首次使用会在 ~/.ssh/authorized_keys 追加一把只允许 SFTP 的公钥。`}
             </div>
           </>
         ) : (
@@ -289,7 +315,7 @@ export function NewConversationModal({
           className="input"
           value={title}
           onChange={(event) => setTitle(event.target.value)}
-          placeholder={filesSide === "A" && workspace ? baseName(workspace) : "默认使用工作区目录名"}
+          placeholder={(local || filesSide === "A") && workspace ? baseName(workspace) : "默认使用工作区目录名"}
           disabled={creating}
           onKeyDown={(event) => {
             if (event.key === "Enter") void submit();

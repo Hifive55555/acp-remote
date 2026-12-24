@@ -4,10 +4,19 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { arch, homedir, platform } from "node:os";
 import { basename, dirname } from "node:path";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
-import { listSshAliases, probeServer, profileLabel, publicProfile } from "./ssh.mjs";
+import {
+  LOCAL_PROFILE_ID,
+  isLocalProfile,
+  listSshAliases,
+  localProfile,
+  probeServer,
+  profileLabel,
+  publicProfile,
+} from "./ssh.mjs";
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 
@@ -45,10 +54,22 @@ function envIncludes(conv, side) {
 
 /** Files live on A while B's harness may run commands: B mounts A's workspace. */
 function usesWorkspaceMount(conv) {
+  if (conv.local) return false;
   return normalizeFilesSide(conv.filesSide) === "A" && envIncludes(conv, "B");
 }
 
 function sessionCreateParams(conv, extra = {}) {
+  if (conv.local) {
+    // Localhost: the harness runs on the same machine as the workspace, so it
+    // uses its native tools directly (no bridge, no SSHFS mount).
+    return {
+      harnessId: conv.harnessId,
+      cwd: conv.workspaceRemote,
+      envAllow: "AB",
+      clientBridge: false,
+      ...extra,
+    };
+  }
   const files = normalizeFilesSide(conv.filesSide);
   const env = normalizeEnvAllow(conv.envAllow);
   return {
@@ -57,6 +78,19 @@ function sessionCreateParams(conv, extra = {}) {
     envAllow: env,
     clientBridge: files === "A" && env !== "B",
     ...extra,
+  };
+}
+
+/** Probe result for the built-in localhost server (the client itself). */
+function localProbe() {
+  return {
+    ok: true,
+    nodePath: process.execPath,
+    nodeVersion: `v${process.versions.node}`,
+    rsync: null,
+    tar: null,
+    uname: `${platform} ${arch()}`,
+    home: homedir(),
   };
 }
 
@@ -128,24 +162,36 @@ export class Controller extends EventEmitter {
   // -------------------------------------------------------------------------
 
   load() {
+    let previousVersion = 1;
     try {
       if (existsSync(this.statePath)) {
         const parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
+        previousVersion = Number(parsed.version) || 1;
         this.state = {
-          version: 1,
+          version: 2,
           profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
           activeProfileId: parsed.activeProfileId ?? null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         };
       }
     } catch (error) {
-      this.state = { version: 1, profiles: [], activeProfileId: null, conversations: [] };
+      this.state = { version: 2, profiles: [], activeProfileId: null, conversations: [] };
       this.lastLoadError = errorMessage(error);
     }
+    this.ensureLocalProfile();
+    // v2: the built-in localhost server is the default. Existing installs
+    // switch to it once; afterwards the user's last choice is remembered.
+    if (previousVersion < 2) this.state.activeProfileId = LOCAL_PROFILE_ID;
     // Anything that was mid-flight when the previous process exited is not
     // running anymore.
     for (const conv of this.state.conversations) {
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
+      if (conv.profileId === LOCAL_PROFILE_ID) conv.local = true;
+      if (conv.local) {
+        conv.filesSide = "A";
+        conv.envAllow = "A";
+        conv.workspaceRemote = conv.workspaceLocal || conv.workspaceRemote;
+      }
       conv.filesSide = normalizeFilesSide(conv.filesSide);
       conv.envAllow = normalizeEnvAllow(conv.envAllow);
       if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
@@ -156,7 +202,21 @@ export class Controller extends EventEmitter {
       conv.pendingPermission = null;
     }
     this.loaded = true;
+    this.save();
     this.emitState();
+  }
+
+  /** The client always offers itself as a localhost server (mode "local"). */
+  ensureLocalProfile() {
+    let entry = this.state.profiles.find((p) => p.id === LOCAL_PROFILE_ID || p.mode === "local");
+    if (!entry) {
+      this.state.profiles.unshift(localProfile());
+    } else {
+      Object.assign(entry, localProfile(), { id: LOCAL_PROFILE_ID });
+    }
+    if (!this.state.activeProfileId || !this.state.profiles.some((p) => p.id === this.state.activeProfileId)) {
+      this.state.activeProfileId = LOCAL_PROFILE_ID;
+    }
   }
 
   saveNow() {
@@ -194,7 +254,7 @@ export class Controller extends EventEmitter {
 
   connectionSnapshot(profileId) {
     if (!profileId) {
-      return { status: "offline", profileId: null, label: null, error: null, info: null, probe: null };
+      return { status: "offline", profileId: null, label: null, local: false, error: null, info: null, probe: null };
     }
     const rt = this.connections.get(profileId);
     const profile = this.state.profiles.find((p) => p.id === profileId);
@@ -202,6 +262,7 @@ export class Controller extends EventEmitter {
       status: rt?.status || "offline",
       profileId,
       label: rt?.profile ? profileLabel(rt.profile) : profile ? profile.name || profileLabel(profile) : null,
+      local: isLocalProfile(rt?.profile || profile),
       error: rt?.error || null,
       info: rt?.info ? publicHostInfo(rt.info) : null,
       probe: rt?.probe
@@ -254,12 +315,18 @@ export class Controller extends EventEmitter {
   // -------------------------------------------------------------------------
 
   async connectProfile(input) {
-    const profile = publicProfile(input);
-    profile.mode = input.mode === "manual" ? "manual" : "alias";
-    if (profile.mode === "alias" && !profile.alias) return { ok: false, error: "请选择 SSH 别名" };
-    if (profile.mode === "manual" && !profile.host) return { ok: false, error: "请填写服务器地址" };
-    profile.id = input.id || randomUUID();
-    profile.name = input.name || profileLabel(profile);
+    const local = isLocalProfile(input);
+    let profile;
+    if (local) {
+      profile = localProfile();
+    } else {
+      profile = publicProfile(input);
+      profile.mode = input.mode === "manual" ? "manual" : "alias";
+      if (profile.mode === "alias" && !profile.alias) return { ok: false, error: "请选择 SSH 别名" };
+      if (profile.mode === "manual" && !profile.host) return { ok: false, error: "请填写服务器地址" };
+      profile.id = input.id || randomUUID();
+      profile.name = input.name || profileLabel(profile);
+    }
 
     // Stop any existing agent to keep one active server connection. Old
     // agents' exit events are ignored by identity, but their remote sessions
@@ -284,7 +351,8 @@ export class Controller extends EventEmitter {
     let entry = this.state.profiles.find((p) => p.id === profile.id);
     if (!entry) {
       entry = profile;
-      this.state.profiles.push(entry);
+      if (local) this.state.profiles.unshift(entry);
+      else this.state.profiles.push(entry);
     } else {
       Object.assign(entry, profile);
     }
@@ -295,16 +363,26 @@ export class Controller extends EventEmitter {
     this.emitState();
 
     try {
-      const probe = await probeServer(entry);
-      if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
-      rt.probe = probe;
+      let agent;
+      if (local) {
+        // The client is its own server: spawn host/host.mjs locally, no SSH.
+        rt.probe = localProbe();
+        agent = new HostAgent(entry, process.execPath, {
+          local: true,
+          hostScriptPath: this.hostScriptPath,
+        });
+      } else {
+        const probe = await probeServer(entry);
+        if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
+        rt.probe = probe;
 
-      const hostScript = readFileSync(this.hostScriptPath, "utf8");
-      await ensureHostScript(entry, hostScript);
+        const hostScript = readFileSync(this.hostScriptPath, "utf8");
+        await ensureHostScript(entry, hostScript);
 
-      const agent = new HostAgent(entry, probe.nodePath, {
-        reverseForwardPort: localSshdPort(),
-      });
+        agent = new HostAgent(entry, probe.nodePath, {
+          reverseForwardPort: localSshdPort(),
+        });
+      }
       rt.agent = agent;
       agent.on("notification", (msg) => this.onHostNotification(entry.id, msg));
       agent.on("rpc", (msg) => this.onHostRpc(agent, entry.id, msg));
@@ -314,6 +392,7 @@ export class Controller extends EventEmitter {
       rt.info = info;
       rt.status = "online";
       rt.error = null;
+      this.markProfileConnected(entry.id);
       this.save();
       this.emitState();
       return { ok: true, info: publicHostInfo(info) };
@@ -413,6 +492,25 @@ export class Controller extends EventEmitter {
     }
   }
 
+  /**
+   * The SSH/Host connection is back. A conversation paused by the outage is
+   * ready to be resumed lazily: sending a message calls ensureSession(), which
+   * resumes the native session (or creates a new one). Clear the stale
+   * "disconnected" marker so the UI stops treating it as paused and allows
+   * sending again.
+   */
+  markProfileConnected(profileId) {
+    for (const conv of this.state.conversations) {
+      if (conv.profileId !== profileId) continue;
+      if (conv.status === "disconnected") {
+        conv.status = "idle";
+        conv.statusText = null;
+      }
+      conv.cancelling = false;
+      conv.pendingPermission = null;
+    }
+  }
+
   onAgentExit(profileId, { error }, agent) {
     const rt = this.connections.get(profileId);
     if (!rt) return;
@@ -438,7 +536,7 @@ export class Controller extends EventEmitter {
    * the reverse tunnel, so B's harness sees A's real files without copying.
    */
   async ensureWorkspaceMount(rt, conv) {
-    if (!usesWorkspaceMount(conv)) return { keyAdded: false };
+    if (conv.local || !usesWorkspaceMount(conv)) return { keyAdded: false };
     const agent = rt.agent;
     if (!agent) throw new Error("Host 未连接，请先重新连接服务器");
     const tunnelPort = await agent.waitTunnelPort();
@@ -470,38 +568,45 @@ export class Controller extends EventEmitter {
 
   async createConversation({ harnessId, localWorkspace, remoteWorkspace, filesSide, envAllow, title }) {
     const rt = this.activeConnection();
-    if (!rt) return { ok: false, error: "尚未连接服务器，请先连接服务器 B" };
+    if (!rt) return { ok: false, error: "尚未连接，请先连接本机或服务器" };
     const harness = (rt.info.harnesses || []).find((h) => h.id === harnessId);
     if (!harness) return { ok: false, error: "选择的 Harness 实例不存在" };
     if (!harness.available) return { ok: false, error: `Harness 不可用: ${harness.error || harness.name}` };
-    const files = normalizeFilesSide(filesSide);
-    const env = normalizeEnvAllow(envAllow);
-    if (files === "B" && env !== "B") {
-      return { ok: false, error: "工作区文件在服务器 B 时，目前只支持“仅 B 环境”" };
-    }
-    if (env === "A" && !harness.supportsOnlyA) {
-      return {
-        ok: false,
-        error: `该 Harness（${harness.name}）无法隐藏服务器 B 的原生工具，不支持“仅 A 环境”`,
-      };
+    const local = isLocalProfile(rt.profile);
+    // Localhost: workspace and environment are the same machine. Files and
+    // env are stored as A/A and the host runs the harness directly here.
+    const files = local ? "A" : normalizeFilesSide(filesSide);
+    const env = local ? "A" : normalizeEnvAllow(envAllow);
+    if (!local) {
+      if (files === "B" && env !== "B") {
+        return { ok: false, error: "工作区文件在服务器 B 时，目前只支持“仅 B 环境”" };
+      }
+      if (env === "A" && !harness.supportsOnlyA) {
+        return {
+          ok: false,
+          error: `该 Harness（${harness.name}）无法隐藏服务器 B 的原生工具，不支持“仅 A 环境”`,
+        };
+      }
     }
     let localDir = "";
-    if (files === "A") {
-      if (typeof localWorkspace !== "string" || !localWorkspace.trim()) return { ok: false, error: "请选择本地工作区目录" };
+    if (local || files === "A") {
+      if (typeof localWorkspace !== "string" || !localWorkspace.trim()) {
+        return { ok: false, error: local ? "请选择工作区目录" : "请选择本地工作区目录" };
+      }
       localDir = localWorkspace.trim();
-      if (!existsSync(localDir)) return { ok: false, error: `本地工作区不存在: ${localDir}` };
+      if (!existsSync(localDir)) return { ok: false, error: `${local ? "工作区" : "本地工作区"}不存在: ${localDir}` };
     }
 
     const id = randomUUID();
-    let remoteDir = `${rt.info.home || "~"}/.acp-remote/workspaces/${id}`;
-    if (files === "B" && typeof remoteWorkspace === "string" && remoteWorkspace.trim()) {
+    let remoteDir = local ? localDir : `${rt.info.home || "~"}/.acp-remote/workspaces/${id}`;
+    if (!local && files === "B" && typeof remoteWorkspace === "string" && remoteWorkspace.trim()) {
       remoteDir = remoteWorkspace.trim();
       if (!remoteDir.startsWith("/")) {
         return { ok: false, error: "服务器 B 上的工作区路径必须是绝对路径（以 / 开头）" };
       }
     }
     let mountKeyAdded = false;
-    if (usesWorkspaceMount({ filesSide: files, envAllow: env })) {
+    if (!local && usesWorkspaceMount({ filesSide: files, envAllow: env })) {
       try {
         const mounted = await this.ensureWorkspaceMount(rt, {
           filesSide: files,
@@ -521,6 +626,7 @@ export class Controller extends EventEmitter {
       updatedAt: nowIso(),
       profileId: rt.profile.id,
       hostName: rt.info.hostname || rt.profile.name,
+      local,
       harnessId,
       harnessKind: harness.kind,
       harnessLabel: `${harness.name}${harness.version ? ` · ${harness.version}` : ""}`,

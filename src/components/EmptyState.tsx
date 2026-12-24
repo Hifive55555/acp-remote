@@ -82,7 +82,9 @@ export function EmptyState({
                   <div className="profile-item-info">
                     <div className="profile-item-name">{profile.name || profile.alias || profile.host}</div>
                     <div className="profile-item-sub">
-                      {profile.mode === "manual"
+                      {profile.mode === "local"
+                        ? "本机运行（localhost，工作区与环境统一）"
+                        : profile.mode === "manual"
                         ? `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`
                         : `ssh ${profile.alias}`}
                     </div>

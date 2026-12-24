@@ -116,9 +116,11 @@ export function ServerModal({
                   <div className="profile-item-info">
                     <div className="profile-item-name">{profile.name || profile.alias || profile.host}</div>
                     <div className="profile-item-sub">
-                      {profile.mode === "alias"
-                        ? `ssh ${profile.alias}`
-                        : `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`}
+                      {profile.mode === "local"
+                        ? "本机运行（不需要 SSH；工作区与环境统一）"
+                        : profile.mode === "alias"
+                          ? `ssh ${profile.alias}`
+                          : `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`}
                     </div>
                   </div>
                   <button

@@ -20,6 +20,26 @@ export const SSH_BASE_ARGS = [
   "StrictHostKeyChecking=accept-new",
 ];
 
+/** The client itself is always available as a "localhost" server. */
+export const LOCAL_PROFILE_ID = "localhost";
+
+export function localProfile() {
+  return {
+    id: LOCAL_PROFILE_ID,
+    name: "本机 (localhost)",
+    mode: "local",
+    alias: "",
+    host: "",
+    port: undefined,
+    user: "",
+    identityFile: "",
+  };
+}
+
+export function isLocalProfile(profile) {
+  return profile?.mode === "local" || profile?.id === LOCAL_PROFILE_ID;
+}
+
 function parsePort(value) {
   const n = Number(value);
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
@@ -118,7 +138,7 @@ export function remoteSpec(profile) {
 
 function normalizeProfile(profile) {
   return {
-    mode: profile.mode === "manual" ? "manual" : "alias",
+    mode: profile.mode === "local" ? "local" : profile.mode === "manual" ? "manual" : "alias",
     alias: profile.alias || "",
     host: profile.host || "",
     port: profile.port ? Number(profile.port) : undefined,
@@ -129,6 +149,7 @@ function normalizeProfile(profile) {
 }
 
 export function profileLabel(profile) {
+  if (profile.mode === "local") return "localhost";
   if (profile.mode !== "manual" && profile.alias) return profile.alias;
   const user = profile.user ? `${profile.user}@` : "";
   const port = profile.port ? `:${profile.port}` : "";

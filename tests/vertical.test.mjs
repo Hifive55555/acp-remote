@@ -183,3 +183,70 @@ test("vertical: env only A with a capable harness mounts the A bridge and does n
     "no workspace copy on B when only A env is allowed",
   );
 });
+
+test("vertical: reconnect clears paused status and the next message resumes", { timeout: 120000 }, async (t) => {
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-ws-reconnect-"));
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-reconnect-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "reconnect test" });
+  assert.equal(connected.ok, true, connected.error);
+  const snapshot = controller.getSnapshot();
+  const profile = snapshot.profiles.find((p) => p.id === snapshot.activeProfileId);
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    filesSide: "A",
+    envAllow: "A",
+    title: "reconnect chat",
+  });
+  assert.equal(created.ok, true, created.error);
+  const convId = created.id;
+
+  const first = await controller.sendPrompt(convId, "before disconnect");
+  assert.equal(first.ok, true, first.error);
+  await waitFor(() => {
+    const c = controller.findConversation(convId);
+    const replies = (c?.messages || []).filter(
+      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
+    );
+    return c && c.status === "idle" && replies.length === 1 ? c : null;
+  });
+  assert.ok(controller.findConversation(convId).nativeSessionId, "conversation has a native session id");
+
+  // Simulate the SSH/Host connection dropping.
+  controller.connectionFor(profile.id).agent.stop();
+  assert.equal(controller.getSnapshot().connection.status, "offline");
+  assert.equal(controller.findConversation(convId).status, "disconnected");
+
+  // Same profile id: mirrors the UI "重试" (reconnect) button.
+  const reconnected = await controller.connectProfile(profile);
+  assert.equal(reconnected.ok, true, reconnected.error);
+  assert.equal(controller.getSnapshot().connection.status, "online");
+  assert.equal(
+    controller.findConversation(convId).status,
+    "idle",
+    "reconnect clears the stale paused/disconnected marker",
+  );
+
+  // Sending after reconnect must work; the controller resumes the native
+  // session (or transparently creates a new one when resume fails).
+  const second = await controller.sendPrompt(convId, "after reconnect");
+  assert.equal(second.ok, true, second.error);
+  const conv = await waitFor(() => {
+    const c = controller.findConversation(convId);
+    const replies = (c?.messages || []).filter(
+      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
+    );
+    return c && c.status === "idle" && replies.length === 2 ? c : null;
+  });
+  assert.equal(conv.status, "idle", conv.error || conv.statusText);
+});
