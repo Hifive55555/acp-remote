@@ -1531,6 +1531,13 @@ details.thought[open] .thought-chevron {
   color: var(--foreground);
   box-shadow: var(--shadow-sm);
 }
+.segmented.three {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 
 .profile-list {
   display: flex;

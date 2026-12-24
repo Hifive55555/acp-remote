@@ -8,6 +8,7 @@ export type HarnessInstance = {
   available: boolean;
   version: string | null;
   error?: string | null;
+  supportsOnlyA?: boolean;
 };
 
 export type HostInfo = {
@@ -128,6 +129,21 @@ export type ConversationStatus =
   | "error"
   | "disconnected";
 
+/** Where the single authoritative copy of the workspace files lives. */
+export type FilesSide = "A" | "B";
+
+/** Which machines the harness may execute commands/tools on. */
+export type EnvAllow = "A" | "B" | "AB";
+
+export type CreateConversationOptions = {
+  harnessId: string;
+  localWorkspace?: string;
+  remoteWorkspace?: string;
+  filesSide?: FilesSide;
+  envAllow?: EnvAllow;
+  title?: string;
+};
+
 export type Conversation = {
   id: string;
   title: string;
@@ -138,6 +154,9 @@ export type Conversation = {
   harnessId: string;
   harnessKind: string;
   harnessLabel: string;
+  /** Undefined on conversations created before the files/env split (treated as A + AB). */
+  filesSide?: FilesSide;
+  envAllow?: EnvAllow;
   workspaceLocal: string;
   workspaceRemote: string;
   nativeSessionId: string | null;

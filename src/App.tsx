@@ -1,7 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDemoBridge, type AcpRemoteBridge } from "./lib/bridge";
-import type { ActionResult, AppSnapshot, ServerProfile } from "./lib/types";
+import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfile } from "./lib/types";
 import { EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
@@ -138,7 +138,7 @@ export default function App() {
   }, []);
 
   const createConversation = useCallback(
-    async (opts: { harnessId: string; localWorkspace: string; title?: string }): Promise<ActionResult> => {
+    async (opts: CreateConversationOptions): Promise<ActionResult> => {
       const result = await api.createConversation(opts);
       if (result.id) selectConversation(result.id);
       if (result.ok) showToast("对话已创建，远程 Harness 已就绪");

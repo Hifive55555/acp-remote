@@ -1,6 +1,6 @@
 import { AlertTriangle, FolderOpen, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ActionResult, Connection } from "../lib/types";
+import type { ActionResult, Connection, CreateConversationOptions } from "../lib/types";
 import { baseName, harnessInitial, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
 
@@ -17,7 +17,7 @@ export function NewConversationModal({
   connection: Connection;
   preselectHarnessId?: string | null;
   onClose: () => void;
-  onCreate: (opts: { harnessId: string; localWorkspace: string; title?: string }) => Promise<ActionResult>;
+  onCreate: (opts: CreateConversationOptions) => Promise<ActionResult>;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
 }) {
@@ -25,6 +25,9 @@ export function NewConversationModal({
   const available = harnesses.filter((h) => h.available);
   const [harnessId, setHarnessId] = useState<string>("");
   const [workspace, setWorkspace] = useState("");
+  const [remoteWorkspace, setRemoteWorkspace] = useState("");
+  const [filesSide, setFilesSide] = useState<"A" | "B">("A");
+  const [envAllow, setEnvAllow] = useState<"A" | "B" | "AB">("AB");
   const [title, setTitle] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +36,9 @@ export function NewConversationModal({
     setError(null);
     setCreating(false);
     setTitle("");
+    setFilesSide("A");
+    setEnvAllow("AB");
+    setRemoteWorkspace("");
     if (preselectHarnessId && harnesses.some((h) => h.id === preselectHarnessId && h.available)) {
       setHarnessId(preselectHarnessId);
     } else {
@@ -45,6 +51,9 @@ export function NewConversationModal({
 
   if (!open) return null;
 
+  const selectedHarness = harnesses.find((h) => h.id === harnessId);
+  const supportsOnlyA = Boolean(selectedHarness?.supportsOnlyA);
+
   const pick = async () => {
     const dir = await onPickDirectory();
     if (dir) {
@@ -53,7 +62,8 @@ export function NewConversationModal({
     }
   };
 
-  const canCreate = Boolean(harnessId) && Boolean(workspace.trim()) && !creating;
+  const canCreate =
+    Boolean(harnessId) && (filesSide === "B" || Boolean(workspace.trim())) && !creating;
 
   const submit = async () => {
     if (!canCreate) return;
@@ -62,12 +72,17 @@ export function NewConversationModal({
     try {
       const result = await onCreate({
         harnessId,
-        localWorkspace: workspace.trim(),
+        localWorkspace: filesSide === "A" ? workspace.trim() : undefined,
+        remoteWorkspace: filesSide === "B" ? remoteWorkspace.trim() || undefined : undefined,
+        filesSide,
+        envAllow,
         title: title.trim() || undefined,
       });
-      if (result.id) {
+      if (result.id && filesSide === "A") {
         onCreated(result.id);
         localStorage.setItem("acp-remote-last-workspace", workspace.trim());
+      } else if (result.id) {
+        onCreated(result.id);
       }
       if (result.ok) {
         onClose();
@@ -86,7 +101,7 @@ export function NewConversationModal({
   return (
     <Modal
       title="新对话"
-      subtitle={`Harness 在 ${connection.info?.hostname || "服务器"} 上运行，工作区留在你的电脑；它也能通过 acp_remote_a 工具在你的电脑上执行命令和读写文件`}
+      subtitle={`Harness 在 ${connection.info?.hostname || "服务器"} 上运行；先选好工作区文件放在哪台机器、Harness 的命令允许在哪台机器上执行`}
       onClose={creating ? () => {} : onClose}
       wide
       footer={
@@ -102,43 +117,6 @@ export function NewConversationModal({
       }
     >
       <div className="field">
-        <div className="field-label">本地工作区</div>
-        {workspace ? (
-          <div className="workspace-box filled">
-            <span className="workspace-icon">
-              <FolderOpen size={15} />
-            </span>
-            <div className="workspace-info">
-              <div className="workspace-title">{baseName(workspace)}</div>
-              <div className="workspace-path" title={workspace}>
-                {workspace}
-              </div>
-            </div>
-            <button className="btn sm" onClick={() => void pick()} disabled={creating}>
-              更换
-            </button>
-          </div>
-        ) : (
-          <div className="workspace-box">
-            <span className="workspace-icon">
-              <FolderOpen size={15} />
-            </span>
-            <div className="workspace-info">
-              <div className="workspace-title" style={{ color: "var(--muted-foreground)", fontWeight: 500 }}>
-                还没有选择工作区目录
-              </div>
-            </div>
-            <button className="btn sm" onClick={() => void pick()} disabled={creating}>
-              选择目录
-            </button>
-          </div>
-        )}
-        <div className="field-hint">
-          会在服务器上创建一个独立副本（{connection.info?.home || "~"}/.acp-remote/workspaces/…），回合结束后把改动写回这个本地目录。
-        </div>
-      </div>
-
-      <div className="field">
         <div className="field-label">Harness 实例</div>
         <div className="harness-pick">
           {harnesses.map((harness) => (
@@ -147,7 +125,10 @@ export function NewConversationModal({
               type="button"
               className={`harness-option ${harnessId === harness.id ? "selected" : ""}`}
               disabled={!harness.available || creating}
-              onClick={() => setHarnessId(harness.id)}
+              onClick={() => {
+                setHarnessId(harness.id);
+                if (!harness.supportsOnlyA && envAllow === "A") setEnvAllow("AB");
+              }}
             >
               <span className={`harness-icon ${harnessTone(harness.kind)}`} style={{ width: 30, height: 30 }}>
                 {harnessInitial(harness.kind)}
@@ -173,6 +154,133 @@ export function NewConversationModal({
       </div>
 
       <div className="field">
+        <div className="field-label">工作区文件放在哪里</div>
+        <div className="segmented">
+          <button
+            type="button"
+            className={filesSide === "A" ? "active" : ""}
+            disabled={creating}
+            onClick={() => setFilesSide("A")}
+          >
+            我的电脑 A
+          </button>
+          <button
+            type="button"
+            className={filesSide === "B" ? "active" : ""}
+            disabled={creating}
+            onClick={() => {
+              setFilesSide("B");
+              setEnvAllow("B");
+            }}
+          >
+            服务器 B
+          </button>
+        </div>
+      </div>
+
+      <div className="field">
+        <div className="field-label">Harness 允许在哪台机器上执行命令</div>
+        <div className="segmented three">
+          <button
+            type="button"
+            className={envAllow === "A" ? "active" : ""}
+            disabled={creating || filesSide === "B" || !supportsOnlyA}
+            title={!supportsOnlyA ? "该 Harness 无法隐藏服务器 B 的原生工具" : undefined}
+            onClick={() => {
+              setFilesSide("A");
+              setEnvAllow("A");
+            }}
+          >
+            仅 A
+          </button>
+          <button
+            type="button"
+            className={envAllow === "B" ? "active" : ""}
+            disabled={creating}
+            onClick={() => setEnvAllow("B")}
+          >
+            仅 B
+          </button>
+          <button
+            type="button"
+            className={envAllow === "AB" ? "active" : ""}
+            disabled={creating || filesSide === "B"}
+            onClick={() => setEnvAllow("AB")}
+          >
+            A 和 B
+          </button>
+        </div>
+        <div className="field-hint">
+          {filesSide === "A" && envAllow === "A"
+            ? "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。"
+            : filesSide === "A" && envAllow === "B"
+              ? "命令只在服务器 B 上执行。工作区文件在 A：目前会把它复制到 B，每轮开始同步到 B，结束后写回 A。"
+              : filesSide === "A"
+                ? "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。工作区文件在 A，目前会复制到 B 并在每轮后写回。"
+                : "工作区文件直接放在服务器 B 上，命令也在 B 上执行；不再同步回本地，也没有电脑 A 的工具。"}
+          {envAllow === "A" && !supportsOnlyA ? "（当前 Harness 不支持仅 A 环境）" : ""}
+        </div>
+      </div>
+
+      <div className="field">
+        <div className="field-label">
+          {filesSide === "A" ? "本地工作区" : "服务器 B 上的工作区路径"}
+        </div>
+        {filesSide === "A" ? (
+          <>
+            {workspace ? (
+              <div className="workspace-box filled">
+                <span className="workspace-icon">
+                  <FolderOpen size={15} />
+                </span>
+                <div className="workspace-info">
+                  <div className="workspace-title">{baseName(workspace)}</div>
+                  <div className="workspace-path" title={workspace}>
+                    {workspace}
+                  </div>
+                </div>
+                <button className="btn sm" onClick={() => void pick()} disabled={creating}>
+                  更换
+                </button>
+              </div>
+            ) : (
+              <div className="workspace-box">
+                <span className="workspace-icon">
+                  <FolderOpen size={15} />
+                </span>
+                <div className="workspace-info">
+                  <div className="workspace-title" style={{ color: "var(--muted-foreground)", fontWeight: 500 }}>
+                    还没有选择工作区目录
+                  </div>
+                </div>
+                <button className="btn sm" onClick={() => void pick()} disabled={creating}>
+                  选择目录
+                </button>
+              </div>
+            )}
+            <div className="field-hint">
+              {envAllow === "A"
+                ? "文件直接留在电脑 A 上，不需要同步。"
+                : `会在服务器上创建一个独立副本（${connection.info?.home || "~"}/.acp-remote/workspaces/…），回合结束后把改动写回这个本地目录。`}
+            </div>
+          </>
+        ) : (
+          <>
+            <input
+              className="input mono"
+              value={remoteWorkspace}
+              onChange={(event) => setRemoteWorkspace(event.target.value)}
+              placeholder={`留空则自动创建 ${connection.info?.home || "~"}/.acp-remote/workspaces/…`}
+              disabled={creating}
+            />
+            <div className="field-hint">
+              文件只保存在服务器 B 上（默认在 {connection.info?.home || "~"}/.acp-remote/workspaces/&lt;会话 id&gt;，也可以是已存在的绝对路径）；本地不会保留副本。
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="field">
         <label className="field-label" htmlFor="new-chat-title">
           会话标题 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>（可选）</span>
         </label>
@@ -181,7 +289,7 @@ export function NewConversationModal({
           className="input"
           value={title}
           onChange={(event) => setTitle(event.target.value)}
-          placeholder={workspace ? baseName(workspace) : "默认使用工作区目录名"}
+          placeholder={filesSide === "A" && workspace ? baseName(workspace) : "默认使用工作区目录名"}
           disabled={creating}
           onKeyDown={(event) => {
             if (event.key === "Enter") void submit();

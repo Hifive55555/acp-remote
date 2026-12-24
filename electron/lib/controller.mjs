@@ -30,6 +30,36 @@ function cleanHarnessLabel(label) {
   return label;
 }
 
+function normalizeFilesSide(value) {
+  return value === "B" ? "B" : "A";
+}
+
+function normalizeEnvAllow(value) {
+  return value === "A" || value === "B" ? value : "AB";
+}
+
+function envIncludes(conv, side) {
+  const env = normalizeEnvAllow(conv.envAllow);
+  return env === "AB" || env === side;
+}
+
+/** Mirroring is only needed while the single workspace is on A and B may run commands. */
+function usesWorkspaceSync(conv) {
+  return normalizeFilesSide(conv.filesSide) === "A" && envIncludes(conv, "B");
+}
+
+function sessionCreateParams(conv, extra = {}) {
+  const files = normalizeFilesSide(conv.filesSide);
+  const env = normalizeEnvAllow(conv.envAllow);
+  return {
+    harnessId: conv.harnessId,
+    cwd: conv.workspaceRemote,
+    envAllow: env,
+    clientBridge: files === "A" && env !== "B",
+    ...extra,
+  };
+}
+
 function normalizeToolStatus(raw) {
   switch (raw) {
     case "pending":
@@ -115,6 +145,8 @@ export class Controller extends EventEmitter {
     // running anymore.
     for (const conv of this.state.conversations) {
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
+      conv.filesSide = normalizeFilesSide(conv.filesSide);
+      conv.envAllow = normalizeEnvAllow(conv.envAllow);
       if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
         conv.status = "disconnected";
         conv.statusText = null;
@@ -398,21 +430,42 @@ export class Controller extends EventEmitter {
     return this.state.conversations.find((conv) => conv.id === id) || null;
   }
 
-  async createConversation({ harnessId, localWorkspace, title }) {
+  async createConversation({ harnessId, localWorkspace, remoteWorkspace, filesSide, envAllow, title }) {
     const rt = this.activeConnection();
     if (!rt) return { ok: false, error: "尚未连接服务器，请先连接服务器 B" };
     const harness = (rt.info.harnesses || []).find((h) => h.id === harnessId);
     if (!harness) return { ok: false, error: "选择的 Harness 实例不存在" };
     if (!harness.available) return { ok: false, error: `Harness 不可用: ${harness.error || harness.name}` };
-    if (typeof localWorkspace !== "string" || !localWorkspace.trim()) return { ok: false, error: "请选择本地工作区目录" };
-    const localDir = localWorkspace.trim();
-    if (!existsSync(localDir)) return { ok: false, error: `本地工作区不存在: ${localDir}` };
+    const files = normalizeFilesSide(filesSide);
+    const env = normalizeEnvAllow(envAllow);
+    if (files === "B" && env !== "B") {
+      return { ok: false, error: "工作区文件在服务器 B 时，目前只支持“仅 B 环境”" };
+    }
+    if (env === "A" && !harness.supportsOnlyA) {
+      return {
+        ok: false,
+        error: `该 Harness（${harness.name}）无法隐藏服务器 B 的原生工具，不支持“仅 A 环境”`,
+      };
+    }
+    let localDir = "";
+    if (files === "A") {
+      if (typeof localWorkspace !== "string" || !localWorkspace.trim()) return { ok: false, error: "请选择本地工作区目录" };
+      localDir = localWorkspace.trim();
+      if (!existsSync(localDir)) return { ok: false, error: `本地工作区不存在: ${localDir}` };
+    }
 
     const id = randomUUID();
-    const remoteDir = `${rt.info.home || "~"}/.acp-remote/workspaces/${id}`;
+    let remoteDir = `${rt.info.home || "~"}/.acp-remote/workspaces/${id}`;
+    if (files === "B" && typeof remoteWorkspace === "string" && remoteWorkspace.trim()) {
+      remoteDir = remoteWorkspace.trim();
+      if (!remoteDir.startsWith("/")) {
+        return { ok: false, error: "服务器 B 上的工作区路径必须是绝对路径（以 / 开头）" };
+      }
+    }
+    const sync = files === "A" && (env === "B" || env === "AB");
     const conv = {
       id,
-      title: (title && title.trim()) || basename(localDir) || "新会话",
+      title: (title && title.trim()) || (localDir ? basename(localDir) : basename(remoteDir)) || "新会话",
       createdAt: nowIso(),
       updatedAt: nowIso(),
       profileId: rt.profile.id,
@@ -420,6 +473,8 @@ export class Controller extends EventEmitter {
       harnessId,
       harnessKind: harness.kind,
       harnessLabel: `${harness.name}${harness.version ? ` · ${harness.version}` : ""}`,
+      filesSide: files,
+      envAllow: env,
       workspaceLocal: localDir,
       workspaceRemote: remoteDir,
       nativeSessionId: null,
@@ -428,8 +483,8 @@ export class Controller extends EventEmitter {
       usage: null,
       currentModeId: null,
       pendingPermission: null,
-      status: "syncing",
-      statusText: "正在把工作区同步到服务器…",
+      status: sync ? "syncing" : "starting",
+      statusText: sync ? "正在把工作区同步到服务器…" : "正在启动 Harness…",
       error: null,
       lastSyncedAt: null,
       messages: [],
@@ -439,12 +494,12 @@ export class Controller extends EventEmitter {
     this.save();
 
     try {
-      await pushWorkspace(rt.profile, { localDir, remoteDir, remoteTools: rt.probe });
+      if (sync) await pushWorkspace(rt.profile, { localDir, remoteDir, remoteTools: rt.probe });
       conv.status = "starting";
       conv.statusText = "正在启动 Harness…";
       conv.updatedAt = nowIso();
       this.emitState();
-      const result = await rt.agent.request("session.create", { harnessId, cwd: remoteDir }, 120000);
+      const result = await rt.agent.request("session.create", sessionCreateParams(conv), 120000);
       conv.nativeSessionId = result.nativeSessionId || null;
       conv.agentInfo = result.agentInfo || null;
       conv.configOptions = Array.isArray(result.configOptions) ? result.configOptions : [];
@@ -486,18 +541,20 @@ export class Controller extends EventEmitter {
     conv.statusText = conv.nativeSessionId ? "正在恢复会话…" : "正在启动 Harness…";
     this.emitState();
     try {
-      await pushWorkspace(rt.profile, {
-        localDir: conv.workspaceLocal,
-        remoteDir: conv.workspaceRemote,
-        remoteTools: rt.probe,
-      });
+      if (usesWorkspaceSync(conv)) {
+        await pushWorkspace(rt.profile, {
+          localDir: conv.workspaceLocal,
+          remoteDir: conv.workspaceRemote,
+          remoteTools: rt.probe,
+        });
+      }
       let result;
       let resumed = false;
       if (conv.nativeSessionId) {
         try {
           result = await rt.agent.request(
             "session.create",
-            { harnessId: conv.harnessId, cwd: conv.workspaceRemote, resumeNativeId: conv.nativeSessionId },
+            sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }),
             120000,
           );
           resumed = true;
@@ -508,7 +565,7 @@ export class Controller extends EventEmitter {
       if (!result) {
         result = await rt.agent.request(
           "session.create",
-          { harnessId: conv.harnessId, cwd: conv.workspaceRemote },
+          sessionCreateParams(conv),
           120000,
         );
         if (conv.nativeSessionId) {
@@ -623,26 +680,31 @@ export class Controller extends EventEmitter {
       conv.error = message;
       this.pushSystemMessage(conv, `远程执行失败：${message}`);
     }
-    // Write workspace changes back even if the turn errored or was cancelled,
-    // because the harness may already have modified files.
-    conv.status = "syncing-back";
-    conv.statusText = "正在把变更写回本地…";
-    this.emitState();
-    try {
-      const rt = this.connectionFor(conv.profileId) || { probe: null };
-      await pullWorkspace(profile, {
-        localDir: conv.workspaceLocal,
-        remoteDir: conv.workspaceRemote,
-        remoteTools: rt.probe,
-      });
-      conv.lastSyncedAt = nowIso();
+    if (usesWorkspaceSync(conv)) {
+      // Write workspace changes back even if the turn errored or was cancelled,
+      // because the harness may already have modified files.
+      conv.status = "syncing-back";
+      conv.statusText = "正在把变更写回本地…";
+      this.emitState();
+      try {
+        const rt = this.connectionFor(conv.profileId) || { probe: null };
+        await pullWorkspace(profile, {
+          localDir: conv.workspaceLocal,
+          remoteDir: conv.workspaceRemote,
+          remoteTools: rt.probe,
+        });
+        conv.lastSyncedAt = nowIso();
+        conv.status = promptError ? "error" : "idle";
+        conv.statusText = null;
+      } catch (error) {
+        conv.status = "error";
+        conv.statusText = null;
+        conv.error = `写回本地工作区失败：${errorMessage(error)}`;
+        this.pushSystemMessage(conv, conv.error);
+      }
+    } else {
       conv.status = promptError ? "error" : "idle";
       conv.statusText = null;
-    } catch (error) {
-      conv.status = "error";
-      conv.statusText = null;
-      conv.error = `写回本地工作区失败：${errorMessage(error)}`;
-      this.pushSystemMessage(conv, conv.error);
     }
     conv.updatedAt = nowIso();
     this.save();
@@ -868,6 +930,9 @@ export class Controller extends EventEmitter {
     const rt = this.connectionFor(conv.profileId);
     if (!rt) return { ok: false, error: "会话未连接" };
     if (this.runtime.get(conv.id)?.running) return { ok: false, error: "当前回合仍在运行" };
+    if (!usesWorkspaceSync(conv)) {
+      return { ok: false, error: "这个会话不使用同步副本，没有需要写回的内容" };
+    }
     conv.status = "syncing-back";
     conv.statusText = "正在把变更写回本地…";
     this.emitState();
@@ -945,6 +1010,7 @@ function publicHostInfo(info) {
       available: h.available,
       version: h.version,
       error: h.error || null,
+      supportsOnlyA: Boolean(h.supportsOnlyA),
     })),
     warnings: info.warnings || [],
   };

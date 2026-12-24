@@ -12,7 +12,7 @@ import {
   Wifi,
 } from "lucide-react";
 import type { AppSnapshot } from "../lib/types";
-import { baseName, harnessInitial, harnessTone, timeAgo } from "../lib/format";
+import { baseName, filesPathOf, harnessInitial, harnessTone, timeAgo } from "../lib/format";
 import { BrandMark, Spinner } from "./ui";
 
 export function Sidebar({
@@ -107,7 +107,7 @@ export function Sidebar({
         ) : (
           <div className="conn-meta">
             <Unplug size={12} />
-            <span>工作区在本机，Harness 在服务器上运行</span>
+            <span>工作区与命令环境由每个会话决定</span>
           </div>
         )}
         {online ? (
@@ -171,7 +171,7 @@ export function Sidebar({
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{conv.title}</span>
                   </span>
                   <span className="chat-item-sub">
-                    {conv.harnessKind.toUpperCase()} · {baseName(conv.workspaceLocal)} · {timeAgo(conv.updatedAt)}
+                    {conv.harnessKind.toUpperCase()} · {baseName(filesPathOf(conv)) || "—"} · {timeAgo(conv.updatedAt)}
                   </span>
                 </span>
                 <button

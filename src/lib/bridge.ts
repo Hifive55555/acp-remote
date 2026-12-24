@@ -1,4 +1,4 @@
-import type { ActionResult, AppSnapshot, ServerProfile } from "./types";
+import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfile } from "./types";
 
 export type AcpRemoteBridge = {
   platform: string;
@@ -8,11 +8,7 @@ export type AcpRemoteBridge = {
   connect(profile: ServerProfile): Promise<ActionResult & { info?: unknown }>;
   disconnect(): Promise<ActionResult>;
   refreshHarnesses(): Promise<ActionResult>;
-  createConversation(opts: {
-    harnessId: string;
-    localWorkspace: string;
-    title?: string;
-  }): Promise<ActionResult>;
+  createConversation(opts: CreateConversationOptions): Promise<ActionResult>;
   sendPrompt(conversationId: string, text: string): Promise<ActionResult & { turnId?: string }>;
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;

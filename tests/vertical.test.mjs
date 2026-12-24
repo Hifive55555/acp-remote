@@ -86,3 +86,107 @@ test("vertical: connect over SSH, run a remote mock harness, stream reply, write
   assert.equal(deleted.ok, true);
   assert.equal(controller.getSnapshot().conversations.length, 0);
 });
+
+test("vertical: files on B with env B needs no sync and has no A bridge", { timeout: 120000 }, async (t) => {
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  writeMockHarness(sshd.home, { scenario: "basic" });
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-b-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback test" });
+  assert.equal(connected.ok, true, connected.error);
+
+  const remotePath = join(sshd.home, "files-on-b");
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    filesSide: "B",
+    envAllow: "B",
+    remoteWorkspace: remotePath,
+    title: "files on B",
+  });
+  assert.equal(created.ok, true, created.error);
+  const conv = controller.findConversation(created.id);
+  assert.equal(conv.filesSide, "B");
+  assert.equal(conv.envAllow, "B");
+  assert.equal(conv.workspaceRemote, remotePath);
+  assert.equal(conv.workspaceLocal, "");
+  assert.ok(existsSync(remotePath), "host created the remote workspace directory");
+  assert.equal(conv.status, "idle", conv.error || conv.statusText);
+
+  const sent = await controller.sendPrompt(created.id, "hello");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(() => {
+    const c = controller.findConversation(created.id);
+    return c && c.status === "idle" && c.messages.some((m) => m.role === "assistant") ? c : null;
+  });
+  const sync = await controller.syncBack(created.id);
+  assert.equal(sync.ok, false);
+  assert.match(sync.error, /不使用同步副本/);
+});
+
+test("vertical: env only A is rejected when the harness cannot hide native tools", { timeout: 60000 }, async (t) => {
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  writeMockHarness(sshd.home, { scenario: "basic" });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-a-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback test" });
+  assert.equal(connected.ok, true, connected.error);
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-ws-a-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    filesSide: "A",
+    envAllow: "A",
+    title: "only A",
+  });
+  assert.equal(created.ok, false);
+  assert.match(created.error, /仅 A 环境/);
+});
+
+test("vertical: env only A with a capable harness mounts the A bridge and does not sync", { timeout: 120000 }, async (t) => {
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-a2-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback test" });
+  assert.equal(connected.ok, true, connected.error);
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-ws-a2-"));
+  writeFileSync(join(localDir, "local-only.txt"), "stays on A\n");
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    filesSide: "A",
+    envAllow: "A",
+    title: "only A ok",
+  });
+  assert.equal(created.ok, true, created.error);
+  const conv = controller.findConversation(created.id);
+  assert.equal(conv.filesSide, "A");
+  assert.equal(conv.envAllow, "A");
+  assert.equal(conv.status, "idle", conv.error || conv.statusText);
+  assert.equal(
+    existsSync(join(sshd.home, ".acp-remote", "workspaces", created.id, "local-only.txt")),
+    false,
+    "no workspace copy on B when only A env is allowed",
+  );
+  const sync = await controller.syncBack(created.id);
+  assert.equal(sync.ok, false);
+});

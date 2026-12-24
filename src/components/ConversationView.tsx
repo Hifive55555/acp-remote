@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionResult, Conversation, Connection } from "../lib/types";
-import { harnessInitial, harnessTone, shortenPath, timeAgo } from "../lib/format";
+import { envAllowOf, envLabel, filesPathOf, harnessInitial, harnessTone, shortenPath, timeAgo, usesWorkspaceSync } from "../lib/format";
 import { BlockView } from "./Blocks";
 import { Composer } from "./Composer";
 import { MarkdownBlock } from "./MarkdownBlock";
@@ -90,6 +90,8 @@ export function ConversationView({
   const running = conversation.status === "running";
   const busy = ["starting", "syncing", "syncing-back"].includes(conversation.status);
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
+  const workspacePath = filesPathOf(conversation);
+  const syncEnabled = usesWorkspaceSync(conversation);
 
   const lastAssistant = useMemo(() => {
     for (let i = conversation.messages.length - 1; i >= 0; i--) {
@@ -133,13 +135,17 @@ export function ConversationView({
             <div className="header-meta">
               <span>{conversation.harnessLabel}</span>
               <span className="dot">·</span>
-              <span className="header-path-wrap" title={conversation.workspaceLocal}>
+              <span className="header-path-wrap" title={workspacePath}>
                 <FolderOpen size={11} />
-                <span className="header-path">{shortenPath(conversation.workspaceLocal, 38)}</span>
+                <span className="header-path">{shortenPath(workspacePath, 38)}</span>
               </span>
               <span className="dot">·</span>
               <span>{conversation.hostName}</span>
-              {conversation.lastSyncedAt ? (
+              <span className="dot">·</span>
+              <span>
+                文件 {conversation.filesSide === "B" ? "B" : "A"} · {envLabel(envAllowOf(conversation))}
+              </span>
+              {syncEnabled && conversation.lastSyncedAt ? (
                 <>
                   <span className="dot">·</span>
                   <span>已写回 {timeAgo(conversation.lastSyncedAt)}</span>
@@ -150,19 +156,21 @@ export function ConversationView({
         </div>
         <div className="header-right">
           <StatusPill conversation={conversation} />
-          <button
-            className="btn sm"
-            onClick={() => void handleSync()}
-            disabled={!connected || running || busy}
-            title="把服务器上的工作区改动写回本地"
-          >
-            {conversation.status === "syncing-back" ? (
-              <Spinner size={12} />
-            ) : (
-              <ArrowDownToLine size={13} />
-            )}
-            写回本地
-          </button>
+          {syncEnabled ? (
+            <button
+              className="btn sm"
+              onClick={() => void handleSync()}
+              disabled={!connected || running || busy}
+              title="把服务器上的工作区改动写回本地"
+            >
+              {conversation.status === "syncing-back" ? (
+                <Spinner size={12} />
+              ) : (
+                <ArrowDownToLine size={13} />
+              )}
+              写回本地
+            </button>
+          ) : null}
           <button
             className="icon-btn"
             title="删除对话"
@@ -188,7 +196,7 @@ export function ConversationView({
                 和 {harnessName} 开始对话
               </div>
               <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginBottom: 16 }}>
-                本次会话的工作区：<span style={{ fontFamily: "var(--font-mono)" }}>{shortenPath(conversation.workspaceLocal, 48)}</span>
+                本次会话的工作区：<span style={{ fontFamily: "var(--font-mono)" }}>{shortenPath(workspacePath, 48)}</span>
               </div>
               <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
                 {SUGGESTIONS.map((text) => (

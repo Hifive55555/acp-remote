@@ -149,7 +149,7 @@ export function EmptyState({
 
         <div className="hero-tip" style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <FolderOpen size={12} />
-          工作区始终在你的电脑上；选择 Harness 后下一步就是选择本地工作区。
+          每个会话都可以选择工作区文件放在电脑 A 还是服务器 B、以及命令允许在哪台机器上执行。
         </div>
       </div>
     </div>

@@ -30,6 +30,33 @@ export function baseName(path: string): string {
   return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
 }
 
+/** The single authoritative workspace path for a conversation. */
+export function filesPathOf(conv: { filesSide?: "A" | "B"; workspaceLocal?: string; workspaceRemote?: string }): string {
+  return conv.filesSide === "B" ? conv.workspaceRemote || "" : conv.workspaceLocal || "";
+}
+
+export function envAllowOf(conv: { envAllow?: "A" | "B" | "AB" }): "A" | "B" | "AB" {
+  return conv.envAllow || "AB";
+}
+
+export function envLabel(envAllow?: "A" | "B" | "AB"): string {
+  switch (envAllow || "AB") {
+    case "A":
+      return "仅 A 环境";
+    case "B":
+      return "仅 B 环境";
+    default:
+      return "A+B 环境";
+  }
+}
+
+/** Whether the workspace is mirrored between A and B (only files-on-A + B env). */
+export function usesWorkspaceSync(conv: { filesSide?: "A" | "B"; envAllow?: "A" | "B" | "AB" }): boolean {
+  const files = conv.filesSide === "B" ? "B" : "A";
+  const env = envAllowOf(conv);
+  return files === "A" && (env === "B" || env === "AB");
+}
+
 export function harnessInitial(kind: string): string {
   switch (kind) {
     case "dsh":

@@ -112,7 +112,7 @@ export async function startSshd({ home } = {}) {
   };
 }
 
-export function writeMockHarness(home, { scenario = "basic", extraArgs = [] } = {}) {
+export function writeMockHarness(home, { scenario = "basic", extraArgs = [], supportsOnlyA = false } = {}) {
   const dir = join(home, ".acp-remote");
   mkdirSync(dir, { recursive: true });
   const mockAgent = new URL("./mock-acp-agent.mjs", import.meta.url).pathname;
@@ -124,6 +124,7 @@ export function writeMockHarness(home, { scenario = "basic", extraArgs = [] } = 
       command: process.execPath,
       args: [mockAgent, "--scenario", scenario, ...extraArgs],
       versionArgs: [mockAgent, "--version"],
+      supportsOnlyA,
     },
   ];
   writeFileSync(join(dir, "harnesses.json"), JSON.stringify(harnesses, null, 2));

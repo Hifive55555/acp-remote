@@ -1,7 +1,7 @@
 import { AlertTriangle, Check, Cpu, Send, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Conversation } from "../lib/types";
-import { timeAgo } from "../lib/format";
+import { envLabel, filesPathOf, timeAgo, usesWorkspaceSync } from "../lib/format";
 import { Spinner } from "./ui";
 
 export function Composer({
@@ -66,15 +66,19 @@ export function Composer({
         <span style={{ color: "var(--destructive)" }}>上一回合出错</span>
       </>
     );
-  } else if (conversation.lastSyncedAt) {
+  } else if (usesWorkspaceSync(conversation) && conversation.lastSyncedAt) {
     hint = (
       <>
         <Check size={12} style={{ color: "var(--ok)" }} />
         <span>工作区已写回本地 · {timeAgo(conversation.lastSyncedAt)}</span>
       </>
     );
-  } else {
+  } else if (usesWorkspaceSync(conversation)) {
     hint = <span>工作区会在回合结束后自动写回本地</span>;
+  } else if (conversation.filesSide === "B") {
+    hint = <span>工作区在服务器 B，文件改动直接保存在 B，不会回写本地</span>;
+  } else {
+    hint = <span>文件在电脑 A，命令在电脑 A 执行</span>;
   }
 
   const usage = conversation.usage;
@@ -142,10 +146,10 @@ export function Composer({
           <div className="composer-hint">{hint}</div>
           <div style={{ flex: "none", display: "flex", gap: 8, alignItems: "center" }}>
             <span
-              title="Harness 运行在服务器 B；会话里的 acp_remote_a 工具（a_shell / a_read_file / a_write_file / a_list_dir）会在你的电脑 A 上执行，路径限制在当前工作区"
+              title={`文件 ${conversation.filesSide === "B" ? "B" : "A"} (${filesPathOf(conversation)}) · ${envLabel(conversation.envAllow)}`}
               style={{ whiteSpace: "nowrap" }}
             >
-              A · B 工具
+              {conversation.filesSide === "B" ? "文件 B" : "文件 A"} · {envLabel(conversation.envAllow)}
             </span>
             {showUsage ? (
               <span>
