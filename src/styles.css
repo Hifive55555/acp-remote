@@ -514,6 +514,7 @@ details.thought[open] .thought-chevron {
   justify-content: space-between;
   gap: 14px;
   padding: 0 20px;
+  overflow: hidden;
   border-bottom: 1px solid var(--border);
   background: color-mix(in oklab, var(--background) 88%, transparent);
   backdrop-filter: blur(8px);
@@ -522,11 +523,16 @@ details.thought[open] .thought-chevron {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.header-left > div {
   min-width: 0;
 }
 .header-title {
   font-weight: 650;
   font-size: 14.5px;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -537,11 +543,29 @@ details.thought[open] .thought-chevron {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 12px;
+  line-height: 1.45;
+}
+.header-meta > * {
+  flex: none;
+  white-space: nowrap;
 }
 .header-meta .dot {
   opacity: 0.5;
+}
+.header-path-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.header-path-wrap svg {
+  flex: none;
 }
 .header-path {
   font-family: var(--font-mono);
@@ -549,6 +573,7 @@ details.thought[open] .thought-chevron {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
   max-width: 280px;
 }
 .header-right {

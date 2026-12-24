@@ -133,7 +133,7 @@ export function ConversationView({
             <div className="header-meta">
               <span>{conversation.harnessLabel}</span>
               <span className="dot">·</span>
-              <span title={conversation.workspaceLocal} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <span className="header-path-wrap" title={conversation.workspaceLocal}>
                 <FolderOpen size={11} />
                 <span className="header-path">{shortenPath(conversation.workspaceLocal, 38)}</span>
               </span>
