@@ -63,6 +63,8 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 
 ### 从源码运行
 
+需要 Node.js >= 22.12 和 pnpm 12（仓库的 `pnpm-workspace.yaml` 用 pnpm 12 的 `allowBuilds` 允许 Electron 安装脚本运行）。
+
 首次安装并启动：
 
 ```sh
@@ -84,7 +86,7 @@ pnpm dev
 
 Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下载上面的 Windows 安装包，也可以从源码运行：
 
-- 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
+- 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm 12；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
 - **本机模式**：在 Windows 上安装要用的 Harness（如 `dsh`，npm 安装后是 `.cmd` 包装，Host 会自动找到并经 `cmd.exe` 启动），打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
 - **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会给出中文提示。服务器 B 仍需是 Linux（Node.js >= 18）。
 - **桥接工具**：`a_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
