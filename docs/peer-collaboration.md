@@ -345,7 +345,15 @@ node scripts/peer-demo.mjs
 
 **尚未验证**：两台物理 Windows 机器之间的完整 GUI 流程（本环境只有一台 Windows 主机）、Windows 上的真实 DSH/Codex、Windows 睡眠/切网后的重连。
 
-**配对即连接 / 自动同步改造后的回归（2026-12-25）**：Linux 本地 `tests/peer.test.mjs`（3 个 e2e，不再调用 `connectPeer`，断言 `confirmPeerPair.connected===true` 且共享会话自动出现）、`tests/peer-unit.test.mjs`（含 `PeerStore` 开启监听即共享与旧状态迁移）、`scripts/peer-demo.mjs`、`pnpm typecheck`/`pnpm build` 全部通过；同一套 peer 测试在 Windows 主机（当时 192.168.1.11）上也全部通过。原 `.214` 主机已下线，新的 Windows 主机（192.168.1.12）尚待完成部署与真机复测。
+**配对即连接 / 自动同步改造后的回归（2026-12-25）**：Linux 本地 `tests/peer.test.mjs`（3 个 e2e，不再调用 `connectPeer`，断言 `confirmPeerPair.connected===true` 且共享会话自动出现）、`tests/peer-unit.test.mjs`（含 `PeerStore` 开启监听即共享与旧状态迁移）、`scripts/peer-demo.mjs`、`pnpm typecheck`/`pnpm build` 全部通过；同一套 peer 测试在 Windows 主机（当时 192.168.1.11）上也全部通过。原 `.214` 主机已下线。
+
+**新 Windows 主机真机复测（2026-12-25，Linux 192.168.1.10 ↔ Windows 11 192.168.1.12「Windows-PC」，Node v24.20.0，真实 DSH 0.2.0-rc.2）**：
+
+- **部署**：Windows 主机（管理员账号 `User`，用户目录 `C:\Users\user`）上 `C:\Users\user\acp-remote-peer` 为最新代码；WLAN 被识别为“公用网络”，但入站规则 `ACP Remote Peer TCP`（TCP 45872）与 `ACP Remote Peer UDP`（UDP 45871）为 `Profile=Any`，实测可被 Linux 发现并连接。
+- **Windows 本机真实 DSH**：新建本机会话 `Windows 实测`（工作区 `C:\Users\user\peer-workspace`，`dsh --profile acp`），发送中文提示后回复正常。期间发现并修复一个真实问题：npm 全局安装的 `dsh` 同时生成无扩展名 sh 脚本 `dsh` 和 `dsh.cmd`，旧解析逻辑先命中无扩展名的 `dsh`，导致 `spawn ...\npm\dsh ENOENT`；改为 Windows 上优先按 `PATHEXT` 匹配（`host/host.mjs` 的 `resolveCommandOnPath` 与 `electron/lib/platform.mjs` 的 `resolveCommand`），并补充单测。修复后 Harness 显示 `C:\Users\user\AppData\Roaming\npm\dsh.CMD`、版本 `0.2.0-rc.2`（原 `.214` 主机为 mock Harness，本次是首次在 Windows 上用真实 DSH 跑通）。
+- **发现 → 配对 → 自动连接 → 自动同步（Linux ↔ Windows 跨机真机）**：Linux 端在「附近电脑与共享」点“扫描”，列表出现 `Windows-PC · Windows · 192.168.1.12:45872`（此前 Linux 单 socket 扫描队列溢出问题已修复；连续多次扫描稳定）；点“配对” → Windows 端「配对请求」显示 6 位码 `139895` → Windows 点“允许” → Linux 输入配对码并“确认配对”。**Linux 端没有点“连接”**：确认配对后 Windows-PC 立即变为“在线”，并自动同步出共享工作区 `peer-workspace`（`C:\Users\user\peer-workspace`）与会话 `Windows 实测`（含 Windows 上的真实 DSH 历史）；侧边栏出现“共享工作区 → peer-workspace → Windows 实测（可继续）”，无需手动逐个同步。
+- **A（Linux）→ C（Windows）继续对话**：Linux 在该共享会话发消息“你好，我是 Linux A，通过局域网共享会话发来消息…”→ 在 Windows 的真实 DSH 上执行并回复“来自 Linux 的问候已收到”；随后再让 DSH 读取 `hello.txt`（回复 `hello from Windows-PC Windows host`）并写入 `approval-test.txt`（内容 `approved-from-dsh`，Windows 磁盘上确认文件存在）。双方 transcript 的角色、块类型与文本完全一致（各 8 条消息），记录保存在 Windows 的 `state.json`，Linux 本地 `conversations` 不增加共享会话。
+- **审批**：当前 DSH 会话对工作区内 read/write 工具自动放行，未触发工具审批卡片；默认由 C 审批 / 委托给 A 的审批流程仍由 `tests/peer.test.mjs` + `scripts/peer-demo.mjs` 的 mock `permission` 场景覆盖，真实 DSH 下的审批卡片待后续用需要确认的工具（如命令执行/越权写入）补测。
 
 ## 11. 后续路线
 

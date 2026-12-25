@@ -152,10 +152,19 @@ test("resolveCommand prefers earlier PATHEXT entries and exact names on win32", 
     resolveCommand("tool", { platform: "win32", cwd, envPath, env: { PATHEXT: ".CMD;.EXE" }, exists: both }),
     "C:\\Bin\\tool.cmd",
   );
-  // The exact name is tried before any extension.
+  // PATHEXT wins over an extensionless file with the same name: npm installs an
+  // extensionless sh shim (`dsh`) next to `dsh.cmd`, and the shim cannot be
+  // spawned on Windows. cmd.exe resolves bare names the same way.
   const withExact = makeExists(["C:\\Bin\\tool", "C:\\Bin\\tool.exe"], { caseInsensitive: true });
   assert.equal(
     resolveCommand("tool", { platform: "win32", cwd, envPath, env: { PATHEXT: ".EXE" }, exists: withExact }),
+    "C:\\Bin\\tool.exe",
+  );
+  // When only the extensionless file exists it is still returned (explicit
+  // extensionless executables keep working).
+  const exactOnly = makeExists(["C:\\Bin\\tool"], { caseInsensitive: true });
+  assert.equal(
+    resolveCommand("tool", { platform: "win32", cwd, envPath, env: { PATHEXT: ".EXE" }, exists: exactOnly }),
     "C:\\Bin\\tool",
   );
   // Lowercase extension candidates are tried as well (PATHEXT is usually uppercase).

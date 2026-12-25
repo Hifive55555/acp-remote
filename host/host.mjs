@@ -139,12 +139,19 @@ export function resolveCommandOnPath(
   };
   const extensions = platform === "win32" ? pathextExtensions(env) : [];
   const searchBase = (base, { tryExtensions }) => {
-    if (check(base)) return base;
-    if (!tryExtensions) return null;
-    for (const ext of extensions) {
-      const match = withExtension(base, ext);
-      if (match) return match;
+    // On Windows, cmd.exe/PowerShell resolve a bare name by trying PATHEXT
+    // extensions before any extensionless file. npm installs BOTH an
+    // extensionless sh shim (`dsh`) and a Windows shim (`dsh.cmd`); the sh
+    // script cannot be spawned by CreateProcess, so checking the exact name
+    // first picks the wrong file and spawn fails with ENOENT. Try PATHEXT
+    // first, then fall back to the exact name.
+    if (tryExtensions) {
+      for (const ext of extensions) {
+        const match = withExtension(base, ext);
+        if (match) return match;
+      }
     }
+    if (check(base)) return base;
     return null;
   };
 

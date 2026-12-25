@@ -77,12 +77,16 @@ export function resolveCommand(command, options = {}) {
   const extensions = windows ? pathextExtensions(env) : [];
 
   const firstExisting = (base, appendExtensions) => {
-    if (exists(base)) return base;
+    // On Windows, prefer PATHEXT candidates over an extensionless exact file
+    // (npm installs an extensionless sh shim next to the runnable `.cmd`; the
+    // shim cannot be spawned by Node). On POSIX there are no PATHEXT
+    // candidates, so exact lookup is unchanged.
     if (appendExtensions) {
       for (const candidate of candidatesWithPathext(base, extensions)) {
         if (exists(candidate)) return candidate;
       }
     }
+    if (exists(base)) return base;
     return null;
   };
 

@@ -51,7 +51,7 @@ pnpm dev
 ### 2.3 本机模式要装什么
 
 1. 在 Windows 上安装要用的 Harness，并确认它在 PowerShell 里能直接运行（例如 `dsh --profile acp`）。
-   - 通过 npm 全局安装的命令在 Windows 上是 `.cmd` 包装（例如 `%APPDATA%\npm\dsh.cmd`）。Host 会按 `PATH`（分号分隔）和 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到它，并通过 `cmd.exe /d /s /c` 启动，不需要手工处理。
+   - 通过 npm 全局安装的命令在 Windows 上是 `.cmd` 包装（例如 `%APPDATA%\npm\dsh.cmd`）。Host 会按 `PATH`（分号分隔）和 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到它，并通过 `cmd.exe /d /s /c` 启动，不需要手工处理。注意 npm 同时在同目录生成一个**无扩展名的 sh 脚本** `dsh` 和 Windows 包装 `dsh.cmd`；解析命令时**先按 `PATHEXT` 找 `.cmd`/`.exe`，再回退到同名无扩展名文件**（与 cmd.exe 的行为一致），否则会选中无法被 `CreateProcess` 启动的 sh 脚本。
    - 如果 Harness 的目录不在 `PATH` 里，把目录加进用户 `PATH` 后重启应用，或在 `%USERPROFILE%\.acp-remote\harnesses.json` 里写绝对路径。
 2. 如果 Harness 需要 API 密钥，放进 `%USERPROFILE%\.acp-remote\env`（见 2.2），或在启动应用前的终端里设置环境变量。
 3. 不需要在 Windows 上安装 OpenSSH 服务端、不需要 `authorized_keys`、不需要 `~/.ssh`。
@@ -215,6 +215,7 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
 1. 在**同一个终端**里验证命令本身：`Get-Command dsh`、`where.exe dsh`、`dsh --version`。
 2. 检查 npm 全局目录是否在 `PATH` 里：npm 全局命令一般在 `%APPDATA%\npm`（例如 `C:\Users\<用户名>\AppData\Roaming\npm\dsh.cmd`）。运行 `$env:PATH -split ';'` 查看；把该目录加入用户 `PATH` 后重启应用（应用继承启动时的环境变量）。
 3. `.cmd`/`.bat` 是正常形式：Host 会自动按 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到并交给 `cmd.exe` 启动；不需要自己改成 `.exe`。
+   - 如果新建会话报 `无法启动 C:\Users\<用户>\AppData\Roaming\npm\dsh: spawn ... ENOENT`：旧版本解析命令时先命中了 npm 同目录下的无扩展名 sh 脚本 `dsh`，Windows 无法直接启动它。更新到包含“PATHEXT 优先”修复的版本后，会解析到 `dsh.cmd`（Host 侧 `host/host.mjs` 与客户端侧 `electron/lib/platform.mjs` 都已修复）。
 4. 找不到但实际装在别处：在 `%USERPROFILE%\.acp-remote\harnesses.json` 里写绝对路径，例如：
 
    ```json

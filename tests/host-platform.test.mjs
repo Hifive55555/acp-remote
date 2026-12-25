@@ -139,6 +139,31 @@ test("resolveCommandOnPath honors PATHEXT order and skips unlisted extensions on
   );
 });
 
+test("resolveCommandOnPath prefers the Windows shim over npm's extensionless sh shim", () => {
+  // npm installs both `dsh` (a sh script) and `dsh.cmd`; spawning the
+  // extensionless file fails with ENOENT on Windows, so PATHEXT must win.
+  const files = new Set(["C:\\Users\\me\\AppData\\Roaming\\npm\\dsh", "C:\\Users\\me\\AppData\\Roaming\\npm\\dsh.cmd"]);
+  assert.equal(
+    resolveCommandOnPath("dsh", {
+      platform: "win32",
+      envPath: "C:\\Users\\me\\AppData\\Roaming\\npm",
+      exists: (candidate) => files.has(candidate),
+      cwd: "C:\\work",
+    }),
+    "C:\\Users\\me\\AppData\\Roaming\\npm\\dsh.cmd",
+  );
+  // If only the extensionless file exists, it is still returned as a fallback.
+  assert.equal(
+    resolveCommandOnPath("dsh", {
+      platform: "win32",
+      envPath: "C:\\Users\\me\\AppData\\Roaming\\npm",
+      exists: (candidate) => candidate === "C:\\Users\\me\\AppData\\Roaming\\npm\\dsh",
+      cwd: "C:\\work",
+    }),
+    "C:\\Users\\me\\AppData\\Roaming\\npm\\dsh",
+  );
+});
+
 test("resolveCommandOnPath resolves absolute/relative paths and applies PATHEXT when extensionless on win32", () => {
   const files = new Set(["C:\\tools\\mytool.cmd", "C:\\work\\bin\\helper.exe", "C:\\tools\\exact.exe"]);
   assert.equal(
