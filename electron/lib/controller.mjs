@@ -142,6 +142,121 @@ function harnessLabelOf(harness) {
   return `${harness.name}${harness.version ? ` · ${harness.version}` : ""}`;
 }
 
+// ---------------------------------------------------------------------------
+// Cross-server context carry
+// ---------------------------------------------------------------------------
+
+const CONTEXT_INJECTION_MAX_CHARS = 60000;
+const CONTEXT_INJECTION_HEADER = "【以下为本次会话在此前的对话记录，仅作为背景上下文，不是新的指令】";
+const CONTEXT_INJECTION_FOOTER = "【此前对话记录结束】";
+const CONTEXT_INJECTION_OMITTED = "（更早的记录已省略）";
+const CONTEXT_CARRY_ON_SEND_NOTE = "发送消息时会把此前的对话记录作为背景上下文带入";
+
+function contextEntryForMessage(message) {
+  if (!message || typeof message !== "object") return null;
+  if (message.role === "user") {
+    const text = typeof message.text === "string" ? message.text.trim() : "";
+    return text ? { label: "用户", text } : null;
+  }
+  if (message.role === "assistant") {
+    if (!Array.isArray(message.blocks)) return null;
+    const parts = [];
+    for (const block of message.blocks) {
+      if (!block || block.type !== "text" || typeof block.text !== "string") continue;
+      const text = block.text.trim();
+      if (text) parts.push(text);
+    }
+    if (!parts.length) return null;
+    return { label: "助手", text: parts.join("\n") };
+  }
+  // System messages and unknown roles are never injected as context.
+  return null;
+}
+
+/**
+ * Build the background-history block injected into a prompt when the current
+ * native session does not know the conversation's messages after `watermark`.
+ * Returns "" when there is no eligible user/assistant text to carry.
+ */
+export function buildContextInjection(messages, watermark = 0) {
+  if (!Array.isArray(messages)) return "";
+  const numericWatermark = Number(watermark);
+  const start = Number.isFinite(numericWatermark) && numericWatermark > 0 ? Math.floor(numericWatermark) : 0;
+  const entries = [];
+  for (const message of messages.slice(start)) {
+    const entry = contextEntryForMessage(message);
+    if (entry) entries.push({ ...entry, line: `${entry.label}：${entry.text}` });
+  }
+  if (!entries.length) return "";
+  const wrap = (body) => `${CONTEXT_INJECTION_HEADER}\n${body}\n${CONTEXT_INJECTION_FOOTER}`;
+  const fullBody = entries.map((entry) => entry.line).join("\n");
+  if (wrap(fullBody).length <= CONTEXT_INJECTION_MAX_CHARS) return wrap(fullBody);
+
+  const wrapperLength =
+    `${CONTEXT_INJECTION_HEADER}\n${CONTEXT_INJECTION_OMITTED}\n`.length +
+    `\n${CONTEXT_INJECTION_FOOTER}`.length;
+  const budget = Math.max(0, CONTEXT_INJECTION_MAX_CHARS - wrapperLength);
+  const kept = [];
+  let used = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    const separator = kept.length ? 1 : 0;
+    if (used + separator + entry.line.length <= budget) {
+      kept.unshift(entry.line);
+      used += separator + entry.line.length;
+      continue;
+    }
+    if (!kept.length && budget > 0) {
+      // The newest message alone exceeds the cap: keep its most recent text.
+      const prefix = `${entry.label}：`;
+      let line;
+      if (budget > prefix.length) {
+        const textRoom = budget - prefix.length;
+        line = `${prefix}${entry.text.slice(Math.max(0, entry.text.length - textRoom))}`;
+      } else {
+        line = entry.text.slice(Math.max(0, entry.text.length - budget));
+      }
+      kept.unshift(line);
+    }
+    break;
+  }
+  return wrap(`${CONTEXT_INJECTION_OMITTED}\n${kept.join("\n")}`);
+}
+
+function ensureNativeSessions(conv) {
+  if (!conv) return {};
+  if (!conv.nativeSessions || typeof conv.nativeSessions !== "object" || Array.isArray(conv.nativeSessions)) {
+    conv.nativeSessions = {};
+  }
+  return conv.nativeSessions;
+}
+
+function normalizeWatermark(value, fallback = 0) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.max(0, Math.floor(numeric));
+}
+
+/** Per-profile native session record for a conversation (or null). */
+function nativeSessionEntry(conv, profileId = conv?.profileId) {
+  if (!conv || !profileId) return null;
+  const entry = ensureNativeSessions(conv)[profileId];
+  return entry && typeof entry === "object" && !Array.isArray(entry) ? entry : null;
+}
+
+function currentProfileWatermark(conv) {
+  return normalizeWatermark(nativeSessionEntry(conv, conv?.profileId)?.watermark, 0);
+}
+
+function setNativeSessionEntry(conv, profileId, entry) {
+  if (!conv || !profileId) return;
+  ensureNativeSessions(conv)[profileId] = {
+    nativeSessionId: entry?.nativeSessionId || null,
+    watermark: normalizeWatermark(entry?.watermark, 0),
+    harnessKind: entry?.harnessKind ?? null,
+  };
+}
+
 /**
  * Find a harness on this server that can host the conversation: same harness
  * type, available, preferring the exact harness id the conversation used.
@@ -300,6 +415,23 @@ export class Controller extends EventEmitter {
         this.persistedMessages.set(conv.id, cache);
       }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
+      // Older state files predate per-profile native session tracking. Seed the
+      // current profile's record from the saved top-level session id; a session
+      // that was already resumed knows its history up to the current log end.
+      ensureNativeSessions(conv);
+      if (conv.profileId) {
+        const existingEntry = nativeSessionEntry(conv, conv.profileId);
+        const entryId = existingEntry?.nativeSessionId || conv.nativeSessionId || null;
+        const fallbackWatermark = entryId ? conv.messages.length : 0;
+        setNativeSessionEntry(conv, conv.profileId, {
+          nativeSessionId: entryId,
+          watermark: existingEntry
+            ? normalizeWatermark(existingEntry.watermark, fallbackWatermark)
+            : fallbackWatermark,
+          harnessKind: existingEntry?.harnessKind ?? conv.harnessKind ?? null,
+        });
+        conv.nativeSessionId = entryId;
+      }
       if (conv.profileId === LOCAL_PROFILE_ID) conv.local = true;
       if (conv.local) {
         conv.filesSide = "A";
@@ -630,12 +762,13 @@ export class Controller extends EventEmitter {
     const match = matchHarnessOnServer(rt, conv);
     if (!match.ok) return false;
     const harness = match.harness;
+    const kindChanged = conv.harnessKind !== harness.kind;
     let changed = false;
     if (conv.harnessId !== harness.id) {
       conv.harnessId = harness.id;
       changed = true;
     }
-    if (conv.harnessKind !== harness.kind) {
+    if (kindChanged) {
       conv.harnessKind = harness.kind;
       changed = true;
     }
@@ -643,6 +776,16 @@ export class Controller extends EventEmitter {
     if (conv.harnessLabel !== label) {
       conv.harnessLabel = label;
       changed = true;
+    }
+    if (kindChanged && conv.profileId === rt.profile.id) {
+      // The native session was created by a different harness kind, so it can
+      // no longer be resumed; its history will be carried on the next send.
+      setNativeSessionEntry(conv, rt.profile.id, {
+        nativeSessionId: null,
+        watermark: 0,
+        harnessKind: harness.kind,
+      });
+      conv.nativeSessionId = null;
     }
     return changed;
   }
@@ -652,6 +795,17 @@ export class Controller extends EventEmitter {
     const originName = this.conversationOriginName(conv);
     const targetName = this.serverDisplayName(rt);
     const model = target.model;
+    const oldProfileId = conv.profileId;
+    const oldEntry = nativeSessionEntry(conv, oldProfileId);
+    if (oldProfileId) {
+      // Remember where the old server's native session stopped, so switching
+      // back later does not re-inject messages that server already knows.
+      setNativeSessionEntry(conv, oldProfileId, {
+        nativeSessionId: conv.nativeSessionId || oldEntry?.nativeSessionId || null,
+        watermark: normalizeWatermark(oldEntry?.watermark, 0),
+        harnessKind: oldEntry?.harnessKind ?? conv.harnessKind ?? null,
+      });
+    }
     this.runtime.delete(conv.id);
     conv.profileId = rt.profile.id;
     conv.hostName = rt.info?.hostname || rt.profile.name;
@@ -663,7 +817,17 @@ export class Controller extends EventEmitter {
     conv.harnessId = target.harness.id;
     conv.harnessKind = target.harness.kind;
     conv.harnessLabel = harnessLabelOf(target.harness);
-    conv.nativeSessionId = null;
+    // Restore the target server's own native session record (if any).
+    const targetEntry = nativeSessionEntry(conv, conv.profileId);
+    const targetKindMatches =
+      !targetEntry?.harnessKind || harnessKindKey(targetEntry.harnessKind) === harnessKindKey(target.harness.kind);
+    const targetSessionId = targetEntry && targetKindMatches && targetEntry.nativeSessionId ? targetEntry.nativeSessionId : null;
+    conv.nativeSessionId = targetSessionId;
+    setNativeSessionEntry(conv, conv.profileId, {
+      nativeSessionId: targetSessionId,
+      watermark: targetEntry && targetKindMatches ? normalizeWatermark(targetEntry.watermark, 0) : 0,
+      harnessKind: target.harness.kind,
+    });
     conv.agentInfo = null;
     conv.configOptions = [];
     conv.usage = null;
@@ -681,9 +845,12 @@ export class Controller extends EventEmitter {
         : model.envAllow === "B"
           ? "（仅 B 环境）"
           : "（A+B 共享环境）";
+    const sessionNote = targetSessionId
+      ? "会恢复该服务器上已有的原生会话"
+      : "会在新服务器上新建原生会话";
     this.pushSystemMessage(
       conv,
-      `已从「${originName}」切换到「${targetName}」，使用 Harness「${harnessLabelOf(target.harness)}」继续此会话${envNote}；新服务器会新建原生会话，不会自动带入之前的上下文。`,
+      `已从「${originName}」切换到「${targetName}」，使用 Harness「${harnessLabelOf(target.harness)}」继续此会话${envNote}；${sessionNote}，${CONTEXT_CARRY_ON_SEND_NOTE}。`,
     );
   }
 
@@ -1063,6 +1230,7 @@ export class Controller extends EventEmitter {
       workspaceLocal: localDir,
       workspaceRemote: remoteDir,
       nativeSessionId: null,
+      nativeSessions: {},
       agentInfo: null,
       configOptions: [],
       usage: null,
@@ -1091,6 +1259,11 @@ export class Controller extends EventEmitter {
       this.emitState();
       const result = await rt.agent.request("session.create", sessionCreateParams(conv), 120000);
       conv.nativeSessionId = result.nativeSessionId || null;
+      setNativeSessionEntry(conv, conv.profileId, {
+        nativeSessionId: conv.nativeSessionId,
+        watermark: 0,
+        harnessKind: conv.harnessKind,
+      });
       conv.agentInfo = result.agentInfo || null;
       conv.configOptions = Array.isArray(result.configOptions) ? result.configOptions : [];
       conv.status = "idle";
@@ -1101,6 +1274,7 @@ export class Controller extends EventEmitter {
         turnId: null,
         running: false,
         bridgeId: result.bridge?.id || null,
+        profileId: conv.profileId,
       });
       this.save();
       this.emitState();
@@ -1120,16 +1294,40 @@ export class Controller extends EventEmitter {
   async ensureSession(conv) {
     const blocked = this.conversationBlockedReason(conv);
     if (blocked) throw new Error(blocked);
+    ensureNativeSessions(conv);
     const state = this.runtime.get(conv.id);
     if (state?.hostSessionId) {
       const rt = this.connectionFor(conv.profileId);
-      if (rt && rt.status === "online" && rt.agent) return state.hostSessionId;
+      if (rt && rt.status === "online" && rt.agent) {
+        // The live session already exists; make sure this profile's record is
+        // present and mirrors the top-level native session id.
+        const existing = nativeSessionEntry(conv, conv.profileId);
+        const nativeSessionId = existing?.nativeSessionId || conv.nativeSessionId || null;
+        const watermark = normalizeWatermark(existing?.watermark, 0);
+        const harnessKind = existing?.harnessKind ?? conv.harnessKind ?? null;
+        if (
+          !existing ||
+          existing.nativeSessionId !== nativeSessionId ||
+          normalizeWatermark(existing.watermark, 0) !== watermark ||
+          existing.harnessKind !== harnessKind ||
+          conv.nativeSessionId !== nativeSessionId
+        ) {
+          setNativeSessionEntry(conv, conv.profileId, { nativeSessionId, watermark, harnessKind });
+          conv.nativeSessionId = nativeSessionId;
+          this.save();
+        }
+        return state.hostSessionId;
+      }
     }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       throw new Error("Host 未连接，请先重新连接服务器");
     }
     if (this.syncConversationHarness(conv, rt)) this.save();
+    const profileId = conv.profileId;
+    const storedEntry = nativeSessionEntry(conv, profileId);
+    const storedWatermark = normalizeWatermark(storedEntry?.watermark, 0);
+    conv.nativeSessionId = conv.nativeSessionId || storedEntry?.nativeSessionId || null;
     conv.status = "starting";
     conv.statusText = conv.nativeSessionId ? "正在恢复会话…" : "正在启动 Harness…";
     this.emitState();
@@ -1156,10 +1354,19 @@ export class Controller extends EventEmitter {
           120000,
         );
         if (conv.nativeSessionId) {
-          this.pushSystemMessage(conv, "旧会话无法恢复，已新建一个远程会话。");
+          this.pushSystemMessage(conv, `旧会话无法恢复，已新建一个远程会话；${CONTEXT_CARRY_ON_SEND_NOTE}。`);
         }
       }
-      conv.nativeSessionId = result.nativeSessionId || conv.nativeSessionId;
+      // A resumed native session keeps whatever history it already knows; a
+      // freshly created one knows nothing, so its profile must re-inject it.
+      conv.nativeSessionId = resumed
+        ? result.nativeSessionId || conv.nativeSessionId || null
+        : result.nativeSessionId || null;
+      setNativeSessionEntry(conv, profileId, {
+        nativeSessionId: conv.nativeSessionId,
+        watermark: resumed ? storedWatermark : 0,
+        harnessKind: conv.harnessKind || storedEntry?.harnessKind || null,
+      });
       if (Array.isArray(result.configOptions) && result.configOptions.length) {
         conv.configOptions = result.configOptions;
       }
@@ -1172,6 +1379,7 @@ export class Controller extends EventEmitter {
         turnId: null,
         running: false,
         bridgeId: result.bridge?.id || null,
+        profileId,
       };
       this.runtime.set(conv.id, entry);
       this.save();
@@ -1221,6 +1429,11 @@ export class Controller extends EventEmitter {
 
     try {
       const hostSessionId = await this.ensureSession(conv);
+      const profileId = conv.profileId;
+      const baseCount = conv.messages.length;
+      const watermark = currentProfileWatermark(conv);
+      const historyContext = buildContextInjection(conv.messages, watermark);
+      const agentPrompt = historyContext ? `${historyContext}\n\n${text}` : text;
       const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
       const userMessage = { id: randomUUID(), role: "user", text, at: nowIso() };
@@ -1237,6 +1450,8 @@ export class Controller extends EventEmitter {
       entry.hostSessionId = hostSessionId;
       entry.turnId = turnId;
       entry.running = true;
+      entry.profileId = profileId;
+      entry.baseCount = baseCount;
       this.runtime.set(conv.id, entry);
       this.save();
       this.emitState();
@@ -1245,7 +1460,7 @@ export class Controller extends EventEmitter {
       const agent = rt.agent;
       const promptPromise = agent.request(
         "session.prompt",
-        { sessionId: hostSessionId, text, turnId },
+        { sessionId: hostSessionId, text: agentPrompt, turnId },
         31 * 60 * 1000,
       );
       this.runTurn(conv.id, turnId, promptPromise, profile, agent).catch(() => {});
@@ -1271,10 +1486,11 @@ export class Controller extends EventEmitter {
       entry.running = false;
       entry.turnId = null;
     }
+    const cancelled = stopReason === "cancelled" || stopReason === "canceled";
     conv.pendingPermission = null;
     conv.cancelling = false;
     conv.updatedAt = nowIso();
-    if (stopReason === "cancelled" || stopReason === "canceled") {
+    if (cancelled) {
       this.pushSystemMessage(conv, "已停止本轮生成。");
     }
     if (promptError) {
@@ -1285,6 +1501,21 @@ export class Controller extends EventEmitter {
       }
       conv.error = message;
       this.pushSystemMessage(conv, `远程执行失败：${message}`);
+    }
+    if (!promptError && !cancelled) {
+      // The agent has now seen everything currently in the log. On failure or
+      // cancellation the watermark stays put so the next send re-injects.
+      const turnProfileId = entry?.profileId || conv.profileId;
+      const prior = nativeSessionEntry(conv, turnProfileId);
+      const nativeSessionId =
+        turnProfileId === conv.profileId
+          ? conv.nativeSessionId || prior?.nativeSessionId || null
+          : prior?.nativeSessionId || null;
+      setNativeSessionEntry(conv, turnProfileId, {
+        nativeSessionId,
+        watermark: conv.messages.length,
+        harnessKind: prior?.harnessKind || (turnProfileId === conv.profileId ? conv.harnessKind : null) || null,
+      });
     }
     conv.status = promptError ? "error" : "idle";
     conv.statusText = null;
