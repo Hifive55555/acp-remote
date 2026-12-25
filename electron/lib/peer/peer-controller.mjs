@@ -770,6 +770,7 @@ const peerMethods = {
     try {
       const found = await scanPeers({
         selfPeerId: this.peerStore.identity.peerId,
+        ...(Array.isArray(input?.targets) && input.targets.length ? { targets: input.targets } : {}),
         discoveryPort: Number(input?.discoveryPort) || this.peerStore.settings.discoveryPort,
         timeoutMs: Number(input?.timeoutMs) || 1500,
         log: this.peerLog,
