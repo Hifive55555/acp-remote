@@ -60,15 +60,17 @@ pnpm dev
 
 **客户端（Windows）侧：**
 
-1. 系统 OpenSSH 客户端，终端里 `ssh -V` 能输出版本即可。没有时应用会给出明确提示：
+1. **可用的 SSH 客户端**。真实 Windows 上已验证：Windows 自带的 Win32-OpenSSH（`System32\OpenSSH\ssh.exe` 和 `Program Files\OpenSSH\ssh.exe`，9.5p2 与 10.4p1）被 Node 以管道启动时，远程命令已输出结果但 `ssh.exe` 不会退出，导致连接挂起。因此应用在 Windows 上会优先选用 **Git for Windows 自带的 ssh**（`C:\Program Files\Git\usr\bin\ssh.exe`，MSYS2 版本，已验证可正常长期运行），也支持 `C:\msys64\usr\bin\ssh.exe`、`C:\cygwin64\bin\ssh.exe`；只有这些都不存在时才回退到系统 ssh，并在连接时给出明确提示。没有找到任何 ssh 时应用会提示：
    > 未找到 SSH 客户端（ssh）。Windows 请在“设置 → 应用 → 可选功能”中安装 OpenSSH 客户端，或将 ssh 加入 PATH。
 
-   安装方式（任选其一）：
-   - 设置 → 系统 → 可选功能 → 查看功能 → 搜索 **OpenSSH 客户端** → 安装；
-   - 管理员 PowerShell：`Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`；
-   - 或 `winget search OpenSSH` 后安装对应包。
+   推荐做法（任选其一）：
+   - 安装 **Git for Windows**（`winget install Git.Git` 或官网安装包），应用会自动发现它的 ssh，无需额外配置；
+   - 或安装其他 MSYS2/Cygwin 风格的 ssh，并用环境变量 `ACP_REMOTE_SSH_BIN` 指向完整路径。
 
-   安装后重开终端并重启 ACP Remote。如果 `ssh` 不在标准位置，可用环境变量 `ACP_REMOTE_SSH_BIN` 指向完整路径，例如 `C:\Windows\System32\OpenSSH\ssh.exe`。
+   如果只能使用 Windows 自带的 OpenSSH 客户端，连接时会看到这条提示（不要继续尝试，它会挂起）：
+   > 检测到 Windows 自带的 OpenSSH 客户端（ssh.exe）：它从 Node 启动时会因标准输出管道问题挂起，无法用于连接服务器。请安装 Git for Windows（自带可用的 ssh，会被自动选用），或设置环境变量 ACP_REMOTE_SSH_BIN 指向其他 ssh.exe。
+
+   设置 `ACP_REMOTE_SSH_BIN` 后请重启 ACP Remote。本机模式不需要 SSH。
 2. SSH 配置与密钥：应用读取 `%USERPROFILE%\.ssh\config` 里的 `Host` 别名（如 `Host buildbox`）；手动连接时填服务器地址、端口、用户名和私钥文件（如 `C:\Users\<用户名>\.ssh\id_ed25519`）。
    - 连接使用 `BatchMode=yes`，**只支持密钥或 ssh-agent，不会弹出密码输入**；请先把公钥配到服务器 B 的 `~/.ssh/authorized_keys`，或先启动 ssh-agent 并 `ssh-add`。
    - 首次连接自动接受主机指纹（`StrictHostKeyChecking=accept-new`）。
@@ -199,6 +201,13 @@ pnpm dev
 2. 如果 `ssh` 装了但不在 `PATH`：找到 `ssh.exe` 的实际路径（常见 `C:\Windows\System32\OpenSSH\ssh.exe`），设置环境变量 `ACP_REMOTE_SSH_BIN` 指向它后重启应用。
 3. 本机模式不需要 SSH，不必安装。
 
+### 1b. 连接服务器时提示“检测到 Windows 自带的 OpenSSH 客户端……会因标准输出管道问题挂起”
+
+Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远程命令输出完后进程不会退出（已在 Windows 11 + OpenSSH 9.5p2 / 10.4p1 上复现）。处理：
+
+1. 安装 **Git for Windows**，应用会自动改用 `C:\Program Files\Git\usr\bin\ssh.exe`；
+2. 或设置 `ACP_REMOTE_SSH_BIN` 指向一个可用的 ssh（MSYS2/Cygwin 版本），重启应用后重连。
+
 ### 2. 本机模式列表里看不到 Harness / 显示“未找到命令 dsh”
 
 原因通常是 Windows 的 `PATH`/`PATHEXT` 或 `.cmd` 包装没被找到：
@@ -301,12 +310,22 @@ pnpm test
 - `tests/transport.test.mjs`：`createConnection` 选择、`InProcessConnection`、`normalizeHostCapabilities`（v2 / legacy / 字段异常）、`sharedMountUnavailableReason`（win32 / 无 mount 能力的 Host / legacy）、`findSshBinary`、`ACP_REMOTE_SSH_BIN`、缺失 ssh 的错误文案、控制器拦截共享挂载。
 - 已有测试（`bridge`、`local`、`storage`、`unit`、`mount`、`vertical`、`switch-server`）回归通过。
 
-### 7.2 需要在真实 Windows 机器上人工验证的清单
+### 7.2 已在真实 Windows 上完成的部分
 
-本分支开发环境**没有可用的 Windows 机器**：上面这些测试都是在 Linux 上通过注入平台语义（`platform: "win32"`、伪造 `exists`、伪造 `taskkill` 等）运行的，不能替代真机验证。合并/发布前需要在一台真实 Windows 10/11 上逐项手测：
+在真实 Windows 11（10.0.26300，Node v24.16.0，OpenSSH 9.5p2/10.4p1，Git for Windows 2.54.0）上执行过：
 
-1. **全新环境**：装 Node 22+ 与 pnpm → `pnpm install` → `pnpm build` → `pnpm start` 能打开窗口，默认连上本机 localhost。
-2. **本机模式**：发现 Windows 上安装的 Harness（含 npm 的 `.cmd` 包装）→ 新建对话 → 流式回复 → 工具审批 → 文件写入/读取正常；版本号显示是否正常。
+- `node --test tests/*.test.mjs`：53 项通过、0 失败、18 项按平台跳过（跳过的是需要 POSIX sshd/bash 的用例）；新增的 `tests/windows-local.test.mjs` 验证了 npm 风格 `.cmd` Harness 的发现、版本探测和本机对话。
+- `tests/bridge-windows.test.mjs`：PowerShell 执行、超时杀进程树（验证孙子进程确实被终止）、junction 越界拒绝。
+- `tests/platform.test.mjs`：真实 win32 `taskkill /T /F` 杀进程树。
+- **跨机器验证**（Windows 客户端 → Linux 服务器 B）：`scripts/win-remote-e2e.mjs` 使用真实控制器完成：SSH 连接与 v2 握手（`protocol: 2`、`clientCapabilities.platform: "win32"`、`mount: false`）；“文件在 B · 仅 B”对话；共享挂载被控制器拒绝；“仅 A 环境”下 `a_shell` 在 Windows 上以 PowerShell 执行且 `a_read_file`/`a_write_file`/`a_list_dir` 正常、越界路径被拒绝。
+- 该验证同时发现了上面 2.4 提到的 Win32-OpenSSH 管道挂起问题，并据此加入了“优先 Git ssh + 自检提示”的修复。
+
+### 7.3 仍建议在真实 Windows 上补充手测的清单
+
+以上验证使用 mock Harness 和本地临时 sshd（服务器 B 为 Linux 主机上的临时 sshd，端口 8937）。以下项目仍需在正式环境人工确认：
+
+1. **全新环境**：装 Node 22+ 与 pnpm → `pnpm install` → `pnpm build` → `pnpm start` 能打开 Electron 窗口（需桌面会话），默认连上本机 localhost。
+2. **本机模式**：使用真实的 Harness（如 DSH，而非 mock）确认在 Windows 上可启动、流式回复、工具审批、文件写入/读取；版本号显示是否正常。
 3. **远程模式**：配好 SSH 别名/手动连接 → 连接 Linux 服务器 B → 显示 Harness 列表 → “文件在 B · 仅 B 环境”对话正常。
 4. **仅 A 环境（DSH）**：Windows 工作区 + 远程 B → `a_shell` 执行 PowerShell 命令（含 `Get-ChildItem`、`$env:`、中文输出、超时）；`a_read_file` / `a_write_file` / `a_list_dir` 正常；超时后任务管理器无残留子进程（客户端走 `taskkill /T /F`）。另观察取消回合或断开连接时正在运行的 `a_shell` 的表现：当前只有超时路径会终止子进程树。
 5. **共享挂载**：新建会话界面“A 和 B”置灰并显示原因；直接调用控制器创建共享会话被明确拒绝；Linux 客户端连同一个 B 仍能正常共享挂载（回归）。
@@ -328,5 +347,5 @@ pnpm test
 - Windows 客户端不支持共享挂载（文件在 A + A+B 共享环境）；计划在阶段 3 用客户端 SFTP 服务替代 sshd 方案后支持。
 - Android/Web 客户端、Rust/独立可执行 Host 尚未实现；macOS 未验证。
 - 凭据（应用状态目录里的 `state.json`、`sftp_key` 等）沿用当前用户目录的访问控制，不是系统凭据库加密存储；Windows 上 `chmod 0600` 的语义也不生效，不要共享 Windows 用户账号。
-- 真实 Windows 上 `taskkill /T /F` 是否覆盖 `cmd.exe` → Harness → 孙子进程的整棵树、`.cmd` Harness 的版本号显示、`.exe`/`.cmd` 混用场景等仍待真机确认（见 5.3 与 7.2）。
-- 真实 Windows 硬件验证尚未完成；自动测试都在 Linux 上以注入平台语义方式运行。
+- 真实 Windows 上已验证 `taskkill /T /F` 覆盖整棵进程树、`.cmd` Harness 的发现与启动；Electron 图形界面、真实 Harness（DSH）本机运行仍需人工确认。
+- Win32-OpenSSH 的 `ssh.exe` 不能用于从 Node 启动的长连接（见 2.4）；需要 Git for Windows 的 ssh 或通过 `ACP_REMOTE_SSH_BIN` 指定。

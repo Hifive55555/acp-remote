@@ -19,6 +19,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, isAbsolute, posix as pathPosix, relative, resolve, win32 as pathWin32 } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
 export const HOST_PROTOCOL = 2;
 export const HOST_VERSION = "0.3.0";
@@ -185,7 +186,13 @@ export function buildSpawnSpec(
   const quotedCommand = `"${command.replace(/"/g, '\\"')}"`;
   const commandLine = [quotedCommand, ...args.map(quoteCmdArg)].join(" ");
   // cmd.exe /s strips the outer pair of quotes before running the command line.
-  return { file: comspec, args: ["/d", "/s", "/c", `"${commandLine}"`] };
+  // Node must pass the line verbatim: its default argument escaping would
+  // re-quote the string and break the /s convention.
+  return {
+    file: comspec,
+    args: ["/d", "/s", "/c", `"${commandLine}"`],
+    windowsVerbatimArguments: true,
+  };
 }
 
 /**
@@ -290,6 +297,7 @@ function versionOf(binary, versionArgs) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       env: process.env,
+      windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
     });
     return firstLine(out) || null;
   } catch (error) {
@@ -802,6 +810,7 @@ class AcpSession {
       cwd: this.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
     });
     this.alive = true;
 
@@ -1479,6 +1488,17 @@ function main() {
   log(`ready v${HOST_VERSION} node ${process.version}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/** Run main() only when executed as the entry module (works on Windows too). */
+function isDirectRun() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(entry));
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun()) {
   main();
 }

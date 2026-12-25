@@ -5,8 +5,11 @@ import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export function findSshd() {
+  // The loopback sshd harness is POSIX-only (bash, ssh-keygen, sftp subsystem).
+  if (process.platform === "win32") return null;
   for (const candidate of ["/run/current-system/sw/bin/sshd", "/usr/sbin/sshd", "/usr/bin/sshd"]) {
     if (existsSync(candidate)) return candidate;
   }
@@ -118,7 +121,7 @@ export async function startSshd({ home } = {}) {
 export function writeMockHarness(home, { scenario = "basic", extraArgs = [], supportsOnlyA = false } = {}) {
   const dir = join(home, ".acp-remote");
   mkdirSync(dir, { recursive: true });
-  const mockAgent = new URL("./mock-acp-agent.mjs", import.meta.url).pathname;
+  const mockAgent = fileURLToPath(new URL("./mock-acp-agent.mjs", import.meta.url));
   const harnesses = [
     {
       id: "mock",

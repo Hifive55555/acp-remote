@@ -436,3 +436,36 @@ test("terminateProcessTree falls back to child.kill and never rejects", async ()
     ),
   );
 });
+
+test("terminateProcessTree kills a real child tree on win32", { skip: process.platform !== "win32", timeout: 30000 }, async () => {
+  // Parent node spawns a grandchild node and prints the grandchild pid.
+  const parent = spawn(
+    process.execPath,
+    [
+      "-e",
+      "const {spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});process.stdout.write(String(c.pid));setInterval(()=>{},1000);",
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const grandchildPid = await new Promise((resolve, reject) => {
+    let text = "";
+    parent.stdout.on("data", (chunk) => {
+      text += chunk;
+      if (/^\d+$/.test(text.trim())) resolve(Number(text.trim()));
+    });
+    parent.once("error", reject);
+  });
+  await terminateProcessTree(parent);
+  // taskkill /T /F is synchronous in effect; give the OS a moment to reap.
+  const deadline = Date.now() + 5000;
+  let alive = true;
+  while (Date.now() < deadline && alive) {
+    try {
+      process.kill(grandchildPid, 0);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, `grandchild ${grandchildPid} should be terminated with the tree`);
+});

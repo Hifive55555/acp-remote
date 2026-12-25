@@ -4,11 +4,12 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startSshd, writeMockHarness } from "./helpers.mjs";
 import { ensureSftpKey } from "../electron/lib/sftp-key.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
-test("sftp key is generated and authorized once as SFTP-only", (t) => {
+test("sftp key is generated and authorized once as SFTP-only", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acp-remote-sftpkey-"));
   const authPath = join(dir, "authorized_keys");
   writeFileSync(authPath, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExistingKey existing\n");
@@ -34,7 +35,7 @@ test("sftp key is generated and authorized once as SFTP-only", (t) => {
   assert.ok(lines[1].includes("acp-remote-sftp"));
 });
 
-test("reverse tunnel exposes computer A's sshd on B's localhost", { timeout: 60000 }, async (t) => {
+test("reverse tunnel exposes computer A's sshd on B's localhost", { timeout: 60000, skip: process.platform === "win32" }, async (t) => {
   const sshdB = await startSshd();
   const sshdA = await startSshd();
   t.after(() => {
@@ -53,7 +54,7 @@ test("reverse tunnel exposes computer A's sshd on B's localhost", { timeout: 600
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-tunnel-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());

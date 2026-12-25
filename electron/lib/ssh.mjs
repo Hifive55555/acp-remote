@@ -3,18 +3,67 @@
 // the remote host agent.
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join, win32 as pathWin32 } from "node:path";
 import { resolveCommand } from "./platform.mjs";
 
 /** User-facing hint when the system OpenSSH client is not available. */
 export const SSH_MISSING_MESSAGE =
   "未找到 SSH 客户端（ssh）。Windows 请在“设置 → 应用 → 可选功能”中安装 OpenSSH 客户端，或将 ssh 加入 PATH。";
 
-/** Name/path of the ssh binary to execute. Overridable for tests/packaging. */
+/**
+ * Well-known MSYS2/Cygwin ssh builds on Windows (Git for Windows ships one).
+ * Unlike Win32-OpenSSH's ssh.exe, they exit properly when stdout is a pipe
+ * created by Node (Win32-OpenSSH hangs after the remote command finishes).
+ * Returns the first existing path or null. Inputs are injectable for tests.
+ */
+export function preferredWindowsSsh({ env = process.env, exists = existsSync } = {}) {
+  const joinWin = pathWin32.join;
+  const roots = [
+    env.ProgramFiles,
+    env.ProgramW6432,
+    env["ProgramFiles(x86)"],
+    env.LOCALAPPDATA ? joinWin(env.LOCALAPPDATA, "Programs") : null,
+  ];
+  const candidates = [];
+  for (const root of roots) {
+    if (root) candidates.push(joinWin(root, "Git", "usr", "bin", "ssh.exe"));
+  }
+  candidates.push("C:\\msys64\\usr\\bin\\ssh.exe", "C:\\cygwin64\\bin\\ssh.exe");
+  for (const candidate of candidates) {
+    try {
+      if (exists(candidate)) return candidate;
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+/** True for the operating system's Win32-OpenSSH ssh.exe builds. */
+export function isWindowsSystemSsh(binaryPath) {
+  if (typeof binaryPath !== "string") return false;
+  return /[\\/]Windows[\\/]System32[\\/]OpenSSH[\\/]ssh\.exe$/i.test(binaryPath) ||
+    /[\\/]Program Files[\\/]OpenSSH[\\/]ssh\.exe$/i.test(binaryPath);
+}
+
+export const WINDOWS_SYSTEM_SSH_HINT =
+  "检测到 Windows 自带的 OpenSSH 客户端（ssh.exe）：它从 Node 启动时会因标准输出管道问题挂起，无法用于连接服务器。" +
+  "请安装 Git for Windows（自带可用的 ssh，会被自动选用），或设置环境变量 ACP_REMOTE_SSH_BIN 指向其他 ssh.exe。";
+
+/**
+ * Name/path of the ssh binary to execute. Overridable via ACP_REMOTE_SSH_BIN.
+ * On Windows a MSYS2/Cygwin ssh (Git for Windows) is preferred over the
+ * operating system's Win32-OpenSSH build; see preferredWindowsSsh().
+ */
 export function sshBinary() {
-  return process.env.ACP_REMOTE_SSH_BIN || "ssh";
+  if (process.env.ACP_REMOTE_SSH_BIN) return process.env.ACP_REMOTE_SSH_BIN;
+  if (process.platform === "win32") {
+    const preferred = preferredWindowsSsh();
+    if (preferred) return preferred;
+  }
+  return "ssh";
 }
 
 /**
@@ -23,12 +72,17 @@ export function sshBinary() {
  * injectable so the Windows branch can be unit-tested on Linux.
  */
 export function findSshBinary({ platform = process.platform, envPath, env, exists = existsSync, cwd } = {}) {
-  // An injected env may override the binary (same variable sshBinary() reads).
-  let binary;
-  if (env && Object.prototype.hasOwnProperty.call(env, "ACP_REMOTE_SSH_BIN")) {
-    binary = env.ACP_REMOTE_SSH_BIN || "ssh";
-  } else {
-    binary = sshBinary();
+  // Read the override from the (possibly injected) env: the same variable
+  // sshBinary() uses, but without consulting the real process env in tests.
+  const envObj = env || process.env;
+  let binary = "ssh";
+  if (Object.prototype.hasOwnProperty.call(envObj, "ACP_REMOTE_SSH_BIN")) {
+    binary = envObj.ACP_REMOTE_SSH_BIN || "ssh";
+  }
+  // On Windows prefer a MSYS2/Cygwin ssh when it exists (works with pipes).
+  if (platform === "win32" && binary === "ssh") {
+    const preferred = preferredWindowsSsh({ env: envObj, exists });
+    if (preferred) return preferred;
   }
   const options = { platform, exists };
   if (envPath !== undefined) options.envPath = envPath;
@@ -202,17 +256,126 @@ export function publicProfile(profile) {
   };
 }
 
+/**
+ * Collect output from the sshExec fallback that uses temporary files (Windows).
+ * Returns the same { code, stdout, stderr } shape as the regular path.
+ */
+function readTempOutput(dir, { outFile, errFile, code, error }) {
+  try {
+    const stdout = existsSync(outFile) ? readFileSync(outFile, "utf8") : "";
+    const stderr = existsSync(errFile) ? readFileSync(errFile, "utf8") : "";
+    return { code: code ?? -1, stdout, stderr: stderr || error || "" };
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/**
+ * On Windows, Win32-OpenSSH's ssh.exe does not exit when its stdout/stderr are
+ * pipes created by Node: it finishes the remote command and then stays alive,
+ * so a one-shot exec would wait forever. Redirect output to temporary files
+ * instead, which ssh.exe handles correctly, and read them once it exits.
+ */
+function sshExecViaTempFiles(binaryName, args, { input, timeoutMs, maxBytes }) {
+  return new Promise((resolve) => {
+    let dir;
+    try {
+      dir = mkdtempSync(join(tmpdir(), "acp-remote-ssh-"));
+    } catch (error) {
+      resolve({ code: -1, stdout: "", stderr: sshErrorMessage(error) });
+      return;
+    }
+    const outFile = join(dir, "stdout");
+    const errFile = join(dir, "stderr");
+    const inFile = input === undefined ? null : join(dir, "stdin");
+    let child;
+    let fdOut;
+    let fdErr;
+    let fdIn;
+    try {
+      if (inFile) writeFileSync(inFile, typeof input === "string" ? input : input);
+      fdOut = openSync(outFile, "w");
+      fdErr = openSync(errFile, "w");
+      fdIn = inFile ? openSync(inFile, "r") : null;
+      child = spawn(binaryName, args, {
+        stdio: [fdIn ?? "ignore", fdOut, fdErr],
+        windowsHide: true,
+      });
+    } catch (error) {
+      for (const fd of [fdOut, fdErr, fdIn]) {
+        try {
+          if (fd !== undefined && fd !== null) closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+      resolve(readTempOutput(dir, { outFile, errFile, code: -1, error: sshErrorMessage(error) }));
+      return;
+    }
+    for (const fd of [fdOut, fdErr, fdIn]) {
+      try {
+        if (fd !== undefined && fd !== null) closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+    let settled = false;
+    let timedOut = false;
+    let fallbackTimer = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      // Wait briefly for the child to release the temp files, then resolve.
+      fallbackTimer = setTimeout(() => {
+        const result = readTempOutput(dir, { outFile, errFile, code: -2, error: "timeout" });
+        if (!result.stderr) result.stderr = "timeout";
+        finish(result);
+      }, 500);
+    }, timeoutMs);
+    child.on("error", (error) => finish(readTempOutput(dir, { outFile, errFile, code: -1, error: sshErrorMessage(error) })));
+    child.on("close", (code) => {
+      const result = readTempOutput(dir, {
+        outFile,
+        errFile,
+        code: timedOut ? -2 : code,
+        error: timedOut ? "timeout" : undefined,
+      });
+      if (timedOut && !result.stderr) result.stderr = "timeout";
+      finish(result);
+    });
+  });
+}
+
 /** Run a command over SSH and collect its output. */
 export function sshExec(
   profile,
   command,
   { input, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024, binary } = {},
 ) {
+  const binaryName = binary || sshBinary();
+  const args = [...sshArgs(profile), command];
+  if (process.platform === "win32") {
+    return sshExecViaTempFiles(binaryName, args, { input, timeoutMs, maxBytes });
+  }
   return new Promise((resolve) => {
-    const args = [...sshArgs(profile), command];
     let child;
     try {
-      child = spawn(binary || sshBinary(), args, {
+      child = spawn(binaryName, args, {
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
     } catch (error) {

@@ -41,7 +41,7 @@ function makeHome() {
 test("host bridge executes A tools inside the client workspace", async () => {
   const { root, home, workspace } = makeHome();
   const proc = spawn(process.execPath, [hostScript], {
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, USERPROFILE: home },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const pending = new Map();
@@ -125,7 +125,7 @@ test("A bridge file tools reject paths outside the workspace", async () => {
   assert.match(listed.text, /空目录/);
   const shell = await handleBridgeRpc(
     "bridge.shell",
-    { bridgeId: "x", command: "pwd", timeoutMs: 5000 },
+    { bridgeId: "x", command: 'node -e "console.log(process.cwd())"', timeoutMs: 10000 },
     workspaceForBridge,
   );
   assert.match(shell.text, /exit: 0/);

@@ -214,9 +214,16 @@ test("buildSpawnSpec routes .cmd/.bat through cmd.exe /d /s /c with a quoted com
   assert.equal(spec.args[3], '""C:\\Users\\me\\AppData\\Roaming\\npm\\dsh.cmd" --profile acp"');
 
   // .BAT matches case-insensitively and defaults to cmd.exe when ComSpec is unset.
-  const bat = buildSpawnSpec("C:\\bin\\run.BAT", [], { platform: "win32" });
-  assert.equal(bat.file, "cmd.exe");
-  assert.deepEqual(bat.args, ["/d", "/s", "/c", '""C:\\bin\\run.BAT""']);
+  const savedComspec = process.env.ComSpec;
+  delete process.env.ComSpec;
+  try {
+    const bat = buildSpawnSpec("C:\\bin\\run.BAT", [], { platform: "win32" });
+    assert.equal(bat.file, "cmd.exe");
+    assert.deepEqual(bat.args, ["/d", "/s", "/c", '""C:\\bin\\run.BAT""']);
+  } finally {
+    if (savedComspec === undefined) delete process.env.ComSpec;
+    else process.env.ComSpec = savedComspec;
+  }
 });
 
 test("buildSpawnSpec quotes spaced and special-character arguments for cmd.exe", () => {

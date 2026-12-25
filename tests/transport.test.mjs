@@ -18,8 +18,11 @@ import {
 import { clientCapabilities } from "../electron/lib/platform.mjs";
 import {
   SSH_MISSING_MESSAGE,
+  WINDOWS_SYSTEM_SSH_HINT,
   findSshBinary,
+  isWindowsSystemSsh,
   localProfile,
+  preferredWindowsSsh,
   probeServer,
   sshBinary,
   sshExec,
@@ -352,9 +355,53 @@ test("findSshBinary resolves ssh on Linux and Windows PATHs with injected exists
   );
 });
 
+test("Windows prefers a MSYS2/Cygwin ssh (Git for Windows) and flags Win32-OpenSSH", (t) => {
+  withEnv(t, "ACP_REMOTE_SSH_BIN", undefined);
+  const gitSsh = "C:\\Program Files\\Git\\usr\\bin\\ssh.exe";
+  const sysSsh = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+  const exists = (candidate) => candidate === gitSsh || candidate === sysSsh;
+
+  assert.equal(preferredWindowsSsh({ env: { ProgramFiles: "C:\\Program Files" }, exists }), gitSsh);
+  assert.equal(preferredWindowsSsh({ env: {}, exists }), null);
+
+  // With both installed, the Git ssh wins over the PATH's system ssh.
+  assert.equal(
+    findSshBinary({
+      platform: "win32",
+      envPath: "C:\\Windows\\System32\\OpenSSH",
+      env: { ProgramFiles: "C:\\Program Files", PATHEXT: ".EXE" },
+      exists,
+      cwd: "C:\\Users\\me",
+    }),
+    gitSsh,
+  );
+  // Only the system ssh available: still resolved, so it can be reported clearly.
+  assert.equal(
+    findSshBinary({
+      platform: "win32",
+      envPath: "C:\\Windows\\System32\\OpenSSH",
+      env: { PATHEXT: ".EXE" },
+      exists: (candidate) => candidate === sysSsh,
+      cwd: "C:\\Users\\me",
+    }),
+    sysSsh,
+  );
+
+  assert.equal(isWindowsSystemSsh(sysSsh), true);
+  assert.equal(isWindowsSystemSsh("C:\\Program Files\\OpenSSH\\ssh.exe"), true);
+  assert.equal(isWindowsSystemSsh(gitSsh), false);
+  assert.match(WINDOWS_SYSTEM_SSH_HINT, /Git for Windows/);
+});
+
 test("sshBinary honors ACP_REMOTE_SSH_BIN and findSshBinary follows it from process.env", (t) => {
   withEnv(t, "ACP_REMOTE_SSH_BIN", undefined);
-  assert.equal(sshBinary(), "ssh");
+  if (process.platform === "win32") {
+    // On Windows a MSYS2/Cygwin ssh (Git for Windows) may be preferred automatically.
+    const resolved = sshBinary();
+    assert.ok(resolved === "ssh" || /ssh\.exe$/i.test(resolved), `unexpected ssh binary: ${resolved}`);
+  } else {
+    assert.equal(sshBinary(), "ssh");
+  }
   withEnv(t, "ACP_REMOTE_SSH_BIN", "/custom/bin/ssh");
   assert.equal(sshBinary(), "/custom/bin/ssh");
   assert.equal(
@@ -459,11 +506,19 @@ test("controller blocks shared-mount conversations when the host reports mount=f
     messages: [],
   };
   controller.state.conversations.push(conv);
-  assert.equal(controller.conversationBlockedReason(conv), SHARED_MOUNT_HOST_REASON);
+  assert.equal(
+    controller.conversationBlockedReason(conv),
+    process.platform === "win32" ? SHARED_MOUNT_WINDOWS_REASON : SHARED_MOUNT_HOST_REASON,
+  );
 
   // Legacy host (no capabilities): mount gating is skipped, old behavior kept.
   rt.info = { ...infoV2, protocol: undefined, capabilities: undefined };
-  assert.equal(controller.conversationBlockedReason(conv), null);
+  // A Windows client is still blocked for the local reason; other clients keep
+  // the old path (the mount attempt then fails with its own error).
+  assert.equal(
+    controller.conversationBlockedReason(conv),
+    process.platform === "win32" ? SHARED_MOUNT_WINDOWS_REASON : null,
+  );
   assert.equal(controller.getSnapshot().connection.info.protocol, null);
   assert.equal(controller.getSnapshot().connection.info.capabilities, null);
 
@@ -489,7 +544,7 @@ test("controller blocks shared-mount conversations when the host reports mount=f
   };
   assert.deepEqual(
     { ok: false, reason: controller.conversationTargetOnServer(localConv, remote).reason },
-    { ok: false, reason: HOST_MOUNT_REASON },
+    { ok: false, reason: process.platform === "win32" ? WINDOWS_MOUNT_REASON : HOST_MOUNT_REASON },
   );
 
   const onlyARemote = {

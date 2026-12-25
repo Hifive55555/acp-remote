@@ -20,7 +20,9 @@ import { clientCapabilities } from "./platform.mjs";
 import {
   LOCAL_PROFILE_ID,
   SSH_MISSING_MESSAGE,
+  WINDOWS_SYSTEM_SSH_HINT,
   findSshBinary,
+  isWindowsSystemSsh,
   isLocalProfile,
   listSshAliases,
   localProfile,
@@ -788,6 +790,10 @@ export class Controller extends EventEmitter {
         // Fail early with an actionable message when the system ssh client is
         // not installed (common on a fresh Windows for shared mount).
         if (!findSshBinary()) throw new Error(SSH_MISSING_MESSAGE);
+        if (process.platform === "win32") {
+          const sshPath = findSshBinary();
+          if (sshPath && isWindowsSystemSsh(sshPath)) throw new Error(WINDOWS_SYSTEM_SSH_HINT);
+        }
         const probe = await probeServer(entry);
         if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
         rt.probe = probe;

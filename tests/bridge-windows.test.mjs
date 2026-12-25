@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleBridgeRpc, runShellOnA } from "../electron/lib/bridge-a.mjs";
@@ -74,6 +74,40 @@ test(
   },
 );
 
+test(
+  "runShellOnA times out and kills the spawned process tree on win32",
+  { skip: process.platform !== "win32", timeout: 30000 },
+  async () => {
+    const { workspace } = makeWorkspace();
+    // PowerShell starts a child node process, records its PID, then sleeps.
+    const command = [
+      "$p = Start-Process -FilePath 'node' -ArgumentList '-e','setInterval(()=>{},1000)' -PassThru -WindowStyle Hidden",
+      "Set-Content -Path 'child.pid' -Value $p.Id -Encoding ascii",
+      "Start-Sleep -Seconds 30",
+    ].join("; ");
+    const started = Date.now();
+    const result = await runShellOnA({ workspace, command, timeoutMs: 1000 });
+    const elapsed = Date.now() - started;
+    assert.equal(result.isError, true);
+    assert.match(result.text, /命令超时（1000 ms）/);
+    assert.ok(elapsed >= 2800 && elapsed < 12000, `unexpected timeout duration ${elapsed}ms`);
+    const pid = Number(readFileSync(join(workspace, "child.pid"), "utf8").trim());
+    assert.ok(pid > 0, "child pid should be recorded");
+    // taskkill /T /F must also terminate the grandchild started by PowerShell.
+    const deadline = Date.now() + 5000;
+    let alive = true;
+    while (Date.now() < deadline && alive) {
+      try {
+        process.kill(pid, 0);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } catch {
+        alive = false;
+      }
+    }
+    assert.equal(alive, false, `grandchild ${pid} should be terminated with the tree`);
+  },
+);
+
 test("bridge file tools reject traversal and absolute escapes", async () => {
   const { root, workspace } = makeWorkspace();
   const workspaceForBridge = () => workspace;
@@ -137,6 +171,25 @@ test("bridge file tools reject symlink escapes", { skip: process.platform === "w
   symlinkSync(join(workspace, "real", "inside.txt"), join(workspace, "inside-link.txt"));
   const read = await handleBridgeRpc("bridge.readFile", { bridgeId: "x", path: "inside-link.txt" }, workspaceForBridge);
   assert.match(read.text, /1: inside/);
+});
+
+test("bridge file tools reject directory junction escapes on win32", { skip: process.platform !== "win32" }, async () => {
+  const { root, workspace } = makeWorkspace();
+  const workspaceForBridge = () => workspace;
+  const outsideDir = join(root, "outside-dir");
+  mkdirSync(outsideDir);
+  writeFileSync(join(outsideDir, "secret.txt"), "secret\n");
+  // Junctions can be created without admin rights, unlike file symlinks.
+  symlinkSync(outsideDir, join(workspace, "junction"), "junction");
+  await assert.rejects(
+    handleBridgeRpc("bridge.readFile", { bridgeId: "x", path: "junction/secret.txt" }, workspaceForBridge),
+    /路径通过符号链接超出了工作区范围/,
+  );
+  await assert.rejects(
+    handleBridgeRpc("bridge.writeFile", { bridgeId: "x", path: "junction/new.txt", content: "x" }, workspaceForBridge),
+    /路径通过符号链接超出了工作区范围/,
+  );
+  assert.equal(existsSync(join(outsideDir, "new.txt")), false);
 });
 
 test("win32 workspace helpers reject cross-drive and traversal paths", () => {

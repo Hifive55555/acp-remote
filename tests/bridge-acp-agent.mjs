@@ -63,7 +63,8 @@ rl.on("line", async (line) => {
       out.push("tools:" + tools.tools.map((t) => t.name).join(","));
       const shell = await mcp("tools/call", {
         name: "a_shell",
-        arguments: { command: "printf 'from-A:%s' \"$PWD\"" },
+        // Works in both bash and PowerShell (the shell selected on Windows).
+        arguments: { command: 'node -e "console.log(\'from-A:\' + process.cwd())"' },
       });
       out.push("shell:" + shell.content[0].text);
       const write = await mcp("tools/call", {

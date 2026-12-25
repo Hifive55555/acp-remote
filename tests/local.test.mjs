@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { writeMockHarness } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
@@ -20,17 +21,21 @@ test("localhost: the client runs its own host, workspace and env are the same ma
   // The local host uses ~ (HOME) for harness config and env; isolate it.
   const home = mkdtempSync(join(tmpdir(), "acp-remote-local-home-"));
   const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   t.after(() => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
   });
   writeMockHarness(home, { scenario: "basic" });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-local-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());

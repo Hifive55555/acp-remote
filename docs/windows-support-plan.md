@@ -362,4 +362,19 @@ Linux 上所有路径都从 `/` 开始，任何两个路径都有共同的根；
 7. OpenSSH 缺失/安装后的提示与恢复；`ACP_REMOTE_SSH_BIN` 覆盖。
 8. 退出应用/断开/删除会话后无残留 Host、Harness、PowerShell、ssh 进程。
 
-> 计划的验收标准（阶段 2“验收”）仍以真机结果为准；当前状态是“代码与 Linux 侧自动化验证完成，待真机验收”。
+### 真机验证进展（192.168.1.11，Windows 11，Node v24.16.0）
+
+已在真实 Windows 主机上执行（使用 mock Harness + 临时 Linux sshd 作为服务器 B）：
+
+- 完整测试套件：53 通过 / 0 失败 / 18 按平台跳过；`tests/windows-local.test.mjs`（新增，仅 win32 运行）验证 `.cmd` 包装的 Harness 发现、版本探测、本机对话。
+- 真实 `taskkill /T /F` 杀进程树（孙进程确认退出）、PowerShell 桥接与中文输出、junction 越界拒绝。
+- 跨机器端到端（`scripts/win-remote-e2e.mjs`）：Windows 客户端连 Linux 服务器 B，v2 握手、`clientCapabilities`、文件在 B 对话、共享挂载被明确拒绝、仅 A 环境下 `a_shell` 走 PowerShell 且文件工具正常。
+
+真机测试发现并已修复的问题：
+
+- `host.mjs` 的入口判断用 `` `file://${process.argv[1]}` `` 在 Windows 上不成立（`C:\...` 与 `file:///C:/...` 不匹配），本机模式 Host 不启动——改为 `realpathSync(fileURLToPath(import.meta.url))` 比较。
+- `.cmd` Harness 经 `cmd.exe /d /s /c` 启动时必须传 `windowsVerbatimArguments: true`，否则 Node 重新加引号导致命令解析失败。
+- 测试中 `new URL(...).pathname` 在 Windows 上得到 `/C:/...`；统一改用 `fileURLToPath`。
+- Win32-OpenSSH（9.5p2 / 10.4p1）的 `ssh.exe` 从 Node 以管道启动时，远程命令输出完后不会退出（stdout 为管道时复现）；Git for Windows 的 MSYS2 ssh 正常。因此客户端在 Windows 上优先选用 Git/MSYS2/Cygwin ssh，缺失时给出明确提示，并保留 `ACP_REMOTE_SSH_BIN` 覆盖；`sshExec` 在 Windows 上额外使用临时文件重定向作为兜底。
+
+仍需人工确认：Electron 窗口与真实 Harness（DSH）在 Windows 本机运行、浏览器/界面交互（见 [windows.md](windows.md) 7.3）。当前状态：**阶段 1+2 的自动化与真机 CLI 级验证完成**。

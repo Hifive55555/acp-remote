@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startSshd, writeMockHarness } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
@@ -16,7 +17,7 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-test("vertical: connect over SSH, run a remote mock harness, stream reply", { timeout: 120000 }, async (t) => {
+test("vertical: connect over SSH, run a remote mock harness, stream reply", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
   writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
@@ -26,7 +27,7 @@ test("vertical: connect over SSH, run a remote mock harness, stream reply", { ti
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -85,7 +86,7 @@ test("vertical: connect over SSH, run a remote mock harness, stream reply", { ti
   assert.equal(controller.getSnapshot().conversations.length, 0);
 });
 
-test("vertical: files on B with env B needs no sync and has no A bridge", { timeout: 120000 }, async (t) => {
+test("vertical: files on B with env B needs no sync and has no A bridge", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
   writeMockHarness(sshd.home, { scenario: "basic" });
@@ -93,7 +94,7 @@ test("vertical: files on B with env B needs no sync and has no A bridge", { time
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-b-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -125,14 +126,14 @@ test("vertical: files on B with env B needs no sync and has no A bridge", { time
   });
 });
 
-test("vertical: env only A is rejected when the harness cannot hide native tools", { timeout: 60000 }, async (t) => {
+test("vertical: env only A is rejected when the harness cannot hide native tools", { timeout: 60000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
   writeMockHarness(sshd.home, { scenario: "basic" });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-a-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -150,14 +151,14 @@ test("vertical: env only A is rejected when the harness cannot hide native tools
   assert.match(created.error, /仅 A 环境/);
 });
 
-test("vertical: env only A with a capable harness mounts the A bridge and does not sync", { timeout: 120000 }, async (t) => {
+test("vertical: env only A with a capable harness mounts the A bridge and does not sync", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
   writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-a2-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -184,7 +185,7 @@ test("vertical: env only A with a capable harness mounts the A bridge and does n
   );
 });
 
-test("vertical: reconnect clears paused status and the next message resumes", { timeout: 120000 }, async (t) => {
+test("vertical: reconnect clears paused status and the next message resumes", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
   writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
@@ -192,7 +193,7 @@ test("vertical: reconnect clears paused status and the next message resumes", { 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-reconnect-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());

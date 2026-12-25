@@ -69,7 +69,7 @@
 
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 export const MOCK_AGENT_NAME = "qc-mock-acp-agent";
 export const MOCK_AGENT_VERSION = "0.1.0";
@@ -373,7 +373,7 @@ export class MockAcpAgent {
     if (!this.hasCapability("options")) {
       return this.sendError(id, -32601, "Method not found: session/options");
     }
-    if (!params || typeof params.cwd !== "string" || !params.cwd.startsWith("/")) {
+    if (!params || typeof params.cwd !== "string" || !isAbsolute(params.cwd)) {
       return this.sendError(id, -32602, "cwd must be an absolute path");
     }
     const result = {};
@@ -386,7 +386,7 @@ export class MockAcpAgent {
     if (this.options.scenario === "auth-required") {
       return this.sendError(id, -32000, "Authentication required");
     }
-    if (!params || typeof params.cwd !== "string" || !params.cwd.startsWith("/")) {
+    if (!params || typeof params.cwd !== "string" || !isAbsolute(params.cwd)) {
       return this.sendError(id, -32602, "cwd must be an absolute path");
     }
     if (params.mcpServers !== undefined && !Array.isArray(params.mcpServers)) {

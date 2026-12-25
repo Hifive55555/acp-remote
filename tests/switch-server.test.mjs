@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startSshd, writeMockHarness } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
@@ -24,7 +25,7 @@ function renameMockHarness(home, name) {
 }
 
 function writeOtherHarness(home) {
-  const agent = new URL("./mock-acp-agent.mjs", import.meta.url).pathname;
+  const agent = fileURLToPath(new URL("./mock-acp-agent.mjs", import.meta.url));
   const list = [
     {
       id: "other",
@@ -41,7 +42,7 @@ function writeOtherHarness(home) {
 function makeController(stateDir) {
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   return controller;
@@ -54,7 +55,7 @@ function assistantReplies(controller, id) {
   );
 }
 
-test("switching servers blocks a conversation when the new server lacks the harness type", { timeout: 120000 }, async (t) => {
+test("switching servers blocks a conversation when the new server lacks the harness type", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd1 = await startSshd();
   const sshd2 = await startSshd();
   t.after(() => {
@@ -114,7 +115,7 @@ test("switching servers blocks a conversation when the new server lacks the harn
   });
 });
 
-test("switching servers moves a conversation when the harness type and storage model match", { timeout: 120000 }, async (t) => {
+test("switching servers moves a conversation when the harness type and storage model match", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd1 = await startSshd();
   const sshd2 = await startSshd();
   t.after(() => {
@@ -182,7 +183,7 @@ test("switching servers moves a conversation when the harness type and storage m
   });
 });
 
-test("switching servers does not move a conversation whose workspace files live on the old server", { timeout: 120000 }, async (t) => {
+test("switching servers does not move a conversation whose workspace files live on the old server", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd1 = await startSshd();
   const sshd2 = await startSshd();
   t.after(() => {
@@ -221,7 +222,7 @@ test("switching servers does not move a conversation whose workspace files live 
   assert.equal(controller.findConversation(created.id).messages.length, 0, "nothing was sent");
 });
 
-test("a conversation whose harness disappeared from its server is blocked with a clear reason", { timeout: 120000 }, async (t) => {
+test("a conversation whose harness disappeared from its server is blocked with a clear reason", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
   writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
@@ -252,7 +253,7 @@ test("a conversation whose harness disappeared from its server is blocked with a
   assert.equal(controller.findConversation(created.id).messages.length, 0, "nothing was sent");
 });
 
-test("a local-workspace conversation follows between localhost and a remote server", { timeout: 120000 }, async (t) => {
+test("a local-workspace conversation follows between localhost and a remote server", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const localHome = mkdtempSync(join(tmpdir(), "acp-remote-switch-local-home-"));
   const previousHome = process.env.HOME;
   process.env.HOME = localHome;

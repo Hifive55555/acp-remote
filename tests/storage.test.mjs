@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { writeMockHarness } from "./helpers.mjs";
 import { Controller, readConversationLog } from "../electron/lib/controller.mjs";
 
@@ -54,7 +55,7 @@ test("storage: v2 state.json messages migrate to a per-conversation JSONL log", 
 
   const controller = new Controller({
     statePath,
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   controller.flush();
@@ -71,7 +72,7 @@ test("storage: v2 state.json messages migrate to a per-conversation JSONL log", 
   // A fresh controller reads the same messages back from the log.
   const reloaded = new Controller({
     statePath,
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   reloaded.load();
   const conv = reloaded.findConversation("conv-migrate");
@@ -85,10 +86,14 @@ test("storage: v2 state.json messages migrate to a per-conversation JSONL log", 
 test("storage: messages are appended to JSONL, not rewritten into state.json", { timeout: 120000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-jsonl-home-"));
   const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
+  process.env.USERPROFILE = home;
   t.after(() => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
   });
   writeMockHarness(home, { scenario: "basic" });
 
@@ -96,7 +101,7 @@ test("storage: messages are appended to JSONL, not rewritten into state.json", {
   const statePath = join(stateDir, "state.json");
   const controller = new Controller({
     statePath,
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   t.after(() => controller.dispose());
