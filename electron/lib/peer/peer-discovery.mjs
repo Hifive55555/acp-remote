@@ -88,6 +88,25 @@ export function encodeAnnounce({ peerId, name, hostname, platform, port, nonce, 
   });
 }
 
+/**
+ * Split `[target, port]` probe jobs across a small number of UDP sockets.
+ *
+ * Why: one UDP socket only buffers a few hundred queued datagrams by default
+ * (Linux SO_SNDBUF is ~208 KiB, and datagrams to hosts without an ARP entry
+ * stay queued until ARP settles). Sending a whole /24 sweep to both discovery
+ * ports (500+ probes) from one socket overflows that queue: the tail waits for
+ * seconds or is dropped, so a peer at a high address (e.g. 10.x.x.214) is
+ * never reached. Each socket gets at most `jobsPerSocket` jobs, and the number
+ * of sockets is capped so an explicit huge target list stays cheap.
+ */
+export function planProbeBatches(jobs, { jobsPerSocket = 64, maxSockets = 8 } = {}) {
+  if (!jobs.length) return [];
+  const socketCount = Math.min(maxSockets, Math.max(1, Math.ceil(jobs.length / jobsPerSocket)));
+  const buckets = Array.from({ length: socketCount }, () => []);
+  jobs.forEach((job, index) => buckets[index % socketCount].push(job));
+  return buckets;
+}
+
 export function parseDiscovery(raw) {
   const msg = parseFrame(String(raw || "").trim());
   if (!msg || msg.v !== PEER_PROTOCOL) return null;
@@ -211,69 +230,137 @@ export function scanPeers({
   const writeLog = log || (() => {});
   return new Promise((resolve) => {
     const found = new Map();
-    let socket;
+    const senders = [];
     let timer = null;
+    let secondPass = null;
     let done = false;
+    let sendErrors = 0;
+    let firstSendError = "";
     const finish = () => {
       if (done) return;
       done = true;
       if (timer) clearTimeout(timer);
-      try {
-        socket?.close();
-      } catch {
-        /* ignore */
+      if (secondPass) clearTimeout(secondPass);
+      for (const sender of senders) {
+        sender.alive = false;
+        try {
+          sender.socket.close();
+        } catch {
+          /* ignore */
+        }
       }
+      if (sendErrors) writeLog("peer probe send failed", `${sendErrors} probes`, firstSendError);
       resolve([...found.values()]);
     };
     try {
-      socket = createSocket({ type: "udp4", reuseAddr: true });
-      socket.on("error", (error) => {
-        writeLog("peer scan failed", error?.message);
+      const probe = encodeProbe();
+      const explicit = Boolean(targets && targets.length);
+      const list = explicit ? targets : [...broadcastTargets(), ...(sweep ? unicastSweepTargets() : [])];
+      // The responder falls back to discoveryPort + 2 when the primary port
+      // cannot be bound (e.g. reserved on Windows), so probe both.
+      const ports = [...new Set([discoveryPort, discoveryPort + 2].filter((p) => p >= 1 && p <= 65535))];
+      const jobs = [];
+      for (const target of list) {
+        for (const port of ports) jobs.push([target, port]);
+      }
+      if (!jobs.length) {
         finish();
-      });
-      socket.on("message", (buf, rinfo) => {
-        const msg = parseDiscovery(buf.toString("utf8"));
-        if (!msg || msg.t !== "announce") return;
-        if (msg.peerId === selfPeerId) return;
-        found.set(msg.peerId, {
-          peerId: msg.peerId,
-          name: msg.name,
-          hostname: msg.hostname,
-          platform: msg.platform,
-          address: rinfo.address,
-          port: msg.port,
-          expiresAt: msg.expiresAt,
-        });
-      });
-      socket.bind(0, "0.0.0.0", () => {
-        // Required to send to 255.255.255.255 / subnet broadcast addresses
-        // (Windows returns EACCES without SO_BROADCAST). Must be called after
-        // bind: on Linux setBroadcast before bind fails with EBADF.
-        try {
-          socket.setBroadcast(true);
-        } catch (error) {
-          writeLog("peer scan setBroadcast failed", error?.message);
-        }
-        const probe = encodeProbe();
-        const explicit = Boolean(targets && targets.length);
-        const list = explicit ? targets : [...broadcastTargets(), ...(sweep ? unicastSweepTargets() : [])];
-        // The responder falls back to discoveryPort + 2 when the primary port
-        // cannot be bound (e.g. reserved on Windows), so probe both.
-        const ports = [...new Set([discoveryPort, discoveryPort + 2].filter((p) => p >= 1 && p <= 65535))];
-        const sendTo = (target, report) => {
-          for (const port of ports) {
-            socket.send(probe, port, target, (error) => {
-              if (error && report) writeLog("peer probe send failed", target + ":" + port, error?.message);
-            });
+        return;
+      }
+      // One socket cannot hold a whole /24 sweep in its send queue (see
+      // planProbeBatches), so split probes across a few sockets and merge the
+      // replies into `found`.
+      const buckets = planProbeBatches(jobs);
+
+      const openSender = (bucket) =>
+        new Promise((resolveOpen) => {
+          let settled = false;
+          const settle = () => {
+            if (settled) return;
+            settled = true;
+            resolveOpen();
+          };
+          let socket;
+          try {
+            socket = createSocket({ type: "udp4", reuseAddr: true });
+          } catch (error) {
+            writeLog("peer scan start failed", error?.message);
+            settle();
+            return;
           }
-        };
-        for (const target of list) sendTo(target, true);
+          const sender = { socket, bucket, alive: true };
+          senders.push(sender);
+          socket.on("error", (error) => {
+            writeLog("peer scan failed", error?.message);
+            sender.alive = false;
+            try {
+              socket.close();
+            } catch {
+              /* ignore */
+            }
+            settle();
+          });
+          socket.on("message", (buf, rinfo) => {
+            const msg = parseDiscovery(buf.toString("utf8"));
+            if (!msg || msg.t !== "announce") return;
+            if (msg.peerId === selfPeerId) return;
+            found.set(msg.peerId, {
+              peerId: msg.peerId,
+              name: msg.name,
+              hostname: msg.hostname,
+              platform: msg.platform,
+              address: rinfo.address,
+              port: msg.port,
+              expiresAt: msg.expiresAt,
+            });
+          });
+          try {
+            socket.bind(0, "0.0.0.0", () => {
+              // Required to send to 255.255.255.255 / subnet broadcast addresses
+              // (Windows returns EACCES without SO_BROADCAST). Must be called after
+              // bind: on Linux setBroadcast before bind fails with EBADF.
+              try {
+                socket.setBroadcast(true);
+              } catch (error) {
+                writeLog("peer scan setBroadcast failed", error?.message);
+              }
+              settle();
+            });
+          } catch (error) {
+            writeLog("peer scan start failed", error?.message);
+            sender.alive = false;
+            settle();
+          }
+        });
+
+      const sendAll = () => {
+        for (const { socket, bucket, alive } of senders) {
+          if (!alive) continue;
+          for (const [target, port] of bucket) {
+            try {
+              socket.send(probe, port, target, (error) => {
+                if (!error) return;
+                sendErrors += 1;
+                if (!firstSendError) firstSendError = `${target}:${port} ${error?.message || error}`;
+              });
+            } catch (error) {
+              sendErrors += 1;
+              if (!firstSendError) firstSendError = `${target}:${port} ${error?.message || error}`;
+            }
+          }
+        }
+      };
+
+      Promise.all(buckets.map((bucket) => openSender(bucket))).then(() => {
+        if (done) return;
+        sendAll();
         // Broadcast + unicast sweep can both lose a packet on Wi-Fi; a second
         // pass after a short delay makes discovery reliable without flooding.
-        setTimeout(() => {
+        secondPass = setTimeout(() => {
           if (done) return;
-          for (const target of list) sendTo(target, false);
-        }, 350).unref?.();
+          sendAll();
+        }, 350);
+        secondPass.unref?.();
         timer = setTimeout(finish, timeoutMs);
         timer.unref?.();
       });

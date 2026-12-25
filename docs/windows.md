@@ -359,7 +359,7 @@ pnpm test
   删除规则：`Remove-NetFirewallRule -DisplayName "ACP Remote Peer TCP","ACP Remote Peer UDP"`。若 C 的监听端口被占用换成了临时端口，需按设置里显示的实际端口放行。
 - **作为 A（连接方）**：扫描时从本机向 UDP `45871` 发探测，并在一个临时 UDP 端口收单播应答；连接时向 C 的 TCP `45872`（或对方实际端口）发起出站连接。出站通常不需要额外放行；若扫描不到，同样检查应用防火墙条目。**手动配对**（直接填 C 的地址与端口）可绕过 UDP 发现，只需 C 的 TCP 端口可达。
 - 只对**专用网络**放行，不要对“公用网络”放开：对等协同按设计只用于可信局域网（发现包是明文、没有 TLS 证书，详见 [docs/peer-collaboration.md](peer-collaboration.md) §7.5）。
-- **UDP 广播与单播扫描**：Windows 上必须先在 socket 上启用 `SO_BROADCAST` 才能向 `255.255.255.255`/子网广播地址发包（代码在 `bind` 之后调用 `setBroadcast(true)`，Linux 上 `bind` 前调用会报 `EBADF`）。此外扫描同时会向本机所在 /24（或更小）子网做单播探测，所以即使广播应答被防火墙/连接跟踪丢弃，只要对方在同一个 /24 内且 UDP 45871 放行，仍能被发现。
+- **UDP 广播与单播扫描**：Windows 上必须先在 socket 上启用 `SO_BROADCAST` 才能向 `255.255.255.255`/子网广播地址发包（代码在 `bind` 之后调用 `setBroadcast(true)`，Linux 上 `bind` 前调用会报 `EBADF`）。此外扫描同时会向本机所在 /24（或更小）子网做单播探测，所以即使广播应答被防火墙/连接跟踪丢弃，只要对方在同一个 /24 内且 UDP 45871 放行，仍能被发现。探测会分摊到多个 socket 发送（`planProbeBatches`，每个 socket ≤64 个探测），避免单个 socket 的 UDP 发送队列被 500+ 个探测撑满、导致靠后地址的探测延迟或丢失（Linux 扫描端曾因此在 192.168.1.10 上发现不了 192.168.1.11）。
 
 ### 8.2 其他说明
 

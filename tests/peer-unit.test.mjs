@@ -8,6 +8,7 @@ import {
   parseDiscovery,
   broadcastTargets,
   unicastSweepTargets,
+  planProbeBatches,
   PeerResponder,
   scanPeers,
 } from "../electron/lib/peer/peer-discovery.mjs";
@@ -171,6 +172,23 @@ test("peer discovery: wire format and target selection", () => {
     { maxHosts: 10 },
   );
   assert.equal(capped.length, 10);
+
+  // Probe planning: a /24 sweep to both discovery ports is spread across
+  // several sockets so no single UDP send queue overflows (a peer at a high
+  // address would otherwise be probed too late / dropped).
+  const jobs = [];
+  for (let i = 1; i <= 254; i++) {
+    for (const port of [45871, 45873]) jobs.push([`10.0.0.${i}`, port]);
+  }
+  const batches = planProbeBatches(jobs);
+  assert.equal(batches.length, 8, "508 probes are split over 8 sockets");
+  assert.ok(batches.every((batch) => batch.length > 0 && batch.length <= 64), "each socket sends at most 64 probes");
+  assert.deepEqual(
+    batches.flat().map((job) => job.join(":")).sort(),
+    jobs.map((job) => job.join(":")).sort(),
+    "every probe job is sent exactly once",
+  );
+  assert.equal(planProbeBatches([["127.0.0.1", 45871]]).length, 1, "a small explicit target list uses one socket");
 });
 
 test("peer discovery: responder answers a loopback probe", { timeout: 15000 }, async () => {
@@ -204,6 +222,38 @@ test("peer discovery: responder answers a loopback probe", { timeout: 15000 }, a
       timeoutMs: 1200,
     });
     assert.deepEqual(self, []);
+  } finally {
+    responder.stop();
+  }
+});
+
+test("peer discovery: a peer at the end of a long target list is still found", { timeout: 15000 }, async () => {
+  const discoveryPort = await freeUdpPort();
+  const responder = new PeerResponder({
+    peerId: "p_last",
+    name: "Last Target",
+    hostname: "loop",
+    platform: "linux",
+    tcpPort: 45872,
+    discoveryPort,
+  });
+  assert.equal(await responder.start(), true);
+  try {
+    // 130 dummy loopback hosts + the responder last => 262 probe jobs, which
+    // planProbeBatches spreads over 5 sockets; the reply from the last target
+    // must still reach a scanner socket.
+    const targets = [];
+    for (let i = 2; i <= 131; i++) targets.push(`127.0.0.${i}`);
+    targets.push("127.0.0.1");
+    const found = await scanPeers({
+      selfPeerId: "p_scanner",
+      targets,
+      discoveryPort,
+      timeoutMs: 2000,
+    });
+    assert.equal(found.length, 1);
+    assert.equal(found[0].peerId, "p_last");
+    assert.equal(found[0].name, "Last Target");
   } finally {
     responder.stop();
   }
