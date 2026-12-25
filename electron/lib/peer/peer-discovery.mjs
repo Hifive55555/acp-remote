@@ -171,6 +171,13 @@ export function scanPeers({
     };
     try {
       socket = createSocket({ type: "udp4", reuseAddr: true });
+      // Required to send to 255.255.255.255 / subnet broadcast addresses
+      // (Windows returns EACCES without SO_BROADCAST).
+      try {
+        socket.setBroadcast(true);
+      } catch (error) {
+        writeLog("peer scan setBroadcast failed", error?.message);
+      }
       socket.on("error", (error) => {
         writeLog("peer scan failed", error?.message);
         finish();
