@@ -204,7 +204,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 - **共享模式（C 设置）**：`关闭共享` / `只读`（看工作区清单、会话历史与实时事件，不能发消息/取消/改配置，也不能浏览文件）/ `可继续`（可附着、发消息、取消回合、改模型选项、在 C 授权时审批工具、在 C 的共享工作区新建会话）；只读等限制由 C 端校验并返回 `EPERM`，不只是界面禁用。
 - **审批**：默认由所有者 C 确认；C 可在「附近电脑」里把某台已配对电脑改为“对方可审批工具”，可随时改回或取消配对；C 始终保留取消回合的权利。
 - **A 侧**：侧边栏分“我的工作区”和“共享工作区”（按对方 + 工作区归组，带只读/可继续/离线标识）；共享会话不能在本机删除；A 自己的服务器连接保持不变，对等连接独立。
-- **第一版不做**：移交/接管、离线队列、文件同步/复制/浏览、多 active peer、公网中继、mDNS、TLS 证书。C 切服务器、退出或断网时共享即断开，A 只能看已缓存历史。Windows 上对等协同尚未真机验证（防火墙放行见 [docs/windows.md](docs/windows.md)）。
+- **第一版不做**：移交/接管、离线队列、文件同步/复制/浏览、多 active peer、公网中继、mDNS、TLS 证书。C 切服务器、退出或断网时共享即断开，A 只能看已缓存历史。Windows 上已验证同机双实例与 Linux↔Windows 跨机；两台物理 Windows 机器之间的完整流程待实测（防火墙放行见 [docs/windows.md](docs/windows.md) 第八节）。
 
 ## 架构
 
@@ -229,7 +229,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 > 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`），客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
 
-上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同也只按单 peer 场景设计、尚未在 Windows 真机验证。除此之外，没有自研 FUSE、没有数据库、没有插件系统。
+上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同也只按单 peer 场景设计（Windows 真机验证范围见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.3）。除此之外，没有自研 FUSE、没有数据库、没有插件系统。
 
 ## 文件
 
@@ -262,7 +262,7 @@ pnpm test
 - `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。
 - `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
 - `tests/platform.test.mjs`、`tests/bridge-windows.test.mjs`、`tests/host-platform.test.mjs`、`tests/transport.test.mjs`：Windows 平台语义（命令查找、`cmd.exe` 启动 `.cmd`/`.bat`、PowerShell 桥接、win32 路径边界、进程树终止、协议 v2 握手与共享挂载拦截）。在 Linux 上通过注入平台语义运行；真实 Windows 机器的人工验证清单见 [docs/windows.md](docs/windows.md)。
-- `tests/peer.test.mjs`：局域网对等协同端到端——两个真实 `Controller`（各自本地 Host + mock Harness）在回环 TCP/UDP 上完成发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对。详见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10。
+- `tests/peer.test.mjs`：局域网对等协同端到端——两个真实 `Controller`（各自本地 Host + mock Harness）在回环 TCP/UDP 上完成发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对；`tests/peer-unit.test.mjs` 覆盖对等协议的加解密/签名/配对 proof 与发现帧/目标选择/回环应答。详见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10。
 
 对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟 C/A 两台电脑）：
 
@@ -282,7 +282,7 @@ node --test tests/vertical.test.mjs
 - **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。没有 Windows 安装包/代码签名/自动更新，只能从源码运行。Windows 客户端的自动测试是在 Linux 上以注入平台语义的方式运行的，尚未在真实 Windows 机器上验收（清单见 [docs/windows.md](docs/windows.md)）。
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接（局域网对等协同的连接独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
-- **局域网对等协同（MVP）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步；C 切服务器、退出或断网时共享即断，A 只能看已缓存历史；审批默认由 C 确认；Windows 上的对等协同尚未真机验证。
+- **局域网对等协同（MVP）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步；C 切服务器、退出或断网时共享即断，A 只能看已缓存历史；审批默认由 C 确认；Windows 上已验证同机双实例与 Linux↔Windows 跨机（Controller 级），两台物理 Windows 机器之间的完整流程、真实 DSH/Codex 与睡眠/切网重连待实测。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。

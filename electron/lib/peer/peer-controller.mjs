@@ -497,8 +497,10 @@ const peerMethods = {
     return {
       ...conv,
       shared: publicShared,
-      running: Boolean(this.runtime.get(conv.id)?.running),
-      hostSessionActive: Boolean(this.runtime.get(conv.id)?.hostSessionId),
+      // The owner's summary carries running=true while its turn is active; the
+      // local runtime flag covers a turn this guest started.
+      running: Boolean(this.runtime.get(conv.id)?.running || conv.running),
+      hostSessionActive: Boolean(this.runtime.get(conv.id)?.hostSessionId || conv.running),
       blockedReason,
     };
   },
@@ -870,6 +872,7 @@ const peerMethods = {
         entry.bridgeId = null;
       }
       if (params.turnId) entry.turnId = params.turnId;
+      conv.running = true;
       conv.status = "running";
       conv.statusText = "正在执行…";
       this.applyUpdate(conv, params.turnId, params.update);
@@ -910,6 +913,7 @@ const peerMethods = {
       if (conv.shared?.peerId !== peerId) continue;
       if (this.runtime.get(id)?.running) {
         this.runtime.delete(id);
+        conv.running = false;
         conv.status = "disconnected";
         conv.statusText = null;
         conv.pendingPermission = null;
@@ -932,7 +936,9 @@ const peerMethods = {
     if (conv.shared?.mode !== "continue") {
       return { ok: false, error: "对方以只读方式共享了此工作区，不能发送消息" };
     }
-    if (this.runtime.get(conversationId)?.running) return { ok: false, error: "当前回合仍在运行" };
+    if (this.runtime.get(conversationId)?.running || conv.running) {
+      return { ok: false, error: "对方电脑上此会话的回合仍在运行，请等它结束后再发送" };
+    }
     const assistant = {
       id: `a-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       role: "assistant",
@@ -977,6 +983,7 @@ const peerMethods = {
         entry.running = false;
         entry.turnId = null;
       }
+      conv.running = false;
       conv.pendingPermission = null;
       conv.cancelling = false;
       if (result?.stopReason === "cancelled" || result?.stopReason === "canceled") {
@@ -1003,12 +1010,16 @@ const peerMethods = {
         entry.running = false;
         entry.turnId = null;
       }
+      conv.running = false;
       conv.status = "error";
       conv.statusText = null;
       conv.error = errorMessage(error);
       conv.pendingPermission = null;
       conv.cancelling = false;
       conv.updatedAt = nowIso();
+      // Resync the mirror with the owner's history so a failed/raced send does
+      // not leave an optimistic user/assistant message in the local cache.
+      void this.refreshSharedConversation(ids.peerId, ids.convId, { skipIfRunning: false });
       this.emitState();
     }
   },

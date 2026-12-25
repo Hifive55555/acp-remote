@@ -262,6 +262,8 @@ test("peer: continue mode forwards prompts and permission replies after the owne
   });
   const requestId = aPending.pendingPermission.requestId;
   assert.ok(requestId, "A sees the permission requestId");
+  assert.equal(aPending.running, true, "A mirrors C's running state while the remote turn is active");
+  assert.equal(aPending.status, "running");
   assert.equal(cPending.pendingPermission.requestId, requestId, "C's local UI sees the same permission request");
   const allowOption = aPending.pendingPermission.options.find((o) => o.kind === "allow_once" || o.optionId === "allow_once");
   assert.ok(allowOption, "permission options include allow_once");

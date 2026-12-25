@@ -28,6 +28,48 @@ export function broadcastTargets(interfaces = networkInterfaces()) {
   return [...targets];
 }
 
+/**
+ * Host addresses inside the local IPv4 subnets (for a unicast sweep fallback).
+ *
+ * Why: a stateful firewall on the scanning computer (NixOS/ufw default) drops
+ * the first unsolicited UDP reply to a broadcast probe, because the reply
+ * comes from the responder's unicast address while conntrack remembers the
+ * broadcast destination. Probing each host in the same subnet creates a
+ * matching unicast flow, so the announce is accepted. Only /24 or smaller
+ * subnets are swept (capped at maxHosts) and the scanner's own address is
+ * skipped; large/VPN subnets are left to broadcast + manual pairing.
+ */
+export function unicastSweepTargets(interfaces = networkInterfaces(), { maxHosts = 512, selfAddresses = null } = {}) {
+  const targets = [];
+  const self = new Set(selfAddresses || []);
+  for (const list of Object.values(interfaces || {})) {
+    for (const info of list || []) {
+      if (info.family !== "IPv4" || info.internal) continue;
+      const ip = info.address;
+      const mask = info.netmask;
+      if (!ip || !mask || ip.startsWith("169.254.")) continue;
+      const ipParts = ip.split(".").map(Number);
+      const maskParts = mask.split(".").map(Number);
+      if (ipParts.length !== 4 || maskParts.length !== 4 || ipParts.some(Number.isNaN) || maskParts.some(Number.isNaN)) continue;
+      const prefix = maskParts.reduce((n, part) => n + ((part & 255).toString(2).split("1").length - 1), 0);
+      // Only sweep reasonably small subnets (/24 or smaller); bigger networks
+      // are common on corporate Wi-Fi/VPN and a sweep there would be abusive.
+      if (prefix < 24) continue;
+      const network = ipParts.map((part, i) => part & (maskParts[i] & 255));
+      const broadcast = network.map((part, i) => part | (~maskParts[i] & 255));
+      const networkNum = ((network[0] << 24) | (network[1] << 16) | (network[2] << 8) | network[3]) >>> 0;
+      const broadcastNum = ((broadcast[0] << 24) | (broadcast[1] << 16) | (broadcast[2] << 8) | broadcast[3]) >>> 0;
+      for (let n = networkNum + 1; n < broadcastNum; n++) {
+        const host = [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
+        if (host === ip || self.has(host)) continue;
+        if (targets.length >= maxHosts) return targets;
+        targets.push(host);
+      }
+    }
+  }
+  return targets;
+}
+
 export function encodeProbe() {
   return encodeFrame({ t: "probe", v: PEER_PROTOCOL, nonce: randomBytes(8).toString("hex") });
 }
@@ -148,6 +190,7 @@ export class PeerResponder {
 export function scanPeers({
   selfPeerId,
   targets,
+  sweep = true,
   discoveryPort = PEER_DISCOVERY_PORT,
   timeoutMs = 1500,
   log,
@@ -199,18 +242,18 @@ export function scanPeers({
           writeLog("peer scan setBroadcast failed", error?.message);
         }
         const probe = encodeProbe();
-        const list = targets && targets.length ? targets : broadcastTargets();
-        for (const target of list) {
+        const explicit = Boolean(targets && targets.length);
+        const list = explicit ? targets : [...broadcastTargets(), ...(sweep ? unicastSweepTargets() : [])];
+        const sendTo = (target, report) =>
           socket.send(probe, discoveryPort, target, (error) => {
-            if (error) writeLog("peer probe send failed", target, error?.message);
+            if (error && report) writeLog("peer probe send failed", target, error?.message);
           });
-        }
-        // A second probe after a short delay helps on lossy Wi-Fi; harmless on LAN.
+        for (const target of list) sendTo(target, true);
+        // Broadcast + unicast sweep can both lose a packet on Wi-Fi; a second
+        // pass after a short delay makes discovery reliable without flooding.
         setTimeout(() => {
           if (done) return;
-          for (const target of list) {
-            socket.send(probe, discoveryPort, target, () => {});
-          }
+          for (const target of list) sendTo(target, false);
         }, 350).unref?.();
         timer = setTimeout(finish, timeoutMs);
         timer.unref?.();
