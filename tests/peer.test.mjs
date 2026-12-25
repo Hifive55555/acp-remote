@@ -118,7 +118,7 @@ async function pairAndConnect({ a, c, discoveryPort, tcpPort, name = "C电脑" }
   await enableListening(c, { port: tcpPort, name, shareMode: "read", discoverable: true, discoveryPort });
 
   // Loopback UDP probe + unicast announce; scan resolves after timeoutMs.
-  const scan = await a.scanPeers({ discoveryPort, timeoutMs: 2000 });
+  const scan = await a.scanPeers({ targets: ["127.0.0.1"], discoveryPort, timeoutMs: 2000 });
   assert.equal(scan.ok, true, scan.error);
   assert.ok(scan.count >= 1, "A discovered C on loopback");
   const found = a.getSnapshot().discoveredPeers.find((entry) => entry.name === name);

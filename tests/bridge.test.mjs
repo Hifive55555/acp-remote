@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,5 +129,8 @@ test("A bridge file tools reject paths outside the workspace", async () => {
     workspaceForBridge,
   );
   assert.match(shell.text, /exit: 0/);
-  assert.match(shell.text, new RegExp(workspace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  const resolvedWorkspace = realpathSync.native ? realpathSync.native(workspace) : realpathSync(workspace);
+  const expected = process.platform === "win32" ? resolvedWorkspace.toLowerCase() : resolvedWorkspace;
+  const actual = process.platform === "win32" ? shell.text.toLowerCase() : shell.text;
+  assert.ok(actual.includes(expected), `shell ran in the workspace: ${shell.text}`);
 });
