@@ -406,7 +406,6 @@ node scripts/peer-demo.mjs
 - **发现 → 配对 → 自动连接 → 自动同步（Linux ↔ Windows 跨机真机）**：Linux 端在「附近电脑与共享」点“扫描”，列表出现 `Windows-PC · Windows · 192.168.1.12:45872`（此前 Linux 单 socket 扫描队列溢出问题已修复；连续多次扫描稳定）；点“配对” → Windows 端「配对请求」显示 6 位码 `139895` → Windows 点“允许” → Linux 输入配对码并“确认配对”。**Linux 端没有点“连接”**：确认配对后 Windows-PC 立即变为“在线”，并自动同步出共享工作区 `peer-workspace`（`C:\Users\user\peer-workspace`）与会话 `Windows 实测`（含 Windows 上的真实 DSH 历史）；侧边栏出现“共享工作区 → peer-workspace → Windows 实测（可继续）”，无需手动逐个同步。
 - **A（Linux）→ C（Windows）继续对话**：Linux 在该共享会话发消息“你好，我是 Linux A，通过局域网共享会话发来消息…”→ 在 Windows 的真实 DSH 上执行并回复“来自 Linux 的问候已收到”；随后再让 DSH 读取 `hello.txt`（回复 `hello from Windows-PC Windows host`）并写入 `approval-test.txt`（内容 `approved-from-dsh`，Windows 磁盘上确认文件存在）。双方 transcript 的角色、块类型与文本完全一致（各 8 条消息），记录保存在 Windows 的 `state.json`，Linux 本地 `conversations` 不增加共享会话。
 - **审批**：当前 DSH 会话对工作区内 read/write 工具自动放行，未触发工具审批卡片；默认由 C 审批 / 委托给 A 的审批流程仍由 `tests/peer.test.mjs` + `scripts/peer-demo.mjs` 的 mock `permission` 场景覆盖，真实 DSH 下的审批卡片待后续用需要确认的工具（如命令执行/越权写入）补测。
-- 真机截图（旧单向设计时期）：`assets/screenshot-peer-user-win-pairing.png`（Windows 端配对请求与 6 位码）、`assets/screenshot-peer-user-win-conversation.png`（Windows 端真实 DSH 对话）、`assets/screenshot-peer-user-linux-shared.png`（Linux 端配对后自动在线并同步出的共享工作区）。
 
 **双工真机复测（2026-12-25，Linux 192.168.1.10「Linux-PC」↔ Windows 11 192.168.1.12「Windows-PC」，Node v26.15.0 / v24.20.0，真实 DSH 0.3.0-rc.4 / 0.2.0-rc.2）**
 
@@ -427,7 +426,6 @@ node scripts/peer-demo.mjs
   2. **取消配对后镜像“复活”**：取消配对时若恰有目录刷新在途/已排队，`applyPeerCatalog()` 在删除信任后仍把会话写回 `sharedConversations`。修复为 `unpairPeer`/`dropPeerTrust` 调用 `forgetPeerState()` 清掉待触发定时器、在途刷新、镜像与 runtime，且 `applyPeerCatalog()`/`refreshSharedConversation()` 在已无信任记录时直接返回；修复后等待 1.2s 两侧镜像仍为 0。
   3. **地址公告**：`peer.endpoint` 现在同时写入连接来源/拨号地址（`applyPeerListen(peerId, listen, address)`），配合扫描到已配对电脑时刷新端点，减少换网后拨错地址。
 - **真实 DSH 审批卡片仍未触发**：DSH 对工作区内 read/write 自动放行；默认由被访问方审批 / 委托给访问方的流程仍由 `tests/peer.test.mjs`、`tests/peer-unit.test.mjs` 与 `scripts/peer-demo.mjs` 的 mock `permission` 场景覆盖。
-- **双工真机截图**：`assets/screenshot-peer-duplex-linux.png`（Linux 端卡片：Windows-PC 两个方向均在线）、`assets/screenshot-peer-duplex-windows.png`（Windows 端卡片：Linux-Test 两个方向均在线）、`assets/screenshot-peer-duplex-linux-conversation.png`（Linux 端共享会话镜像中来自 Windows 真实 DSH 的回复）、`assets/screenshot-peer-duplex-windows-conversation.png`（Windows 端共享会话镜像中来自 Linux 真实 DSH 的回复）。
 - **仍未验证**：两台物理 Windows 机器之间的完整 GUI 双工流程、真实 DSH 的工具审批卡片、Codex、睡眠/切网后的重连、旧/新版本混用、Windows 扫描 Linux（Linux 侧未开放 UDP 真实发现，双工测试使用 Linux 手动填 Windows 地址 + Windows 自动回连）。
 
 ## 11. 后续路线

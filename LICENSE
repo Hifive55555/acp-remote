@@ -1,0 +1,312 @@
+ACP Remote Non-Commercial Learning License 1.1
+SPDX-License-Identifier: LicenseRef-ACP-Remote-NCL-1.1
+
+This license is provided in English and Chinese. The Chinese version prevails if
+the two versions differ.
+
+Copyright (c) 2026 Hifive <https://github.com/Hifive55555>
+All rights reserved.
+
+"The Software" means the source code, object code, documentation and other files
+distributed as part of ACP Remote by the Author, excluding third-party
+components. By accessing, using, copying, modifying or distributing the
+Software, you accept this license. If you do not accept it, you must not use the
+Software.
+
+1. Definitions
+
+"Author" means Hifive.
+"Organization" means any legal entity, company, partnership, institution,
+school, university, non-profit or government body, or any other organization,
+whether for-profit or not-for-profit.
+"Learning Purposes" means, in each case by a natural person:
+  (a) personal study and self-education;
+  (b) non-commercial classroom teaching or study; and
+  (c) non-commercial academic research.
+Learning Purposes does not include any Commercial Use or any use by an
+Organization. A natural person may use the Software for non-commercial classroom
+teaching or study even if the class is part of an educational institution,
+provided that the institution does not deploy, host, administer or charge for
+the Software.
+"Commercial Use" means any use that is primarily intended for or directed toward
+commercial advantage or monetary compensation, including use in or for a
+business, paid services, sale or licensing, or integration into a commercial
+product or service.
+"Written Permission" means a separate written license or authorization issued by
+the Author, including a commercial license.
+"You" means a natural person who accepts this license. An Organization is not a
+permitted user under this license and must obtain the Author's prior Written
+Permission.
+
+2. Permission
+
+Subject to this license, the Author grants you a non-exclusive, non-transferable,
+royalty-free, worldwide permission, revocable at any time by the Author under
+Section 7, to do the following solely for Learning Purposes:
+  (a) read, view and study the Software;
+  (b) run the Software and make copies of it;
+  (c) modify the Software and use your modifications; and
+  (d) share the Software, including your modifications, with other natural
+      persons for their Learning Purposes, provided that the recipient receives
+      a copy of this license and the attribution required by Section 3.
+You retain copyright in your modifications, but your modifications are licensed
+under this license. You may not use, copy, modify or distribute the Software
+except as expressly permitted by this license. The Author reserves all rights not
+expressly granted.
+
+3. Attribution and Name
+
+Every copy of the Software and every modification, derivative work or
+non-commercial distribution must:
+  (a) retain this license and the copyright notice above in full;
+  (b) prominently credit the Author as "ACP Remote by Hifive
+      (https://github.com/Hifive55555)" in the documentation, README or
+      About/credits screen accompanying the Software, and in the author and
+      copyright metadata of any distributed build;
+  (c) clearly mark any modification, including what was changed and when;
+  (d) not remove, alter, obscure or replace the Author's name, copyright notice,
+      this license or the name "ACP Remote";
+  (e) not claim authorship of the original Software or present it as your own
+      work; and
+  (f) keep the name "ACP Remote" for the Software and for any fork, modified
+      version or derivative work, and not rename it or distribute it under a
+      different name without the Author's prior Written Permission.
+A modified version must clearly identify itself as a modified version of ACP
+Remote. Nothing in this license grants permission to use the Author's name, logo
+or trademarks except as required to comply with this Section or with the Author's
+prior Written Permission, and you may not state or imply that the Author endorses
+you or your use.
+
+4. Prohibited Uses
+
+Without the Author's prior Written Permission, you may not:
+  (a) use the Software for any Commercial Use;
+  (b) use the Software for any purpose other than Learning Purposes;
+  (c) sell, resell, license, sublicense, rent, lease or otherwise monetize the
+      Software or any part of it;
+  (d) use the Software in or as part of any product, service, platform or
+      offering that is sold, licensed, hosted for payment or otherwise
+      monetized, including SaaS and paid support;
+  (e) use the Software in the operation of a business, for internal business
+      purposes, or for any purpose from which you obtain a commercial benefit or
+      monetary compensation;
+  (f) distribute the Software or any modification for any commercial purpose;
+  (g) relicense, sublicense or distribute the Software or any modification under
+      terms other than this license;
+  (h) remove or circumvent the attribution or naming requirements in Section 3;
+  (i) train or fine-tune any artificial intelligence or machine learning model
+      using the Software or any part of it, or use the Software or any part of
+      it as training data for such a model; or
+  (j) use the Author's name, logo or trademarks except as permitted by Section 3.
+
+5. Contributions
+
+If you contribute to the ACP Remote project, your contribution is governed by
+CLA.md. Contributions accepted by the Author may be distributed as part of the
+Software under this license. Nothing in this Section grants you any right to use
+a contribution beyond the rights granted by this license and CLA.md.
+
+6. Third-Party Components
+
+The Software may include or be distributed with third-party components under
+their own licenses (for example, dependencies listed in package.json). Those
+components remain governed by their own licenses. This license does not relicense
+them and does not restrict any rights they grant. If a third-party license
+conflicts with this license, the third-party license controls for that component
+only. You must comply with the third-party licenses when you use or distribute
+those components.
+
+7. Term, Revocation and Termination
+
+This license is effective when you accept it and remains in effect until revoked
+or terminated.
+The Author may revoke this license at any time, with or without cause, by
+publishing a notice in the repository or otherwise giving you written notice.
+Revocation is effective when the notice is given. Prior permitted use before
+revocation is not affected, but you must stop further use after revocation.
+The Author may terminate this license immediately if you:
+  (a) use the Software for Commercial Use, train or fine-tune an artificial
+      intelligence or machine learning model, rename the Software or a fork, or
+      remove or circumvent the attribution required by Section 3; or
+  (b) breach any other term and fail to cure the breach within 30 days after
+      written notice.
+On revocation or termination, all permissions granted to you end, and you must
+immediately stop using the Software and delete all copies in your possession.
+Sections 3, 4, 5, 6, 8, 9, 10, 11 and 12 survive revocation or termination.
+
+8. Disclaimer of Warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT, TO THE MAXIMUM EXTENT PERMITTED BY
+APPLICABLE LAW. THE AUTHOR DOES NOT WARRANT THAT THE SOFTWARE WILL BE
+UNINTERRUPTED OR ERROR-FREE. NOTHING IN THIS LICENSE EXCLUDES OR LIMITS ANY
+WARRANTY OR RIGHT THAT CANNOT BE EXCLUDED OR LIMITED UNDER APPLICABLE LAW.
+
+9. Limitation of Liability
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE AUTHOR
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. NOTHING IN THIS LICENSE
+LIMITS LIABILITY THAT CANNOT BE LIMITED UNDER APPLICABLE LAW, INCLUDING LIABILITY
+FOR WILLFUL MISCONDUCT OR GROSS NEGLIGENCE WHERE SUCH LIMITATION IS PROHIBITED.
+
+10. User Content
+
+This license does not grant the Author any right, title or interest in files,
+conversations, prompts, outputs or other content that you create, store or
+process using the Software. Such content remains owned by you or its original
+owner. This license does not describe how data is processed or transferred; any
+applicable privacy or data-processing terms are separate.
+
+11. Governing Law
+
+This license is governed by the laws of the People's Republic of China, without
+regard to its conflict-of-law rules.
+
+12. General
+
+This license is the entire agreement between you and the Author regarding your
+use of the Software and supersedes any prior understanding on that subject. It
+does not affect any separate agreement, including CLA.md or a commercial license.
+The failure of the Author to enforce any provision is not a waiver of that
+provision. If any provision is held invalid or unenforceable, the remaining
+provisions remain in full force and effect. The Author may assign this license
+and its rights under it. You may not assign your rights under this license.
+
+------------------------------------------------------------------------------
+
+ACP Remote 非商业学习许可 1.1
+SPDX 标识符：LicenseRef-ACP-Remote-NCL-1.1
+
+本许可提供英文和中文两个版本；两者如有不一致，以中文版本为准。
+
+版权所有 (c) 2026 Hifive <https://github.com/Hifive55555>
+保留所有权利。
+
+“本软件”指作者作为 ACP Remote 的一部分分发的源代码、目标代码、文档及其他文件，
+不包括第三方组件。访问、使用、复制、修改或分发本软件即表示你接受本许可；如你
+不接受本许可，不得使用本软件。
+
+1. 定义
+
+“作者”指 Hifive。
+“组织”指任何法律实体、公司、合伙企业、机构、学校、大学、非营利组织、政府机
+构或其他组织，无论是否营利。
+“学习目的”指由自然人进行的下列用途：
+  (a) 个人学习与自学；
+  (b) 非商业性的课堂教学或学习；以及
+  (c) 非商业性的学术研究。
+学习目的不包括任何商业使用或任何组织进行的使用。即使课堂属于某个教育机构，自
+然人仍可为非商业性课堂教学或学习使用本软件，前提是该机构不部署、托管、管理或
+就本软件收费。
+“商业使用”指主要为了商业利益或金钱报酬而进行的使用，包括在业务中、付费服务
+中、销售或许可中，或集成进商业产品或服务中的使用。
+“书面许可”指由作者单独出具的书面许可或授权，包括商业许可。
+“你”指接受本许可的自然人。组织不是本许可的被许可人，必须事先取得作者的书面
+许可。
+
+2. 授权
+
+在遵守本许可的前提下，作者授予你一项非独占、不可转让、免版税、全球范围的许可，
+该许可可由作者依据第 7 条随时撤销，允许你仅为学习目的：
+  (a) 阅读、查看和学习本软件；
+  (b) 运行本软件并制作其副本；
+  (c) 修改本软件并使用你的修改；以及
+  (d) 将本软件（包括你的修改）分享给其他自然人用于其学习目的，前提是接收方获
+      得本许可的副本以及第 3 条要求的署名。
+你对自己作出的修改保留著作权，但你的修改受本许可约束。除本许可明确允许外，你
+不得使用、复制、修改或分发本软件。作者保留本许可未明确授予的一切权利。
+
+3. 署名与名称
+
+本软件的每一份副本以及任何修改、衍生作品或非商业分发，必须：
+  (a) 完整保留本许可及上文的版权声明；
+  (b) 在随附本软件的文档、README 或“关于/致谢”界面中，以及任何分发构建的作
+      者和版权元数据中，显著注明作者为 “ACP Remote by Hifive
+      (https://github.com/Hifive55555)”；
+  (c) 清晰标注任何修改，包括修改内容和时间；
+  (d) 不得删除、修改、遮蔽或替换作者姓名、版权声明、本许可或 “ACP Remote”
+      名称；
+  (e) 不得声称对原始软件享有著作权，也不得将其作为你自己的作品呈现；以及
+  (f) 为本软件以及任何分支、修改版本或衍生作品保留 “ACP Remote” 名称，未经作者
+      事先书面许可，不得改名或以其他名称分发。
+修改版本必须明确标识其为 ACP Remote 的修改版本。除为遵守本条或取得作者事先书
+面许可所必需外，本许可不授予使用作者姓名、Logo 或商标的许可，你也不得声称或暗
+示作者为你或你的使用背书。
+
+4. 禁止的用途
+
+未经作者事先书面许可，你不得：
+  (a) 将本软件用于任何商业使用；
+  (b) 将本软件用于学习目的之外的任何用途；
+  (c) 出售、转售、许可、再许可、出租、出借或以其他方式将本软件或其任何部分变
+      现；
+  (d) 将本软件用于或作为任何出售、许可、付费托管或以其他方式变现的产品、服
+      务、平台或发行物的一部分，包括 SaaS 和付费支持；
+  (e) 在经营业务、内部业务用途或任何可为你带来商业利益或金钱报酬的目的中使用
+      本软件；
+  (f) 以任何商业目的分发本软件或任何修改；
+  (g) 以本许可之外的其他条款对本软件或任何修改进行再许可或分发；
+  (h) 删除或规避第 3 条要求的署名或名称要求；
+  (i) 使用本软件或其任何部分训练或微调任何人工智能或机器学习模型，或将本软件
+      或其任何部分用作此类模型的训练数据；或
+  (j) 除第 3 条允许的情形外，使用作者的姓名、Logo 或商标。
+
+5. 贡献
+
+如果你向 ACP Remote 项目提交贡献，你的贡献适用 CLA.md。经作者接受的贡献可以作为
+本软件的一部分按本许可分发。本条不授予你在本许可和 CLA.md 允许范围之外使用任何
+贡献的权利。
+
+6. 第三方组件
+
+本软件可能包含或随附受其自身许可约束的第三方组件（例如 package.json 中列出的
+依赖）。这些组件仍受其自身许可管辖。本许可不对其重新授权，也不限制其授予的任
+何权利。如第三方许可与本许可冲突，就该组件而言以第三方许可为准。你在使用或分
+发这些组件时必须遵守其第三方许可。
+
+7. 期限、撤销与终止
+
+本许可在你接受时生效，并持续有效，直至被撤销或终止。
+作者可随时撤销本许可，无论有无理由，只需在仓库中发布通知或以其他方式向你发出
+书面通知。撤销自通知发出时生效。撤销前已经进行的合规使用不受影响，但撤销后你
+必须停止进一步使用。
+如你出现以下情形，作者可立即终止本许可：
+  (a) 将本软件用于商业使用、训练或微调人工智能或机器学习模型、对软件或分支改
+      名，或删除或规避第 3 条要求的署名；或
+  (b) 违反其他任何条款，且在收到书面通知后 30 日内未纠正。
+本许可被撤销或终止后，授予你的全部权限终止，你必须立即停止使用本软件并删除你
+持有的所有副本。第 3、4、5、6、8、9、10、11 和 12 条在撤销或终止后继续有效。
+
+8. 免责声明
+
+本软件按“现状”提供，在适用法律允许的最大范围内，不附带任何明示或暗示的担保，
+包括但不限于对适销性、特定用途适用性和不侵权的担保。作者不保证本软件不会中断
+或没有错误。本许可不排除或限制任何依法不能排除或限制的担保或权利。
+
+9. 责任限制
+
+在适用法律允许的最大范围内，在任何情况下，作者均不对因本软件或本软件的使用或
+其他交易而产生的任何索赔、损害或其他责任承担责任，无论该责任基于合同、侵权或
+其他理由。如适用法律禁止限制某些责任（包括因故意或重大过失产生的责任），则本
+许可不限制该等责任。
+
+10. 用户内容
+
+本许可不授予作者对你的工作区文件、对话、提示词、输出或其他你使用本软件创建、
+存储或处理的内容的任何权利、所有权或利益。该等内容仍归你或原权利人所有。本许
+可不描述数据如何被处理或传输；任何适用的隐私或数据处理条款另行规定。
+
+11. 适用法律
+
+本许可受中华人民共和国法律管辖，不考虑其冲突法规则。
+
+12. 一般条款
+
+本许可是你与作者之间就本软件使用达成的完整协议，并取代此前就同一事项作出的任
+何谅解。本许可不影响任何单独协议，包括 CLA.md 或商业许可。作者未执行本许可的
+任何条款不构成放弃。如任何条款被认定为无效或不可执行，其余条款仍具有完全效
+力。作者可以转让本许可及其项下权利；未经作者书面同意，你不得转让你根据本许可
+获得的任何权利。

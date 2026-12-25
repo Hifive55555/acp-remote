@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Controller } from "../electron/lib/controller.mjs";
@@ -35,7 +35,7 @@ const connected = await controller.connectProfile({
   mode: "manual",
   host,
   port: Number(port),
-  user: "user",
+  user: process.env.ACP_REMOTE_SSH_USER || userInfo().username,
   identityFile,
   knownHostsFile: knownHostsFile || undefined,
   name: "remote-linux",

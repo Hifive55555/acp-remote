@@ -103,9 +103,14 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   mkdirSync(stateDir(), { recursive: true });
+  // In a packaged app the host script is shipped as an extra resource so it
+  // can be executed as a real file (and uploaded over SSH); in development it
+  // lives in the project's host/ directory.
   controller = new Controller({
     statePath: join(stateDir(), "state.json"),
-    hostScriptPath: join(projectRoot, "host", "host.mjs"),
+    hostScriptPath: app.isPackaged
+      ? join(process.resourcesPath, "host", "host.mjs")
+      : join(projectRoot, "host", "host.mjs"),
   });
   controller.on("state", (snapshot) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;

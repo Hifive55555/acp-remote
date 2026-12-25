@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startSshd, writeMockHarness } from "./helpers.mjs";
 import { Controller, buildContextInjection, readConversationLog } from "../electron/lib/controller.mjs";
 
@@ -30,10 +31,26 @@ function renameMockHarness(home, name) {
 function makeController(stateDir) {
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
-    hostScriptPath: new URL("../host/host.mjs", import.meta.url).pathname,
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
   return controller;
+}
+
+/** Isolate the home directory (HOME on POSIX, USERPROFILE on Windows). */
+function isolateHome(t, prefix) {
+  const home = mkdtempSync(join(tmpdir(), prefix));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  return home;
 }
 
 function assistantReplies(controller, id) {
@@ -161,15 +178,9 @@ test("buildContextInjection caps long history and keeps the most recent messages
 
 test(
   "a conversation carries prior history across server switches (remote -> localhost -> remote)",
-  { timeout: 120000 },
+  { timeout: 120000, skip: process.platform === "win32" },
   async (t) => {
-    const localHome = mkdtempSync(join(tmpdir(), "acp-remote-carry-local-home-"));
-    const previousHome = process.env.HOME;
-    process.env.HOME = localHome;
-    t.after(() => {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    });
+    const localHome = isolateHome(t, "acp-remote-carry-local-home-");
     writeMockHarness(localHome, {
       scenario: "basic",
       extraArgs: ["--echo-prompt"],
@@ -223,11 +234,12 @@ test(
     const remoteSessionIdBefore = remoteEntry.nativeSessionId;
     const turnedCountOnRemote = conv.messages.length;
 
-    // Switch to the built-in localhost server.
+    // Switch to the built-in localhost server. The conversation stays on the
+    // remote server until the next message is actually sent.
     const localConnected = await controller.connectProfile({ mode: "local" });
     assert.equal(localConnected.ok, true, localConnected.error);
     conv = controller.findConversation(created.id);
-    assert.equal(conv.profileId, "localhost");
+    assert.equal(conv.profileId, remoteProfileId, "switching servers does not eagerly move the conversation");
     assert.equal(
       conv.nativeSessions[remoteProfileId].nativeSessionId,
       remoteSessionIdBefore,
@@ -238,9 +250,10 @@ test(
       turnedCountOnRemote,
       "switching away preserves the old server's watermark",
     );
-    assert.equal(conv.nativeSessionId, null, "a fresh server starts without a native session");
+    assert.equal(conv.nativeSessionId, remoteSessionIdBefore, "the old native session id stays with the old server");
 
-    // Turn 2 on localhost: the new native session gets the remote history injected.
+    // Turn 2 moves the conversation lazily to localhost; the new native session
+    // gets the remote history injected.
     const sent2 = await controller.sendPrompt(created.id, "BETA-MARKER on localhost");
     assert.equal(sent2.ok, true, sent2.error);
     await waitFor(() => {
@@ -248,6 +261,12 @@ test(
       return c && c.status === "idle" && assistantReplies(controller, created.id).length === 2 ? c : null;
     });
     conv = controller.findConversation(created.id);
+    assert.equal(conv.profileId, "localhost");
+    assert.equal(
+      conv.nativeSessions[remoteProfileId].nativeSessionId,
+      remoteSessionIdBefore,
+      "moving away preserves the old server's native session id",
+    );
     const reply2 = assistantText(conv, 1);
     assert.ok(reply2.startsWith(INJECTION_START), "prompt to the second server starts with the context block");
     assert.ok(reply2.endsWith("BETA-MARKER on localhost"), "current user text is the final part of the prompt");
@@ -268,8 +287,9 @@ test(
     const localSessionIdAfterTurn2 = localEntry.nativeSessionId;
     const localWatermarkAfterTurn2 = localEntry.watermark;
 
-    // Switch back to the remote server. The restarted mock process lost its
-    // in-memory session, so resume fails -> new native session + full history.
+    // Switch back to the remote server. The conversation stays on localhost
+    // until the next send; the restarted mock process then lost its in-memory
+    // session, so resume fails -> new native session + full history.
     const back = await controller.connectProfile({
       ...sshd.profile,
       id: remoteProfileId,
@@ -277,18 +297,18 @@ test(
     });
     assert.equal(back.ok, true, back.error);
     conv = controller.findConversation(created.id);
-    assert.equal(conv.profileId, remoteProfileId);
+    assert.equal(conv.profileId, "localhost", "switching back does not eagerly move the conversation");
     assert.equal(
       conv.nativeSessions[remoteProfileId].nativeSessionId,
       remoteSessionIdBefore,
-      "remote entry is restored before the next send",
+      "remote entry is preserved before the next send",
     );
     assert.equal(
       conv.nativeSessions[remoteProfileId].watermark,
       turnedCountOnRemote,
-      "remote watermark is restored before the next send",
+      "remote watermark is preserved before the next send",
     );
-    assert.equal(conv.nativeSessionId, remoteSessionIdBefore);
+    assert.equal(conv.nativeSessionId, localSessionIdAfterTurn2, "the current native session stays on localhost");
     assert.equal(
       conv.nativeSessions.localhost.nativeSessionId,
       localSessionIdAfterTurn2,
@@ -307,6 +327,7 @@ test(
       return c && c.status === "idle" && assistantReplies(controller, created.id).length === 3 ? c : null;
     });
     conv = controller.findConversation(created.id);
+    assert.equal(conv.profileId, remoteProfileId, "sending the next message switches back lazily");
     const reply3 = assistantText(conv, 2);
     assert.ok(reply3.startsWith(INJECTION_START), "prompt on the third leg starts with the context block");
     assert.ok(reply3.endsWith("GAMMA-MARKER back on remote"));
@@ -338,13 +359,7 @@ test(
   "only messages after the stored watermark are injected for a live native session",
   { timeout: 60000 },
   async (t) => {
-    const localHome = mkdtempSync(join(tmpdir(), "acp-remote-watermark-home-"));
-    const previousHome = process.env.HOME;
-    process.env.HOME = localHome;
-    t.after(() => {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    });
+    const localHome = isolateHome(t, "acp-remote-watermark-home-");
     writeMockHarness(localHome, {
       scenario: "basic",
       extraArgs: ["--echo-prompt"],
@@ -413,13 +428,7 @@ test(
   "a failed prompt does not advance the watermark, so the next turn re-injects the missing history",
   { timeout: 60000 },
   async (t) => {
-    const localHome = mkdtempSync(join(tmpdir(), "acp-remote-fail-home-"));
-    const previousHome = process.env.HOME;
-    process.env.HOME = localHome;
-    t.after(() => {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    });
+    const localHome = isolateHome(t, "acp-remote-fail-home-");
     writeMockHarness(localHome, {
       scenario: "basic",
       extraArgs: ["--echo-prompt", "--fail-first-prompt"],
@@ -481,13 +490,7 @@ test(
   "a cancelled prompt does not advance the watermark, so the next turn re-injects the missing history",
   { timeout: 60000 },
   async (t) => {
-    const localHome = mkdtempSync(join(tmpdir(), "acp-remote-cancel-home-"));
-    const previousHome = process.env.HOME;
-    process.env.HOME = localHome;
-    t.after(() => {
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-    });
+    const localHome = isolateHome(t, "acp-remote-cancel-home-");
     writeMockHarness(localHome, {
       scenario: "cancelable",
       extraArgs: ["--echo-prompt", "--prompt-delay-ms", "400"],
