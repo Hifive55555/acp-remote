@@ -283,12 +283,13 @@ node --test tests/vertical.test.mjs
   git push origin v0.1.0-beta.1
   ```
 
-  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包和 `SHA256SUMS.txt`。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）。
-- 当前构建未做 Windows 代码签名，也没有应用内自动更新。
+  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml` 和 `SHA256SUMS.txt`。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）。
+- **自动更新**：应用启动约 4 秒后会自动检查 GitHub Releases。发现新版本时弹窗询问是否下载；下载完成后再次弹窗，可选择立即重启安装，或选“稍后”在下次退出应用时自动安装。当前版本带预发布后缀（如 `-beta.1`）时也会检查预发布版本，正式版只检查正式发布。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，不自动更新。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
+- 当前构建未做 Windows 代码签名。
 
 ## 已知边界
 
-- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。已有 Windows 安装包（未做代码签名，也没有自动更新），并已在真实 Windows 机器上做过人工验收（清单见 [docs/windows.md](docs/windows.md)）。
+- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。已有 Windows 安装包（未做代码签名，但支持应用内自动更新），并已在真实 Windows 机器上做过人工验收（清单见 [docs/windows.md](docs/windows.md)）。
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接（局域网对等协同的每个方向连接都独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
 - **局域网对等协同（MVP，对称双工）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步/按工作区授权；哪一侧切服务器、退出或断网，该侧被访问的共享就断，另一方向不受影响；审批默认由被访问本机确认；双方都监听才双工，且两台都要放行入站端口；手动“断开”仅暂停该方向自动回连、不是撤销；真机记录见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4——旧单向时期的 Windows 同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机共享，以及双工版本 Linux↔Windows 真机双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连与旧记录迁移；两台物理 Windows 机器之间的完整流程、真实 DSH 下的工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用待实测。

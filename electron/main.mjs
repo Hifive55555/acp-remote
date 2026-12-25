@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import updater from "electron-updater";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
+import { startAutoUpdater } from "./lib/updater.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(__dirname);
@@ -120,6 +122,15 @@ app.whenReady().then(async () => {
   Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
   registerIpc();
   createWindow();
+  if (app.isPackaged) {
+    startAutoUpdater({
+      autoUpdater: updater.autoUpdater,
+      dialog,
+      getWindow: () => mainWindow,
+      app,
+      isPackaged: app.isPackaged,
+    });
+  }
 
   if (process.env.ACP_REMOTE_NO_AUTOCONNECT !== "1") {
     controller.autoConnect().catch(() => {});
