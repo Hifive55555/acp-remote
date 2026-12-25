@@ -53,6 +53,10 @@
 //   --no-config-options     omit configOptions from session/new and session/options
 //   --protocol-version <n>  protocolVersion in initialize (default 1)
 //   --agent-name <name>, --agent-version <version>
+//   --echo-prompt           session/prompt emits one agent_message_chunk whose
+//                           text equals the full received prompt, then end_turn
+//   --fail-first-prompt     the first session/prompt fails with -32000, later
+//                           prompts behave normally (combine with --echo-prompt)
 //   --version, --help
 //
 // Programmatic use:
@@ -152,6 +156,8 @@ export function parseMockArgs(argv = []) {
     protocolVersion: MOCK_PROTOCOL_VERSION,
     agentName: MOCK_AGENT_NAME,
     agentVersion: MOCK_AGENT_VERSION,
+    echoPrompt: false,
+    failFirstPrompt: false,
     help: false,
     version: false,
   };
@@ -187,6 +193,12 @@ export function parseMockArgs(argv = []) {
         break;
       case "--no-config-options":
         opts.configOptions = false;
+        break;
+      case "--echo-prompt":
+        opts.echoPrompt = true;
+        break;
+      case "--fail-first-prompt":
+        opts.failFirstPrompt = true;
         break;
       case "--protocol-version":
         opts.protocolVersion = Number(need(i, arg));
@@ -239,6 +251,8 @@ export class MockAcpAgent {
       protocolVersion: MOCK_PROTOCOL_VERSION,
       agentName: MOCK_AGENT_NAME,
       agentVersion: MOCK_AGENT_VERSION,
+      echoPrompt: false,
+      failFirstPrompt: false,
       ...options,
     };
     if (this.options.scenario === "permission") this.options.permission = true;
@@ -252,6 +266,7 @@ export class MockAcpAgent {
     this.pendingPermissions = new Map();
     this.cancelled = new Set();
     this.fatalCalled = false;
+    this.firstPromptFailed = false;
     this.output = []; // recorded for programmatic tests
   }
 
@@ -440,6 +455,13 @@ export class MockAcpAgent {
         break;
     }
 
+    // One-shot failure hook, used to test that a failed turn does not advance
+    // the context watermark.
+    if (this.options.failFirstPrompt && !this.firstPromptFailed) {
+      this.firstPromptFailed = true;
+      return this.sendError(id, -32000, "mock prompt failure");
+    }
+
     this.cancelled.delete(sessionId);
     const isCancelled = () => this.cancelled.has(sessionId);
     const finishCancelled = () => {
@@ -447,6 +469,25 @@ export class MockAcpAgent {
       this.sendResponse(id, { stopReason: "cancelled" });
     };
     const delay = this.options.promptDelayMs;
+
+    // Echo mode: emit the complete received prompt as a single deterministic
+    // chunk and end the turn. Used to inspect the prompt a harness receives.
+    if (this.options.echoPrompt) {
+      const promptText = (Array.isArray(params.prompt) ? params.prompt : [])
+        .map((part) => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : ""))
+        .join("");
+      if (isCancelled()) return finishCancelled();
+      this.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: promptText } },
+      });
+      if (delay > 0) await sleep(delay);
+      if (isCancelled()) return finishCancelled();
+      session.promptCount += 1;
+      session.history.push({ role: "user", text: promptText });
+      session.history.push({ role: "assistant", text: promptText });
+      return this.sendResponse(id, { stopReason: "end_turn" });
+    }
 
     // 1. Stream two assistant text chunks.
     for (const text of PROMPT_CHUNKS) {
@@ -710,6 +751,8 @@ Options:
   --prompt-delay-ms <ms>  Delay between prompt chunks (default 0; cancel needs > 0).
   --exit-code <n>         Exit code for crash/disconnect (default 1).
   --no-config-options     Omit configOptions from session/new and session/options.
+  --echo-prompt           session/prompt emits one chunk equal to the full prompt, then ends.
+  --fail-first-prompt     First session/prompt fails with -32000; later prompts work.
   --protocol-version <n>  protocolVersion returned by initialize (default 1).
   --agent-name <name>     agentInfo.name (default ${MOCK_AGENT_NAME}).
   --agent-version <ver>   agentInfo.version (default ${MOCK_AGENT_VERSION}).
