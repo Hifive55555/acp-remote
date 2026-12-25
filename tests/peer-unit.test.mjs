@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
+import { freeUdpPort } from "./helpers.mjs";
 import {
   encodeProbe,
   encodeAnnounce,
@@ -173,7 +174,7 @@ test("peer discovery: wire format and target selection", () => {
 });
 
 test("peer discovery: responder answers a loopback probe", { timeout: 15000 }, async () => {
-  const discoveryPort = await freePort();
+  const discoveryPort = await freeUdpPort();
   const responder = new PeerResponder({
     peerId: "p_loopback",
     name: "Loopback Owner",

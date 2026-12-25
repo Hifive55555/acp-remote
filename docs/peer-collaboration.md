@@ -117,9 +117,9 @@ A 的侧边栏分两块：
 
 ### 5.4 防火墙与 AP 隔离排错
 
-- **C 端**：放行入站 TCP `45872`（以设置里显示的“监听端口”为准，被占用时会换成临时端口）与（开启发现时的）入站 UDP `45871`。Windows 首次监听会弹防火墙提示，勾选“专用网络”；Linux 用 `ufw`/`firewalld` 等放行对应端口或网段。监听地址是 `0.0.0.0`（所有网卡），目前不能只绑某一块网卡。
+- **C 端**：放行入站 TCP `45872`（以设置里显示的“监听端口”为准，被占用时会换成临时端口）与（开启发现时的）入站 UDP `45871`；若 UDP 45871 无法绑定（被占用或被系统保留），响应端会自动改用 UDP 45873，扫描端会同时探测 45871 与 45873。Windows 首次监听会弹防火墙提示，勾选“专用网络”；Linux 用 `ufw`/`firewalld` 等放行对应端口或网段。监听地址是 `0.0.0.0`（所有网卡），目前不能只绑某一块网卡。
 - **A 端**：出站 TCP `45872`；扫描时向 UDP `45871` 发探测并从临时 UDP 端口收单播应答（出站一般无需额外放行）。
-- **Windows 实测补充**：若当前 WLAN 被 Windows 识别为“公用网络”，首次弹窗即使允许也可能不生效——实测入站 TCP 被静默丢弃，必须显式加规则（`New-NetFirewallRule -DisplayName "ACP Remote Peer TCP" -Direction Inbound -Protocol TCP -LocalPort 45872 -Profile Any -Action Allow` 与 UDP `45871` 同理）；更稳妥的做法是把该 Wi-Fi 设为“专用网络”。Windows 扫描端需先启用 `SO_BROADCAST` 才能向 `255.255.255.255` 发包（`peer-discovery.mjs` 在 bind 后调用 `setBroadcast(true)`；在 Linux 上该调用必须在 bind 之后，否则报 `EBADF`）。
+- **Windows 实测补充**：若当前 WLAN 被 Windows 识别为“公用网络”，首次弹窗即使允许也可能不生效——实测入站 TCP 被静默丢弃，必须显式加规则（`New-NetFirewallRule -DisplayName "ACP Remote Peer TCP" -Direction Inbound -Protocol TCP -LocalPort 45872 -Profile Any -Action Allow` 与 UDP `45871` 同理）；更稳妥的做法是把该 Wi-Fi 设为“专用网络”。Windows 扫描端需先启用 `SO_BROADCAST` 才能向 `255.255.255.255` 发包（`peer-discovery.mjs` 在 bind 后调用 `setBroadcast(true)`；在 Linux 上该调用必须在 bind 之后，否则报 `EBADF`）。**发现端口被占用/保留**：Windows 上 UDP 45871 可能被系统保留（`bind` 返回 `EACCES`）；此时响应端自动改用 UDP 45873（`discoveryPort + 2`），扫描端会同时探测 45871 与 45873，无需手动改配置。
 - **扫不到/连不上**常见原因：C 没打开“允许被发现”或“允许配对与连接”；路由器/AP 开启客户端隔离或两端不在同一子网/VLAN；防火墙拦了 UDP；C 端口被占用后换了端口，A 已配对记录不会自动更新（需用新端口重新配对）；C 睡眠/切网后地址变化（同样不会自动更新）；C 监听端口被另一实例占用。手动填地址可绕过发现；排错可先用 `127.0.0.1` 在同机双实例验证。
 
 ## 6. 协议（peerProtocol: 1）

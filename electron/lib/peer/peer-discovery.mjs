@@ -121,22 +121,32 @@ export class PeerResponder {
   }
 
   start() {
-    if (this.socket) return;
-    return new Promise((resolve) => {
-      let settled = false;
-      const finish = (ok) => {
-        if (settled) return;
-        settled = true;
-        resolve(ok);
-      };
-      try {
-        const socket = createSocket({ type: "udp4", reuseAddr: true });
-        this.socket = socket;
-        socket.on("error", (error) => {
-          this.log("peer discovery responder error", error?.message);
-          this.socket = null;
-          finish(false);
-        });
+    if (this.socket) return Promise.resolve(true);
+    // A fixed port can be taken (or reserved by Windows/Hyper-V, where bind
+    // fails with EACCES), so try the configured port and a nearby fallback.
+    const candidates = [...new Set([this.info.discoveryPort, this.info.discoveryPort + 2].filter((p) => p >= 1 && p <= 65535))];
+    const tryPort = (index) => {
+      if (index >= candidates.length) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+        try {
+          const socket = createSocket({ type: "udp4", reuseAddr: true });
+          this.socket = socket;
+          socket.on("error", (error) => {
+            this.log("peer discovery responder error", error?.message);
+            if (this.socket === socket) this.socket = null;
+            try {
+              socket.close();
+            } catch {
+              /* ignore */
+            }
+            finish(false);
+          });
         socket.on("message", (buf, rinfo) => {
           const msg = parseDiscovery(buf.toString("utf8"));
           if (!msg || msg.t !== "probe") return;
@@ -157,19 +167,22 @@ export class PeerResponder {
             this.log("peer announce failed", error?.message);
           }
         });
-        socket.bind(this.info.discoveryPort, "0.0.0.0", () => {
+        socket.bind(candidates[index], "0.0.0.0", () => {
           try {
             this.boundPort = socket.address().port;
           } catch {
-            this.boundPort = this.info.discoveryPort;
+            this.boundPort = candidates[index];
           }
+          this.discoveryPort = this.boundPort;
           finish(true);
         });
       } catch (error) {
         this.log("peer discovery responder start failed", error?.message);
         finish(false);
       }
-    });
+          });
+    };
+    return tryPort(0).then((ok) => (ok ? true : tryPort(1)));
   }
 
   stop() {
@@ -244,10 +257,16 @@ export function scanPeers({
         const probe = encodeProbe();
         const explicit = Boolean(targets && targets.length);
         const list = explicit ? targets : [...broadcastTargets(), ...(sweep ? unicastSweepTargets() : [])];
-        const sendTo = (target, report) =>
-          socket.send(probe, discoveryPort, target, (error) => {
-            if (error && report) writeLog("peer probe send failed", target, error?.message);
-          });
+        // The responder falls back to discoveryPort + 2 when the primary port
+        // cannot be bound (e.g. reserved on Windows), so probe both.
+        const ports = [...new Set([discoveryPort, discoveryPort + 2].filter((p) => p >= 1 && p <= 65535))];
+        const sendTo = (target, report) => {
+          for (const port of ports) {
+            socket.send(probe, port, target, (error) => {
+              if (error && report) writeLog("peer probe send failed", target + ":" + port, error?.message);
+            });
+          }
+        };
         for (const target of list) sendTo(target, true);
         // Broadcast + unicast sweep can both lose a packet on Wi-Fi; a second
         // pass after a short delay makes discovery reliable without flooding.

@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { freePort, writeMockHarness } from "./helpers.mjs";
+import { freePort, freeUdpPort, writeMockHarness } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 const hostScriptPath = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
@@ -160,7 +160,7 @@ test("peer: pairing shares a read-only workspace and history without mutating ei
   const cMessageCount = cBefore.messages.length;
   assert.ok(cMessageCount >= 2, "C has the user + assistant messages before sharing");
 
-  const discoveryPort = await freePort();
+  const discoveryPort = await freeUdpPort();
   const tcpPort = await freePort();
   const { peerId } = await pairAndConnect({ a, c, discoveryPort, tcpPort });
 
@@ -230,7 +230,7 @@ test("peer: continue mode forwards prompts and permission replies after the owne
 
   const { conversationId: cConvId } = await createOwnerConversation(c, { prompt: null });
 
-  const discoveryPort = await freePort();
+  const discoveryPort = await freeUdpPort();
   const tcpPort = await freePort();
   const { peerId } = await pairAndConnect({ a, c, discoveryPort, tcpPort });
 
@@ -351,7 +351,7 @@ test("peer: disconnecting keeps cached history offline and unpairing clears both
   const { conversationId: cConvId } = await createOwnerConversation(c, { prompt: "cached before disconnect" });
   const cMessageCount = c.getSnapshot().conversations.find((item) => item.id === cConvId).messages.length;
 
-  const discoveryPort = await freePort();
+  const discoveryPort = await freeUdpPort();
   const tcpPort = await freePort();
   const { peerId } = await pairAndConnect({ a, c, discoveryPort, tcpPort });
   await c.setPeerSettings({ shareMode: "continue" });

@@ -30,6 +30,20 @@ export function freePort() {
   });
 }
 
+/** An available UDP port (TCP freePort() may land in a Windows-reserved UDP range). */
+export function freeUdpPort() {
+  return new Promise((resolve, reject) => {
+    import("node:dgram").then(({ createSocket }) => {
+      const socket = createSocket({ type: "udp4", reuseAddr: true });
+      socket.once("error", reject);
+      socket.bind(0, "0.0.0.0", () => {
+        const { port } = socket.address();
+        socket.close(() => resolve(port));
+      });
+    });
+  });
+}
+
 export async function startSshd({ home } = {}) {
   const sshd = findSshd();
   if (!sshd) throw new Error("sshd not found; skipping loopback SSH test");
