@@ -28,6 +28,7 @@ import {
   generateIdentity,
   hmacHex,
   makePairCode,
+  normalizeListen,
   okProof,
   pairAcceptedProof,
   pairConfirmProof,
@@ -289,4 +290,169 @@ test("peer store: enabling the listener shares workspaces; legacy enabled+off mi
   const reloaded = new PeerStore({ stateDir: dir }).load();
   assert.equal(reloaded.settings.shareMode, "continue");
   assert.equal(JSON.parse(readFileSync(file, "utf8")).settings.shareMode, "continue");
+});
+
+test("peer protocol: normalizeListen validates announced listening endpoints", () => {
+  // Nothing announced at all (legacy peer) vs. an explicit announcement.
+  assert.equal(normalizeListen(undefined), null);
+  assert.equal(normalizeListen(null), null);
+  assert.equal(normalizeListen(true), null);
+  assert.equal(normalizeListen("listen"), null);
+
+  assert.deepEqual(normalizeListen({ enabled: true, port: 45872 }), { enabled: true, port: 45872 });
+  assert.deepEqual(normalizeListen({ enabled: true, port: "45872" }), { enabled: true, port: 45872 });
+  assert.deepEqual(normalizeListen({ enabled: false, port: 45872 }), { enabled: false, port: 45872 });
+  assert.deepEqual(normalizeListen({ port: 1 }), { enabled: false, port: 1 });
+  assert.deepEqual(normalizeListen({}), { enabled: false, port: 0 });
+
+  // enabled is only true when a real TCP port was announced.
+  assert.deepEqual(normalizeListen({ enabled: true, port: 0 }), { enabled: false, port: 0 });
+  assert.deepEqual(normalizeListen({ enabled: true, port: -1 }), { enabled: false, port: 0 });
+  assert.deepEqual(normalizeListen({ enabled: true, port: 70000 }), { enabled: false, port: 0 });
+  assert.deepEqual(normalizeListen({ enabled: true, port: 1.5 }), { enabled: false, port: 0 });
+  assert.deepEqual(normalizeListen({ enabled: true, port: "abc" }), { enabled: false, port: 0 });
+  assert.deepEqual(normalizeListen({ enabled: 1, port: 45872 }), { enabled: false, port: 45872 });
+});
+
+test("peer store: legacy role records migrate to symmetric listen endpoints", () => {
+  const dir = mkdtempSync(join(tmpdir(), "acp-peer-store-migrate-"));
+  const file = join(dir, "peers.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      settings: { enabled: true, discoverable: true, port: 45872, discoveryPort: 45871, shareMode: "continue", name: "My PC" },
+      peers: [
+        // Legacy guest: recorded the owner's listening address + port.
+        {
+          id: "p_legacy_guest",
+          name: "Owner PC",
+          platform: "linux",
+          role: "guest",
+          address: "192.168.1.10",
+          port: 45872,
+          identityPub: "pub-guest",
+          token: "tok-guest",
+          approve: "owner",
+        },
+        // Legacy owner: only observed the guest's source address, never a listen port.
+        {
+          id: "p_legacy_owner",
+          name: "Guest PC",
+          platform: "win32",
+          role: "owner",
+          address: "192.168.1.20",
+          port: 0,
+          identityPub: "pub-owner",
+          token: "tok-owner",
+          approve: "peer",
+        },
+        // Legacy guest with an unusable saved port cannot become a listen endpoint.
+        {
+          id: "p_legacy_no_port",
+          name: "Old PC",
+          role: "guest",
+          address: "192.168.1.30",
+          port: 0,
+          identityPub: "pub-noport",
+          token: "tok-noport",
+          approve: "owner",
+        },
+        // Already-migrated record whose listen announcement is invalid gets normalized.
+        {
+          id: "p_bad_listen",
+          name: "Bad Listen",
+          role: "owner",
+          listen: { enabled: true, port: 0 },
+          address: "192.168.1.40",
+          port: 0,
+          identityPub: "pub-bad",
+          token: "tok-bad",
+          approve: "owner",
+        },
+      ],
+    }),
+  );
+
+  const store = new PeerStore({ stateDir: dir }).load();
+
+  const guest = store.getPeer("p_legacy_guest");
+  assert.equal("role" in guest, false, "migration removes role");
+  assert.deepEqual(guest.listen, { enabled: true, port: 45872 }, "legacy guest -> listen enabled at the saved port");
+  assert.equal(guest.address, "192.168.1.10", "legacy address mirror is preserved");
+  assert.equal(guest.port, 45872);
+  assert.equal(guest.approve, "owner");
+
+  const owner = store.getPeer("p_legacy_owner");
+  assert.equal("role" in owner, false);
+  assert.deepEqual(owner.listen, { enabled: false, port: 0 }, "legacy owner never learned the guest's listen port");
+  assert.equal(owner.address, "192.168.1.20");
+  assert.equal(owner.approve, "peer");
+
+  assert.deepEqual(store.getPeer("p_legacy_no_port").listen, { enabled: false, port: 0 });
+  assert.equal("role" in store.getPeer("p_legacy_no_port"), false);
+  assert.deepEqual(store.getPeer("p_bad_listen").listen, { enabled: false, port: 0 });
+  assert.equal("role" in store.getPeer("p_bad_listen"), false);
+
+  // Migration is persisted: role is gone and listen survives a reload.
+  const persisted = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(persisted.peers.every((peer) => !("role" in peer)), true, "stored records no longer carry role");
+  assert.deepEqual(persisted.peers.find((peer) => peer.id === "p_legacy_guest").listen, { enabled: true, port: 45872 });
+  const reloaded = new PeerStore({ stateDir: dir }).load();
+  assert.deepEqual(reloaded.getPeer("p_legacy_guest").listen, { enabled: true, port: 45872 });
+  assert.equal("role" in reloaded.getPeer("p_legacy_owner"), false);
+  assert.equal(reloaded.getPeer("p_legacy_owner").approve, "peer");
+});
+
+test("peer store: addPeer and updatePeer normalize listen and drop role", () => {
+  const dir = mkdtempSync(join(tmpdir(), "acp-peer-store-listen-"));
+  const store = new PeerStore({ stateDir: dir }).load();
+
+  // addPeer normalizes listen, drops role and defaults approval to owner.
+  const added = store.addPeer({
+    id: "p_duplex",
+    name: "Duplex PC",
+    platform: "linux",
+    role: "guest",
+    address: "127.0.0.1",
+    port: 41000,
+    listen: { enabled: true, port: "41000" },
+  });
+  assert.equal("role" in added, false);
+  assert.deepEqual(added.listen, { enabled: true, port: 41000 });
+  assert.equal(added.approve, "owner", "new peers default to owner-only approval");
+  assert.equal(added.address, "127.0.0.1");
+
+  // A new peer with no listen announcement starts as "not listening".
+  const plain = store.addPeer({ id: "p_plain", name: "Plain PC" });
+  assert.equal("role" in plain, false);
+  assert.deepEqual(plain.listen, { enabled: false, port: 0 });
+
+  // updatePeer normalizes listen and always deletes role.
+  const updated = store.updatePeer("p_duplex", { role: "owner", listen: { enabled: true, port: 0 } });
+  assert.equal("role" in updated, false);
+  assert.deepEqual(updated.listen, { enabled: false, port: 0 });
+  const updatedPort = store.updatePeer("p_duplex", { listen: { enabled: true, port: 42000 } });
+  assert.deepEqual(updatedPort.listen, { enabled: true, port: 42000 });
+
+  // Updating other fields leaves listen untouched.
+  const updatedApprove = store.updatePeer("p_duplex", { approve: "peer" });
+  assert.deepEqual(updatedApprove.listen, { enabled: true, port: 42000 });
+  assert.equal(updatedApprove.approve, "peer");
+
+  // Re-adding an existing peer without listen preserves its endpoint; role stays gone.
+  const renamed = store.addPeer({ id: "p_duplex", name: "Renamed PC", role: "guest" });
+  assert.equal("role" in renamed, false);
+  assert.equal(renamed.name, "Renamed PC");
+  assert.deepEqual(renamed.listen, { enabled: true, port: 42000 });
+
+  assert.equal(store.updatePeer("p_missing", { approve: "peer" }), null, "updatePeer returns null for unknown peers");
+  assert.equal(store.getPeer("p_missing"), null);
+
+  // Everything round-trips through peers.json without a role field.
+  const reloaded = new PeerStore({ stateDir: dir }).load();
+  assert.equal(reloaded.peers.every((peer) => !("role" in peer)), true);
+  assert.deepEqual(reloaded.getPeer("p_duplex").listen, { enabled: true, port: 42000 });
+  assert.equal(reloaded.getPeer("p_duplex").approve, "peer");
+  assert.deepEqual(reloaded.getPeer("p_plain").listen, { enabled: false, port: 0 });
 });

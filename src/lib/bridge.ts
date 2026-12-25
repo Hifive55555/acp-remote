@@ -34,6 +34,10 @@ export type AcpRemoteBridge = {
   rejectPeerPairing(pairingId: string): Promise<ActionResult>;
   connectPeer(peerId: string): Promise<ActionResult>;
   disconnectPeer(peerId: string): Promise<ActionResult>;
+  /** 只断开“对方访问我”的入站连接，并请对方暂停自动回连。 */
+  disconnectIncomingPeer(peerId: string): Promise<ActionResult>;
+  /** 重新建立对方到我方的入站连接：先确保我方能访问对方，再请对方连回本机。 */
+  reconnectIncomingPeer(peerId: string): Promise<ActionResult & { connected?: boolean }>;
   unpairPeer(peerId: string): Promise<ActionResult>;
   setPeerApprove(peerId: string, approve: "owner" | "peer"): Promise<ActionResult>;
   setPeerSettings(patch: Partial<PeerSettings>): Promise<ActionResult>;
@@ -200,25 +204,45 @@ export function createDemoBridge(): AcpRemoteBridge {
         id: "demo-peer",
         name: "小明的电脑",
         platform: "win32",
-        address: "192.168.1.23",
-        port: 45872,
         online: true,
         lastSeenAt: now,
-        approve: "peer",
-        hostName: "WIN-DEVBOX",
-        harnesses: [{ id: "dsh", kind: "dsh", name: "DeepSeek Harness", available: true }],
+        outgoing: {
+          online: true,
+          syncing: false,
+          error: null,
+          paused: false,
+          address: "192.168.1.23",
+          port: 45872,
+          approve: "peer",
+          shareMode: "continue",
+          hostName: "WIN-DEVBOX",
+          harnesses: [{ id: "dsh", kind: "dsh", name: "DeepSeek Harness", available: true }],
+          workspaces: [
+            { id: "ws-acp-remote", name: "acp-remote", path: "/home/user/Projects/acp-remote", conversationCount: 1 },
+          ],
+        },
+        incoming: { online: true, address: "192.168.1.23", approve: "owner" },
       },
       {
         id: "demo-peer-2",
         name: "客厅台式机",
         platform: "linux",
-        address: "192.168.1.42",
-        port: 45872,
         online: false,
         lastSeenAt: now,
-        approve: "owner",
-        hostName: null,
-        harnesses: [],
+        outgoing: {
+          online: false,
+          syncing: false,
+          error: null,
+          paused: false,
+          address: "192.168.1.42",
+          port: 45872,
+          approve: "owner",
+          shareMode: "off",
+          hostName: null,
+          harnesses: [],
+          workspaces: [],
+        },
+        incoming: { online: false, address: "", approve: "owner" },
       },
     ],
     discoveredPeers: [
@@ -328,11 +352,23 @@ export function createDemoBridge(): AcpRemoteBridge {
     rejectPeerPairing: demoUnavailable,
     connectPeer: demoUnavailable,
     disconnectPeer: demoUnavailable,
+    disconnectIncomingPeer: demoUnavailable,
+    reconnectIncomingPeer: demoUnavailable,
     unpairPeer: demoUnavailable,
     setPeerApprove: async (peerId, approve) => {
       snapshot = {
         ...snapshot,
-        peers: snapshot.peers.map((peer) => (peer.id === peerId ? { ...peer, approve } : peer)),
+        peers: snapshot.peers.map((peer) =>
+          peer.id === peerId
+            ? {
+                ...peer,
+                incoming: { ...peer.incoming, approve },
+                ...(peer.incoming.online
+                  ? { outgoing: { ...peer.outgoing, approve } }
+                  : {}),
+              }
+            : peer,
+        ),
       };
       emit();
       return { ok: true };

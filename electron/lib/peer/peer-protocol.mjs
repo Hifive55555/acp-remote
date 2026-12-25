@@ -17,6 +17,19 @@ export const PEER_DISCOVERY_PORT = 45871;
 export const PEER_MAGIC = "acp-peer/1";
 export const PEER_MAX_FRAME_BYTES = 8 * 1024 * 1024;
 
+/**
+ * Normalize a peer's listening-endpoint announcement ("I am listening on
+ * port N" or "I am not listening"). Returns null when nothing was announced
+ * (legacy peer), otherwise `{ enabled, port }`; `enabled` is only true when a
+ * valid TCP port was supplied.
+ */
+export function normalizeListen(value) {
+  if (!value || typeof value !== "object") return null;
+  const rawPort = Number(value.port);
+  const port = Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535 ? rawPort : 0;
+  return { enabled: value.enabled === true && port > 0, port };
+}
+
 export class PeerError extends Error {
   constructor(code, message) {
     super(message || code);

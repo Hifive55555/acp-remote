@@ -453,9 +453,10 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 
 ## 9. 对等协同协议（独立文档）
 
-局域网对等协同（A 的客户端经局域网附着 C 的会话）**不是**本文档描述的客户端 ↔ Host 协议的一部分，而是另一条独立链路，有自己的版本号 `peerProtocol: 1`、端口、发现机制、握手与加密帧格式，详见 **[docs/peer-collaboration.md](peer-collaboration.md)**。
+局域网对等协同（同一局域网内两台电脑互相访问对方共享的工作区与会话）**不是**本文档描述的客户端 ↔ Host 协议的一部分，而是另一条独立链路，有自己的版本号 `peerProtocol: 1`、端口、发现机制、握手与加密帧格式，详见 **[docs/peer-collaboration.md](peer-collaboration.md)**。
 
 - **Host 协议仍为 v2，不因此变化**：`host/host.mjs` 不新增方法、不改分帧、不改 `hello`/`capabilities`、不监听任何网络端口；`peerProtocol` 与 Host 的 `protocol` 是两个独立的版本号，互不约束。
-- **C 的客户端作对等网关**：A 的对等请求由 C 的客户端进程接收，再转成 C 对自身 Host 的现有 v2 调用（`session.prompt`、`session.cancel`、`session.permissionReply`、`session.create` 等）；Host 推来的 `session.event`、`session.permission` 等通知由 C 的客户端转发给已连接的 peer。对等连接与 C↔Host 的 stdio 连接相互独立。
-- **Host 无需感知对等协同**：没有 A 附着时，C 的客户端与 Host 的行为与原来完全一致；旧版 Host（v2 或 legacy）照常可用，对等协议不要求 Host 升级。
-- 如果你在找“A 直接连 C 的 Host”或“Host 多租户/多客户端”的设计，那属于后续路线（P2/P3），当前 MVP 没有实现，也未写入本文档。
+- **对等链路是对称双工的**：每台参与的客户端既可运行 `PeerServer`（被对方连入、共享本机工作区）也可运行 `PeerClient`（访问对方）；同一对配对电脑之间可同时存在两条方向相反的独立 TCP 连接（A→B 与 B→A），每条各自握手、派生会话密钥、维护帧序号与断开/暂停状态。每条连接里由**被访问方**（该连接的监听方）接收请求，再转成它与自身 Host 的现有 v2 调用（`session.prompt`、`session.cancel`、`session.permissionReply`、`session.create` 等），并把 Host 推来的 `session.event`、`session.permission` 等通知转发给访问方；访问方不直接接触对方的 Host。对等连接与各端的客户端 ↔ Host stdio 连接相互独立。
+- **Host 无需感知对等协同**：没有 peer 连入时，客户端与 Host 的行为与原来完全一致；旧版 Host（v2 或 legacy）照常可用，对等协议不要求 Host 升级。
+- **旧版对等端仍可互通但退化为单向**：旧版只支持“共享方 C 被附着方 A 访问”，不带监听端点公告，也不认识新方法/新事件（未知字段被忽略，未知请求返回 `ENOTFOUND` 被调用方忽略）；升级一侧即可，无需同时升级两端。对等协议本身仍为 `peerProtocol: 1`。
+- 如果你在找“访问方直接连被访问方的 Host”或“Host 多租户/多客户端”的设计，那属于后续路线（P2/P3），当前 MVP 没有实现，也未写入本文档。

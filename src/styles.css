@@ -2007,6 +2007,73 @@ details.thought[open] .thought-chevron {
   gap: 6px;
   padding-left: 39px;
 }
+.peer-direction {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+}
+.peer-direction.online {
+  border-color: color-mix(in oklab, var(--ok) 32%, var(--border));
+}
+.peer-direction-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.peer-direction-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.peer-direction-title svg {
+  color: var(--muted-foreground);
+}
+.peer-direction-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+.peer-direction-sub {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  word-break: break-word;
+}
+.peer-direction-sub .mono {
+  font-family: var(--font-mono);
+}
+.peer-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  word-break: break-word;
+}
+.peer-hint svg {
+  flex: none;
+  margin-top: 2px;
+}
+.peer-hint.error {
+  color: var(--destructive);
+}
+.peer-hint.warn {
+  color: var(--warn);
+}
 .peer-create-box {
   border-top: 1px dashed var(--border);
   padding-top: 9px;

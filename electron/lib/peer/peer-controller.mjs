@@ -16,13 +16,26 @@ import { PeerStore } from "./peer-store.mjs";
 import { PeerServer } from "./peer-gateway.mjs";
 import { PeerClient } from "./peer-client.mjs";
 import { scanPeers } from "./peer-discovery.mjs";
-import { PeerError } from "./peer-protocol.mjs";
+import { PEER_DEFAULT_PORT, PeerError, normalizeListen } from "./peer-protocol.mjs";
 import { LOCAL_PROFILE_ID } from "../ssh.mjs";
 
 const PEER_PREFIX = "peer:";
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
+}
+
+/**
+ * Error text worth showing on the peer card when the outgoing connection
+ * dropped. A plain closed connection (peer quit, network lost, listener
+ * stopped) is normal; only real failures keep a message.
+ */
+function describePeerDisconnect(error) {
+  if (!error) return null;
+  const message = errorMessage(error);
+  if (error?.code === "EDISCONNECTED") return null;
+  if (/与对端的连接已断开|对端关闭了连接|尚未连接到对方电脑/.test(message)) return null;
+  return message;
 }
 
 function nowIso() {
@@ -71,9 +84,19 @@ const peerMethods = {
     this.peerStore = new PeerStore({ stateDir: this.stateDir, log }).load();
     this.peerServer = null;
     this.peerServerStarting = null;
-    this.peerClient = new PeerClient({ store: this.peerStore, log });
-    /** A side: peerId -> { status, error, hostName, harnesses, workspaces, shareMode, approve, lastSeenAt } */
+    this.peerClient = new PeerClient({ store: this.peerStore, log, getListen: () => this.peerLocalListen() });
+    /** Outgoing (me -> peer) state: peerId -> { status, error, hostName, harnesses, workspaces, shareMode, approve, lastSeenAt } */
     this.peerState = new Map();
+    /**
+     * Peers whose outgoing auto-reconnect is paused:
+     *   "manual"   - our user clicked "断开" on "我访问对方";
+     *   "detached" - the peer cut our inbound access ("对方访问我" on its side).
+     * A "detached" pause may be lifted by that peer's explicit peer.reconnect
+     * request; a "manual" pause only by our own "重新连接" or an app restart.
+     */
+    this.peerPausedOutgoing = new Map();
+    /** peerId -> last auto-reverse attempt timestamp (guards against storms). */
+    this.peerReverseAttempts = new Map();
     /** A side: "peer:<peerId>:<convId>" -> shared conversation object (with messages) */
     this.sharedConversations = new Map();
     /** A side: peerId -> discovered entry */
@@ -94,9 +117,13 @@ const peerMethods = {
 
   afterPeerLoad() {
     if (this.peerStore.settings.enabled) {
-      queueMicrotask(() => {
-        this.syncPeerServer().catch((error) => this.peerLog("start failed", errorMessage(error)));
-      });
+      // Start the listener right away and remember the promise so startup
+      // auto-connect can wait for it: the hello handshake must announce the
+      // real listening endpoint, otherwise the peer thinks we are not
+      // listening and does not dial back.
+      this.peerServerReady = Promise.resolve()
+        .then(() => this.syncPeerServer())
+        .catch((error) => this.peerLog("start failed", errorMessage(error)));
     }
   },
 
@@ -104,6 +131,8 @@ const peerMethods = {
     for (const timer of this.peerRefreshTimers.values()) clearTimeout(timer);
     this.peerRefreshTimers.clear();
     this.peerRefreshPromises.clear();
+    this.peerPausedOutgoing?.clear();
+    this.peerReverseAttempts?.clear();
     try {
       this.peerClient.stop();
     } catch {
@@ -123,6 +152,15 @@ const peerMethods = {
   // -------------------------------------------------------------------------
   // C side (owner): workspace grouping + catalog
   // -------------------------------------------------------------------------
+
+  /**
+   * This computer's own listening endpoint, as announced to paired peers.
+   * `enabled` reflects the actual listener, not just the saved setting.
+   */
+  peerLocalListen() {
+    const port = Number(this.peerServer?.boundPort) || Number(this.peerStore.settings.port) || 45872;
+    return { enabled: Boolean(this.peerServer), port };
+  },
 
   peerWorkspaces() {
     const map = new Map();
@@ -267,7 +305,10 @@ const peerMethods = {
   async peerSessionPermissionReply(params = {}, ctx = {}) {
     const peer = this.peerStore.getPeer(ctx.peerId);
     if (!peer || peer.approve !== "peer") {
-      throw new PeerError("EPERM", "工具审批由对方电脑确认；可在对方电脑的「附近电脑」里改为“由对方确认”");
+      throw new PeerError(
+        "EPERM",
+        "工具审批由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里改为“对方可审批工具”",
+      );
     }
     const result = await this.replyPermission(params.conversationId, params.requestId, params.optionId ?? null);
     if (!result.ok) throw new PeerError("EINVAL", result.error || "审批失败");
@@ -332,6 +373,8 @@ const peerMethods = {
   peerHandlers() {
     return {
       "peer.info": (params, ctx) => this.peerInfo(ctx),
+      "peer.endpoint": (params, ctx) => this.peerEndpoint(params, ctx),
+      "peer.reconnect": (params, ctx) => this.peerReconnect(params, ctx),
       "catalog.pull": (params, ctx) => this.peerCatalog(ctx),
       "conversation.history": (params) => this.peerConversationHistory(params),
       "conversation.attach": (params, ctx) => this.peerAttach(params, ctx),
@@ -344,8 +387,33 @@ const peerMethods = {
     };
   },
 
+  /**
+   * The other computer announces its listening endpoint over the authenticated
+   * channel (or updated it after turning listening on/off). Remember it so we
+   * can dial back, and turn the reverse direction on automatically.
+   */
+  peerEndpoint(params = {}, ctx = {}) {
+    const peerId = ctx?.peerId;
+    if (!peerId || !this.peerStore.getPeer(peerId)) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对");
+    this.applyPeerListen(peerId, params.listen, ctx.address);
+    this.maybeAutoReverse(peerId);
+    this.emitState();
+    return { ok: true };
+  },
+
+  /** The other computer asks us to connect back to it (its incoming direction). */
+  peerReconnect(params = {}, ctx = {}) {
+    const peerId = ctx?.peerId;
+    if (!peerId || !this.peerStore.getPeer(peerId)) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对");
+    this.maybeAutoReverse(peerId, { force: true });
+    this.emitState();
+    return { ok: true };
+  },
+
   async syncPeerServer() {
     const want = Boolean(this.peerStore.settings.enabled);
+    const hadServer = Boolean(this.peerServer);
+    const beforePort = Number(this.peerServer?.boundPort) || 0;
     if (want && !this.peerServer) {
       if (this.peerServerStarting) {
         await this.peerServerStarting;
@@ -356,14 +424,22 @@ const peerMethods = {
           store: this.peerStore,
           handlers: this.peerHandlers(),
           log: this.peerLog,
+          getListen: () => this.peerLocalListen(),
         });
         server.on("state", () => this.emitState());
-        server.on("connected", () => {
+        server.on("connected", ({ peerId } = {}) => {
           this.emitState();
           this.broadcastPeerEvent("catalog.changed", {});
+          // The other computer just dialed us. If it reported that it is
+          // listening/sharing too, connect back so both directions are up.
+          this.maybeAutoReverse(peerId);
         });
         server.on("disconnected", () => this.emitState());
         server.on("paired", () => this.emitState());
+        // Events sent by an inbound peer's client over the encrypted channel.
+        server.on("peer-event", ({ peerId, address, method, params } = {}) => {
+          this.onPeerInboundEvent(peerId, method, params || {}, address || "");
+        });
         this.peerServer = server;
         try {
           await server.start();
@@ -390,7 +466,130 @@ const peerMethods = {
     } else if (want && this.peerServer) {
       await this.peerServer.refresh().catch(() => {});
     }
+    const lastPort = Number(this.peerServer?.boundPort) || 0;
+    if (hadServer !== Boolean(this.peerServer) || beforePort !== lastPort) {
+      // Our own listening endpoint changed: tell paired peers so they can
+      // connect back / update the port saved for us.
+      void this.notifyPeerEndpoints();
+    }
     this.emitState();
+  },
+
+  /** Announce this computer's current listening endpoint to paired peers. */
+  async notifyPeerEndpoints() {
+    const listen = this.peerLocalListen();
+    for (const peerId of [...this.peerClient.connections.keys()]) {
+      if (!this.peerClient.isConnected(peerId)) continue;
+      this.peerClient.request(peerId, "peer.endpoint", { listen }, 5000).catch(() => {});
+    }
+    if (!this.peerServer) return;
+    for (const peerId of this.peerServer.connectedPeerIds()) {
+      try {
+        this.peerServer.sendEvent(peerId, "peer.endpoint", { listen });
+      } catch {
+        /* ignore */
+      }
+    }
+  },
+
+  /** Announce our listening endpoint on one outgoing connection. */
+  announcePeerEndpoint(peerId) {
+    if (!this.peerClient.isConnected(peerId)) return;
+    const listen = this.peerLocalListen();
+    this.peerClient.request(peerId, "peer.endpoint", { listen }, 5000).catch(() => {});
+  },
+
+  /**
+   * "A connects B, so B also connects A." Called when a peer dials us or
+   * reports its listening endpoint: if the peer is listening and we are not
+   * connected to it (and auto-reconnect is not paused), dial it.
+   */
+  maybeAutoReverse(peerId, { force = false } = {}) {
+    if (!peerId) return;
+    const pausedReason = this.peerPausedOutgoing?.get(peerId);
+    if (pausedReason) {
+      // A local "断开" is respected even when the peer asks us to reconnect;
+      // a "detached" pause is lifted when the peer explicitly asks us back.
+      if (pausedReason === "manual" || !force) return;
+      this.peerPausedOutgoing.delete(peerId);
+    }
+    const record = this.peerStore.getPeer(peerId);
+    if (!record) return;
+    const listen = normalizeListen(record.listen);
+    if (!listen?.enabled || !listen.port) return;
+    if (this.peerClient.isConnected(peerId) || this.peerClient.isConnecting(peerId)) return;
+    this.peerReverseAttempts?.set(peerId, Date.now());
+    this.peerLog("auto reverse connect", peerId, listen.port);
+    void this.connectPeer(peerId, { manual: false });
+  },
+
+  /**
+   * Handle an event sent by an inbound peer's client (`peer.revoked` when it
+   * unpairs us). Runs on the side that owns the listening server.
+   */
+  onPeerInboundEvent(peerId, method, params = {}, address = "") {
+    if (!peerId || !method) return;
+    if (method === "peer.revoked") {
+      this.peerLog("inbound peer revoked pairing", peerId);
+      this.dropPeerTrust(peerId, "对方已取消配对");
+      return;
+    }
+    if (method === "peer.endpoint") {
+      this.applyPeerListen(peerId, params.listen, address);
+      this.maybeAutoReverse(peerId);
+      this.emitState();
+    }
+  },
+
+  /** Update a peer's announced listening endpoint and mirror into legacy address/port. */
+  applyPeerListen(peerId, rawListen, address = "") {
+    const listen = normalizeListen(rawListen);
+    if (!listen) return;
+    const patch = {
+      listen,
+      port: listen.enabled ? listen.port : 0,
+    };
+    // The address the connection arrived from / dialed is authoritative for
+    // where this peer currently lives on the LAN.
+    if (address) patch.address = address;
+    this.peerStore.updatePeer(peerId, patch);
+  },
+
+  /**
+   * Remove trust and tear down both directions for a peer that revoked us or
+   * that we are unpairing. Used by `peer.revoked` on either channel.
+   */
+  dropPeerTrust(peerId, reason = "对方已取消配对") {
+    this.peerPausedOutgoing?.delete(peerId);
+    this.forgetPeerState(peerId);
+    try {
+      this.peerServer?.dropPeer(peerId);
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.peerClient.disconnect(peerId);
+    } catch {
+      /* ignore */
+    }
+    this.peerStore.removePeer(peerId);
+    this.onPeerDisconnected({ peerId, error: reason });
+  },
+
+  /** Drop timers/in-flight sync and mirror/runtime state for a peer (after unpairing). */
+  forgetPeerState(peerId) {
+    for (const key of [`${peerId}:catalog`, `${peerId}:changed`]) {
+      const timer = this.peerRefreshTimers?.get(key);
+      if (timer) clearTimeout(timer);
+      this.peerRefreshTimers?.delete(key);
+    }
+    this.peerRefreshPromises?.delete(peerId);
+    this.peerState?.delete(peerId);
+    for (const [id, conv] of [...(this.sharedConversations || [])]) {
+      if (conv.shared?.peerId !== peerId) continue;
+      this.sharedConversations.delete(id);
+      this.runtime?.delete(id);
+    }
   },
 
   broadcastPeerEvent(method, params = {}) {
@@ -420,50 +619,78 @@ const peerMethods = {
   peerList() {
     const result = [];
     for (const record of this.peerStore.peers) {
-      const live = this.peerState.get(record.id);
-      const outgoing = Boolean(this.peerClient.connection(record.id));
-      const incoming = Boolean(this.peerServer?.isConnected(record.id));
-      const online = this.peerClient.isConnected(record.id) || incoming;
-      const isOwner = record.role === "owner" || incoming;
-      // On the owner side, capabilities shown for an attached guest are our own
-      // active Host's (the guest sees us through our Host); on the guest side
-      // they come from the owner's peer.info response.
-      const own = isOwner ? this.peerActiveInfo() : null;
+      const live = this.peerState.get(record.id) || {};
+      const conn = this.peerClient.connection(record.id);
+      const outgoingOnline = this.peerClient.isConnected(record.id);
+      const session = this.peerServer?.sessionInfo?.(record.id) || null;
+      const incomingOnline = Boolean(session);
+      const listen = normalizeListen(record.listen);
       result.push({
         id: record.id,
         name: live?.name || record.name || "未知电脑",
         platform: live?.platform || record.platform || "unknown",
-        address: this.peerClient.connection(record.id)?.address || live?.address || record.address || "",
-        port: this.peerClient.connection(record.id)?.port || live?.port || (isOwner ? 0 : record.port || 0),
-        online,
-        // A side: catalog/history sync is still in flight right after connecting.
-        syncing: online && live?.status === "syncing",
-        // On C's side the policy lives in our store; on A's side it comes from C's peer.info.
-        approve: isOwner ? (record.approve === "peer" ? "peer" : "owner") : live?.approve === "peer" ? "peer" : "owner",
-        role: isOwner ? "owner" : "guest",
+        // Either direction being up counts as "connected" for the sidebar
+        // summary; the card itself shows each direction separately.
+        online: outgoingOnline || incomingOnline,
         lastSeenAt: live?.lastSeenAt || record.lastSeenAt || null,
-        hostName: (isOwner ? own?.hostName : live?.hostName) || null,
-        harnesses: (isOwner ? own?.harnesses : live?.harnesses) || [],
-        workspaces: isOwner ? [] : live?.workspaces || [],
-        outgoing,
+        outgoing: {
+          online: outgoingOnline,
+          // Catalog/history sync is still in flight right after connecting.
+          syncing: outgoingOnline && live?.status === "syncing",
+          error: live?.error || null,
+          paused: this.peerPausedOutgoing?.has(record.id) || false,
+          address: conn?.address || record.address || "",
+          port: conn?.port || (listen?.enabled ? listen.port : 0) || 0,
+          // The peer's policy for our access to it comes from its peer.info.
+          approve: live?.approve === "peer" ? "peer" : "owner",
+          shareMode: live?.shareMode || "off",
+          hostName: live?.hostName || null,
+          harnesses: Array.isArray(live?.harnesses) ? live.harnesses : [],
+          workspaces: Array.isArray(live?.workspaces) ? live.workspaces : [],
+        },
+        incoming: {
+          online: incomingOnline,
+          address: session?.address || "",
+          // Our own policy for the peer's access to this computer.
+          approve: record.approve === "peer" ? "peer" : "owner",
+        },
       });
     }
     return result;
   },
 
   async autoConnectPeers() {
-    // Reconnect previously paired peers on startup; best effort only.
+    // Reconnect previously paired peers on startup; best effort only. Each
+    // side dials the other when it knows the other is listening, so if both
+    // have sharing on, both directions come up independently.
+    this.peerPausedOutgoing?.clear();
+    // Let our own listener finish starting first so the hello handshake can
+    // announce the real port (and the peer can dial back on its own).
+    await Promise.resolve(this.peerServerReady).catch(() => {});
     for (const record of this.peerStore.peers) {
-      if (!record.address || !record.port) continue;
+      const listen = normalizeListen(record.listen);
+      const port = listen ? (listen.enabled ? listen.port : 0) : Number(record.port) || 0;
+      if (!record.address || !port) continue;
+      if (this.peerClient.isConnected(record.id)) continue;
       try {
         await this.peerClient.connect(record.id);
         await this.refreshPeer(record.id);
       } catch (error) {
+        // A peer that is simply switched off is normal; log only so the card
+        // does not show a red error for every offline paired computer.
         this.peerLog("auto connect failed", record.id, errorMessage(error));
       }
     }
     this.emitState();
     return { ok: true };
+  },
+
+  /** Record a failed outgoing connect/refresh without tearing down an inbound session. */
+  setPeerOutgoingError(peerId, error) {
+    const state = this.peerState.get(peerId) || {};
+    state.status = this.peerClient.isConnected(peerId) ? state.status || "online" : "offline";
+    state.error = error || null;
+    this.peerState.set(peerId, state);
   },
 
   peerSettingsSnapshot() {
@@ -550,6 +777,24 @@ const peerMethods = {
       const now = Date.now();
       for (const entry of found) {
         this.discoveredPeers.set(entry.peerId, { ...entry, expiresAt: entry.expiresAt || now + 15000 });
+        // A paired computer that is discoverable is listening on the port it
+        // announced; refresh its saved endpoint (port changes / it only now
+        // turned sharing on) so reconnecting targets the right place.
+        const paired = this.peerStore.getPeer(entry.peerId);
+        if (paired) {
+          const listen = { enabled: true, port: Number(entry.port) || 0 };
+          if (
+            paired.address !== entry.address ||
+            normalizeListen(paired.listen)?.enabled !== true ||
+            normalizeListen(paired.listen)?.port !== listen.port
+          ) {
+            this.peerStore.updatePeer(entry.peerId, {
+              address: entry.address,
+              listen,
+              port: listen.port,
+            });
+          }
+        }
       }
       // Drop expired entries.
       for (const [id, entry] of this.discoveredPeers) {
@@ -575,9 +820,14 @@ const peerMethods = {
   async confirmPeerPair(input = {}) {
     try {
       const peer = await this.peerClient.confirmPair({ pairingId: input.pairingId, code: input.code });
+      // A fresh pairing clears any earlier "断开" pause for this peer.
+      this.peerPausedOutgoing?.delete(peer.id);
       // Pairing completes the trust relationship; immediately open the
       // connection so the user does not have to click "连接" a second time.
       // The workspace catalog is then pulled automatically (see refreshPeer).
+      // When the other side is also listening, its server sees our hello
+      // `listen` announcement and dials back on its own (auto-reverse), so a
+      // single pairing brings up both directions.
       let connected = false;
       let connectError = null;
       try {
@@ -614,28 +864,110 @@ const peerMethods = {
     return { ok: true };
   },
 
-  async connectPeer(peerId) {
+  async connectPeer(peerId, { manual = true, fallbackPort = manual ? PEER_DEFAULT_PORT : 0 } = {}) {
+    if (manual) this.peerPausedOutgoing?.delete(peerId);
     try {
       if (!this.peerStore.getPeer(peerId)) return { ok: false, error: "尚未与这台电脑配对" };
-      await this.peerClient.connect(peerId);
+      // A manual reconnect may try the default port even if the peer's last
+      // announcement said it was not listening (it may have turned sharing on
+      // since, with no connection open to tell us).
+      await this.peerClient.connect(peerId, { fallbackPort });
       await this.refreshPeer(peerId);
       this.emitState();
       return { ok: true };
     } catch (error) {
+      const message = errorMessage(error);
+      // Only a manual reconnect surfaces its failure as an error banner;
+      // background attempts just mark the direction offline.
+      if (!manual) this.setPeerOutgoingError(peerId, message);
       this.emitState();
       return { ok: false, error: errorMessage(error) };
     }
   },
 
   disconnectPeer(peerId) {
+    // Manual "断开" on "我访问对方": close only our outgoing connection and
+    // pause auto-reconnect until the user clicks 重新连接 (or restarts).
+    this.peerPausedOutgoing?.set(peerId, "manual");
     this.peerClient.disconnect(peerId);
     this.onPeerDisconnected({ peerId, error: null });
     return { ok: true };
   },
 
+  /**
+   * Only close the other computer's access to this computer ("对方访问我").
+   * The peer is told it was detached and pauses its auto-reconnect; our own
+   * outgoing connection (if any) and the pairing stay intact.
+   */
+  disconnectIncomingPeer(peerId) {
+    const server = this.peerServer;
+    if (!server?.isConnected(peerId)) return { ok: true };
+    server.detachPeer(peerId);
+    this.emitState();
+    return { ok: true };
+  },
+
+  /**
+   * Re-establish the other computer's access to this computer ("对方访问我"):
+   * first make sure we can reach the peer (its endpoint is only known through
+   * our outgoing connection), then ask it to dial back in.
+   */
+  async reconnectIncomingPeer(peerId) {
+    const record = this.peerStore.getPeer(peerId);
+    if (!record) return { ok: false, error: "尚未与这台电脑配对" };
+    if (this.peerServer?.isConnected(peerId)) return { ok: true, connected: true };
+    if (!this.peerServer) {
+      return { ok: false, error: "本机未开启“允许配对与连接”，对方无法连入" };
+    }
+    // Paused outgoing auto-reconnect must not block an explicit request.
+    this.peerPausedOutgoing?.delete(peerId);
+    if (!this.peerClient.isConnected(peerId)) {
+      const connected = await this.connectPeer(peerId, {
+        manual: false,
+        fallbackPort: PEER_DEFAULT_PORT,
+      });
+      if (!connected.ok) {
+        return { ok: false, error: `无法先连到对方电脑：${connected.error || "未知错误"}` };
+      }
+    }
+    try {
+      await this.peerClient.request(peerId, "peer.reconnect", {}, 10000);
+    } catch (error) {
+      // An older peer may not understand peer.reconnect; it still learns our
+      // endpoint from the hello/listen announcement and may dial back.
+      this.peerLog("reconnect request failed", peerId, errorMessage(error));
+    }
+    const connected = await this.waitForIncoming(peerId, 6000);
+    return { ok: true, connected };
+  },
+
+  async waitForIncoming(peerId, timeoutMs = 6000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.peerServer?.isConnected(peerId)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    return Boolean(this.peerServer?.isConnected(peerId));
+  },
+
   unpairPeer(peerId) {
+    // Unpairing ends trust in both directions: tell the peer to revoke us,
+    // end its inbound session, and drop our outgoing connection + mirror.
+    this.peerPausedOutgoing?.delete(peerId);
+    this.forgetPeerState(peerId);
     try {
       this.peerServer?.kickPeer(peerId);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (this.peerClient.isConnected(peerId)) {
+        this.peerClient.connection(peerId)?.sendEncrypted?.({
+          t: "evt",
+          method: "peer.revoked",
+          params: {},
+        });
+      }
     } catch {
       /* ignore */
     }
@@ -645,10 +977,6 @@ const peerMethods = {
       /* ignore */
     }
     this.peerStore.removePeer(peerId);
-    this.peerState.delete(peerId);
-    for (const [id, conv] of [...this.sharedConversations]) {
-      if (conv.shared?.peerId === peerId) this.sharedConversations.delete(id);
-    }
     this.emitState();
     return { ok: true };
   },
@@ -656,9 +984,11 @@ const peerMethods = {
   setPeerApprove(peerId, approve) {
     const record = this.peerStore.getPeer(peerId);
     if (!record) return { ok: false, error: "未找到这台电脑" };
-    if (record.role !== "owner") return { ok: false, error: "只有共享方可以设置工具审批方式" };
     const next = approve === "peer" ? "peer" : "owner";
     this.peerStore.updatePeer(peerId, { approve: next });
+    // Tell the peer (currently accessing this computer) that our policy for it
+    // changed, so its read-only approval buttons refresh; if it is not
+    // connected right now, it learns the policy through peer.info next time.
     try {
       this.peerServer?.sendEvent(peerId, "catalog.changed", {});
     } catch {
@@ -771,6 +1101,9 @@ const peerMethods = {
 
   async applyPeerCatalog(peerId, catalog = {}, live = null) {
     const record = this.peerStore.getPeer(peerId);
+    // Unpaired while a refresh was in flight (or a stale catalog arrived):
+    // never resurrect mirrors for a peer we no longer trust.
+    if (!record) return;
     const peerName = live?.name || record?.name || peerId;
     const shareMode = catalog.shareMode || "off";
     const workspaces = Array.isArray(catalog.workspaces) ? catalog.workspaces : [];
@@ -842,6 +1175,7 @@ const peerMethods = {
 
   async refreshSharedConversation(peerId, convId, { skipIfRunning = true } = {}) {
     if (!this.peerClient.isConnected(peerId)) return;
+    if (!this.peerStore.getPeer(peerId)) return;
     const id = `peer:${peerId}:${convId}`;
     try {
       const result = await this.peerClient.request(peerId, "conversation.history", { conversationId: convId }, 15000);
@@ -881,13 +1215,26 @@ const peerMethods = {
     if (!peerId || !method) return;
     if (method === "peer.revoked") {
       this.peerLog("peer revoked us", peerId);
-      this.peerClient.disconnect(peerId);
-      this.peerStore.removePeer(peerId);
-      this.peerState.delete(peerId);
-      for (const [id, conv] of [...this.sharedConversations]) {
-        if (conv.shared?.peerId === peerId) this.sharedConversations.delete(id);
-      }
-      this.onPeerDisconnected({ peerId, error: "对方已取消配对" });
+      // The pairing is gone in both directions: drop our outgoing connection,
+      // any inbound session from the same peer, the mirror and the trust record.
+      this.dropPeerTrust(peerId, "对方已取消配对");
+      return;
+    }
+    if (method === "peer.detached") {
+      // The other computer cut our access to it and asked us not to auto-reconnect.
+      this.peerLog("peer detached us", peerId);
+      this.peerPausedOutgoing?.set(peerId, "detached");
+      const state = this.peerState.get(peerId);
+      if (state) state.error = null;
+      this.emitState();
+      return;
+    }
+    if (method === "peer.endpoint") {
+      // The other computer's listening endpoint changed (e.g. it turned on
+      // sharing or got an ephemeral port). Save it and dial back if we can.
+      this.applyPeerListen(peerId, params.listen);
+      this.maybeAutoReverse(peerId);
+      this.emitState();
       return;
     }
     if (method === "catalog.changed") {
@@ -957,6 +1304,12 @@ const peerMethods = {
     state.error = null;
     this.peerState.set(peerId, state);
     this.emitState();
+    // Re-announce our own listening endpoint on the freshly established
+    // connection. The hello handshake may have carried a stale `listen`
+    // ("not listening") when the app had just started and its listener was
+    // still coming up; this request lets the peer correct its record and
+    // dial back. It is a no-op (ENOTFOUND ignored on old peers) otherwise.
+    this.announcePeerEndpoint(peerId);
     // Connecting equals "sync the owner's workspaces and conversations".
     // refreshPeer coalesces with a caller that is already awaiting it.
     void this.refreshPeer(peerId).finally(() => {
@@ -972,7 +1325,9 @@ const peerMethods = {
     const state = this.peerState.get(peerId);
     if (state) {
       state.status = "offline";
-      state.error = error || null;
+      // A deliberate disconnect (manual or detached by the peer) is not a
+      // failure; the paused flag drives the UI hint instead of an error.
+      state.error = this.peerPausedOutgoing?.has(peerId) ? null : describePeerDisconnect(error);
     }
     for (const [id, conv] of this.sharedConversations) {
       if (conv.shared?.peerId !== peerId) continue;
@@ -1112,7 +1467,8 @@ const peerMethods = {
     if (live?.approve !== "peer") {
       return {
         ok: false,
-        error: "工具审批由对方电脑确认；可在对方电脑的「附近电脑」里把审批方式改为“由对方确认”",
+        error:
+          "工具审批由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里把审批方式改为“对方可审批工具”",
       };
     }
     try {

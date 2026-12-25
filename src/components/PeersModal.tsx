@@ -264,7 +264,27 @@ export function PeersModal({
 
   const disconnectPeer = async (peer: PeerInfo) => {
     const res = await run(`disconnect:${peer.id}`, () => api.disconnectPeer(peer.id));
-    if (res?.ok) setNotice(`已断开 ${peer.name}`);
+    if (res?.ok) {
+      setNotice(`已断开对 ${peer.name} 的访问；该方向自动重连已暂停，点「重新连接」或重启应用后恢复`);
+    }
+  };
+
+  const disconnectIncomingPeer = async (peer: PeerInfo) => {
+    const res = await run(`disconnect-in:${peer.id}`, () => api.disconnectIncomingPeer(peer.id));
+    if (res?.ok) {
+      setNotice(`已断开 ${peer.name} 对本机的访问；对方自动回连已暂停，点「重新连接」或重启应用后恢复`);
+    }
+  };
+
+  const reconnectIncomingPeer = async (peer: PeerInfo) => {
+    const res = await run(`reconnect-in:${peer.id}`, () => api.reconnectIncomingPeer(peer.id));
+    if (res?.ok) {
+      if (res.connected === false) {
+        setError(`已请求 ${peer.name} 重新连入本机，但对方尚未连回；请确认对方在线并已开启「允许配对与连接」`);
+      } else {
+        setNotice(`已重新连接 ${peer.name} 访问本机`);
+      }
+    }
   };
 
   const unpairPeer = async (peer: PeerInfo) => {
@@ -274,15 +294,13 @@ export function PeersModal({
   };
 
   const toggleApprove = async (peer: PeerInfo) => {
-    if (peer.role === "guest") {
-      setError("审批方式由共享方（对方电脑）决定，本机无法修改");
-      return;
-    }
-    const next = peer.approve === "peer" ? "owner" : "peer";
+    const next = peer.incoming.approve === "peer" ? "owner" : "peer";
     const res = await run(`approve-${peer.id}`, () => api.setPeerApprove(peer.id, next));
     if (res?.ok) {
       setNotice(
-        next === "peer" ? `已允许 ${peer.name} 确认工具审批` : `已改回由本机确认 ${peer.name} 的工具审批`,
+        next === "peer"
+          ? `已允许 ${peer.name} 访问本机时确认工具审批`
+          : `已改回由本机确认 ${peer.name} 访问本机时的工具审批`,
       );
     }
   };
@@ -292,8 +310,12 @@ export function PeersModal({
       setCreateFor(null);
       return;
     }
-    const workspaces = peer.workspaces || [];
-    const availableHarnesses = peer.harnesses.filter((h) => h.available);
+    if (!peer.outgoing.online) {
+      setError("当前未连接对方，重新连接后才能新建共享会话");
+      return;
+    }
+    const workspaces = peer.outgoing.workspaces;
+    const availableHarnesses = peer.outgoing.harnesses.filter((h) => h.available);
     setCreateFor(peer.id);
     setCreateWorkspace(workspaces[0]?.id || "");
     setCreateHarness(availableHarnesses[0]?.id || "");
@@ -332,7 +354,7 @@ export function PeersModal({
   return (
     <Modal
       title="附近电脑与共享"
-      subtitle="局域网对等协同：远程附着对方电脑上的工作区与会话，会话仍在对方电脑上执行，不复制文件"
+      subtitle="局域网双向对等协同：两台电脑可同时互相访问对方共享的工作区与会话，会话仍在对方电脑上执行，不复制文件"
       onClose={onClose}
       wide
       footer={
@@ -384,7 +406,9 @@ export function PeersModal({
           <div className="toggle-row">
             <div className="toggle-info">
               <div className="toggle-title">允许配对与连接（启动监听）</div>
-              <div className="toggle-sub">其他电脑可以与本机配对并连接，自动同步此处共享的工作区与会话</div>
+              <div className="toggle-sub">
+                允许其他电脑配对并连入本机，访问并自动同步这里共享的工作区与会话；关闭只影响别人访问本机，不影响本机访问其他电脑。
+              </div>
             </div>
             <button
               type="button"
@@ -425,12 +449,15 @@ export function PeersModal({
                   : "对方可以附着共享工作区并发送消息继续对话；工具审批默认仍由本机确认。"}
               </div>
               <div className="field-hint">
-                对方配对并连接后会自动同步这里的工作区与会话，无需逐个选择或手动同步。
+                双方都开启「允许配对与连接」时，两个方向（我访问对方、对方访问我）会自动连接并自动同步对方共享的工作区与会话，无需逐个选择或手动同步。
+              </div>
+              <div className="field-hint">
+                手动「断开」只切断对应方向，并暂停该方向的自动重连；点「重新连接」或重启应用后恢复。
               </div>
             </div>
           ) : (
             <div className="field-hint">
-              打开「允许配对与连接」后，对方配对完成即自动连接，并自动同步这里的工作区与会话；只读 / 可继续可随时切换。
+              打开「允许配对与连接」后，其他电脑才能配对并连入本机，连接后自动同步这里的工作区与会话；这不影响本机扫描并访问其他已开启共享的电脑。只读 / 可继续可随时切换。
             </div>
           )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
@@ -497,7 +524,7 @@ export function PeersModal({
               const bkey = `pair:${item.address}:${item.port}`;
               const pairedPeer = item.paired ? peers.find((peer) => peer.id === item.peerId) : null;
               const ckey = pairedPeer ? `connect:${pairedPeer.id}` : "";
-              const alreadyConnected = Boolean(pairedPeer?.online);
+              const alreadyConnected = Boolean(pairedPeer?.outgoing.online);
               const busy = busyKey === bkey || (ckey !== "" && busyKey === ckey);
               return (
                 <div key={`${item.peerId}:${item.address}:${item.port}`} className="profile-item">
@@ -522,13 +549,13 @@ export function PeersModal({
                     title={
                       item.paired
                         ? alreadyConnected
-                          ? "已连接"
-                          : "已配对但当前未连接，点击重新连接"
+                          ? "已连接（本机可访问对方）"
+                          : "已配对但当前本机未连接对方，点击重新连接"
                         : undefined
                     }
                     onClick={() => {
                       if (item.paired) {
-                        if (pairedPeer && !pairedPeer.online) void connectPeer(pairedPeer);
+                        if (pairedPeer && !pairedPeer.outgoing.online) void connectPeer(pairedPeer);
                       } else {
                         void beginPair(item.address, item.port, item.name);
                       }
@@ -713,11 +740,23 @@ export function PeersModal({
         ) : (
           <div className="profile-list">
             {peers.map((peer) => {
-              const workspaces = peer.workspaces || [];
-              const availableHarnesses = peer.harnesses.filter((h) => h.available);
+              const out = peer.outgoing;
+              const inc = peer.incoming;
+              const workspaces = out.workspaces;
+              const availableHarnesses = out.harnesses.filter((h) => h.available);
               const creating = createFor === peer.id;
-              const onlineCount = availableHarnesses.length;
-              const isGuest = peer.role === "guest";
+              const outgoingStatus = out.syncing ? "同步中…" : out.online ? "在线" : out.paused ? "已断开" : "离线";
+              const outgoingBadge = out.syncing
+                ? "pending"
+                : out.online
+                  ? "paired"
+                  : out.paused
+                    ? "pending"
+                    : "offline";
+              const incomingApproveTitle =
+                inc.approve === "peer"
+                  ? "控制对方访问本机时是否允许对方代为确认工具审批（默认由我确认）；当前对方可直接确认，点击改回由本机确认"
+                  : "控制对方访问本机时是否允许对方代为确认工具审批（默认由我确认）；当前由本机确认，点击改为允许对方确认";
               return (
                 <div key={peer.id} className={`profile-item peer-card ${peer.online ? "online" : ""}`}>
                   <div className="peer-card-main">
@@ -728,82 +767,159 @@ export function PeersModal({
                       <div className="profile-item-name">
                         {peer.name}
                         <span className={`ws-badge ${peer.online ? "paired" : "offline"}`} style={{ marginLeft: 6 }}>
-                          {peer.syncing ? "同步中…" : peer.online ? "在线" : "离线"}
+                          {peer.online ? "已连接" : "未连接"}
                         </span>
-                        {isGuest ? (
-                          <span
-                            className={`ws-badge ${peer.approve === "peer" ? "approve" : ""}`}
-                            style={{ marginLeft: 4 }}
-                            title="工具审批方式由共享方（对方电脑）决定"
-                          >
-                            {peer.approve === "peer" ? "本机可审批工具" : "审批由对方确认"}
-                          </span>
-                        ) : peer.approve === "peer" ? (
-                          <span className="ws-badge approve" style={{ marginLeft: 4 }}>
-                            对方可审批工具
-                          </span>
-                        ) : null}
                       </div>
-                      <div className="profile-item-sub">
-                        {platformLabel(peer.platform)} · {peer.address}
-                        {peer.port ? `:${peer.port}` : ""}
-                        {peer.hostName ? ` · Host ${peer.hostName}` : ""}
-                        {peer.online ? ` · ${onlineCount}/${peer.harnesses.length} 个 Harness 可用` : ""}
-                      </div>
+                      <div className="profile-item-sub">{platformLabel(peer.platform)}</div>
                     </div>
                   </div>
-                  <div className="peer-card-actions">
-                    {peer.online ? (
-                      <button
-                        className="btn sm"
-                        disabled={busyKey !== null}
-                        onClick={() => void disconnectPeer(peer)}
-                      >
-                        {busyKey === `disconnect:${peer.id}` ? <Spinner size={12} /> : <Unlink size={12} />}
-                        断开
-                      </button>
-                    ) : (
-                      <button
-                        className="btn sm primary"
-                        disabled={busyKey !== null}
-                        title="配对后会自动连接；对方稍后上线或断线后可点此重连"
-                        onClick={() => void connectPeer(peer)}
-                      >
-                        {busyKey === `connect:${peer.id}` ? <Spinner size={12} /> : <Wifi size={12} />}
-                        重新连接
-                      </button>
-                    )}
-                    {isGuest ? null : (
-                      <button
-                        className="btn sm"
-                        disabled={busyKey !== null}
-                        title={
-                          peer.approve === "peer"
-                            ? "当前由对方确认工具审批；点击改回由本机确认"
-                            : "当前由本机确认工具审批；点击改为由对方确认"
-                        }
-                        onClick={() => void toggleApprove(peer)}
-                      >
-                        {busyKey === `approve-${peer.id}` ? (
-                          <Spinner size={12} />
+
+                  {/* 我访问对方（本机 PeerClient → 对方 PeerServer） */}
+                  <div className={`peer-direction ${out.online ? "online" : ""}`}>
+                    <div className="peer-direction-head">
+                      <span className="peer-direction-title">
+                        <Laptop size={12} />
+                        我访问对方
+                      </span>
+                      <span className={`ws-badge ${outgoingBadge}`}>{outgoingStatus}</span>
+                      {out.online ? (
+                        <>
+                          <span
+                            className={`ws-badge ${out.shareMode === "read" ? "readonly" : out.shareMode === "continue" ? "continue" : "offline"}`}
+                            title="对方设置的共享权限：只读 / 可继续"
+                          >
+                            {out.shareMode === "read" ? "只读" : out.shareMode === "continue" ? "可继续" : "未共享"}
+                          </span>
+                          <span
+                            className={`ws-badge ${out.approve === "peer" ? "approve" : ""}`}
+                            title="由对方电脑的「对方访问我」审批设置决定：本机可代对方审批工具，或由对方确认"
+                          >
+                            {out.approve === "peer" ? "本机可审批工具" : "审批由对方确认"}
+                          </span>
+                        </>
+                      ) : null}
+                      <span className="peer-direction-actions">
+                        {out.online ? (
+                          <>
+                            <button
+                              className="btn sm"
+                              disabled={busyKey !== null}
+                              title="只断开「我访问对方」这个方向；自动重连会暂停，点「重新连接」或重启应用后恢复"
+                              onClick={() => void disconnectPeer(peer)}
+                            >
+                              {busyKey === `disconnect:${peer.id}` ? <Spinner size={12} /> : <Unlink size={12} />}
+                              断开
+                            </button>
+                            <button
+                              className="btn sm"
+                              disabled={busyKey !== null}
+                              title="可选：在对方的共享工作区里新建一个对话（已有工作区与会话会自动同步，无需手动选择）"
+                              onClick={() => openCreateFor(peer)}
+                            >
+                              {creating ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                              <Plus size={12} />
+                              新建共享会话
+                            </button>
+                          </>
                         ) : (
-                          <ShieldCheck size={12} />
+                          <button
+                            className="btn sm primary"
+                            disabled={busyKey !== null}
+                            title="配对后会自动连接；对方稍后上线或断线后可点此重连"
+                            onClick={() => void connectPeer(peer)}
+                          >
+                            {busyKey === `connect:${peer.id}` ? <Spinner size={12} /> : <Wifi size={12} />}
+                            重新连接
+                          </button>
                         )}
-                        {peer.approve === "peer" ? "对方可审批工具" : "由我确认工具"}
-                      </button>
-                    )}
-                    {isGuest ? (
-                      <button
-                        className="btn sm"
-                        disabled={busyKey !== null}
-                        title="可选：在对方的共享工作区里新建一个对话（已有工作区与会话会自动同步，无需手动选择）"
-                        onClick={() => openCreateFor(peer)}
-                      >
-                        {creating ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                        <Plus size={12} />
-                        新建共享会话
-                      </button>
+                      </span>
+                    </div>
+                    <div className="peer-direction-sub">
+                      <span className="mono">
+                        {out.address}
+                        {out.port ? `:${out.port}` : ""}
+                      </span>
+                      {out.online && out.hostName ? ` · Host ${out.hostName}` : ""}
+                      {out.online ? ` · ${availableHarnesses.length}/${out.harnesses.length} 个 Harness 可用` : ""}
+                      {out.online && out.shareMode === "off" ? " · 对方未共享工作区" : ""}
+                    </div>
+                    {out.error ? (
+                      <div className="peer-hint error">
+                        <AlertTriangle size={11} />
+                        <span>{out.error}</span>
+                      </div>
                     ) : null}
+                    {!out.online && out.paused ? (
+                      <div className="peer-hint warn">
+                        <Unlink size={11} />
+                        <span>
+                          自动重连已暂停：手动断开或对方要求断开后不会自动回连，点「重新连接」或重启应用后恢复。
+                        </span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* 对方访问我（对方 PeerClient → 本机 PeerServer） */}
+                  <div className={`peer-direction ${inc.online ? "online" : ""}`}>
+                    <div className="peer-direction-head">
+                      <span className="peer-direction-title">
+                        <ShieldCheck size={12} />
+                        对方访问我
+                      </span>
+                      <span className={`ws-badge ${inc.online ? "paired" : "offline"}`}>
+                        {inc.online ? "在线" : "离线"}
+                      </span>
+                      <span className="peer-direction-actions">
+                        <button
+                          className="btn sm"
+                          disabled={busyKey !== null}
+                          title={incomingApproveTitle}
+                          onClick={() => void toggleApprove(peer)}
+                        >
+                          {busyKey === `approve-${peer.id}` ? <Spinner size={12} /> : <ShieldCheck size={12} />}
+                          {inc.approve === "peer" ? "对方可审批工具" : "由我确认工具"}
+                        </button>
+                        {inc.online ? (
+                          <button
+                            className="btn sm"
+                            disabled={busyKey !== null}
+                            title="只断开「对方访问我」这个方向；对方自动回连会暂停，点「重新连接」或重启应用后恢复"
+                            onClick={() => void disconnectIncomingPeer(peer)}
+                          >
+                            {busyKey === `disconnect-in:${peer.id}` ? <Spinner size={12} /> : <Unlink size={12} />}
+                            断开
+                          </button>
+                        ) : (
+                          <button
+                            className="btn sm primary"
+                            disabled={busyKey !== null}
+                            title="重新建立对方到本机的连接：需对方在线并已开启「允许配对与连接」"
+                            onClick={() => void reconnectIncomingPeer(peer)}
+                          >
+                            {busyKey === `reconnect-in:${peer.id}` ? <Spinner size={12} /> : <Wifi size={12} />}
+                            重新连接
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <div className="peer-direction-sub">
+                      {inc.online ? (
+                        <>
+                          来源 <span className="mono">{inc.address || "局域网"}</span>
+                          {" · 本机共享："}
+                          {peerSettings.shareMode === "read"
+                            ? "只读"
+                            : peerSettings.shareMode === "continue"
+                              ? "可继续"
+                              : "未共享"}
+                        </>
+                      ) : (
+                        "对方尚未连入本机；双方都开启「允许配对与连接」后会自动连入并同步本机共享的工作区。"
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="peer-card-actions">
                     <button
                       className="btn sm danger"
                       disabled={busyKey !== null}
@@ -815,9 +931,9 @@ export function PeersModal({
                   </div>
                   {creating ? (
                     <div className="peer-create-box">
-                      {!peer.online ? (
+                      {!out.online ? (
                         <div className="hint-box" style={{ marginBottom: 8 }}>
-                          {peer.name} 当前离线，连接后才能查看共享工作区并创建共享会话。
+                          {peer.name} 当前未连接（「我访问对方」离线），重新连接后才能查看共享工作区并创建共享会话。
                         </div>
                       ) : null}
                       <div className="field">
@@ -826,9 +942,9 @@ export function PeersModal({
                         </label>
                         {workspaces.length === 0 ? (
                           <div className="hint-box">
-                            {peer.online
+                            {out.online
                               ? "对方还没有共享任何工作区（或正在加载）。请对方在「共享设置」中打开「允许配对与连接」并选择只读/可继续。"
-                              : "连接后加载工作区"}
+                              : "重新连接后加载工作区"}
                           </div>
                         ) : (
                           <select
@@ -854,7 +970,9 @@ export function PeersModal({
                           </label>
                           {availableHarnesses.length === 0 ? (
                             <div className="hint-box">
-                              {peer.online ? "对方电脑上没有可用的 Harness，将尝试使用对方默认配置。" : "连接后加载 Harness"}
+                              {out.online
+                                ? "对方电脑上没有可用的 Harness，将尝试使用对方默认配置。"
+                                : "重新连接后加载 Harness"}
                             </div>
                           ) : (
                             <select
@@ -897,7 +1015,7 @@ export function PeersModal({
                           </button>
                           <button
                             className="btn sm primary"
-                            disabled={busyKey !== null || !createWorkspace || workspaces.length === 0}
+                            disabled={busyKey !== null || !out.online || !createWorkspace || workspaces.length === 0}
                             onClick={() => void createShared(peer)}
                           >
                             {busyKey === `create:${peer.id}` ? <Spinner size={12} /> : <Plus size={12} />}
@@ -914,11 +1032,15 @@ export function PeersModal({
         )}
         <div className="field-hint">
           <Wifi size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-          配对完成即自动连接；连接后对方共享的工作区与会话会自动同步到左侧「共享工作区」，无需逐个手动同步。断线或对方稍后上线时可点「重新连接」。
+          配对完成即自动连接；双方都开启「允许配对与连接」时两个方向都会自动连接，并自动同步对方共享的工作区与会话到左侧「共享工作区」，无需逐个手动同步。断线或对方稍后上线时可点「重新连接」。
         </div>
         <div className="field-hint">
           <ShieldCheck size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-          工具审批默认由本机确认；把某台电脑设为「对方可审批工具」后，对方可以直接批准/拒绝该电脑上的工具请求。
+          「我访问对方」的审批方式由对方电脑的审批设置决定（本机只读）：本机可代对方审批工具，或审批由对方确认。「对方访问我」默认由本机确认工具审批；切换为「对方可审批工具」后，对方访问本机时可直接批准/拒绝本机上的工具请求。
+        </div>
+        <div className="field-hint">
+          <Unlink size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+          手动「断开」只切断对应方向，并暂停该方向的自动重连；点「重新连接」或重启应用后恢复。
         </div>
       </div>
 
@@ -930,7 +1052,7 @@ export function PeersModal({
       ) : null}
       {!peerSettings.enabled ? (
         <div className="hint-box">
-          当前本机未开启「允许配对与连接」，其他电脑无法连接本机；你仍然可以扫描并连接其他已开启共享的电脑。
+          当前本机未开启「允许配对与连接」，其他电脑无法连入本机；你仍然可以扫描并访问其他已开启共享的电脑。
         </div>
       ) : null}
     </Modal>

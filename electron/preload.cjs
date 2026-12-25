@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   rejectPeerPairing: (pairingId) => ipcRenderer.invoke("peer:rejectPairing", pairingId),
   connectPeer: (peerId) => ipcRenderer.invoke("peer:connect", peerId),
   disconnectPeer: (peerId) => ipcRenderer.invoke("peer:disconnect", peerId),
+  disconnectIncomingPeer: (peerId) => ipcRenderer.invoke("peer:disconnectIncoming", peerId),
+  reconnectIncomingPeer: (peerId) => ipcRenderer.invoke("peer:reconnectIncoming", peerId),
   unpairPeer: (peerId) => ipcRenderer.invoke("peer:unpair", peerId),
   setPeerApprove: (peerId, approve) => ipcRenderer.invoke("peer:setApprove", { peerId, approve }),
   setPeerSettings: (patch) => ipcRenderer.invoke("peer:setSettings", patch),

@@ -201,21 +201,41 @@ export type PeerInfo = {
   id: string;
   name: string;
   platform: string;
+  /** 任一方向在线即为 true（侧边栏“x/y 台已连接”用）。 */
+  online: boolean;
+  lastSeenAt: string | null;
+  /** 我访问对方（本机 PeerClient → 对方 PeerServer）：对方的共享目录、审批方式等。 */
+  outgoing: PeerOutgoingInfo;
+  /** 对方访问我（对方 PeerClient → 本机 PeerServer）：本机共享设置与审批方式。 */
+  incoming: PeerIncomingInfo;
+};
+
+export type PeerOutgoingInfo = {
+  online: boolean;
+  /** 刚连上时正在拉取对方工作区与会话（连接后自动同步）。 */
+  syncing: boolean;
+  /** 最近一次连接或目录刷新失败的原因；正常时为 null。 */
+  error: string | null;
+  /** 手动断开或对方要求断开后，自动回连已暂停；点“重新连接”或重启后恢复。 */
+  paused: boolean;
   address: string;
   port: number;
-  online: boolean;
-  /** A 侧：刚连上时正在拉取对方工作区与会话（连接后自动同步）。 */
-  syncing?: boolean;
-  lastSeenAt: string | null;
-  /** C 侧：该 peer 的审批权；默认 "owner" = 由我确认， "peer" = 由对方确认。 */
+  /** 对方设置的、对我开放的审批权：owner=由对方确认，peer=本机可代对方审批工具。 */
   approve: "owner" | "peer";
-  /** 本机在这段配对关系中的角色：owner=本机是共享方（可设置审批权），guest=本机是附着方。 */
-  role?: "owner" | "guest";
-  /** 已连接时 C 的 Host 主机名。 */
+  shareMode: "off" | "read" | "continue";
+  /** 已连接时对方的 Host 主机名。 */
   hostName: string | null;
   harnesses: { id: string; kind: string; name: string; available: boolean }[];
-  /** C 侧共享工作区目录（连接 peer 后由 catalog 填充；未连接时为空数组）。 */
-  workspaces?: { id: string; name: string; path: string; conversationCount: number }[];
+  /** 对方的共享工作区目录（连接后由 catalog 填充；未连接时为空数组）。 */
+  workspaces: { id: string; name: string; path: string; conversationCount: number }[];
+};
+
+export type PeerIncomingInfo = {
+  online: boolean;
+  /** 对方连入本机时观察到的来源地址。 */
+  address: string;
+  /** 本机设置：对方访问我时是否允许对方代我审批工具。 */
+  approve: "owner" | "peer";
 };
 
 export type DiscoveredPeer = {

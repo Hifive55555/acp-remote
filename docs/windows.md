@@ -74,7 +74,7 @@ pnpm dev
 2. SSH 配置与密钥：应用读取 `%USERPROFILE%\.ssh\config` 里的 `Host` 别名（如 `Host buildbox`）；手动连接时填服务器地址、端口、用户名和私钥文件（如 `C:\Users\<用户名>\.ssh\id_ed25519`）。
    - 连接使用 `BatchMode=yes`，**只支持密钥或 ssh-agent，不会弹出密码输入**；请先把公钥配到服务器 B 的 `~/.ssh/authorized_keys`，或先启动 ssh-agent 并 `ssh-add`。
    - 首次连接自动接受主机指纹（`StrictHostKeyChecking=accept-new`）。
-3. 远程模式本身不需要在 Windows 防火墙上开入站端口：只有从 Windows 到 B 的出站 SSH；反向端口转发也走这条 SSH 连接内部。（如果这台 Windows 还作为局域网对等协同的共享方，需要放行对等监听端口，见第八节。）
+3. 远程模式本身不需要在 Windows 防火墙上开入站端口：只有从 Windows 到 B 的出站 SSH；反向端口转发也走这条 SSH 连接内部。（如果这台 Windows 参与局域网对等协同并允许其他电脑连入——双工中被访问的那一侧——需要放行对等监听端口，见第八节。）
 
 **服务器 B 侧：**
 
@@ -339,17 +339,22 @@ pnpm test
 
 本分支的局域网对等协同 MVP（见 [docs/peer-collaboration.md](peer-collaboration.md)）使用同一套跨平台代码：UDP 发现（`node:dgram`）+ 局域网 TCP（`node:net`）+ X25519/HKDF/AES-256-GCM 应用层加密（`node:crypto`），不依赖 SSH 或平台专有 API。
 
-已在真实 Windows 11（10.0.26300，Node v24.16.0）上验证过：
+对等协同是**对称双工**的：Windows 可以是任意一侧，也可以同时是两侧——既共享本机工作区供对方访问，也访问对方共享的工作区；同一配对可同时有两条方向相反的独立连接，各自握手、会话密钥、断开与审批策略。每台电脑自己的共享模式与审批设置只约束“别人访问我”，不影响“我访问别人”。
+
+**历史验证（旧单向设计，保留作历史）**：以下真机记录来自“共享方 C / 附着方 A”的旧单向设计，只用于保留单向行为与 Windows 发现/防火墙问题的历史依据，**不能当作双工已验证**。已在真实 Windows 11（10.0.26300，Node v24.16.0）上验证过：
 
 - **同机双实例**（两个独立 state 目录的 Electron 窗口）：发现、6 位码配对、连接、共享工作区/历史、继续发消息、默认由 C 审批（A 端禁用并提示等待）、C 允许后双方一致、A 本地不产生会话记录。
 - **Linux ↔ Windows 跨机**（192.168.1.10 ↔ 192.168.1.11，Controller 级）：两个方向都完成发现/手动地址配对、连接、共享会话、继续对话与审批委托，消息一致。
 - **Windows 作为 C 的入站**：加防火墙规则前 Linux 连不上 TCP 45872；加规则后 TCP/UDP 均正常。
 
-**尚未验证**：两台物理 Windows 机器之间的完整 GUI 流程（测试环境只有一台 Windows 主机）、Windows 上的真实 DSH/Codex、睡眠/切网后的重连。
+**尚未验证（单向时期）**：两台物理 Windows 机器之间的完整 GUI 流程（测试环境只有一台 Windows 主机）、Windows 上的 Codex、需要人工确认的工具审批卡片、睡眠/切网后的重连（真实 DSH 已在 Windows-PC 上跑通，见 [docs/peer-collaboration.md](peer-collaboration.md) §10.4 的历史记录）。
+
+**双工真机复测（2026-12-25，Windows 11 192.168.1.12「Windows-PC」↔ Linux 192.168.1.10「Linux-PC」，Node v24.20.0 / v26.15.0，真实 DSH 0.2.0-rc.2 / 0.3.0-rc.4）**：Windows 端作为真实共享方与访问方同时在线；Linux 端手动填 Windows `192.168.1.12:45872` 发起配对、Windows 端「配对请求」点允许、Linux 输入配对码确认后，**没有点“连接”**，两侧卡片“我访问对方 / 对方访问我”均在线，双方各自自动同步对方的工作区与会话。Windows 在 Linux 共享会话发消息由 Linux 真实 DSH 执行并读写工作区文件；Linux 在 Windows 共享会话发消息由 Windows 真实 DSH 执行并写入 `C:\Users\user\peer-workspace\duplex-from-linux.txt`；两侧 transcript 逐条一致。按方向独立验证：Windows 切只读只影响 Linux 访问 Windows；Windows 把 Linux 的审批设为“对方可审批工具”只影响 Linux 访问 Windows 的 `canApprove`；Linux 断开“我访问对方”/“对方访问我”只断对应方向（Windows 侧对应方向 `paused`/`incoming` 相应变化），重新连接均恢复；Windows 取消配对后两侧记录与镜像清空。重启 Linux 后自动重连并把 Windows 回连拉起，双向恢复。旧 `peers.json` 自动迁移（无需重新配对）；Linux 侧因 NixOS 防火墙只放行 `8931–8940` 入站，监听端口设为 `8932`，Windows 自动回连成功；Windows 上确认两条方向相反的已建立 TCP 连接（`45872` 入站 + 目标 `8932` 出站）。详见 [docs/peer-collaboration.md](peer-collaboration.md) §10.4。**仍未验证**：两台物理 Windows 机器之间的完整 GUI 流程、真实 DSH 工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用、Windows 扫描 Linux（Linux 侧未开放 UDP 发现，测试由 Linux 侧手动地址发起）。
 
 ### 8.1 防火墙
 
-- **作为 C（共享方）**：在「附近电脑与共享」打开“允许配对与连接”后，应用在 `0.0.0.0:45872`（TCP，默认端口；被占用时会自动换临时端口，以设置里显示的“监听端口”为准）监听；再打开“允许被发现”时还会在 UDP `45871` 上监听并应答探测。首次监听时 Windows 安全中心会弹出“是否允许 Node.js/Electron 访问网络”的提示，勾选**专用网络**并允许。如果当时点了取消，到“Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙”里找到运行应用的 `node.exe`/Electron，为“专用”重新勾选。
+- **双工要求**：任何一台要被对方连入（或想让双向自动连接）的电脑都要放行入站 TCP 监听端口与（开启发现时的）入站 UDP 端口；**双方都开启“允许配对与连接”时两台都要放行入站**。旧单向设计只需共享方放行；只访问对方、不被对方访问的一侧仅需出站，但那样只有“被访问方被访问”的单向。
+- **允许其他电脑连入（监听方，Windows 可作为任一侧或同时作为两侧）**：在「附近电脑与共享」打开“允许配对与连接”后，应用在 `0.0.0.0:45872`（TCP，默认端口；被占用时会自动换临时端口，以设置里显示的“监听端口”为准）监听；再打开“允许被发现”时还会在 UDP `45871` 上监听并应答探测。首次监听时 Windows 安全中心会弹出“是否允许 Node.js/Electron 访问网络”的提示，勾选**专用网络**并允许。如果当时点了取消，到“Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙”里找到运行应用的 `node.exe`/Electron，为“专用”重新勾选。
 - **WLAN 被识别为“公用网络”时**：实测首次弹窗即使在“公用”下勾选允许，入站仍会被静默丢弃（Linux 发起 TCP 连接超时、UDP 探测收不到）。这时要么在「设置 → 网络和 Internet → WLAN → 属性」把该网络改为**专用网络**，要么用管理员 PowerShell 显式放行（推荐只对专用网络放行；下面的 `-Profile Private` 可换成 `-Profile Any`）：
 
   ```powershell
@@ -357,24 +362,24 @@ pnpm test
   New-NetFirewallRule -DisplayName "ACP Remote Peer UDP" -Direction Inbound -Protocol UDP -LocalPort 45871 -Profile Private -Action Allow
   ```
 
-  删除规则：`Remove-NetFirewallRule -DisplayName "ACP Remote Peer TCP","ACP Remote Peer UDP"`。若 C 的监听端口被占用换成了临时端口，需按设置里显示的实际端口放行。
-- **作为 A（连接方）**：扫描时从本机向 UDP `45871` 发探测，并在一个临时 UDP 端口收单播应答；连接时向 C 的 TCP `45872`（或对方实际端口）发起出站连接。出站通常不需要额外放行；若扫描不到，同样检查应用防火墙条目。**手动配对**（直接填 C 的地址与端口）可绕过 UDP 发现，只需 C 的 TCP 端口可达。
+  删除规则：`Remove-NetFirewallRule -DisplayName "ACP Remote Peer TCP","ACP Remote Peer UDP"`。若监听端口被占用换成了临时端口，需按设置里显示的实际端口放行。
+- **访问其他电脑（连接方）**：扫描时从本机向 UDP `45871` 发探测，并在一个临时 UDP 端口收单播应答；连接时向对方的 TCP `45872`（或对方实际端口）发起出站连接。出站通常不需要额外放行；若扫描不到，同样检查应用防火墙条目。**手动配对**（直接填对方地址与端口）可绕过 UDP 发现，只需对方的 TCP 端口可达。如果这台 Windows 也要被对方访问，还需要按上一条放行入站。
 - 只对**专用网络**放行，不要对“公用网络”放开：对等协同按设计只用于可信局域网（发现包是明文、没有 TLS 证书，详见 [docs/peer-collaboration.md](peer-collaboration.md) §7.5）。
 - **UDP 广播与单播扫描**：Windows 上必须先在 socket 上启用 `SO_BROADCAST` 才能向 `255.255.255.255`/子网广播地址发包（代码在 `bind` 之后调用 `setBroadcast(true)`，Linux 上 `bind` 前调用会报 `EBADF`）。此外扫描同时会向本机所在 /24（或更小）子网做单播探测，所以即使广播应答被防火墙/连接跟踪丢弃，只要对方在同一个 /24 内且 UDP 45871 放行，仍能被发现。探测会分摊到多个 socket 发送（`planProbeBatches`，每个 socket ≤64 个探测），避免单个 socket 的 UDP 发送队列被 500+ 个探测撑满、导致靠后地址的探测延迟或丢失（Linux 扫描端曾因此在 192.168.1.10 上发现不了 192.168.1.11）。
 
 ### 8.2 其他说明
 
 - 对等协同默认不监听、不广播；需要在「附近电脑与共享」里由用户显式开启。
-- Windows 作为 C 共享、且自己的会话工作区在服务器 B 时，C 仍走现有 SSH/Host 路径；对等监听端口与 SSH 无关。
-- 取消配对、断开、共享模式、审批方式等与 Linux 走同一套代码；Windows 上 `peers.json`/`peer-identity.json` 的 `0600` 权限语义不生效，请依赖 Windows 用户账户隔离，不要共享同一个 Windows 用户账号。
+- Windows 作为被访问方、且自己的会话工作区在服务器 B 时，Windows 仍走现有 SSH/Host 路径；对等监听端口与 SSH 无关。Windows 访问对方时走本机 `PeerClient` 出站连接，也与它连服务器 B 的 SSH 互不影响。
+- 按方向断开/重连、共享模式、审批方式、取消配对等与 Linux 走同一套代码；Windows 上 `peers.json`/`peer-identity.json` 的 `0600` 权限语义不生效，请依赖 Windows 用户账户隔离，不要共享同一个 Windows 用户账号。
 - 多网卡（如 Hyper-V 的 vEthernet）存在时，发现结果可能返回任一可达的本机地址（同机双实例时可能是 `172.24.x.x`），按返回的地址连接即可；跨机时返回的是对方收到探测那块网卡的地址。
-- 尚未在真实 Windows 上验证：两台物理 Windows 机器之间的完整 GUI 流程、睡眠/切网后的自动重连、WSL/VPN 等虚拟网卡下的广播目标选择。遇到问题先改用手动地址，并按 [docs/peer-collaboration.md](peer-collaboration.md) §5.4 排查。
+- 尚未在真实 Windows 上验证：双工版本的真机复测（双向自动连接/同步、按方向断开与重连、任一侧取消配对）、两台物理 Windows 机器之间的完整 GUI 流程、睡眠/切网后的自动重连、WSL/VPN 等虚拟网卡下的广播目标选择。遇到问题先改用手动地址，并按 [docs/peer-collaboration.md](peer-collaboration.md) §5.4 排查。
 
 ## 九、相关文档与已知限制
 
 - [README](../README.md)：总体功能、使用步骤、服务器 B 要求。
 - [客户端 ↔ Host 协议（Protocol v2）](protocol.md)：stdio 换行 JSON、消息类型、`hello` 与能力字段、全部方法、兼容规则；用白话解释协议。
-- [局域网对等协同（Peer Collaboration）](peer-collaboration.md)：附近电脑、配对与发现、共享工作区/会话、`peerProtocol: 1`、权限与安全模型、限制与路线。
+- [局域网对等协同（Peer Collaboration）](peer-collaboration.md)：附近电脑、对称双工配对与发现、两方向视图与共享会话、`peerProtocol: 1`、权限与安全模型、限制与路线。
 - [Windows 支持计划（含实施状态）](windows-support-plan.md)：分阶段计划、每阶段验收、本分支已做/未做清单。
 
 **已知限制（本分支）：**
@@ -386,4 +391,4 @@ pnpm test
 - 凭据（应用状态目录里的 `state.json`、`sftp_key` 等）沿用当前用户目录的访问控制，不是系统凭据库加密存储；Windows 上 `chmod 0600` 的语义也不生效，不要共享 Windows 用户账号。
 - 真实 Windows 上已验证 `taskkill /T /F` 覆盖整棵进程树、`.cmd` Harness 的发现与启动；Electron 图形界面、真实 Harness（DSH）本机运行仍需人工确认。
 - Win32-OpenSSH 的 `ssh.exe` 不能用于从 Node 启动的长连接（见 2.4）；需要 Git for Windows 的 ssh 或通过 `ACP_REMOTE_SSH_BIN` 指定。
-- 局域网对等协同（附近电脑）是 MVP：不放公网中继、不做移交/接管、不复制文件、没有文件浏览与审计；仅在可信局域网使用。Windows 上已验证同机双实例与 Linux↔Windows 跨机（Controller 级），两台物理 Windows 机器之间的完整流程待实测；防火墙与发现行为见第八节。
+- 局域网对等协同（附近电脑）是 MVP、对称双工：不放公网中继、不做移交/接管、不复制文件、没有文件浏览与审计；仅在可信局域网使用。双工需要两台电脑都监听并放行入站端口；Windows 上已验证旧单向时期的同机双实例与 Linux↔Windows 跨机（Controller 级），以及双工版本与 Linux 真机互为两端（双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连、旧记录迁移）；两台物理 Windows 机器之间的完整流程与真实 DSH 工具审批卡片仍待实测；防火墙与发现行为见第八节。

@@ -81,6 +81,8 @@ function registerIpc() {
   handle("peer:rejectPairing", (pairingId) => controller.rejectPeerPairing(pairingId));
   handle("peer:connect", (peerId) => controller.connectPeer(peerId));
   handle("peer:disconnect", (peerId) => controller.disconnectPeer(peerId));
+  handle("peer:disconnectIncoming", (peerId) => controller.disconnectIncomingPeer(peerId));
+  handle("peer:reconnectIncoming", (peerId) => controller.reconnectIncomingPeer(peerId));
   handle("peer:unpair", (peerId) => controller.unpairPeer(peerId));
   handle("peer:setApprove", ({ peerId, approve }) => controller.setPeerApprove(peerId, approve));
   handle("peer:setSettings", (patch) => controller.setPeerSettings(patch));

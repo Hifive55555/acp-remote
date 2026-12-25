@@ -20,6 +20,7 @@ import {
   encodeFrame,
   encryptJson,
   generateEphemeral,
+  normalizeListen,
   okProof,
   pairAcceptedProof,
   pairConfirmProof,
@@ -41,12 +42,14 @@ const HELLO_TIMEOUT_MS = 10000;
  * Emits: "event" ({method, params}), "close" ({error}), "ready".
  */
 export class PeerConnection extends EventEmitter {
-  constructor({ address, port, store, log } = {}) {
+  constructor({ address, port, store, log, listen } = {}) {
     super();
     this.address = address;
     this.port = Number(port) || 0;
     this.store = store;
     this.log = log || (() => {});
+    // This computer's own listening endpoint, announced in `hello`.
+    this.listen = normalizeListen(listen);
     this.socket = null;
     this.mode = "connecting";
     this.peerId = null;
@@ -132,6 +135,7 @@ export class PeerConnection extends EventEmitter {
               identityPub: identity.identityPub,
               ephPub: eph.publicKey,
               nonce: nonceA,
+              listen: this.listen || undefined,
             }),
           );
         } catch (error) {
@@ -331,14 +335,21 @@ export class PeerConnection extends EventEmitter {
  * Emits "event" ({peerId, method, params}) and "peers" (state changed).
  */
 export class PeerClient extends EventEmitter {
-  constructor({ store, log } = {}) {
+  constructor({ store, log, getListen } = {}) {
     super();
     this.store = store;
     this.log = log || (() => {});
+    this.getListen = typeof getListen === "function" ? getListen : null;
     this.pending = new Map(); // pairingId -> {socket, eph, pairingId, challenge, timer}
     this.connections = new Map(); // peerId -> PeerConnection
+    this.connecting = new Map(); // peerId -> in-flight connect() promise
     this.reconnectTimers = new Map();
     this.stopped = false;
+  }
+
+  /** This computer's own listening endpoint as announced to peers. */
+  listenInfo() {
+    return this.getListen ? normalizeListen(this.getListen()) : null;
   }
 
   // -----------------------------------------------------------------------
@@ -436,6 +447,7 @@ export class PeerClient extends EventEmitter {
               name: this.store.displayName(),
               platform: process.platform,
               ephPub: eph.publicKey,
+              listen: this.listenInfo() || undefined,
             }),
           );
           resolve();
@@ -531,9 +543,9 @@ export class PeerClient extends EventEmitter {
       platform: payload.platform || challenge.platform || "unknown",
       identityPub: payload.identityPub,
       token: payload.token,
-      role: "guest",
       address: session.address,
-      port: session.port,
+      port: listenForRecord(challenge.listen, session.port).port,
+      listen: listenForRecord(challenge.listen, session.port),
       approve: "owner",
     });
     this.finishPair(session);
@@ -589,12 +601,21 @@ export class PeerClient extends EventEmitter {
     return Boolean(conn?.alive && conn.mode === "encrypted" && !conn.closed);
   }
 
-  async connect(peerId) {
+  async connect(peerId, { fallbackPort = 0 } = {}) {
+    const inflight = this.connecting.get(peerId);
+    if (inflight) return inflight;
     const peer = this.store.getPeer(peerId);
     if (!peer) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对");
     const existing = this.connections.get(peerId);
     if (existing && existing.alive && existing.mode === "encrypted" && !existing.closed) {
       return existing;
+    }
+    const target = dialTarget(peer, fallbackPort);
+    if (!target.address) {
+      throw new PeerError("ENOENT", "还没有对方电脑的地址；请让对方先连接本机，或重新配对");
+    }
+    if (!target.port) {
+      throw new PeerError("EOFFLINE", "对方电脑未开启“允许配对与连接”，暂时无法连接；请让对方打开共享设置");
     }
     if (existing) {
       try {
@@ -605,10 +626,11 @@ export class PeerClient extends EventEmitter {
       this.connections.delete(peerId);
     }
     const conn = new PeerConnection({
-      address: peer.address,
-      port: peer.port,
+      address: target.address,
+      port: target.port,
       store: this.store,
       log: this.log,
+      listen: this.listenInfo(),
     });
     conn.peerId = peerId;
     conn.on("event", (event) => this.emit("event", { peerId, ...event }));
@@ -617,15 +639,36 @@ export class PeerClient extends EventEmitter {
       this.emit("disconnected", { peerId, error: info?.error || null });
     });
     this.connections.set(peerId, conn);
+    const promise = (async () => {
+      try {
+        await conn.open();
+        // The listener's hello.ok reports its actual bound port; refresh our
+        // record so later reconnects (and reverse dials) target the right port.
+        const selfListen = normalizeListen(conn.selfInfo?.listen);
+        if (selfListen) {
+          this.store.updatePeer(peerId, {
+            listen: selfListen,
+            port: selfListen.enabled ? selfListen.port : 0,
+          });
+        }
+        this.store.updatePeer(peerId, { lastSeenAt: new Date().toISOString() });
+        this.emit("connected", { peerId, address: conn.address, port: conn.port });
+        return conn;
+      } catch (error) {
+        if (this.connections.get(peerId) === conn) this.connections.delete(peerId);
+        throw error;
+      }
+    })();
+    this.connecting.set(peerId, promise);
     try {
-      await conn.open();
-      this.store.updatePeer(peerId, { lastSeenAt: new Date().toISOString() });
-      this.emit("connected", { peerId });
-      return conn;
-    } catch (error) {
-      if (this.connections.get(peerId) === conn) this.connections.delete(peerId);
-      throw error;
+      return await promise;
+    } finally {
+      if (this.connecting.get(peerId) === promise) this.connecting.delete(peerId);
     }
+  }
+
+  isConnecting(peerId) {
+    return this.connecting.has(peerId);
   }
 
   disconnect(peerId) {
@@ -653,6 +696,27 @@ export class PeerClient extends EventEmitter {
     for (const timer of this.reconnectTimers.values()) clearTimeout(timer);
     this.reconnectTimers.clear();
     for (const peerId of [...this.connections.keys()]) this.disconnect(peerId);
+    this.connecting.clear();
     for (const session of [...this.pending.values()]) this.finishPair(session);
   }
+}
+
+/** Where to dial a paired peer, based on its last announced listening endpoint. */
+function dialTarget(peer, fallbackPort = 0) {
+  const listen = normalizeListen(peer?.listen);
+  // Legacy record without a `listen` field: fall back to address + port.
+  const known = listen ? (listen.enabled ? listen.port : 0) : Number(peer?.port) || 0;
+  const port = known > 0 ? known : Number(fallbackPort) || 0;
+  return { address: peer?.address || "", port: port > 0 ? port : 0 };
+}
+
+/**
+ * The peer record's `listen` after pairing. A new listener reports its bound
+ * port in `pair.challenge`; an older listener does not, but it obviously was
+ * listening at the port we just dialed.
+ */
+function listenForRecord(challengeListen, dialedPort) {
+  const listen = normalizeListen(challengeListen);
+  if (listen && listen.enabled) return listen;
+  return { enabled: true, port: Number(dialedPort) || 0 };
 }

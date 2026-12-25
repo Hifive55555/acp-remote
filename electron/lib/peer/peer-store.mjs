@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { PEER_DEFAULT_PORT, PEER_DISCOVERY_PORT, generateIdentity } from "./peer-protocol.mjs";
+import { PEER_DEFAULT_PORT, PEER_DISCOVERY_PORT, generateIdentity, normalizeListen } from "./peer-protocol.mjs";
 
 const DEFAULT_SETTINGS = () => ({
   enabled: false,
@@ -48,7 +48,7 @@ export class PeerStore {
     try {
       if (existsSync(this.storePath)) {
         const parsed = JSON.parse(readFileSync(this.storePath, "utf8"));
-        this.peers = Array.isArray(parsed.peers) ? parsed.peers : [];
+        this.peers = Array.isArray(parsed.peers) ? parsed.peers.map(migratePeer) : [];
         this.settings = { ...DEFAULT_SETTINGS(), ...(parsed.settings || {}) };
       }
     } catch (error) {
@@ -111,11 +111,15 @@ export class PeerStore {
   }
 
   addPeer(record) {
+    const next = { ...record };
+    delete next.role;
+    if ("listen" in next) next.listen = normalizeListen(next.listen) || { enabled: false, port: 0 };
+    else if (!this.getPeer(record.id)) next.listen = { enabled: false, port: 0 };
     const existing = this.getPeer(record.id);
     if (existing) {
-      Object.assign(existing, record);
+      Object.assign(existing, next);
     } else {
-      this.peers.push({ approve: "owner", createdAt: new Date().toISOString(), ...record });
+      this.peers.push({ approve: "owner", createdAt: new Date().toISOString(), ...next });
     }
     this.save();
     return this.getPeer(record.id);
@@ -124,7 +128,10 @@ export class PeerStore {
   updatePeer(peerId, patch) {
     const peer = this.getPeer(peerId);
     if (!peer) return null;
-    Object.assign(peer, patch);
+    const next = { ...patch };
+    delete next.role;
+    if ("listen" in next) next.listen = normalizeListen(next.listen) || { enabled: false, port: 0 };
+    Object.assign(peer, next);
     this.save();
     return peer;
   }
@@ -135,4 +142,33 @@ export class PeerStore {
     if (this.peers.length !== before) this.save();
     return this.peers.length !== before;
   }
+}
+
+/**
+ * Migrate a stored peer record to the symmetric (duplex) model.
+ *
+ * Older builds stored `role: "owner" | "guest"` and had no `listen` field:
+ *   - a guest record knew the owner's address + listening port -> the owner
+ *     was listening at `port`;
+ *   - an owner record only knew the guest's observed source address and never
+ *     learned the guest's listen port -> "not listening / unknown".
+ * Both directions are now peers with equal standing; `listen` always describes
+ * the *other* computer's listening endpoint (what this computer dials), and
+ * `address`/`port` mirror it for compatibility.
+ */
+function migratePeer(record) {
+  if (!record || typeof record !== "object") return record;
+  const next = { ...record };
+  const legacyRole = next.role;
+  delete next.role;
+  if (!("listen" in next)) {
+    if (legacyRole === "guest" && Number.isInteger(next.port) && next.port > 0) {
+      next.listen = { enabled: true, port: next.port };
+    } else {
+      next.listen = { enabled: false, port: 0 };
+    }
+  } else {
+    next.listen = normalizeListen(next.listen) || { enabled: false, port: 0 };
+  }
+  return next;
 }

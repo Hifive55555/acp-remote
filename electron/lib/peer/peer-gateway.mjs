@@ -25,6 +25,7 @@ import {
   generateEphemeral,
   hmacHex,
   makePairCode,
+  normalizeListen,
   okProof,
   pairAcceptedProof,
   pairConfirmProof,
@@ -50,17 +51,24 @@ export class PeerServer extends EventEmitter {
    * @param {Record<string, (params:any, ctx:{peerId:string, address:string}) => Promise<any>|any>} options.handlers
    * @param {(message:string, ...rest:any[])=>void} [options.log]
    */
-  constructor({ store, handlers = {}, log } = {}) {
+  constructor({ store, handlers = {}, log, getListen } = {}) {
     super();
     this.store = store;
     this.handlers = handlers;
     this.log = log || (() => {});
+    // Reports this computer's own listening endpoint ("I am on port N").
+    this.getListen = typeof getListen === "function" ? getListen : null;
     this.server = null;
     this.responder = null;
     this.boundPort = null;
     this.sessions = new Map(); // peerId -> conn
     this.pending = new Map(); // pairingId -> pending pairing
     this.expiryTimer = null;
+  }
+
+  /** This server's listening endpoint as announced to peers. */
+  listenInfo() {
+    return this.getListen ? normalizeListen(this.getListen()) : null;
   }
 
   async start() {
@@ -326,7 +334,7 @@ export class PeerServer extends EventEmitter {
     conn.seqIn = frame.n;
     if (msg.t === "req") this.handleRequest(conn, msg);
     else if (msg.t === "bye") conn.socket.end();
-    else if (msg.t === "evt") this.emit("peer-event", { peerId: conn.peerId, method: msg.method, params: msg.params });
+    else if (msg.t === "evt") this.emit("peer-event", { peerId: conn.peerId, address: conn.address, method: msg.method, params: msg.params });
   }
 
   // -------------------------------------------------------------------------
@@ -348,6 +356,7 @@ export class PeerServer extends EventEmitter {
       return;
     }
     const eph = generateEphemeral();
+    const listen = normalizeListen(msg.listen) || { enabled: false, port: 0 };
     const pending = {
       pairingId,
       code: makePairCode(),
@@ -360,6 +369,7 @@ export class PeerServer extends EventEmitter {
       ephPub: eph.publicKey,
       clientEphPub: msg.ephPub,
       address: conn.address,
+      listen,
       conn,
       createdAt: Date.now(),
       expiresAt: Date.now() + PAIR_TTL_MS,
@@ -375,6 +385,7 @@ export class PeerServer extends EventEmitter {
       platform: process.platform,
       identityPub: this.store.identity.identityPub,
       ephPub: pending.ephPub,
+      listen: this.listenInfo() || undefined,
       expiresAt: pending.expiresAt,
     });
     this.emit("state");
@@ -412,9 +423,10 @@ export class PeerServer extends EventEmitter {
       platform: pending.platform,
       identityPub: pending.identityPub,
       token,
-      role: "owner",
       approve: "owner",
       address: pending.address,
+      port: pending.listen?.enabled ? pending.listen.port : 0,
+      listen: pending.listen || { enabled: false, port: 0 },
       lastSeenAt: null,
     });
     const payload = {
@@ -465,6 +477,7 @@ export class PeerServer extends EventEmitter {
     conn.hello = {
       peerId: msg.peerId,
       trust,
+      listen: normalizeListen(msg.listen),
       ephPriv: eph.privateKey,
       clientEphPub: msg.ephPub,
       aNonce: msg.nonce,
@@ -531,11 +544,15 @@ export class PeerServer extends EventEmitter {
         peerId: this.store.identity.peerId,
         name: this.store.displayName(),
         platform: process.platform,
+        listen: this.listenInfo() || undefined,
       },
-      features: ["catalog", "attach", "host-share"],
+      features: ["catalog", "attach", "host-share", "duplex"],
     });
     this.store.updatePeer(pending.peerId, {
       address: conn.address,
+      ...(pending.listen
+        ? { listen: pending.listen, port: pending.listen.enabled ? pending.listen.port : 0 }
+        : {}),
       lastSeenAt: new Date().toISOString(),
     });
     this.emit("connected", { peerId: pending.peerId, peer: this.store.getPeer(pending.peerId) });
@@ -577,6 +594,12 @@ export class PeerServer extends EventEmitter {
     return [...this.sessions.keys()];
   }
 
+  /** Snapshot of an inbound session (the other computer dialed us). */
+  sessionInfo(peerId) {
+    const conn = this.sessions.get(peerId);
+    return conn ? { peerId, address: conn.address } : null;
+  }
+
   sendEvent(peerId, method, params) {
     const conn = this.sessions.get(peerId);
     if (!conn) return false;
@@ -592,17 +615,48 @@ export class PeerServer extends EventEmitter {
     return sent;
   }
 
-  /** End a peer's connection (used after unpairing/revoking). */
-  kickPeer(peerId) {
+  /**
+   * End a peer's inbound session. Optionally send one last event first
+   * (`peer.revoked` after unpairing, `peer.detached` after manually cutting
+   * the other computer's access to this one).
+   */
+  endSession(peerId, { event = null, params = {} } = {}) {
     const conn = this.sessions.get(peerId);
-    if (!conn) return;
+    if (!conn) return false;
+    if (event) {
+      try {
+        this.sendEvent(peerId, event, params);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.sessions.delete(peerId);
+    // Mark closed first so in-flight requests/late broadcasts do not try to
+    // write to a socket we are about to end.
+    conn.closed = true;
     try {
-      this.sendEvent(peerId, "peer.revoked", {});
       conn.socket.end();
     } catch {
       /* ignore */
     }
-    this.sessions.delete(peerId);
+    this.emit("disconnected", { peerId });
+    this.emit("state");
+    return true;
+  }
+
+  /** End a peer's connection after unpairing/revoking; notifies the peer. */
+  kickPeer(peerId) {
+    return this.endSession(peerId, { event: "peer.revoked", params: {} });
+  }
+
+  /** End a peer's inbound session without revoking; tells it to pause auto-reconnect. */
+  detachPeer(peerId) {
+    return this.endSession(peerId, { event: "peer.detached", params: {} });
+  }
+
+  /** End a peer's inbound session silently (used when the peer revoked us). */
+  dropPeer(peerId) {
+    return this.endSession(peerId);
   }
 }
 
