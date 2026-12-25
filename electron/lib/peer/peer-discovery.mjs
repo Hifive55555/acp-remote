@@ -171,13 +171,6 @@ export function scanPeers({
     };
     try {
       socket = createSocket({ type: "udp4", reuseAddr: true });
-      // Required to send to 255.255.255.255 / subnet broadcast addresses
-      // (Windows returns EACCES without SO_BROADCAST).
-      try {
-        socket.setBroadcast(true);
-      } catch (error) {
-        writeLog("peer scan setBroadcast failed", error?.message);
-      }
       socket.on("error", (error) => {
         writeLog("peer scan failed", error?.message);
         finish();
@@ -197,6 +190,14 @@ export function scanPeers({
         });
       });
       socket.bind(0, "0.0.0.0", () => {
+        // Required to send to 255.255.255.255 / subnet broadcast addresses
+        // (Windows returns EACCES without SO_BROADCAST). Must be called after
+        // bind: on Linux setBroadcast before bind fails with EBADF.
+        try {
+          socket.setBroadcast(true);
+        } catch (error) {
+          writeLog("peer scan setBroadcast failed", error?.message);
+        }
         const probe = encodeProbe();
         const list = targets && targets.length ? targets : broadcastTargets();
         for (const target of list) {
