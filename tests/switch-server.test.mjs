@@ -156,27 +156,61 @@ test("switching servers moves a conversation when the harness type and storage m
   const secondProfile = controller
     .getSnapshot()
     .profiles.find((p) => p.id === controller.getSnapshot().activeProfileId);
-  const conv = controller.findConversation(created.id);
+  let conv = controller.findConversation(created.id);
   assert.notEqual(secondProfile.id, firstProfile.id);
-  assert.equal(conv.profileId, secondProfile.id, "the conversation moved to the new server");
+  assert.equal(conv.profileId, firstProfile.id, "switching the active server does not eagerly move the conversation");
+  assert.ok(conv.nativeSessionId, "the old native session id stays with the old server");
+  assert.equal(
+    controller.getSnapshot().conversations.find((c) => c.id === created.id).blockedReason,
+    null,
+    "the conversation is still sendable: it will move lazily on send",
+  );
+  assert.equal(
+    conv.messages.some((m) => m.role === "system" && /切换到/.test(m.text || "")),
+    false,
+    "no switch notice before a message is sent",
+  );
+
+  // Toggling the active server back and forth without sending anything must
+  // leave the conversation and its transcript untouched.
+  const back1 = await controller.connectProfile(firstProfile);
+  assert.equal(back1.ok, true, back1.error);
+  const forward2 = await controller.connectProfile(secondProfile);
+  assert.equal(forward2.ok, true, forward2.error);
+  const refreshed = await controller.refreshHarnesses();
+  assert.equal(refreshed.ok, true, refreshed.error);
+  conv = controller.findConversation(created.id);
+  assert.equal(conv.profileId, firstProfile.id, "repeated server switches still do not move the conversation");
+  assert.equal(
+    conv.messages.some((m) => m.role === "system" && /切换到/.test(m.text || "")),
+    false,
+    "repeated server switches without sending add no switch notices",
+  );
+
+  const sent2 = await controller.sendPrompt(created.id, "second");
+  assert.equal(sent2.ok, true, sent2.error);
+  conv = controller.findConversation(created.id);
+  assert.equal(conv.profileId, secondProfile.id, "sending the next message switches the host lazily");
   assert.equal(conv.local, false);
   assert.equal(conv.filesSide, "A", "storage model stays: workspace files on computer A");
   assert.equal(conv.envAllow, "A", "environment mode stays: only A");
   assert.equal(conv.workspaceLocal, localDir);
   assert.equal(conv.workspaceRemote, `${sshd2.home}/.acp-remote/workspaces/${created.id}`);
   assert.match(conv.harnessLabel, /^Mock Two/);
-  assert.equal(conv.nativeSessionId, null, "the old native session id belongs to the old server");
   assert.equal(
     controller.getSnapshot().conversations.find((c) => c.id === created.id).blockedReason,
     null,
+  );
+  assert.equal(
+    conv.messages.filter((m) => m.role === "system" && /切换到/.test(m.text || "")).length,
+    1,
+    "the switch is announced exactly once, when the message is actually sent",
   );
   assert.ok(
     conv.messages.some((m) => m.role === "system" && /切换到/.test(m.text || "") && /server two/.test(m.text || "")),
     "the switch is announced in the transcript",
   );
 
-  const sent2 = await controller.sendPrompt(created.id, "second");
-  assert.equal(sent2.ok, true, sent2.error);
   await waitFor(() => {
     const c = controller.findConversation(created.id);
     return c && c.status === "idle" && assistantReplies(controller, created.id).length === 2 ? c : null;
@@ -293,14 +327,22 @@ test("a local-workspace conversation follows between localhost and a remote serv
   const localConnected = await controller.connectProfile({ mode: "local" });
   assert.equal(localConnected.ok, true, localConnected.error);
   let conv = controller.findConversation(created.id);
+  assert.notEqual(conv.profileId, "localhost", "switching to localhost does not eagerly move the conversation");
+  assert.equal(conv.local, false);
+  assert.equal(
+    conv.messages.some((m) => m.role === "system" && /切换到/.test(m.text || "")),
+    false,
+    "no switch notice before sending on localhost",
+  );
+  const sentLocal = await controller.sendPrompt(created.id, "on localhost");
+  assert.equal(sentLocal.ok, true, sentLocal.error);
+  conv = controller.findConversation(created.id);
   assert.equal(conv.profileId, "localhost");
   assert.equal(conv.local, true);
   assert.equal(conv.envAllow, "A");
   assert.equal(conv.workspaceLocal, localDir);
   assert.equal(conv.workspaceRemote, localDir);
   assert.match(conv.harnessLabel, /^Mock ACP Agent/);
-  const sentLocal = await controller.sendPrompt(created.id, "on localhost");
-  assert.equal(sentLocal.ok, true, sentLocal.error);
   await waitFor(() => {
     const c = controller.findConversation(created.id);
     return c && c.status === "idle" && assistantReplies(controller, created.id).length === 2 ? c : null;
@@ -310,13 +352,15 @@ test("a local-workspace conversation follows between localhost and a remote serv
   const back = await controller.connectProfile({ ...sshd.profile, name: "remote server" });
   assert.equal(back.ok, true, back.error);
   conv = controller.findConversation(created.id);
+  assert.equal(conv.profileId, "localhost", "switching back to remote does not eagerly move the conversation");
+  const sentBack = await controller.sendPrompt(created.id, "back on remote");
+  assert.equal(sentBack.ok, true, sentBack.error);
+  conv = controller.findConversation(created.id);
   assert.notEqual(conv.profileId, "localhost");
   assert.equal(conv.local, false);
   assert.equal(conv.envAllow, "A", "only-A environment is preserved for a remote server");
   assert.equal(conv.workspaceRemote, `${sshd.home}/.acp-remote/workspaces/${created.id}`);
   assert.match(conv.harnessLabel, /^Mock Remote/);
-  const sentBack = await controller.sendPrompt(created.id, "back on remote");
-  assert.equal(sentBack.ok, true, sentBack.error);
   await waitFor(() => {
     const c = controller.findConversation(created.id);
     return c && c.status === "idle" && assistantReplies(controller, created.id).length === 3 ? c : null;

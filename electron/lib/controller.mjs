@@ -693,22 +693,38 @@ export class Controller extends EventEmitter {
     );
   }
 
-  /** After connecting/refreshing, move compatible conversations to this server. */
-  portCompatibleConversations(rt) {
+  /**
+   * Refresh harness metadata for conversations that already belong to this
+   * server. Conversations on other servers are intentionally NOT moved here:
+   * host switching is lazy and happens only when the user sends a message
+   * (see sendPrompt). Merely switching the active server must not rewrite
+   * transcripts or append "switched server" notices.
+   */
+  syncServerConversations(rt) {
     let changed = false;
     for (const conv of this.state.conversations) {
       if (this.runtime.get(conv.id)?.running) continue;
-      if (conv.profileId === rt.profile.id) {
-        if (this.syncConversationHarness(conv, rt)) changed = true;
-        continue;
-      }
-      const target = this.conversationTargetOnServer(conv, rt);
-      if (!target.ok) continue;
-      this.portConversation(conv, rt, target);
-      changed = true;
+      if (conv.profileId !== rt.profile.id) continue;
+      if (this.syncConversationHarness(conv, rt)) changed = true;
     }
     if (changed) this.save();
     return changed;
+  }
+
+  /**
+   * Switching the active server no longer moves conversations eagerly. Clear
+   * the stale "disconnected" marker on conversations parked on another server
+   * that are compatible with the newly active server, so the UI shows them as
+   * ready; they move lazily on the next send.
+   */
+  markLazySwitchableConversations(rt) {
+    for (const conv of this.state.conversations) {
+      if (conv.profileId === rt.profile.id || conv.status !== "disconnected") continue;
+      const target = this.conversationTargetOnServer(conv, rt);
+      if (!target.ok) continue;
+      conv.status = "idle";
+      conv.statusText = null;
+    }
   }
 
   emitState() {
@@ -819,7 +835,8 @@ export class Controller extends EventEmitter {
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
-      this.portCompatibleConversations(rt);
+      this.markLazySwitchableConversations(rt);
+      this.syncServerConversations(rt);
       this.save();
       this.emitState();
       return { ok: true, info: publicHostInfo(info) };
@@ -847,7 +864,8 @@ export class Controller extends EventEmitter {
     try {
       const result = await active.agent.request("harness.list", {}, 20000);
       active.info = { ...active.info, harnesses: result.harnesses, warnings: result.warnings || [] };
-      this.portCompatibleConversations(active);
+      this.markLazySwitchableConversations(active);
+      this.syncServerConversations(active);
       this.emitState();
       return { ok: true };
     } catch (error) {

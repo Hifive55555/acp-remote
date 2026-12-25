@@ -354,7 +354,11 @@ export function ConversationView({
             </div>
           ) : null}
 
-          {!blockedReason && conversation.status === "disconnected" && !conversation.error ? (
+          {!shared &&
+          !blockedReason &&
+          conversation.status === "disconnected" &&
+          !conversation.error &&
+          conversation.profileId === connection.profileId ? (
             <div className="banner warn">
               <AlertTriangle size={14} />
               <div>
