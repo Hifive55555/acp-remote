@@ -1,6 +1,10 @@
 appId: com.acpremote.desktop
 productName: ACP Remote
 copyright: Copyright © 2026 ACP Remote contributors
+publish:
+  provider: github
+  owner: Hifive55555
+  repo: acp-remote
 directories:
   output: release
 files:

@@ -92,8 +92,12 @@ jobs:
           name: packages-${{ matrix.platform }}
           path: |
             release/*.exe
+            release/*.exe.blockmap
             release/*.AppImage
             release/*.deb
+            release/*.blockmap
+            release/latest.yml
+            release/latest-linux.yml
           if-no-files-found: error
 
   publish:
