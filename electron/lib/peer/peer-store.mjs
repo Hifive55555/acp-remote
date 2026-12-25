@@ -1,0 +1,128 @@
+// Persistent peer identity, settings and trust records.
+//
+// <stateDir>/peer-identity.json  { peerId, identityPub, identityPriv, name, platform }
+// <stateDir>/peers.json          { version: 1, settings, peers: [trusted peer + token] }
+//
+// Files are written with mode 0600. The token is a shared secret between a
+// paired pair of computers; the Ed25519 identity private key never leaves the
+// computer that created it.
+
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { PEER_DEFAULT_PORT, PEER_DISCOVERY_PORT, generateIdentity } from "./peer-protocol.mjs";
+
+const DEFAULT_SETTINGS = () => ({
+  enabled: false,
+  discoverable: false,
+  port: PEER_DEFAULT_PORT,
+  discoveryPort: PEER_DISCOVERY_PORT,
+  shareMode: "off", // "off" | "read" | "continue"
+  name: hostname() || "ACP Remote",
+});
+
+export class PeerStore {
+  constructor({ stateDir, log } = {}) {
+    this.stateDir = stateDir;
+    this.log = log || (() => {});
+    this.identityPath = join(stateDir, "peer-identity.json");
+    this.storePath = join(stateDir, "peers.json");
+    this.identity = null;
+    this.settings = DEFAULT_SETTINGS();
+    this.peers = [];
+  }
+
+  load() {
+    mkdirSync(this.stateDir, { recursive: true });
+    try {
+      if (existsSync(this.identityPath)) {
+        this.identity = JSON.parse(readFileSync(this.identityPath, "utf8"));
+      }
+    } catch (error) {
+      this.log("peer identity load failed", error?.message);
+    }
+    if (!this.identity || !this.identity.peerId || !this.identity.identityPriv) {
+      this.identity = generateIdentity({ name: hostname() || "ACP Remote" });
+      this.writeFile(this.identityPath, this.identity);
+    }
+    try {
+      if (existsSync(this.storePath)) {
+        const parsed = JSON.parse(readFileSync(this.storePath, "utf8"));
+        this.peers = Array.isArray(parsed.peers) ? parsed.peers : [];
+        this.settings = { ...DEFAULT_SETTINGS(), ...(parsed.settings || {}) };
+      }
+    } catch (error) {
+      this.log("peer store load failed", error?.message);
+      this.peers = [];
+      this.settings = DEFAULT_SETTINGS();
+    }
+    this.save();
+    return this;
+  }
+
+  writeFile(file, data) {
+    const tmp = `${file}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    renameSync(tmp, file);
+  }
+
+  save() {
+    try {
+      mkdirSync(this.stateDir, { recursive: true });
+      this.writeFile(this.storePath, { version: 1, settings: this.settings, peers: this.peers });
+    } catch (error) {
+      this.log("peer store save failed", error?.message);
+    }
+  }
+
+  setSettings(patch = {}) {
+    const next = { ...this.settings };
+    if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
+    if (typeof patch.discoverable === "boolean") next.discoverable = patch.discoverable;
+    if (typeof patch.name === "string" && patch.name.trim()) next.name = patch.name.trim().slice(0, 64);
+    if (patch.shareMode === "off" || patch.shareMode === "read" || patch.shareMode === "continue") {
+      next.shareMode = patch.shareMode;
+    }
+    if (Number.isInteger(patch.port) && patch.port >= 1 && patch.port <= 65535) next.port = patch.port;
+    if (Number.isInteger(patch.discoveryPort) && patch.discoveryPort >= 1 && patch.discoveryPort <= 65535) {
+      next.discoveryPort = patch.discoveryPort;
+    }
+    this.settings = next;
+    this.save();
+    return this.settings;
+  }
+
+  displayName() {
+    return this.settings.name || this.identity?.name || hostname() || "ACP Remote";
+  }
+
+  getPeer(peerId) {
+    return this.peers.find((p) => p.id === peerId) || null;
+  }
+
+  addPeer(record) {
+    const existing = this.getPeer(record.id);
+    if (existing) {
+      Object.assign(existing, record);
+    } else {
+      this.peers.push({ approve: "owner", createdAt: new Date().toISOString(), ...record });
+    }
+    this.save();
+    return this.getPeer(record.id);
+  }
+
+  updatePeer(peerId, patch) {
+    const peer = this.getPeer(peerId);
+    if (!peer) return null;
+    Object.assign(peer, patch);
+    this.save();
+    return peer;
+  }
+
+  removePeer(peerId) {
+    const before = this.peers.length;
+    this.peers = this.peers.filter((p) => p.id !== peerId);
+    if (this.peers.length !== before) this.save();
+    return this.peers.length !== before;
+  }
+}

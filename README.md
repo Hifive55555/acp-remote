@@ -196,6 +196,16 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 模型是否能真正调用由服务器 B 上的 Harness 配置（base URL、密钥、模型名）决定；客户端只负责把 Harness 报告的选项呈现出来并通过 `session/set_config_option` 切换。
 
+## 局域网对等协同（附近电脑）
+
+除“电脑 A ↔ 服务器 B”这条纵向主线外，本分支还支持同一局域网内两台电脑的**对等协同 MVP**：C 的电脑上跑着 Harness 会话，A 经局域网附着到 C 的工作区与会话，查看历史、接收实时事件、在授权范围内继续发消息与审批。会话仍在 C（或 C 连接的服务器 B）上执行，**不复制文件、记录归 C**，A 不接触 C 的 SSH 密钥与 API Key；C 的客户端作对等网关，Host 协议仍为 v2、不因对等协同改变。完整说明见 **[docs/peer-collaboration.md](docs/peer-collaboration.md)**。
+
+- **发现与配对**：默认不监听、不广播，C 在「附近电脑与共享」里显式开启；A 可扫描局域网（UDP `45871`）或手动输入地址/端口。配对用 C 屏幕上的 6 位一次性配对码 + 双方确认；之后用 Ed25519 设备身份 + 一次性配对换取的 token + X25519/HKDF/AES-256-GCM 加密连接（独立协议 `peerProtocol: 1`，TCP `45872`）。
+- **共享模式（C 设置）**：`关闭共享` / `只读`（看工作区清单、会话历史与实时事件，不能发消息/取消/改配置，也不能浏览文件）/ `可继续`（可附着、发消息、取消回合、改模型选项、在 C 授权时审批工具、在 C 的共享工作区新建会话）；只读等限制由 C 端校验并返回 `EPERM`，不只是界面禁用。
+- **审批**：默认由所有者 C 确认；C 可在「附近电脑」里把某台已配对电脑改为“对方可审批工具”，可随时改回或取消配对；C 始终保留取消回合的权利。
+- **A 侧**：侧边栏分“我的工作区”和“共享工作区”（按对方 + 工作区归组，带只读/可继续/离线标识）；共享会话不能在本机删除；A 自己的服务器连接保持不变，对等连接独立。
+- **第一版不做**：移交/接管、离线队列、文件同步/复制/浏览、多 active peer、公网中继、mDNS、TLS 证书。C 切服务器、退出或断网时共享即断开，A 只能看已缓存历史。Windows 上对等协同尚未真机验证（防火墙放行见 [docs/windows.md](docs/windows.md)）。
+
 ## 架构
 
 ```
@@ -219,7 +229,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 > 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`），客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
 
-没有多主机 fabric、没有 FUSE、没有数据库、没有插件系统、没有设备配对——这个原型只保留上面这一条纵向场景。
+上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同也只按单 peer 场景设计、尚未在 Windows 真机验证。除此之外，没有自研 FUSE、没有数据库、没有插件系统。
 
 ## 文件
 
@@ -232,9 +242,12 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限、挂载的状态机 |
+| `electron/lib/peer/` | 局域网对等协同：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、会话目录/附着/转发逻辑（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
+| `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP） |
 | `docs/protocol.md` | 客户端 ↔ Host 协议（v2）：分帧、消息、方法、能力协商与兼容规则 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
+| `docs/peer-collaboration.md` | 局域网对等协同：架构、工作区/会话、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
@@ -249,6 +262,13 @@ pnpm test
 - `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。
 - `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
 - `tests/platform.test.mjs`、`tests/bridge-windows.test.mjs`、`tests/host-platform.test.mjs`、`tests/transport.test.mjs`：Windows 平台语义（命令查找、`cmd.exe` 启动 `.cmd`/`.bat`、PowerShell 桥接、win32 路径边界、进程树终止、协议 v2 握手与共享挂载拦截）。在 Linux 上通过注入平台语义运行；真实 Windows 机器的人工验证清单见 [docs/windows.md](docs/windows.md)。
+- `tests/peer.test.mjs`：局域网对等协同端到端——两个真实 `Controller`（各自本地 Host + mock Harness）在回环 TCP/UDP 上完成发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对。详见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10。
+
+对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟 C/A 两台电脑）：
+
+```sh
+node scripts/peer-demo.mjs
+```
 
 手动冒烟（可选，需要本地能跑 `dsh`）：
 
@@ -261,7 +281,8 @@ node --test tests/vertical.test.mjs
 
 - **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。没有 Windows 安装包/代码签名/自动更新，只能从源码运行。Windows 客户端的自动测试是在 Linux 上以注入平台语义的方式运行的，尚未在真实 Windows 机器上验收（清单见 [docs/windows.md](docs/windows.md)）。
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
-- 同一时刻只保持一个服务器连接。
+- 同一时刻只保持一个服务器连接（局域网对等协同的连接独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
+- **局域网对等协同（MVP）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步；C 切服务器、退出或断网时共享即断，A 只能看已缓存历史；审批默认由 C 确认；Windows 上的对等协同尚未真机验证。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。

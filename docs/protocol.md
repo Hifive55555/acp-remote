@@ -450,3 +450,12 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 **legacy 兼容**：0.3.0 之前的 Host 没有版本号和能力字段。协议把它当作“旧版”：老功能照旧，能力相关的新限制不生效（Windows 客户端自己的限制除外）；反过来，旧客户端连新 Host 也只是忽略多出来的字段。这样升级任何一端都不需要同时升级另一端。
 
 **协议文档的用途**：现在 Host 是 Node 写的单文件，未来如果换成 Rust、独立可执行文件，或者 Android 自带一个 Host、Web 通过网关说话，只要照着这份文档收发同样的 JSON 行，上层对话逻辑就不用重写。
+
+## 9. 对等协同协议（独立文档）
+
+局域网对等协同（A 的客户端经局域网附着 C 的会话）**不是**本文档描述的客户端 ↔ Host 协议的一部分，而是另一条独立链路，有自己的版本号 `peerProtocol: 1`、端口、发现机制、握手与加密帧格式，详见 **[docs/peer-collaboration.md](peer-collaboration.md)**。
+
+- **Host 协议仍为 v2，不因此变化**：`host/host.mjs` 不新增方法、不改分帧、不改 `hello`/`capabilities`、不监听任何网络端口；`peerProtocol` 与 Host 的 `protocol` 是两个独立的版本号，互不约束。
+- **C 的客户端作对等网关**：A 的对等请求由 C 的客户端进程接收，再转成 C 对自身 Host 的现有 v2 调用（`session.prompt`、`session.cancel`、`session.permissionReply`、`session.create` 等）；Host 推来的 `session.event`、`session.permission` 等通知由 C 的客户端转发给已连接的 peer。对等连接与 C↔Host 的 stdio 连接相互独立。
+- **Host 无需感知对等协同**：没有 A 附着时，C 的客户端与 Host 的行为与原来完全一致；旧版 Host（v2 或 legacy）照常可用，对等协议不要求 Host 升级。
+- 如果你在找“A 直接连 C 的 Host”或“Host 多租户/多客户端”的设计，那属于后续路线（P2/P3），当前 MVP 没有实现，也未写入本文档。

@@ -1,6 +1,6 @@
 import { AlertTriangle, Cpu, Send, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { Conversation } from "../lib/types";
+import type { Conversation, SharedConversation } from "../lib/types";
 import { envLabel, filesPathOf, usesFilesMount } from "../lib/format";
 import { Spinner } from "./ui";
 
@@ -15,7 +15,7 @@ export function Composer({
   connected,
   blockedReason,
 }: {
-  conversation: Conversation;
+  conversation: Conversation | SharedConversation;
   disabled: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -29,6 +29,7 @@ export function Composer({
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
   const blocked = Boolean(blockedReason);
+  const shared = "shared" in conversation ? conversation.shared : null;
   const canSend = connected && !blocked && !disabled && !busy && !running && draft.trim().length > 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
 
@@ -52,7 +53,9 @@ export function Composer({
     hint = (
       <>
         <AlertTriangle size={12} style={{ color: "var(--destructive)" }} />
-        <span style={{ color: "var(--destructive)" }}>当前会话无法继续</span>
+        <span style={{ color: "var(--destructive)" }} title={blockedReason || undefined}>
+          {blockedReason || "当前会话无法继续"}
+        </span>
       </>
     );
   } else if (running) {
@@ -75,6 +78,12 @@ export function Composer({
         <AlertTriangle size={12} style={{ color: "var(--destructive)" }} />
         <span style={{ color: "var(--destructive)" }}>上一回合出错</span>
       </>
+    );
+  } else if (shared) {
+    hint = (
+      <span>
+        共享会话：在 {shared.peerName} 上执行，文件与记录都归对方电脑
+      </span>
     );
   } else if (conversation.local) {
     hint = <span>本机服务：工作区与命令环境都在同一台电脑上</span>;
@@ -99,7 +108,7 @@ export function Composer({
             onChange={(event) => onDraftChange(event.target.value)}
             placeholder={
               blocked
-                ? "此会话当前无法继续"
+                ? blockedReason || "此会话当前无法继续"
                 : connected
                 ? `给 ${harnessName} 发送消息…（Enter 发送，Shift+Enter 换行）`
                 : "未连接服务器，请先连接"
@@ -154,15 +163,19 @@ export function Composer({
           <div style={{ flex: "none", display: "flex", gap: 8, alignItems: "center" }}>
             <span
               title={
-                conversation.local
-                  ? `本机 (${filesPathOf(conversation)})`
-                  : `文件 ${conversation.filesSide === "B" ? "B" : "A"} (${filesPathOf(conversation)}) · ${envLabel(conversation.envAllow)}`
+                shared
+                  ? `共享工作区 (${shared.workspacePath}) · 来自 ${shared.peerName}`
+                  : conversation.local
+                    ? `本机 (${filesPathOf(conversation)})`
+                    : `文件 ${conversation.filesSide === "B" ? "B" : "A"} (${filesPathOf(conversation)}) · ${envLabel(conversation.envAllow)}`
               }
               style={{ whiteSpace: "nowrap" }}
             >
-              {conversation.local
-                ? "本机"
-                : `${conversation.filesSide === "B" ? "文件 B" : "文件 A"} · ${envLabel(conversation.envAllow)}`}
+              {shared
+                ? `共享 · ${shared.peerName}`
+                : conversation.local
+                  ? "本机"
+                  : `${conversation.filesSide === "B" ? "文件 B" : "文件 A"} · ${envLabel(conversation.envAllow)}`}
             </span>
             {showUsage ? (
               <span>

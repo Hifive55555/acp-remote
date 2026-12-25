@@ -74,6 +74,17 @@ function registerIpc() {
     controller.setOption(conversationId, configId, value),
   );
   handle("conversation:delete", (conversationId) => controller.deleteConversation(conversationId));
+  handle("peer:scan", () => controller.scanPeers());
+  handle("peer:beginPair", (input) => controller.beginPeerPair(input));
+  handle("peer:confirmPair", (input) => controller.confirmPeerPair(input));
+  handle("peer:approvePairing", (pairingId) => controller.approvePeerPairing(pairingId));
+  handle("peer:rejectPairing", (pairingId) => controller.rejectPeerPairing(pairingId));
+  handle("peer:connect", (peerId) => controller.connectPeer(peerId));
+  handle("peer:disconnect", (peerId) => controller.disconnectPeer(peerId));
+  handle("peer:unpair", (peerId) => controller.unpairPeer(peerId));
+  handle("peer:setApprove", ({ peerId, approve }) => controller.setPeerApprove(peerId, approve));
+  handle("peer:setSettings", (patch) => controller.setPeerSettings(patch));
+  handle("peer:createConversation", (input) => controller.createSharedConversation(input));
   ipcMain.handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
@@ -99,6 +110,7 @@ app.whenReady().then(async () => {
     mainWindow.webContents.send("state", snapshot);
   });
   controller.load();
+  Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
   registerIpc();
   createWindow();
 

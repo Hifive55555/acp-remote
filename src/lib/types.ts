@@ -197,6 +197,86 @@ export type Conversation = {
   blockedReason?: string | null;
 };
 
+export type PeerInfo = {
+  id: string;
+  name: string;
+  platform: string;
+  address: string;
+  port: number;
+  online: boolean;
+  lastSeenAt: string | null;
+  /** C 侧：该 peer 的审批权；默认 "owner" = 由我确认， "peer" = 由对方确认。 */
+  approve: "owner" | "peer";
+  /** 本机在这段配对关系中的角色：owner=本机是共享方（可设置审批权），guest=本机是附着方。 */
+  role?: "owner" | "guest";
+  /** 已连接时 C 的 Host 主机名。 */
+  hostName: string | null;
+  harnesses: { id: string; kind: string; name: string; available: boolean }[];
+  /** C 侧共享工作区目录（连接 peer 后由 catalog 填充；未连接时为空数组）。 */
+  workspaces?: { id: string; name: string; path: string; conversationCount: number }[];
+};
+
+export type DiscoveredPeer = {
+  peerId: string;
+  name: string;
+  hostname: string;
+  platform: string;
+  address: string;
+  port: number;
+  paired: boolean;
+  expiresAt: number;
+};
+
+export type PendingPeerPairing = {
+  pairingId: string;
+  direction: "incoming" | "outgoing";
+  peerName: string;
+  address: string;
+  port: number;
+  /** incoming（C 侧）显示 6 位配对码；outgoing 为 null。 */
+  code: string | null;
+  /** incoming 是否已点“允许”。 */
+  approved: boolean;
+  expiresAt: string;
+};
+
+export type SharedConversation = Conversation & {
+  shared: {
+    peerId: string;
+    peerName: string;
+    workspaceId: string;
+    workspaceName: string;
+    workspacePath: string;
+    mode: "read" | "continue";
+    attached: boolean;
+    readOnly: boolean;
+    online: boolean;
+    /** A 侧：对方是否已把本机设为可审批工具（由 controller 的 peer.info.approve 计算）。 */
+    canApprove?: boolean;
+  };
+};
+
+export type PeerSettings = {
+  /** C 侧：是否启动监听（允许被配对/连接）。 */
+  enabled: boolean;
+  /** C 侧：是否应答局域网发现。 */
+  discoverable: boolean;
+  /** 监听端口。 */
+  port: number;
+  /** 共享哪些工作区及权限。 */
+  shareMode: "off" | "read" | "continue";
+  /** 本机显示名。 */
+  name: string;
+};
+
+export const EMPTY_PEER_SETTINGS: PeerSettings = {
+  enabled: false,
+  discoverable: false,
+  port: 45872,
+  shareMode: "off",
+  name: "",
+};
+
 export type AppSnapshot = {
   profiles: ServerProfile[];
   activeProfileId: string | null;
@@ -204,6 +284,11 @@ export type AppSnapshot = {
   conversations: Conversation[];
   sshAliases: SshAlias[];
   loadError: string | null;
+  peers: PeerInfo[];
+  discoveredPeers: DiscoveredPeer[];
+  sharedConversations: SharedConversation[];
+  pendingPeerPairings: PendingPeerPairing[];
+  peerSettings: PeerSettings;
 };
 
 export type ActionResult = { ok: boolean; error?: string; id?: string };
@@ -225,4 +310,9 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   conversations: [],
   sshAliases: [],
   loadError: null,
+  peers: [],
+  discoveredPeers: [],
+  sharedConversations: [],
+  pendingPeerPairings: [],
+  peerSettings: EMPTY_PEER_SETTINGS,
 };

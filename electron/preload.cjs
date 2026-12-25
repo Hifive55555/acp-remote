@@ -16,6 +16,17 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setOption: (conversationId, configId, value) =>
     ipcRenderer.invoke("conversation:setOption", { conversationId, configId, value }),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
+  scanPeers: () => ipcRenderer.invoke("peer:scan"),
+  beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
+  confirmPeerPair: (input) => ipcRenderer.invoke("peer:confirmPair", input),
+  approvePeerPairing: (pairingId) => ipcRenderer.invoke("peer:approvePairing", pairingId),
+  rejectPeerPairing: (pairingId) => ipcRenderer.invoke("peer:rejectPairing", pairingId),
+  connectPeer: (peerId) => ipcRenderer.invoke("peer:connect", peerId),
+  disconnectPeer: (peerId) => ipcRenderer.invoke("peer:disconnect", peerId),
+  unpairPeer: (peerId) => ipcRenderer.invoke("peer:unpair", peerId),
+  setPeerApprove: (peerId, approve) => ipcRenderer.invoke("peer:setApprove", { peerId, approve }),
+  setPeerSettings: (patch) => ipcRenderer.invoke("peer:setSettings", patch),
+  createSharedConversation: (input) => ipcRenderer.invoke("peer:createConversation", input),
   onState: (callback) => {
     const listener = (_event, snapshot) => callback(snapshot);
     ipcRenderer.on("state", listener);

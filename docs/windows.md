@@ -74,7 +74,7 @@ pnpm dev
 2. SSH 配置与密钥：应用读取 `%USERPROFILE%\.ssh\config` 里的 `Host` 别名（如 `Host buildbox`）；手动连接时填服务器地址、端口、用户名和私钥文件（如 `C:\Users\<用户名>\.ssh\id_ed25519`）。
    - 连接使用 `BatchMode=yes`，**只支持密钥或 ssh-agent，不会弹出密码输入**；请先把公钥配到服务器 B 的 `~/.ssh/authorized_keys`，或先启动 ssh-agent 并 `ssh-add`。
    - 首次连接自动接受主机指纹（`StrictHostKeyChecking=accept-new`）。
-3. 不需要在 Windows 防火墙上开入站端口：远程模式只有从 Windows 到 B 的出站 SSH；反向端口转发也走这条 SSH 连接内部。
+3. 远程模式本身不需要在 Windows 防火墙上开入站端口：只有从 Windows 到 B 的出站 SSH；反向端口转发也走这条 SSH 连接内部。（如果这台 Windows 还作为局域网对等协同的共享方，需要放行对等监听端口，见第八节。）
 
 **服务器 B 侧：**
 
@@ -334,10 +334,28 @@ pnpm test
 8. **退出清理**：关闭应用/断开服务器后，任务管理器中无残留 Host、Harness、PowerShell 进程；删除会话不残留文件。
 9. **其他界面项**：中文显示、换行符（CRLF 文件读写）、高分屏 DPI、窗口尺寸等在本分支没有专项改动，需一并确认。
 
-## 八、相关文档与已知限制
+## 八、局域网对等协同（Windows）
+
+本分支的局域网对等协同 MVP（见 [docs/peer-collaboration.md](peer-collaboration.md)）使用同一套跨平台代码：UDP 发现（`node:dgram`）+ 局域网 TCP（`node:net`）+ X25519/HKDF/AES-256-GCM 应用层加密（`node:crypto`），不依赖 SSH 或平台专有 API。相关自动测试在 Linux 上运行（见 [docs/peer-collaboration.md](peer-collaboration.md) 的测试一节），**但尚未在真实 Windows 机器上专门验证**（发现/防火墙/多网卡等行为以真机实测为准）。
+
+### 8.1 防火墙
+
+- **作为 C（共享方）**：在「附近电脑与共享」打开“允许配对与连接”后，应用在 `0.0.0.0:45872`（TCP，默认端口；被占用时会自动换临时端口，以设置里显示的“监听端口”为准）监听；再打开“允许被发现”时还会在 UDP `45871` 上监听并应答探测。首次监听时 Windows 安全中心会弹出“是否允许 Node.js/Electron 访问网络”的提示，勾选**专用网络**并允许。如果当时点了取消，到“Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙”里找到运行应用的 `node.exe`/Electron，为“专用”重新勾选。
+- **作为 A（连接方）**：扫描时从本机向 UDP `45871` 发探测，并在一个临时 UDP 端口收单播应答；连接时向 C 的 TCP `45872`（或对方实际端口）发起出站连接。出站通常不需要额外放行；若扫描不到，同样检查应用防火墙条目。**手动配对**（直接填 C 的地址与端口）可绕过 UDP 发现，只需 C 的 TCP 端口可达。
+- 只对**专用网络**放行，不要对“公用网络”放开：对等协同按设计只用于可信局域网（发现包是明文、没有 TLS 证书，详见 [docs/peer-collaboration.md](peer-collaboration.md) §7.5）。
+
+### 8.2 其他说明
+
+- 对等协同默认不监听、不广播；需要在「附近电脑与共享」里由用户显式开启。
+- Windows 作为 C 共享、且自己的会话工作区在服务器 B 时，C 仍走现有 SSH/Host 路径；对等监听端口与 SSH 无关。
+- 取消配对、断开、共享模式、审批方式等与 Linux 走同一套代码；Windows 上 `peers.json`/`peer-identity.json` 的 `0600` 权限语义不生效，请依赖 Windows 用户账户隔离，不要共享同一个 Windows 用户账号。
+- 未在真实 Windows 上验证的点：防火墙首次弹窗与放行后的 UDP 广播/单播应答、多网卡/虚拟网卡（WSL、VPN、Docker）下的广播目标选择、睡眠/切网后的重连、作为 C 时的入站连接。遇到问题先改用手动地址，并按 [docs/peer-collaboration.md](peer-collaboration.md) §5.4 排查。
+
+## 九、相关文档与已知限制
 
 - [README](../README.md)：总体功能、使用步骤、服务器 B 要求。
 - [客户端 ↔ Host 协议（Protocol v2）](protocol.md)：stdio 换行 JSON、消息类型、`hello` 与能力字段、全部方法、兼容规则；用白话解释协议。
+- [局域网对等协同（Peer Collaboration）](peer-collaboration.md)：附近电脑、配对与发现、共享工作区/会话、`peerProtocol: 1`、权限与安全模型、限制与路线。
 - [Windows 支持计划（含实施状态）](windows-support-plan.md)：分阶段计划、每阶段验收、本分支已做/未做清单。
 
 **已知限制（本分支）：**
@@ -349,3 +367,4 @@ pnpm test
 - 凭据（应用状态目录里的 `state.json`、`sftp_key` 等）沿用当前用户目录的访问控制，不是系统凭据库加密存储；Windows 上 `chmod 0600` 的语义也不生效，不要共享 Windows 用户账号。
 - 真实 Windows 上已验证 `taskkill /T /F` 覆盖整棵进程树、`.cmd` Harness 的发现与启动；Electron 图形界面、真实 Harness（DSH）本机运行仍需人工确认。
 - Win32-OpenSSH 的 `ssh.exe` 不能用于从 Node 启动的长连接（见 2.4）；需要 Git for Windows 的 ssh 或通过 `ACP_REMOTE_SSH_BIN` 指定。
+- 局域网对等协同（附近电脑）是 MVP：不放公网中继、不做移交/接管、不复制文件、没有文件浏览与审计；仅在可信局域网使用。对等协同在 Windows 上尚未真机验证，防火墙与发现行为见第八节。

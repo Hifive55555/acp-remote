@@ -2,11 +2,13 @@ import {
   AlertTriangle,
   Check,
   FolderOpen,
+  Laptop,
   Loader2,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ActionResult, Conversation, Connection } from "../lib/types";
+import type { ActionResult, Conversation, Connection, SharedConversation } from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, harnessInitial, harnessTone, shortenPath } from "../lib/format";
 import { BlockView } from "./Blocks";
 import { Composer } from "./Composer";
@@ -96,7 +98,7 @@ export function ConversationView({
   onDelete,
   onToast,
 }: {
-  conversation: Conversation;
+  conversation: Conversation | SharedConversation;
   connection: Connection;
   onSend: (text: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
@@ -107,13 +109,48 @@ export function ConversationView({
 }) {
   const [draft, setDraft] = useState("");
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const connected = connection.status === "online";
-  const blockedReason = connected ? conversation.blockedReason || null : null;
+  const shared = "shared" in conversation ? conversation.shared : null;
+  // Shared conversations run on the peer's machine, so their transport is the peer link,
+  // not the SSH/host connection to the user's own server.
+  const connected = shared ? shared.online : connection.status === "online";
+  const sharedBlock = shared
+    ? !shared.online
+      ? `对方电脑（${shared.peerName}）当前离线，共享会话暂时无法使用`
+      : shared.readOnly || shared.mode === "read"
+        ? "该共享工作区为只读模式，不能发送消息继续对话"
+        : null
+    : null;
+  const blockedReason = shared
+    ? conversation.blockedReason || sharedBlock
+    : connected
+      ? conversation.blockedReason || null
+      : null;
   const blocked = Boolean(blockedReason);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
-  const workspacePath = filesPathOf(conversation);
+  const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
+  const sharedReadOnly = Boolean(shared && (shared.readOnly || shared.mode === "read"));
+  // `shared.readOnly` also becomes true while the peer is offline; use `mode` to tell
+  // "shared read-only" apart from "temporarily offline".
+  const sharedModeReadOnly = Boolean(shared && sharedReadOnly && shared.online);
+  // Whether this machine may approve tool calls is decided by the peer's `approve`
+  // setting, which the controller exposes as `shared.canApprove`. When that is false
+  // the peer still confirms approvals itself; when absent we let the controller reject
+  // and toast the error instead of guessing.
+  const peerOwnsApproval = Boolean(
+    shared && shared.canApprove === false && !sharedReadOnly && shared.online,
+  );
+  const permissionDisabled = Boolean(shared && (sharedReadOnly || !shared.online || peerOwnsApproval));
+  const permissionNote = !shared
+    ? null
+    : !shared.online
+      ? `对方电脑（${shared.peerName}）离线，暂时无法确认工具请求`
+      : sharedReadOnly
+        ? "该共享工作区为只读模式，不能确认工具请求"
+        : peerOwnsApproval
+          ? "等待对方电脑确认工具请求（可在对方电脑的「附近电脑」里把本机设为「对方可审批工具」）"
+          : null;
 
   const lastAssistant = useMemo(() => {
     for (let i = conversation.messages.length - 1; i >= 0; i--) {
@@ -156,26 +193,57 @@ export function ConversationView({
                 <span className="header-path">{shortenPath(workspacePath, 38)}</span>
               </span>
               <span className="dot">·</span>
-              <span>{conversation.hostName}</span>
-              <span className="dot">·</span>
-              <span>
-                {conversation.local
-                  ? "本机 · 工作区与环境统一"
-                  : `文件 ${conversation.filesSide === "B" ? "B" : "A"} · ${envLabel(envAllowOf(conversation))}`}
-              </span>
+              {shared ? (
+                <>
+                  <span>来自 {shared.peerName}</span>
+                  <span className="dot">·</span>
+                  <span>{shared.workspaceName}</span>
+                  <span className="dot">·</span>
+                  <span>
+                    {sharedModeReadOnly || shared.mode === "read" ? "共享 · 只读" : "共享 · 可继续"}
+                    {shared.online ? "" : " · 离线"}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>{conversation.hostName}</span>
+                  <span className="dot">·</span>
+                  <span>
+                    {conversation.local
+                      ? "本机 · 工作区与环境统一"
+                      : `文件 ${conversation.filesSide === "B" ? "B" : "A"} · ${envLabel(envAllowOf(conversation))}`}
+                  </span>
+                </>
+              )}
             </div>
           </div>
         </div>
         <div className="header-right">
+          {shared ? (
+            <span className="pill shared-pill">
+              <Laptop size={11} />
+              {shared.peerName}
+            </span>
+          ) : null}
           <StatusPill conversation={conversation} connected={connected} blocked={blocked} />
-          <button
-            className="icon-btn"
-            title="删除对话"
-            onClick={onDelete}
-            disabled={running || busy}
-          >
-            <Trash2 size={15} />
-          </button>
+          {shared ? (
+            <span
+              className="icon-btn"
+              title="共享会话由对方电脑管理，不能在本地删除"
+              style={{ opacity: 0.45, cursor: "default" }}
+            >
+              <ShieldCheck size={15} />
+            </span>
+          ) : (
+            <button
+              className="icon-btn"
+              title="删除对话"
+              onClick={onDelete}
+              disabled={running || busy}
+            >
+              <Trash2 size={15} />
+            </button>
+          )}
         </div>
       </header>
 
@@ -260,6 +328,8 @@ export function ConversationView({
           {conversation.pendingPermission ? (
             <PermissionCard
               permission={conversation.pendingPermission}
+              disabled={permissionDisabled}
+              note={permissionNote}
               onReply={async (optionId) => {
                 const result = await onReplyPermission(
                   conversation.pendingPermission!.requestId,

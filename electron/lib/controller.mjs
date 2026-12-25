@@ -32,6 +32,7 @@ import {
 } from "./ssh.mjs";
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
+import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 
 const STATUS_LABELS = {
   idle: "就绪",
@@ -257,6 +258,7 @@ export class Controller extends EventEmitter {
     this.emitTimer = null;
     this.broadcastQueued = false;
     this.loaded = false;
+    this.initPeer();
   }
 
   // -------------------------------------------------------------------------
@@ -318,6 +320,7 @@ export class Controller extends EventEmitter {
       conv.pendingPermission = null;
     }
     this.loaded = true;
+    this.afterPeerLoad();
     this.save();
     this.emitState();
   }
@@ -482,6 +485,7 @@ export class Controller extends EventEmitter {
       conversations: this.state.conversations.map((conv) => this.publicConversation(conv)),
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
+      ...this.peerSnapshotFields(),
     };
   }
 
@@ -915,6 +919,7 @@ export class Controller extends EventEmitter {
       }
       this.persistLatestAssistant(conv);
     }
+    this.broadcastPeerCatalog();
   }
 
   /**
@@ -946,6 +951,7 @@ export class Controller extends EventEmitter {
     this.markProfileDisconnected(profileId);
     this.save();
     this.emitState();
+    this.broadcastPeerCatalog();
   }
 
   // -------------------------------------------------------------------------
@@ -1110,6 +1116,7 @@ export class Controller extends EventEmitter {
       });
       this.save();
       this.emitState();
+      this.broadcastPeerCatalog();
       return { ok: true, id };
     } catch (error) {
       conv.status = "error";
@@ -1200,6 +1207,7 @@ export class Controller extends EventEmitter {
   }
 
   async sendPrompt(conversationId, text) {
+    if (isPeerConversationId(conversationId)) return this.sendSharedPrompt(conversationId, text);
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "消息不能为空" };
@@ -1246,6 +1254,7 @@ export class Controller extends EventEmitter {
       this.runtime.set(conv.id, entry);
       this.save();
       this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
 
       const profile = rt.profile;
       const agent = rt.agent;
@@ -1298,6 +1307,8 @@ export class Controller extends EventEmitter {
     this.persistLatestAssistant(conv);
     this.save();
     this.emitState();
+    this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
+    this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
   }
 
   applyUpdate(conv, turnId, update) {
@@ -1307,6 +1318,7 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       this.save();
       this.emitState();
+      this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId: turnId || null, update });
       return;
     }
     if (update.sessionUpdate === "current_mode_update") {
@@ -1314,12 +1326,14 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       this.save();
       this.emitState();
+      this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId: turnId || null, update });
       return;
     }
     if (conv.status !== "running" && conv.status !== "disconnected") return;
     if (!turnId) return;
     const entry = this.runtime.get(conv.id);
     if (!entry || entry.turnId !== turnId) return;
+    this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId, update });
     const assistant = [...conv.messages].reverse().find((m) => m.role === "assistant");
     if (!assistant) return;
     if (!Array.isArray(assistant.blocks)) assistant.blocks = [];
@@ -1405,6 +1419,13 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       this.save();
       this.emitState();
+      this.broadcastPeerEvent("session.permission", {
+        conversationId: conv.id,
+        turnId: params.turnId || null,
+        requestId: conv.pendingPermission.requestId,
+        toolCall: conv.pendingPermission.toolCall,
+        options: conv.pendingPermission.options,
+      });
       return;
     }
     if (msg.method === "session.exited") {
@@ -1419,6 +1440,11 @@ export class Controller extends EventEmitter {
         this.persistLatestAssistant(conv);
         this.save();
         this.emitState();
+        this.broadcastPeerEvent("session.exited", {
+          conversationId: conv.id,
+          code: params.code ?? null,
+          signal: params.signal ?? null,
+        });
       }
     }
   }
@@ -1458,6 +1484,7 @@ export class Controller extends EventEmitter {
   // -------------------------------------------------------------------------
 
   async cancelTurn(conversationId) {
+    if (isPeerConversationId(conversationId)) return this.cancelSharedTurn(conversationId);
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
@@ -1468,6 +1495,7 @@ export class Controller extends EventEmitter {
       conv.cancelling = true;
       conv.statusText = "正在停止…";
       this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -1475,6 +1503,9 @@ export class Controller extends EventEmitter {
   }
 
   async replyPermission(conversationId, requestId, optionId) {
+    if (isPeerConversationId(conversationId)) {
+      return this.replySharedPermission(conversationId, requestId, optionId);
+    }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
@@ -1488,6 +1519,7 @@ export class Controller extends EventEmitter {
       );
       if (conv.pendingPermission?.requestId === requestId) conv.pendingPermission = null;
       this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
@@ -1495,6 +1527,7 @@ export class Controller extends EventEmitter {
   }
 
   async setOption(conversationId, configId, value) {
+    if (isPeerConversationId(conversationId)) return this.setSharedOption(conversationId, configId, value);
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
@@ -1515,6 +1548,9 @@ export class Controller extends EventEmitter {
   }
 
   async deleteConversation(conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: "共享会话由对方电脑管理，不能在这里删除；可在「附近电脑」里取消配对" };
+    }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
@@ -1535,6 +1571,7 @@ export class Controller extends EventEmitter {
     }
     this.save();
     this.emitState();
+    this.broadcastPeerCatalog();
     return { ok: true };
   }
 
@@ -1546,6 +1583,7 @@ export class Controller extends EventEmitter {
   }
 
   dispose() {
+    this.disposePeer();
     for (const conv of this.state.conversations) {
       this.persistLatestAssistant(conv);
     }
@@ -1559,6 +1597,8 @@ export class Controller extends EventEmitter {
     this.flush();
   }
 }
+
+Object.assign(Controller.prototype, peerMethods);
 
 function publicHostInfo(info) {
   if (!info) return null;

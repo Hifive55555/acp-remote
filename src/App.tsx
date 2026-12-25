@@ -2,15 +2,28 @@ import { AlertTriangle, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDemoBridge, type AcpRemoteBridge } from "./lib/bridge";
 import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfile } from "./lib/types";
-import { EMPTY_SNAPSHOT } from "./lib/types";
+import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import { NewConversationModal } from "./components/NewConversationModal";
+import { PeersModal } from "./components/PeersModal";
 import { ServerModal } from "./components/ServerModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
 
 type Toast = { text: string; error?: boolean };
+
+/** Tolerate snapshots from a controller that predates the peer fields. */
+function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
+  return {
+    ...state,
+    peers: state.peers ?? [],
+    discoveredPeers: state.discoveredPeers ?? [],
+    sharedConversations: state.sharedConversations ?? [],
+    pendingPeerPairings: state.pendingPeerPairings ?? [],
+    peerSettings: { ...EMPTY_PEER_SETTINGS, ...(state.peerSettings || {}) },
+  };
+}
 
 function initialTheme(): "light" | "dark" {
   const saved = localStorage.getItem("acp-remote-theme");
@@ -28,6 +41,7 @@ export default function App() {
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
+  const [peersOpen, setPeersOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -48,11 +62,11 @@ export default function App() {
     let alive = true;
     void api.getState().then((state) => {
       if (!alive) return;
-      setSnapshot(state);
+      setSnapshot(normalizeSnapshot(state));
       setLoaded(true);
     });
     const off = api.onState((state) => {
-      if (alive) setSnapshot(state);
+      if (alive) setSnapshot(normalizeSnapshot(state));
     });
     return () => {
       alive = false;
@@ -83,8 +97,13 @@ export default function App() {
   }, []);
 
   const selected = useMemo(
-    () => snapshot.conversations.find((conv) => conv.id === selectedId) ?? snapshot.conversations[0] ?? null,
-    [snapshot.conversations, selectedId],
+    () =>
+      snapshot.conversations.find((conv) => conv.id === selectedId) ??
+      snapshot.sharedConversations.find((conv) => conv.id === selectedId) ??
+      snapshot.conversations[0] ??
+      snapshot.sharedConversations[0] ??
+      null,
+    [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selected?.id ?? null;
   const connected = snapshot.connection.status === "online";
@@ -151,7 +170,12 @@ export default function App() {
   const deleteConversation = useCallback(
     async (id: string) => {
       const conv = snapshot.conversations.find((c) => c.id === id);
-      if (!conv) return;
+      if (!conv) {
+        if (snapshot.sharedConversations.some((c) => c.id === id)) {
+          showToast("共享会话由对方电脑管理，不能在本地删除", true);
+        }
+        return;
+      }
       if (!window.confirm(`删除对话「${conv.title}」？本机工作区文件不会删除。`)) return;
       const result = await api.deleteConversation(id);
       if (!result.ok) {
@@ -159,14 +183,17 @@ export default function App() {
         return;
       }
       if (selectedId === id) {
-        const next = snapshot.conversations.find((c) => c.id !== id);
+        const next =
+          snapshot.conversations.find((c) => c.id !== id) ??
+          snapshot.sharedConversations.find((c) => c.id !== id) ??
+          null;
         setSelectedId(next?.id ?? null);
         if (next) localStorage.setItem("acp-remote-selected", next.id);
         else localStorage.removeItem("acp-remote-selected");
       }
       showToast("已删除对话");
     },
-    [api, snapshot.conversations, selectedId, showToast],
+    [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showToast],
   );
 
   const refreshHarnesses = useCallback(async () => {
@@ -203,6 +230,7 @@ export default function App() {
         onSelect={selectConversation}
         onNew={() => openNewConversation(null)}
         onOpenServer={() => setServerOpen(true)}
+        onOpenPeers={() => setPeersOpen(true)}
         onDelete={(id) => void deleteConversation(id)}
         onReconnect={reconnect}
         onDisconnect={() => void disconnect()}
@@ -243,6 +271,13 @@ export default function App() {
         snapshot={snapshot}
         onClose={() => setServerOpen(false)}
         onConnect={connectProfile}
+      />
+      <PeersModal
+        open={peersOpen}
+        snapshot={snapshot}
+        api={api}
+        onClose={() => setPeersOpen(false)}
+        onCreated={selectConversation}
       />
       <NewConversationModal
         open={newConvOpen}

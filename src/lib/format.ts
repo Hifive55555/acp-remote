@@ -1,3 +1,5 @@
+import type { Conversation, ServerProfile, SharedConversation } from "./types";
+
 export function timeAgo(iso: string): string {
   const then = new Date(iso).getTime();
   if (!Number.isFinite(then)) return "";
@@ -152,4 +154,130 @@ export function toolStatusLabel(status: string): string {
     default:
       return status;
   }
+}
+
+/* Workspace / shared grouping -------------------------------------------------
+ * Pure functions used by the sidebar: conversations are grouped by workspace so
+ * that multiple chats in the same directory show up under one collapsible group.
+ */
+
+export type WorkspaceConversationGroup = {
+  /** `local|<workspaceLocal>` for localhost chats, `<profileId>|<filesPath>` otherwise. */
+  key: string;
+  workspacePath: string;
+  /** Group title: basename of the workspace path. */
+  name: string;
+  /** Machine label: "本机" for localhost chats, otherwise profile name / host name / "服务器". */
+  machine: string;
+  local: boolean;
+  /** Latest `updatedAt` among the conversations in this group. */
+  updatedAt: string;
+  conversations: Conversation[];
+};
+
+export type SharedWorkspaceGroup = {
+  /** `<peerId>|<workspaceId>`. */
+  key: string;
+  peerId: string;
+  peerName: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
+  mode: "read" | "continue";
+  readOnly: boolean;
+  online: boolean;
+  updatedAt: string;
+  conversations: SharedConversation[];
+};
+
+function timestamp(iso: string | null | undefined): number {
+  const value = new Date(iso || "").getTime();
+  return Number.isFinite(value) ? value : 0;
+}
+
+/** Stable grouping key for a conversation: local chats stay on this machine. */
+export function workspaceGroupKey(conv: Conversation): string {
+  if (conv.local) return `local|${conv.workspaceLocal || ""}`;
+  return `${conv.profileId || ""}|${filesPathOf(conv)}`;
+}
+
+/**
+ * Group conversations by workspace.
+ * Groups are sorted by their latest `updatedAt` (descending); conversations
+ * inside each group are sorted by `updatedAt` (descending) as well.
+ * Localhost conversations (`conv.local`) are grouped under the local workspace.
+ */
+export function groupConversationsByWorkspace(
+  conversations: Conversation[],
+  profiles: ServerProfile[] = [],
+): WorkspaceConversationGroup[] {
+  const groups = new Map<string, WorkspaceConversationGroup>();
+  for (const conv of conversations) {
+    const local = Boolean(conv.local);
+    const workspacePath = local ? conv.workspaceLocal || "" : filesPathOf(conv);
+    const key = workspaceGroupKey(conv);
+    let group = groups.get(key);
+    if (!group) {
+      const profile = profiles.find((p) => p.id === conv.profileId);
+      group = {
+        key,
+        workspacePath,
+        name: baseName(workspacePath) || "未命名工作区",
+        machine: local ? "本机" : profile?.name || conv.hostName || "服务器",
+        local,
+        updatedAt: conv.updatedAt,
+        conversations: [],
+      };
+      groups.set(key, group);
+    }
+    group.conversations.push(conv);
+    if (timestamp(conv.updatedAt) > timestamp(group.updatedAt)) group.updatedAt = conv.updatedAt;
+  }
+  const result = [...groups.values()];
+  for (const group of result) {
+    group.conversations.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
+  }
+  result.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
+  return result;
+}
+
+/**
+ * Group shared conversations (attached from peer machines) by peer + workspace.
+ * Sorted by latest `updatedAt` (descending), conversations inside sorted too.
+ */
+export function groupSharedConversations(sharedConversations: SharedConversation[]): SharedWorkspaceGroup[] {
+  const groups = new Map<string, SharedWorkspaceGroup>();
+  for (const conv of sharedConversations) {
+    const shared = conv.shared;
+    const key = `${shared.peerId}|${shared.workspaceId}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        peerId: shared.peerId,
+        peerName: shared.peerName,
+        workspaceId: shared.workspaceId,
+        workspaceName: shared.workspaceName || baseName(shared.workspacePath) || "共享工作区",
+        workspacePath: shared.workspacePath,
+        mode: shared.mode,
+        readOnly: shared.readOnly,
+        online: shared.online,
+        updatedAt: conv.updatedAt,
+        conversations: [],
+      };
+      groups.set(key, group);
+    }
+    group.conversations.push(conv);
+    // A group only counts as online/read-only when necessary: usable if any chat is online,
+    // read-only only when every chat is read-only.
+    group.online = group.online || shared.online;
+    group.readOnly = group.readOnly && shared.readOnly;
+    if (timestamp(conv.updatedAt) > timestamp(group.updatedAt)) group.updatedAt = conv.updatedAt;
+  }
+  const result = [...groups.values()];
+  for (const group of result) {
+    group.conversations.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
+  }
+  result.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
+  return result;
 }

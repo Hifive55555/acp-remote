@@ -1,4 +1,11 @@
-import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfile } from "./types";
+import type {
+  ActionResult,
+  AppSnapshot,
+  CreateConversationOptions,
+  PeerSettings,
+  ServerProfile,
+} from "./types";
+import { EMPTY_PEER_SETTINGS } from "./types";
 
 export type AcpRemoteBridge = {
   platform: string;
@@ -14,6 +21,23 @@ export type AcpRemoteBridge = {
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
+  // Peer / LAN collaboration -------------------------------------------------
+  scanPeers(): Promise<ActionResult>;
+  beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
+  confirmPeerPair(input: { pairingId: string; code: string }): Promise<ActionResult>;
+  approvePeerPairing(pairingId: string): Promise<ActionResult>;
+  rejectPeerPairing(pairingId: string): Promise<ActionResult>;
+  connectPeer(peerId: string): Promise<ActionResult>;
+  disconnectPeer(peerId: string): Promise<ActionResult>;
+  unpairPeer(peerId: string): Promise<ActionResult>;
+  setPeerApprove(peerId: string, approve: "owner" | "peer"): Promise<ActionResult>;
+  setPeerSettings(patch: Partial<PeerSettings>): Promise<ActionResult>;
+  createSharedConversation(input: {
+    peerId: string;
+    workspaceId: string;
+    harnessId?: string;
+    title?: string;
+  }): Promise<ActionResult & { conversationId?: string }>;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
 };
 
@@ -166,8 +190,109 @@ export function createDemoBridge(): AcpRemoteBridge {
     ],
     sshAliases: [{ alias: "buildbox", hostname: "10.0.0.5", user: "root", port: 22, identityFile: null }],
     loadError: null,
+    peers: [
+      {
+        id: "demo-peer",
+        name: "小明的电脑",
+        platform: "win32",
+        address: "192.168.1.23",
+        port: 45872,
+        online: true,
+        lastSeenAt: now,
+        approve: "peer",
+        hostName: "WIN-DEVBOX",
+        harnesses: [{ id: "dsh", kind: "dsh", name: "DeepSeek Harness", available: true }],
+      },
+      {
+        id: "demo-peer-2",
+        name: "客厅台式机",
+        platform: "linux",
+        address: "192.168.1.42",
+        port: 45872,
+        online: false,
+        lastSeenAt: now,
+        approve: "owner",
+        hostName: null,
+        harnesses: [],
+      },
+    ],
+    discoveredPeers: [
+      {
+        peerId: "demo-peer",
+        name: "小明的电脑",
+        hostname: "WIN-DEVBOX",
+        platform: "win32",
+        address: "192.168.1.23",
+        port: 45872,
+        paired: true,
+        expiresAt: Date.now() + 60000,
+      },
+      {
+        peerId: "demo-peer-3",
+        name: "书房 Mac",
+        hostname: "mac-studio",
+        platform: "darwin",
+        address: "192.168.1.66",
+        port: 45872,
+        paired: false,
+        expiresAt: Date.now() + 60000,
+      },
+    ],
+    sharedConversations: [
+      {
+        id: "peer:demo-peer:demo-conv",
+        title: "acp-remote",
+        createdAt: now,
+        updatedAt: now,
+        profileId: "demo",
+        hostName: "WIN-DEVBOX",
+        harnessId: "dsh",
+        harnessKind: "dsh",
+        harnessLabel: "DeepSeek Harness · 0.3.0-rc.4",
+        workspaceLocal: "/home/user/Projects/acp-remote",
+        workspaceRemote: "",
+        nativeSessionId: null,
+        agentInfo: { name: "deepseek-harness-acp", version: "0.0.1" },
+        configOptions: [],
+        usage: null,
+        currentModeId: null,
+        pendingPermission: null,
+        status: "idle",
+        statusText: null,
+        error: null,
+        lastSyncedAt: now,
+        messages: [
+          { id: "sm1", role: "user", text: "帮我看看这个目录里有什么。", at: now },
+          {
+            id: "sm2",
+            role: "assistant",
+            at: now,
+            blocks: [
+              {
+                type: "text",
+                text: "这是从小明的电脑共享过来的会话：**会话仍在对方电脑上执行**，文件不会复制，记录也归对方所有。",
+              },
+            ],
+          },
+        ],
+        shared: {
+          peerId: "demo-peer",
+          peerName: "小明的电脑",
+          workspaceId: "ws-acp-remote",
+          workspaceName: "acp-remote",
+          workspacePath: "/home/user/Projects/acp-remote",
+          mode: "continue",
+          attached: true,
+          readOnly: false,
+          online: true,
+        },
+      },
+    ],
+    pendingPeerPairings: [],
+    peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: "我的电脑" },
   };
   const reply = (): Promise<ActionResult> => Promise.resolve({ ok: true });
+  const demoUnavailable = (): Promise<ActionResult> => Promise.resolve({ ok: false, error: "演示模式：未连接真实附近电脑" });
   return {
     platform: "linux",
     getState: async () => snapshot,
@@ -188,6 +313,31 @@ export function createDemoBridge(): AcpRemoteBridge {
     replyPermission: reply,
     setOption: reply,
     deleteConversation: reply,
+    scanPeers: async () => {
+      emit();
+      return { ok: true };
+    },
+    beginPeerPair: async () => ({ ok: false, error: "演示模式：无法配对附近电脑" }),
+    confirmPeerPair: async () => ({ ok: false, error: "演示模式：无法配对附近电脑" }),
+    approvePeerPairing: demoUnavailable,
+    rejectPeerPairing: demoUnavailable,
+    connectPeer: demoUnavailable,
+    disconnectPeer: demoUnavailable,
+    unpairPeer: demoUnavailable,
+    setPeerApprove: async (peerId, approve) => {
+      snapshot = {
+        ...snapshot,
+        peers: snapshot.peers.map((peer) => (peer.id === peerId ? { ...peer, approve } : peer)),
+      };
+      emit();
+      return { ok: true };
+    },
+    setPeerSettings: async (patch) => {
+      snapshot = { ...snapshot, peerSettings: { ...snapshot.peerSettings, ...patch } };
+      emit();
+      return { ok: true };
+    },
+    createSharedConversation: async () => ({ ok: false, error: "演示模式：无法创建共享会话" }),
     onState: (callback) => {
       listeners.add(callback);
       return () => listeners.delete(callback);
