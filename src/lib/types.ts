@@ -204,6 +204,8 @@ export type PeerInfo = {
   address: string;
   port: number;
   online: boolean;
+  /** A 侧：刚连上时正在拉取对方工作区与会话（连接后自动同步）。 */
+  syncing?: boolean;
   lastSeenAt: string | null;
   /** C 侧：该 peer 的审批权；默认 "owner" = 由我确认， "peer" = 由对方确认。 */
   approve: "owner" | "peer";

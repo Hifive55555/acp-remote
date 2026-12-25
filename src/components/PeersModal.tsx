@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createDemoBridge, type AcpRemoteBridge } from "../lib/bridge";
-import type { ActionResult, AppSnapshot, PeerInfo } from "../lib/types";
+import type { ActionResult, AppSnapshot, PeerInfo, PeerSettings } from "../lib/types";
 import { Modal, Spinner } from "./ui";
 
 function platformLabel(platform: string): string {
@@ -100,10 +100,17 @@ export function PeersModal({
     if (!open) return;
     setEnabled(peerSettings.enabled);
     setDiscoverable(peerSettings.discoverable);
-    setShareMode(peerSettings.shareMode);
+    // Listening implies sharing (the store normalizes enabled+off to
+    // "continue"); keep the form consistent if an older snapshot says "off".
+    setShareMode(peerSettings.shareMode === "off" && peerSettings.enabled ? "continue" : peerSettings.shareMode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, peerSettings.enabled, peerSettings.discoverable, peerSettings.shareMode]);
+
+  useEffect(() => {
+    if (!open) return;
     setName(peerSettings.name);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, peerSettings.enabled, peerSettings.discoverable, peerSettings.shareMode, peerSettings.name]);
+  }, [open, peerSettings.name]);
 
   if (!open) return null;
 
@@ -123,12 +130,6 @@ export function PeersModal({
     }
   };
 
-  const settingsDirty =
-    enabled !== peerSettings.enabled ||
-    discoverable !== peerSettings.discoverable ||
-    shareMode !== peerSettings.shareMode ||
-    name.trim() !== (peerSettings.name || "");
-
   const saveSettings = async () => {
     if (!name.trim()) {
       setError("本机显示名不能为空");
@@ -143,6 +144,44 @@ export function PeersModal({
       }),
     );
     if (res?.ok) setNotice("共享设置已保存");
+  };
+
+  // Toggles and share mode save immediately, so turning on sharing is one
+  // click rather than "toggle + pick mode + save".
+  const patchSettings = async (patch: Partial<PeerSettings>) => {
+    const res = await run("settings", () => api.setPeerSettings(patch));
+    if (res?.ok) setNotice("共享设置已保存");
+    return res;
+  };
+
+  const toggleDiscoverable = async () => {
+    if (discoverable) {
+      await patchSettings({ discoverable: false });
+      return;
+    }
+    // Discovery is answered by the peer listener, and listening shares the
+    // workspaces; turning discovery on enables both in one step.
+    await patchSettings({
+      discoverable: true,
+      enabled: true,
+      ...(shareMode === "off" ? { shareMode: "continue" as const } : {}),
+    });
+  };
+
+  const toggleEnabled = async () => {
+    if (enabled) {
+      await patchSettings({ enabled: false, discoverable: false });
+      return;
+    }
+    await patchSettings({
+      enabled: true,
+      ...(shareMode === "off" ? { shareMode: "continue" as const } : {}),
+    });
+  };
+
+  const chooseShareMode = async (mode: "read" | "continue") => {
+    if (mode === shareMode) return;
+    await patchSettings({ shareMode: mode });
   };
 
   const scan = async () => {
@@ -185,7 +224,14 @@ export function PeersModal({
         return next;
       });
       setOutgoing((prev) => (prev && prev.pairingId === pairingId ? null : prev));
-      setNotice(`已与 ${peerName || "对方电脑"} 完成配对`);
+      const name = peerName || res.peerName || "对方电脑";
+      if (res.connected) {
+        setNotice(`已与 ${name} 完成配对并自动连接，共享工作区已同步`);
+      } else {
+        setNotice(
+          `已与 ${name} 完成配对，但自动连接失败：${res.connectError || "未知错误"}；可在下方点“重新连接”`,
+        );
+      }
     }
   };
 
@@ -329,13 +375,8 @@ export function PeersModal({
               aria-checked={discoverable}
               aria-label="允许被发现"
               className={`switch ${discoverable ? "on" : ""}`}
-              onClick={() => {
-                const next = !discoverable;
-                setDiscoverable(next);
-                // Discovery is answered by the peer listener, so turning it on also
-                // turns on pairing/listening.
-                if (next) setEnabled(true);
-              }}
+              disabled={savingSettings}
+              onClick={() => void toggleDiscoverable()}
             >
               <span />
             </button>
@@ -343,7 +384,7 @@ export function PeersModal({
           <div className="toggle-row">
             <div className="toggle-info">
               <div className="toggle-title">允许配对与连接（启动监听）</div>
-              <div className="toggle-sub">其他电脑可以与本机配对并连接，查看此处共享的工作区</div>
+              <div className="toggle-sub">其他电脑可以与本机配对并连接，自动同步此处共享的工作区与会话</div>
             </div>
             <button
               type="button"
@@ -351,48 +392,47 @@ export function PeersModal({
               aria-checked={enabled}
               aria-label="允许配对与连接"
               className={`switch ${enabled ? "on" : ""}`}
-              onClick={() => {
-                const next = !enabled;
-                setEnabled(next);
-                if (!next) setDiscoverable(false);
-              }}
+              disabled={savingSettings}
+              onClick={() => void toggleEnabled()}
             >
               <span />
             </button>
           </div>
-          <div className="field" style={{ marginTop: 2 }}>
-            <div className="field-label">共享模式</div>
-            <div className="segmented three">
-              <button
-                type="button"
-                className={shareMode === "off" ? "active" : ""}
-                onClick={() => setShareMode("off")}
-              >
-                关闭共享
-              </button>
-              <button
-                type="button"
-                className={shareMode === "read" ? "active" : ""}
-                onClick={() => setShareMode("read")}
-              >
-                只读
-              </button>
-              <button
-                type="button"
-                className={shareMode === "continue" ? "active" : ""}
-                onClick={() => setShareMode("continue")}
-              >
-                可继续
-              </button>
-            </div>
-            <div className="field-hint">
-              {shareMode === "off"
-                ? "不共享任何工作区；已配对的电脑无法附着会话。"
-                : shareMode === "read"
+          {enabled ? (
+            <div className="field" style={{ marginTop: 2 }}>
+              <div className="field-label">共享模式</div>
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={shareMode === "read" ? "active" : ""}
+                  disabled={savingSettings}
+                  onClick={() => void chooseShareMode("read")}
+                >
+                  只读
+                </button>
+                <button
+                  type="button"
+                  className={shareMode === "continue" ? "active" : ""}
+                  disabled={savingSettings}
+                  onClick={() => void chooseShareMode("continue")}
+                >
+                  可继续
+                </button>
+              </div>
+              <div className="field-hint">
+                {shareMode === "read"
                   ? "对方只能查看工作区与会话记录，不能发送消息继续对话。"
                   : "对方可以附着共享工作区并发送消息继续对话；工具审批默认仍由本机确认。"}
+              </div>
+              <div className="field-hint">
+                对方配对并连接后会自动同步这里的工作区与会话，无需逐个选择或手动同步。
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="field-hint">
+              打开「允许配对与连接」后，对方配对完成即自动连接，并自动同步这里的工作区与会话；只读 / 可继续可随时切换。
+            </div>
+          )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
             <div className="field">
               <label className="field-label" htmlFor="peer-name">
@@ -423,10 +463,16 @@ export function PeersModal({
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
-            {settingsDirty ? <span className="field-hint">有未保存的修改</span> : null}
-            <button className="btn primary sm" onClick={() => void saveSettings()} disabled={savingSettings || !settingsDirty}>
+            {name.trim() !== (peerSettings.name || "") ? (
+              <span className="field-hint">显示名有未保存的修改</span>
+            ) : null}
+            <button
+              className="btn primary sm"
+              onClick={() => void saveSettings()}
+              disabled={savingSettings || name.trim() === (peerSettings.name || "")}
+            >
               {savingSettings ? <Spinner size={12} /> : null}
-              保存共享设置
+              保存显示名
             </button>
           </div>
         </div>
@@ -449,6 +495,10 @@ export function PeersModal({
           <div className="profile-list">
             {discoveredPeers.map((item) => {
               const bkey = `pair:${item.address}:${item.port}`;
+              const pairedPeer = item.paired ? peers.find((peer) => peer.id === item.peerId) : null;
+              const ckey = pairedPeer ? `connect:${pairedPeer.id}` : "";
+              const alreadyConnected = Boolean(pairedPeer?.online);
+              const busy = busyKey === bkey || (ckey !== "" && busyKey === ckey);
               return (
                 <div key={`${item.peerId}:${item.address}:${item.port}`} className="profile-item">
                   <span className="workspace-icon">
@@ -468,12 +518,34 @@ export function PeersModal({
                   </div>
                   <button
                     className="btn sm"
-                    disabled={item.paired || busyKey !== null}
-                    title={item.paired ? "已配对，可在下方「已配对的电脑」中连接" : undefined}
-                    onClick={() => void beginPair(item.address, item.port, item.name)}
+                    disabled={busyKey !== null || (item.paired && (!pairedPeer || alreadyConnected))}
+                    title={
+                      item.paired
+                        ? alreadyConnected
+                          ? "已连接"
+                          : "已配对但当前未连接，点击重新连接"
+                        : undefined
+                    }
+                    onClick={() => {
+                      if (item.paired) {
+                        if (pairedPeer && !pairedPeer.online) void connectPeer(pairedPeer);
+                      } else {
+                        void beginPair(item.address, item.port, item.name);
+                      }
+                    }}
                   >
-                    {busyKey === bkey ? <Spinner size={12} /> : <Link2 size={12} />}
-                    {item.paired ? "已配对" : "配对"}
+                    {busy ? (
+                      <Spinner size={12} />
+                    ) : item.paired ? (
+                      alreadyConnected ? (
+                        <Check size={12} />
+                      ) : (
+                        <Wifi size={12} />
+                      )
+                    ) : (
+                      <Link2 size={12} />
+                    )}
+                    {item.paired ? (alreadyConnected ? "已连接" : "连接") : "配对"}
                   </button>
                 </div>
               );
@@ -656,7 +728,7 @@ export function PeersModal({
                       <div className="profile-item-name">
                         {peer.name}
                         <span className={`ws-badge ${peer.online ? "paired" : "offline"}`} style={{ marginLeft: 6 }}>
-                          {peer.online ? "在线" : "离线"}
+                          {peer.syncing ? "同步中…" : peer.online ? "在线" : "离线"}
                         </span>
                         {isGuest ? (
                           <span
@@ -694,10 +766,11 @@ export function PeersModal({
                       <button
                         className="btn sm primary"
                         disabled={busyKey !== null}
+                        title="配对后会自动连接；对方稍后上线或断线后可点此重连"
                         onClick={() => void connectPeer(peer)}
                       >
                         {busyKey === `connect:${peer.id}` ? <Spinner size={12} /> : <Wifi size={12} />}
-                        连接
+                        重新连接
                       </button>
                     )}
                     {isGuest ? null : (
@@ -723,11 +796,12 @@ export function PeersModal({
                       <button
                         className="btn sm"
                         disabled={busyKey !== null}
+                        title="可选：在对方的共享工作区里新建一个对话（已有工作区与会话会自动同步，无需手动选择）"
                         onClick={() => openCreateFor(peer)}
                       >
                         {creating ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                         <Plus size={12} />
-                        共享会话
+                        新建共享会话
                       </button>
                     ) : null}
                     <button
@@ -753,7 +827,7 @@ export function PeersModal({
                         {workspaces.length === 0 ? (
                           <div className="hint-box">
                             {peer.online
-                              ? "对方还没有共享任何工作区（或正在加载）。请对方在「共享设置」中把共享模式设为只读/可继续并保存。"
+                              ? "对方还没有共享任何工作区（或正在加载）。请对方在「共享设置」中打开「允许配对与连接」并选择只读/可继续。"
                               : "连接后加载工作区"}
                           </div>
                         ) : (
@@ -838,6 +912,10 @@ export function PeersModal({
             })}
           </div>
         )}
+        <div className="field-hint">
+          <Wifi size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+          配对完成即自动连接；连接后对方共享的工作区与会话会自动同步到左侧「共享工作区」，无需逐个手动同步。断线或对方稍后上线时可点「重新连接」。
+        </div>
         <div className="field-hint">
           <ShieldCheck size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
           工具审批默认由本机确认；把某台电脑设为「对方可审批工具」后，对方可以直接批准/拒绝该电脑上的工具请求。

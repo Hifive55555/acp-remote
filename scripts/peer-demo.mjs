@@ -195,12 +195,10 @@ try {
 
   const confirmed = await a.confirmPeerPair({ pairingId: begin.pairingId, code: pending.code });
   if (!confirmed.ok) throw new Error(`A 输入配对码确认失败：${confirmed.error}`);
-  okMark("A 用配对码确认配对", `对端名称「${confirmed.peerName}」`);
+  if (!confirmed.connected) throw new Error(`配对成功但自动连接失败：${confirmed.connectError}`);
+  okMark("A 用配对码确认配对", `对端名称「${confirmed.peerName}」（配对即自动连接）`);
 
-  step("5. A 连接 C，拉取共享工作区和会话历史");
-  const connected = await a.connectPeer(found.peerId);
-  if (!connected.ok) throw new Error(`A 连接 C 失败：${connected.error}`);
-  okMark("A 已连接 C");
+  step("5. 配对后自动连接，并自动同步 C 的共享工作区和会话历史（无需再点连接/逐个同步）");
   const aPeer = a.getSnapshot().peers[0];
   info("A 看到的对端", `${aPeer.name}（role=${aPeer.role}，online=${aPeer.online}，默认审批方式=${aPeer.approve}）`);
 

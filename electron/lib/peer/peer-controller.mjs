@@ -79,6 +79,8 @@ const peerMethods = {
     /** A side: peerId -> discovered entry */
     this.discoveredPeers = new Map();
     this.peerRefreshTimers = new Map();
+    /** A side: peerId -> in-flight refresh promise (coalesces concurrent syncs) */
+    this.peerRefreshPromises = new Map();
     /** C side: conversationId -> Set<peerId> (attachments, informational for MVP) */
     this.peerAttachments = new Map();
     /** C side: turn completion waiters for peer session.prompt */
@@ -87,7 +89,7 @@ const peerMethods = {
     this.peerClient.on("event", (event) => this.onPeerEvent(event));
     this.peerClient.on("disconnected", (info) => this.onPeerDisconnected(info));
     this.peerClient.on("peers", () => this.emitState());
-    this.peerClient.on("connected", () => this.emitState());
+    this.peerClient.on("connected", (info) => this.onPeerConnected(info));
   },
 
   afterPeerLoad() {
@@ -101,6 +103,7 @@ const peerMethods = {
   disposePeer() {
     for (const timer of this.peerRefreshTimers.values()) clearTimeout(timer);
     this.peerRefreshTimers.clear();
+    this.peerRefreshPromises.clear();
     try {
       this.peerClient.stop();
     } catch {
@@ -433,6 +436,8 @@ const peerMethods = {
         address: this.peerClient.connection(record.id)?.address || live?.address || record.address || "",
         port: this.peerClient.connection(record.id)?.port || live?.port || (isOwner ? 0 : record.port || 0),
         online,
+        // A side: catalog/history sync is still in flight right after connecting.
+        syncing: online && live?.status === "syncing",
         // On C's side the policy lives in our store; on A's side it comes from C's peer.info.
         approve: isOwner ? (record.approve === "peer" ? "peer" : "owner") : live?.approve === "peer" ? "peer" : "owner",
         role: isOwner ? "owner" : "guest",
@@ -570,9 +575,23 @@ const peerMethods = {
   async confirmPeerPair(input = {}) {
     try {
       const peer = await this.peerClient.confirmPair({ pairingId: input.pairingId, code: input.code });
+      // Pairing completes the trust relationship; immediately open the
+      // connection so the user does not have to click "连接" a second time.
+      // The workspace catalog is then pulled automatically (see refreshPeer).
+      let connected = false;
+      let connectError = null;
+      try {
+        await this.peerClient.connect(peer.id);
+        await this.refreshPeer(peer.id);
+        connected = this.peerClient.isConnected(peer.id);
+      } catch (error) {
+        connectError = errorMessage(error);
+        this.peerLog("auto connect after pairing failed", peer.id, connectError);
+      }
       this.emitState();
-      return { ok: true, peerId: peer.id, peerName: peer.name };
+      return { ok: true, peerId: peer.id, peerName: peer.name, connected, connectError };
     } catch (error) {
+      this.emitState();
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -695,7 +714,24 @@ const peerMethods = {
   // A side: mirror C's catalog and messages
   // -------------------------------------------------------------------------
 
-  async refreshPeer(peerId) {
+  /**
+   * Pull the owner's info, shared workspace catalog and every shared
+   * conversation history. This is the "auto sync after connect" entry point:
+   * the connected hook calls it, pairing auto-connect awaits it, and
+   * catalog.changed / manual refreshes reuse the same in-flight promise.
+   */
+  refreshPeer(peerId) {
+    if (!this.peerClient.isConnected(peerId)) return Promise.resolve();
+    const inflight = this.peerRefreshPromises?.get(peerId);
+    if (inflight) return inflight;
+    const promise = this.performPeerRefresh(peerId).finally(() => {
+      if (this.peerRefreshPromises?.get(peerId) === promise) this.peerRefreshPromises.delete(peerId);
+    });
+    this.peerRefreshPromises?.set(peerId, promise);
+    return promise;
+  },
+
+  async performPeerRefresh(peerId) {
     if (!this.peerClient.isConnected(peerId)) return;
     try {
       const info = await this.peerClient.request(peerId, "peer.info", {}, 10000);
@@ -718,7 +754,18 @@ const peerMethods = {
       this.emitState();
     } catch (error) {
       this.peerLog("refresh failed", peerId, errorMessage(error));
-      this.onPeerDisconnected({ peerId, error: errorMessage(error) });
+      const state = this.peerState.get(peerId) || {};
+      const stillConnected = this.peerClient.isConnected(peerId);
+      state.status = stillConnected ? "online" : "offline";
+      state.error = errorMessage(error);
+      this.peerState.set(peerId, state);
+      if (stillConnected) {
+        // Keep the connection and cached mirrors; the next catalog.changed or
+        // manual refresh can recover without forcing a reconnect.
+        this.emitState();
+      } else {
+        this.onPeerDisconnected({ peerId, error: errorMessage(error) });
+      }
     }
   },
 
@@ -901,6 +948,24 @@ const peerMethods = {
       this.emitState();
       return;
     }
+  },
+
+  onPeerConnected({ peerId } = {}) {
+    if (!peerId) return;
+    const state = this.peerState.get(peerId) || {};
+    state.status = "syncing";
+    state.error = null;
+    this.peerState.set(peerId, state);
+    this.emitState();
+    // Connecting equals "sync the owner's workspaces and conversations".
+    // refreshPeer coalesces with a caller that is already awaiting it.
+    void this.refreshPeer(peerId).finally(() => {
+      const current = this.peerState.get(peerId);
+      if (current && current.status === "syncing") {
+        current.status = this.peerClient.isConnected(peerId) ? "online" : "offline";
+        this.emitState();
+      }
+    });
   },
 
   onPeerDisconnected({ peerId, error } = {}) {

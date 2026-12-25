@@ -60,11 +60,12 @@ C 的共享设置（`peers.json` 的 `settings`）：
 | --- | --- |
 | `enabled` | 是否启动对等监听（允许配对与连接）；默认 `false` |
 | `discoverable` | 是否应答局域网 UDP 探测；默认 `false` |
-| `shareMode` | `off`（不共享，目录为空）/ `read`（只读）/ `continue`（可继续）；默认 `off` |
+| `shareMode` | `off`（不共享，目录为空）/ `read`（只读）/ `continue`（可继续）；默认 `off`。开启监听（`enabled=true`）时若仍为 `off` 会自动规范为 `continue`，即“打开允许配对与连接”就等于共享，`off` 只表示没有在监听 |
 | `port` | 监听 TCP 端口，默认 `45872`；被占用时自动改用临时端口并写回设置 |
 | `name` | 本机显示名，默认主机名 |
 
 共享模式效果：`off` 时 `catalog.pull` 返回空、`conversation.history`/`attach` 返回 `EPERM`、`session.prompt`/`cancel`/`setOption`/`conversation.create` 返回 `EPERM`；`read` 可看工作区清单、会话摘要与历史、收事件、`attach`，但 `prompt`/`cancel`/`setOption`/`create` 都被 C 以 `EPERM` 拒绝，A 端输入框与相关控件禁用；`continue` 在 `read` 基础上可发消息、取消回合、改选项、在 C 授权时审批，并可在共享工作区新建会话。
+界面上的“允许被发现”“允许配对与连接”“只读/可继续”都是**点选即保存**（无需再点“保存”）；只有显示名需要单独保存。旧版本留下的 `enabled=true` + `shareMode="off"` 状态在加载时会自动升级为 `continue`，避免配对后看到空工作区。
 
 > “只读”**不是**文件浏览——第一版没有读取 C 文件内容的接口，A 看到的只是工作区路径/名称元数据与会话消息（含工具调用标题、输入摘要等）。
 
@@ -100,11 +101,11 @@ A 的侧边栏分两块：
 
 ### 5.2 配对流程
 
-1. **C 准备**：打开「附近电脑与共享」，在共享设置里打开“允许配对与连接”（要被扫描到还需“允许被发现”），选择共享模式，保存。
+1. **C 准备**：打开「附近电脑与共享」，打开“允许配对与连接”（要被扫描到还需“允许被发现”）。开启即共享（默认“可继续”；想只读可在“共享模式”里点“只读”），点选即保存。
 2. **A 发起**：扫描后点某台电脑的“配对”，或手动填地址+端口点“配对”。A 连到 C 的 TCP 端口发 `pair.begin`；C 生成 **6 位配对码**（120 秒有效），显示在 C 的“配对请求”里，同时显示 A 的名称、地址。
 3. **C 确认**：C 核对后点**允许**（也可“拒绝”，A 收 `EREJECTED`）；C 点允许前 A 提交配对码会得到 `EPAIR_PENDING`。
 4. **A 输入配对码**：A 输入 C 屏幕上的 6 位码并“确认配对”。C 校验通过后保存 A 的信任记录（含随机 token），并在 `pair.accepted` 里把 token 与自身身份用配对密钥加密封装给 A；A 解密校验后保存 C 的记录。配对连接随后关闭。
-5. **连接**：配对完成后双方出现在“已配对的电脑”里。A 点“连接”发起 `hello` 握手（见 §6.4），成功后拉取 `peer.info`/`catalog.pull`/`conversation.history`，侧边栏出现“共享工作区”。应用启动时 `autoConnectPeers()` 尽力自动重连已配对且记录中有地址/端口的 peer；失败只写日志，仍可手动点“连接”。
+5. **配对即连接、连接即同步**：A 确认配对码后，`confirmPeerPair` 立即用新 token 发起 `hello` 握手（见 §6.4）并拉取 `peer.info`/`catalog.pull`/`conversation.history`，返回 `{peerId, peerName, connected, connectError}`；A 的侧边栏自动出现“共享工作区”与 C 的全部会话历史，**不需要再点“连接”，也不需要逐个手动同步**。若自动连接失败（例如 C 刚退出或网络抖动），配对仍然有效，返回 `connected:false` 与 `connectError`，界面提示并保留“重新连接”按钮。应用启动时 `autoConnectPeers()` 仍会尽力自动重连已配对且记录中有地址/端口的 peer；每次 `connected` 事件都会触发一次自动同步（`refreshPeer` 会合并并发调用）。
 
 配对码由用户经可信渠道传递；C 的“允许”是必要步骤，拒绝或 120 秒超时则失败。C 端待处理配对最多 16 个。
 
@@ -114,7 +115,7 @@ A 的侧边栏分两块：
 - **C 端取消配对**：`unpairPeer` 先 `kickPeer` 给在线 peer 发 `peer.revoked` 并断开，再删除本机信任记录；A 收到 `peer.revoked` 后会断开、删除本机该 peer 的信任记录、清掉它的共享会话镜像并提示“对方已取消配对”，需重新配对。若 A 当时不在线（收不到通知），A 的旧记录仍在，重连会被 C 以 `ENOTRUSTED` 拒绝。
 - **A 端取消配对**：删除 A 的信任记录并断开，清掉该 peer 的共享会话镜像；C 侧记录不会自动删除（C 可自行取消配对）；重新配对会覆盖旧记录与 token。
 - **改审批方式**：立即生效并给 A 发 `catalog.changed`，A 重新拉取后更新 `approve`/`canApprove`。
-- **改共享模式/显示名**：保存后 C 广播 `catalog.changed`；A 刷新后目录与只读/可继续状态随之变化。
+- **改共享模式/显示名**：切换共享模式或保存显示名后 C 立即广播 `catalog.changed`；A 刷新后目录与只读/可继续状态随之变化。
 
 ### 5.4 防火墙与 AP 隔离排错
 
@@ -255,7 +256,7 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）；`peer
 ### 8.1 C（共享方）
 
 1. 左下角点“附近电脑”打开「附近电脑与共享」。
-2. “共享设置”：打开“允许配对与连接”（要被扫描到还需“允许被发现”）；选择共享模式（只读/可继续）；可改显示名；点“保存共享设置”。
+2. “共享设置”：打开“允许配对与连接”（要被扫描到还需“允许被发现”）；开启即共享，默认“可继续”，需要时点“只读”；开关和模式都是点选即保存。可改显示名（点“保存显示名”）。
 3. 对方发起配对后，“配对请求”出现对方名称、地址与 6 位配对码；核对后点“允许”，并把配对码告诉 A；不认识的请求点“拒绝”。
 4. 在“已配对的电脑”里管理：在线/离线、Host 主机名、可用 Harness；可切换“由我确认工具 / 对方可审批工具”，可“断开”或“取消配对”。
 5. 保持应用运行并保持当前连接的服务器不变（切服务器或退出时 Host 随之结束，A 的共享会话会离线/无法继续）。
@@ -265,7 +266,7 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）；`peer
 
 1. 打开「附近电脑与共享」→“扫描”等局域网应答；或“手动配对”填 C 的 `地址` 与端口（默认 `45872`）。
 2. 点某台电脑的“配对”；等 C 点“允许”后，输入 C 屏幕上的 6 位配对码并“确认配对”。
-3. 配对完成后在“已配对的电脑”里点“连接”。应用启动时会自动尝试重连已配对的 peer（尽力而为；失败或对方离线时手动点“连接”）。成功后可见 C 的 Host 主机名与可用 Harness。
+3. 配对成功即自动连接并自动同步：侧边栏直接出现 C 的共享工作区与会话历史，无需再点“连接”或逐个同步。应用启动时会自动尝试重连已配对的 peer（尽力而为）；对方稍后上线、断线或自动连接失败时，可点“重新连接”。
 4. 侧边栏“共享工作区”出现 C 共享的工作区组：`只读` 只能看历史与实时事件；`可继续` 可在输入框发消息、停止回合；审批按钮是否可点取决于 C 是否把本机设为“对方可审批工具”。
 5. 想在 C 的共享工作区新建会话：在“已配对的电脑”里点该电脑的“共享会话”→ 选共享工作区、Harness、可选标题 →“创建并打开”。要求 C 的共享模式为“可继续”，且 C 当前连接的就是该工作区所属的服务器。
 6. 用完后可“断开”；不再信任时“取消配对”（共享会话镜像随之移除）。
@@ -282,7 +283,7 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）；`peer
 - **端口/地址变化不自动跟随**：C 端口被占用时换临时端口、睡眠/切网后地址变化，A 已配对记录里的地址/端口不会自动更新（发现结果也不回写已配对记录）；需用新地址/端口重新配对，或让 C 用固定端口并留在同一局域网。C 监听 `0.0.0.0`，不支持只绑单网卡。
 - **没有 actor/审计日志**：A 的消息在 C 侧与本地消息无法区分；C 取消配对不会自动清掉 A 的旧记录（反之亦然）。
 - **配对阶段的安全限制**：见 §7.5（6 位码无速率限制、发现明文、无 TLS 证书、token/私钥明文落盘）。
-- **自动重连**：`autoConnectPeers()` 只在启动时尽力尝试，不做断线后台重连；失败需手动点“连接”。
+- **自动重连**：配对成功即自动连接、连接成功即自动同步工作区与会话；`autoConnectPeers()` 在启动时尽力重连已配对 peer。除此以外不做断线后台重连，失败或对方离线后需手动点“重新连接”。
 - **Windows**：对等代码平台中立（`node:net`/`node:dgram`/`node:crypto`）。已在真实 Windows 11 上验证：同一台 Windows 上两个实例（两个独立 state 目录的 Electron 界面）完整走通发现→配对→连接→共享会话→继续对话→审批；以及 Linux 与 Windows 之间的跨机发现/配对/继续（两个方向，Controller 级）。**两台物理 Windows 机器之间**的完整 GUI 流程尚未实测（见 §10.3 与 [docs/windows.md](windows.md) 第八节）；防火墙需放行监听端口，`0600` 语义不生效。
 - 没有 mDNS、公网中继、多主机 fabric。
 
@@ -304,11 +305,11 @@ pnpm test
 
 三个用例：
 
-1. **配对、只读共享与历史镜像**（`basic`）：默认双方 `peerSettings` 均为 `enabled:false`/`discoverable:false`/`shareMode:"off"`/`port:45872`；C 设 `enabled/discoverable/read` 并在指定端口监听；A 回环 `scanPeers` 发现 C → `beginPeerPair` → C 的 `pendingPeerPairings` 出现 6 位码 → C `approvePeerPairing` → A `confirmPeerPair` → `connectPeer`。A 侧 `peers` 仅 1 台、`role:"guest"`、`online:true`、`approve:"owner"`，A 自己的 `peerSettings.enabled` 仍为 `false`；A 的 `sharedConversations` 出现 `peer:<peerId>:<C 会话 id>`，带 `workspaceName`/`workspacePath`、`mode:"read"`、`readOnly:true`、`online:true`、`canApprove:false`、`blockedReason` 含“只读”，`messages` 与 C 完整历史一致；只读下 `sendPrompt` 失败（错误含“只读”）且镜像消息数/状态不变；A 的 `conversations` 不含任何 `peer:` 会话，C 的 `conversations` 仍只有自己那条且消息数不变。
+1. **配对即连接、自动同步、只读共享与历史镜像**（`basic`）：默认双方 `peerSettings` 均为 `enabled:false`/`discoverable:false`/`shareMode:"off"`/`port:45872`；C 设 `enabled/discoverable/read` 并在指定端口监听；A 回环 `scanPeers` 发现 C → `beginPeerPair` → C 的 `pendingPeerPairings` 出现 6 位码 → C `approvePeerPairing` → A `confirmPeerPair`。测试**不再调用 `connectPeer`**：断言 `confirmPeerPair` 返回 `connected:true`、`connectError:null`，A 的 `peers[0].online` 立即为 `true`，且 `sharedConversations` 已自动出现并带 C 的完整历史（配对后自动连接 + 自动同步，无需逐个手动同步）。A 侧 `peers` 仅 1 台、`role:"guest"`、`online:true`、`approve:"owner"`，A 自己的 `peerSettings.enabled` 仍为 `false`；A 的共享会话带 `workspaceName`/`workspacePath`、`mode:"read"`、`readOnly:true`、`online:true`、`canApprove:false`、`blockedReason` 含“只读”，`messages` 与 C 完整历史一致；只读下 `sendPrompt` 失败（错误含“只读”）且镜像消息数/状态不变；A 的 `conversations` 不含任何 `peer:` 会话，C 的 `conversations` 仍只有自己那条且消息数不变。
 2. **可继续 + 审批委托**（`permission`）：C 配对后切 `shareMode:"continue"`，A 经 `catalog.changed` 刷新为 `readOnly:false`、`blockedReason:null`；A `sendPrompt` 成功返回，回合在 C 运行；mock 触发审批时 A 与 C 看到同一 `requestId` 与选项；默认 `approve:"owner"` 下 A 的 `replyPermission` 被 A 的控制器直接拒绝（错误含“对方电脑确认”），C 待审批不变；C `setPeerApprove(peerId,"peer")` 后 A 的 `peers[0].approve==="peer"`、`shared.canApprove===true`，A 的 `replyPermission` 经 `session.permissionReply` 转到 C 的 `replyPermission`，回合完成；结束后双方消息角色序列/assistant 块类型/文本一致，C 本地记录写着 A 发的用户消息，A 本地 `conversations` 仍为空、C 仍 1 条。
 3. **断开保留离线缓存、取消配对清理两侧**（`basic`）：A 断开后共享会话 `online:false`、`readOnly:true`、`canApprove:false`、`blockedReason` 含“离线”，缓存历史仍在，`peers[0].online:false`，`sendPrompt` 失败（错误含“未连接”）；A `unpairPeer` 后 A 的 `peers`/`sharedConversations` 清空，C 的已配对列表仍保留这条记录（不会因 A 单方面取消而悄悄删除）；C `unpairPeer` 后 C 的 `peers` 也清空、两侧 `sharedConversations` 为空，且**不会**关掉 C 的共享开关（`peerSettings.enabled` 仍为 `true`）。
 
-未覆盖（需手测或后续补）：回环发现失败时的手动地址配对、`conversation.create` 新建共享会话、`session.cancel`、`session.setOption`、只读下 `cancel`/`setOption` 的 `EPERM` 断言、`conversation.attach/detach`、`session.exited`、`peer.revoked` 的在线通知、真实 DSH/Codex、Windows 双机。
+未覆盖（需手测或后续补）：回环发现失败时的手动地址配对、`conversation.create` 新建共享会话、`session.cancel`、`session.setOption`、只读下 `cancel`/`setOption` 的 `EPERM` 断言、`conversation.attach/detach`、`session.exited`、`peer.revoked` 的在线通知、真实 DSH/Codex、Windows 双机。`tests/peer-unit.test.mjs` 另覆盖发现分片（`planProbeBatches` & 高地址目标）、`PeerResponder` 回环应答，以及 `PeerStore` 的“开启监听即共享 / 旧 `enabled=true`+`off` 迁移”。
 
 ### 10.2 演示脚本：`scripts/peer-demo.mjs`
 
@@ -318,15 +319,15 @@ pnpm test
 node scripts/peer-demo.mjs
 ```
 
-13 步（任一步失败即以非零码退出并打印错误；成功时最后打印“演示完成”）：0. 双方各连本机真实 Host + mock Harness；1. C 建临时工作区并完成一轮本机对话（mock `permission` 场景触发审批，C 本机批准）；2. C 开启共享（`read`、发现、指定端口、名称“C电脑”）；3. A 扫描发现 C；4. A 发起配对，C 看到 6 位码并批准，A 确认配对；5. A 连接并拉取共享工作区与历史；6. 只读下 A 发消息被拒；7. C 改 `continue`，A 自动刷新；8. A 发消息（立即返回，回合在 C 执行）；9. A/C 看到同一 `requestId`，默认 owner 下 A 审批被拒；10. C 改 `approve=peer`，A 审批转发到 C 完成回合；11. 比较两端 transcript 一致，A 本地 `conversations` 为空；12. A 断开，变离线、缓存仍在、离线发送报“对方电脑未连接，无法发送消息”；13. 双方 `unpairPeer` 清理，C 的本地会话与历史保留。
+13 步（任一步失败即以非零码退出并打印错误；成功时最后打印“演示完成”）：0. 双方各连本机真实 Host + mock Harness；1. C 建临时工作区并完成一轮本机对话（mock `permission` 场景触发审批，C 本机批准）；2. C 开启共享（`read`、发现、指定端口、名称“C电脑”）；3. A 扫描发现 C；4. A 发起配对，C 看到 6 位码并批准，A 确认配对（配对即自动连接，脚本断言 `connected:true`）；5. 自动同步共享工作区与历史（不调用 `connectPeer`）；6. 只读下 A 发消息被拒；7. C 改 `continue`，A 自动刷新；8. A 发消息（立即返回，回合在 C 执行）；9. A/C 看到同一 `requestId`，默认 owner 下 A 审批被拒；10. C 改 `approve=peer`，A 审批转发到 C 完成回合；11. 比较两端 transcript 一致，A 本地 `conversations` 为空；12. A 断开，变离线、缓存仍在、离线发送报“对方电脑未连接，无法发送消息”；13. 双方 `unpairPeer` 清理，C 的本地会话与历史保留。
 
 ### 10.3 手动验证建议（两端真机）
 
 1. 两台同局域网电脑（或同一台机器的两个 state 目录/两个用户），分别启动应用。C 打开“允许配对与连接 + 允许被发现”，A 扫描（扫不到改手动地址 + 端口）。
-2. 按 §5.2 完成配对，A 点“连接”；确认侧边栏出现“共享工作区”、历史与 C 一致、C 发消息时 A 实时跟随、C 审批时 A 只读提示、切 `continue` 后 A 可发消息、C 切 `approve=peer` 后 A 可审批。
+2. 按 §5.2 完成配对（配对即自动连接并同步）；确认无需再点“连接”，侧边栏自动出现“共享工作区”、历史与 C 一致、C 发消息时 A 实时跟随、C 审批时 A 只读提示、切 `continue` 后 A 可发消息、C 切 `approve=peer` 后 A 可审批。
 3. 断开/重连/取消配对/切共享模式，核对离线缓存、镜像清空与 C 本地记录不变；再按 [docs/windows.md](windows.md) 第八节验证 Windows 防火墙与发现。
 
-### 10.3 真机验证记录
+### 10.4 真机验证记录
 
 **同机双实例（Windows 11，10.0.26300，Node v24.16.0，两个 Electron 窗口）**：
 
@@ -343,6 +344,8 @@ node scripts/peer-demo.mjs
 **复测时发现并修复的扫描问题（Linux 扫描端 → Windows C，192.168.1.10 → 192.168.1.11）**：应用内点“扫描”始终发现不了已开启发现/共享的 Windows 主机，但手工向 `192.168.1.11:45871` 单独发探测能立即收到应答。原因是单播扫描把 /24 的 253 个主机 × 2 个端口（506 个探测）从同一个 UDP socket 一次发出；发往没有 ARP 表项的主机的数据报占住 socket 发送缓冲（Linux 默认约 208 KiB，约 220 个数据报），Node 发送队列里剩下的约 280 个探测要等 ARP 失败（约 3 秒）才能发出，排在约第 426 位的 `.214` 探测因此在 1.5 秒扫描超时内根本没发出去；顺序倒过来（先探测高地址）或只扫单端口时都能发现。修复为按 `planProbeBatches()` 把探测分摊到最多 8 个 socket（每个 ≤64 个探测），并把 45871/45873 两个端口的探测分散到不同 socket；同一网络环境下连续 5 次扫描均稳定发现 `win-pc 192.168.1.11:45872`，应用界面（Electron「附近电脑与共享」→「扫描」）能显示 `win-pc · Windows · 192.168.1.11:45872`。
 
 **尚未验证**：两台物理 Windows 机器之间的完整 GUI 流程（本环境只有一台 Windows 主机）、Windows 上的真实 DSH/Codex、Windows 睡眠/切网后的重连。
+
+**配对即连接 / 自动同步改造后的回归（2026-12-25）**：Linux 本地 `tests/peer.test.mjs`（3 个 e2e，不再调用 `connectPeer`，断言 `confirmPeerPair.connected===true` 且共享会话自动出现）、`tests/peer-unit.test.mjs`（含 `PeerStore` 开启监听即共享与旧状态迁移）、`scripts/peer-demo.mjs`、`pnpm typecheck`/`pnpm build` 全部通过；同一套 peer 测试在 Windows 主机（当时 192.168.1.11）上也全部通过。原 `.214` 主机已下线，新的 Windows 主机（192.168.1.12）尚待完成部署与真机复测。
 
 ## 11. 后续路线
 

@@ -24,7 +24,12 @@ export type AcpRemoteBridge = {
   // Peer / LAN collaboration -------------------------------------------------
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
-  confirmPeerPair(input: { pairingId: string; code: string }): Promise<ActionResult>;
+  confirmPeerPair(input: {
+    pairingId: string;
+    code: string;
+  }): Promise<
+    ActionResult & { peerId?: string; peerName?: string; connected?: boolean; connectError?: string | null }
+  >;
   approvePeerPairing(pairingId: string): Promise<ActionResult>;
   rejectPeerPairing(pairingId: string): Promise<ActionResult>;
   connectPeer(peerId: string): Promise<ActionResult>;

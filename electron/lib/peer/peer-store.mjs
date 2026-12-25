@@ -56,6 +56,13 @@ export class PeerStore {
       this.peers = [];
       this.settings = DEFAULT_SETTINGS();
     }
+    // Older builds let the owner start listening while leaving shareMode at
+    // "off"; a paired guest then connected but saw no workspaces. Listening now
+    // implies sharing: normalize to "continue" (the UI can still switch to
+    // read-only). "off" only describes a stopped listener.
+    if (this.settings.enabled && this.settings.shareMode === "off") {
+      this.settings.shareMode = "continue";
+    }
     this.save();
     return this;
   }
@@ -87,6 +94,9 @@ export class PeerStore {
     if (Number.isInteger(patch.discoveryPort) && patch.discoveryPort >= 1 && patch.discoveryPort <= 65535) {
       next.discoveryPort = patch.discoveryPort;
     }
+    // Turning the listener on without choosing a mode means "share so paired
+    // peers can attach", not "listen but share nothing".
+    if (next.enabled && next.shareMode === "off") next.shareMode = "continue";
     this.settings = next;
     this.save();
     return this.settings;

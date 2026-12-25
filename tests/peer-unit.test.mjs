@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { freeUdpPort } from "./helpers.mjs";
 import {
   encodeProbe,
@@ -12,6 +15,7 @@ import {
   PeerResponder,
   scanPeers,
 } from "../electron/lib/peer/peer-discovery.mjs";
+import { PeerStore } from "../electron/lib/peer/peer-store.mjs";
 import {
   PEER_PROTOCOL,
   PeerError,
@@ -257,4 +261,32 @@ test("peer discovery: a peer at the end of a long target list is still found", {
   } finally {
     responder.stop();
   }
+});
+
+test("peer store: enabling the listener shares workspaces; legacy enabled+off migrates", () => {
+  const dir = mkdtempSync(join(tmpdir(), "acp-peer-store-"));
+  const store = new PeerStore({ stateDir: dir }).load();
+  assert.equal(store.settings.enabled, false);
+  assert.equal(store.settings.shareMode, "off");
+
+  // Turning on the listener without picking a mode means "share", so a guest
+  // that pairs and auto-connects gets C's workspaces instead of an empty list.
+  store.setSettings({ enabled: true, discoverable: true });
+  assert.equal(store.settings.shareMode, "continue");
+  // An explicit read-only choice is kept.
+  store.setSettings({ shareMode: "read" });
+  assert.equal(store.settings.shareMode, "read");
+  store.setSettings({ enabled: false, discoverable: false });
+  assert.equal(store.settings.enabled, false);
+
+  // Older builds persisted enabled=true with shareMode="off"; loading that
+  // state upgrades it to "continue" so connected peers see the workspaces.
+  const file = join(dir, "peers.json");
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  parsed.settings.enabled = true;
+  parsed.settings.shareMode = "off";
+  writeFileSync(file, JSON.stringify(parsed));
+  const reloaded = new PeerStore({ stateDir: dir }).load();
+  assert.equal(reloaded.settings.shareMode, "continue");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).settings.shareMode, "continue");
 });

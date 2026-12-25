@@ -61,7 +61,11 @@ async function connectLocal(controller) {
   assert.equal(controller.getSnapshot().connection.status, "online");
 }
 
-/** Make C discoverable/share, then let A discover, pair, get approved and connect. */
+/**
+ * Make C discoverable/share, then let A discover, pair and get approved.
+ * Pairing itself must auto-connect and auto-sync C's workspaces: this helper
+ * deliberately never calls connectPeer.
+ */
 async function pairAndConnect({ a, c, discoveryPort, tcpPort, name = "C电脑" }) {
   const settings = await c.setPeerSettings({
     enabled: true,
@@ -101,9 +105,10 @@ async function pairAndConnect({ a, c, discoveryPort, tcpPort, name = "C电脑" }
   const confirmed = await a.confirmPeerPair({ pairingId: begin.pairingId, code: pending.code });
   assert.equal(confirmed.ok, true, confirmed.error);
   assert.equal(confirmed.peerId, found.peerId, "A paired with the discovered owner identity");
-
-  const connected = await a.connectPeer(found.peerId);
-  assert.equal(connected.ok, true, connected.error);
+  assert.equal(confirmed.connected, true, "pairing itself connects, no separate 连接 click");
+  assert.equal(confirmed.connectError, null);
+  const peerAfterPair = a.getSnapshot().peers.find((entry) => entry.id === found.peerId);
+  assert.equal(peerAfterPair?.online, true, "A is online right after pairing");
 
   return { found, peerId: found.peerId };
 }
@@ -163,6 +168,11 @@ test("peer: pairing shares a read-only workspace and history without mutating ei
   const discoveryPort = await freeUdpPort();
   const tcpPort = await freePort();
   const { peerId } = await pairAndConnect({ a, c, discoveryPort, tcpPort });
+  assert.equal(
+    a.getSnapshot().sharedConversations.length,
+    1,
+    "pairing + auto-connect already synced C's shared workspace and conversation",
+  );
 
   // A's view: one paired owner, one shared conversation with history already pulled.
   const aPeers = a.getSnapshot().peers;
