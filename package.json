@@ -1,35 +1,46 @@
 {
   "name": "acp-remote",
   "productName": "ACP Remote",
-  "version": "0.1.0",
+  "version": "0.1.0-beta.1",
   "private": true,
   "type": "module",
   "description": "Run ACP harnesses on a remote server over SSH while keeping your workspace on your own computer.",
+  "author": "ACP Remote contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/Hifive55555/acp-remote",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Hifive55555/acp-remote.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Hifive55555/acp-remote/issues"
+  },
   "main": "electron/main.mjs",
+  "desktopName": "acp-remote",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
+    "pack": "pnpm build && electron-builder",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.mjs",
     "test": "node --test tests/*.test.mjs"
   },
-  "dependencies": {
+  "devDependencies": {
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "clsx": "2.1.1",
-    "lucide-react": "1.95.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-markdown": "10.1.0",
-    "remark-gfm": "4.0.1"
-  },
-  "devDependencies": {
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.4.0",
+    "clsx": "2.1.1",
     "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
+    "lucide-react": "1.95.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
     "typescript": "5.8.3",
     "vite": "8.4.5"
   }

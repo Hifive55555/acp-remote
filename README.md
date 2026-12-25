@@ -1,5 +1,7 @@
 # ACP Remote
 
+[![CI](https://github.com/Hifive55555/acp-remote/actions/workflows/ci.yml/badge.svg)](https://github.com/Hifive55555/acp-remote/actions/workflows/ci.yml)
+
 一个极简的桌面原型：**工作区留在你的电脑上，Harness（如 DSH）在你自己的服务器上运行。**
 
 个人电脑 A 打开桌面客户端，通过 SSH 连接到服务器 B；在 B 上发现可用的 Harness 实例（DSH、Codex 等），新建会话时选择工作区文件放在哪台机器、以及 Harness 的命令允许在哪台机器上执行，然后像平常一样和它对话。
@@ -50,6 +52,17 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 
 ## 使用
 
+### 下载安装包
+
+从 [Releases](https://github.com/Hifive55555/acp-remote/releases) 下载 beta 构建：
+
+- **Windows x64**：`acp-remote-<版本>-win-x64-setup.exe`（NSIS 安装包）。当前没有代码签名，首次运行 SmartScreen 可能提示“未知发布者”，选择“仍要运行”即可。
+- **Linux x64**：`acp-remote-<版本>-linux-x86_64.AppImage`（`chmod +x` 后直接运行）或 `acp-remote-<版本>-linux-amd64.deb`（`sudo apt install ./acp-remote-<版本>-linux-amd64.deb`）。
+
+安装包从 GitHub Releases 下载，本身不包含 Harness 或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness（例如 `dsh`）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。发布页同时提供 `SHA256SUMS.txt` 校验文件。
+
+### 从源码运行
+
 首次安装并启动：
 
 ```sh
@@ -69,7 +82,7 @@ pnpm dev
 
 ### Windows 客户端
 
-本分支已支持 Windows 客户端（本机模式 + 连接 Linux 服务器 B），当前**只能从源码运行**，没有安装包：
+Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下载上面的 Windows 安装包，也可以从源码运行：
 
 - 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
 - **本机模式**：在 Windows 上安装要用的 Harness（如 `dsh`，npm 安装后是 `.cmd` 包装，Host 会自动找到并经 `cmd.exe` 启动），打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
@@ -88,8 +101,6 @@ pnpm dev
 3. 连接成功后，主页会列出服务器上可用的 Harness 实例。点击一个实例（如 DeepSeek Harness / DSH）。
 4. 选择本地工作区目录，点击「开始对话」。
 5. 在输入框里发送消息。需要审批的工具调用会出现在消息流里，直接点「允许/拒绝」。
-
-本机已预置服务器 B（`203.0.113.10`，用户 `root`，密钥 `~/.ssh/id_ed25519_grea_192.168.1.13`）的连接配置，在「服务器设置」里切过去即可；从旧版本升级后第一次启动会切到 localhost，之后记住上次选择。
 
 每个对话记录它当前所在的服务器（`profileId`）、Harness 和“存储模型”（工作区文件在 A 还是某台服务器上、环境是仅 A / 仅 B / 共享），并为每台服务器分别保存原生会话 id 和“水位线”（该服务器的原生会话已经知道多少条对话日志里的消息）。**切换服务器本身不会迁移已有对话，也不会往对话记录里写任何内容**：对话仍留在原服务器（侧边栏标注所属服务器），只有在该对话里真正发送消息时，才会惰性切换到当前服务器。来回切换服务器而不发消息不会产生空的“已切换”系统消息，原服务器、原生会话 ID、水位线和对话内容都保持不变。惰性切换要求：
 
@@ -130,31 +141,6 @@ pnpm dev
   ```
 
   该文件权限应为 `600`，Host 只在启动时加载。
-
-### 在服务器 B（203.0.113.10）上的当前配置
-
-测试时已在这台服务器上准备好以下内容（均为服务器本机环境，不依赖客户端）：
-
-- Node.js v24.12.0（`/usr/local/bin/node`）
-- DSH `0.3.0-rc.4` 安装在 `/opt/dsh`，启动器 `/usr/local/bin/dsh`
-- `~/.dsh/profiles/acp/cordis.patch.yml`：将 `llm-deepseek` 指向 `https://api.example.com/anthropic`，把 `acp` 会话默认模型设为 `deepseek-flash`（该网关只接受这个模型名）
-- `~/.acp-remote/env`（`600`）：`GATEWAY_API_KEY=...`
-- `~/.acp-remote/host.mjs`：由客户端自动上传
-- `~/.acp-remote/workspaces/`：每个对话对应的服务器工作区副本
-- Codex ACP `0.16.0` 安装在 `/opt/codex-acp`，启动器 `/usr/local/bin/codex-acp`；`~/.codex/config.toml` 通过 `https://api.example.com/v1`（Responses API）使用 `gpt-6.3-astra`
-- `~/.codex/model-catalog.json`：从网关 `GET /v1/models` 同步得到的 Codex 模型目录（`model_catalog_json` 指过去），所以 Codex 的模型下拉框只列出网关真正支持的模型；模板是 `/root/.codex/model-catalog.template.json`，同步脚本是 `/root/.acp-remote/sync-codex-models.mjs`（仓库中的 `scripts/sync-codex-models.mjs`）：
-
-  ```sh
-  node ~/.acp-remote/sync-codex-models.mjs \
-    --base-url https://api.example.com/v1 \
-    --api-key-env GATEWAY_API_KEY \
-    --template ~/.codex/model-catalog.template.json \
-    --config ~/.codex/config.toml
-  ```
-
-  这里只保留 `/v1/models` 返回且模板里有的非图像模型；网关新增模型时，更新模板后重跑即可。
-
-验证结果：DSH 握手正常，真实模型回复正常（`deepseek-flash`）；SSHFS 挂载后 B 上的 DSH 直接读写电脑 A 的工作区（A 侧立即看到 B 写入的文件），同一份文件无需同步。
 
 ### 自定义 Harness 实例
 
@@ -285,9 +271,22 @@ node scripts/peer-demo.mjs
 node --test tests/vertical.test.mjs
 ```
 
+## 发布版本
+
+- 推送到 `master` 或开 Pull Request 时，GitHub Actions 会在 Ubuntu 和 Windows 上运行类型检查、测试和前端构建（`.github/workflows/ci.yml`）。
+- 发布流程：把 `package.json` 的 `version` 改成新版本并提交，然后打同名 tag 并推送，例如：
+
+  ```sh
+  git tag v0.1.0-beta.1
+  git push origin v0.1.0-beta.1
+  ```
+
+  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包和 `SHA256SUMS.txt`。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）。
+- 当前构建未做 Windows 代码签名，也没有应用内自动更新。
+
 ## 已知边界
 
-- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。没有 Windows 安装包/代码签名/自动更新，只能从源码运行。Windows 客户端的自动测试是在 Linux 上以注入平台语义的方式运行的，尚未在真实 Windows 机器上验收（清单见 [docs/windows.md](docs/windows.md)）。
+- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。已有 Windows 安装包（未做代码签名，也没有自动更新），并已在真实 Windows 机器上做过人工验收（清单见 [docs/windows.md](docs/windows.md)）。
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接（局域网对等协同的每个方向连接都独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
 - **局域网对等协同（MVP，对称双工）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步/按工作区授权；哪一侧切服务器、退出或断网，该侧被访问的共享就断，另一方向不受影响；审批默认由被访问本机确认；双方都监听才双工，且两台都要放行入站端口；手动“断开”仅暂停该方向自动回连、不是撤销；真机记录见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4——旧单向时期的 Windows 同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机共享，以及双工版本 Linux↔Windows 真机双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连与旧记录迁移；两台物理 Windows 机器之间的完整流程、真实 DSH 下的工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用待实测。

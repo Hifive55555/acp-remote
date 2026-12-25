@@ -1,0 +1,37 @@
+appId: com.acpremote.desktop
+productName: ACP Remote
+copyright: Copyright © 2026 ACP Remote contributors
+directories:
+  output: release
+files:
+  - dist/**
+  - electron/**
+  - package.json
+extraResources:
+  - from: host/host.mjs
+    to: host/host.mjs
+asar: true
+npmRebuild: false
+artifactName: ${name}-${version}-${os}-${arch}.${ext}
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: ACP Remote
+  artifactName: ${name}-${version}-win-${arch}-setup.${ext}
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  executableName: acp-remote
+  category: Development
+  maintainer: ACP Remote contributors <Hifive55555@users.noreply.github.com>
+  artifactName: ${name}-${version}-linux-${arch}.${ext}
