@@ -3100,6 +3100,86 @@ summary:focus-visible {
   word-break: break-word;
 }
 
+.plugin-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 4px;
+}
+
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.plugin-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.plugin-list-item:last-child {
+  border-bottom: none;
+}
+
+.plugin-list-item.clickable {
+  cursor: pointer;
+}
+
+.plugin-list-item.clickable:hover {
+  background: var(--muted);
+}
+
+.plugin-list-item.clickable:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.plugin-list-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plugin-list-title {
+  color: var(--foreground);
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-list-sub {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-list-meta {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
 .plugin-bars {
   display: flex;
   flex-direction: column;
@@ -3424,6 +3504,19 @@ summary:focus-visible {
   justify-content: center;
   height: 26px;
   font-size: 11.5px;
+}
+
+.sidebar-plugin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sidebar-plugin-actions .sidebar-plugin-action {
+  flex: 1;
+  min-width: 0;
+  width: auto;
 }
 
 /* Plugin market ------------------------------------------------------------ */

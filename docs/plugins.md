@@ -111,6 +111,8 @@ export default async function activate(ctx) {
 | `ctx.on(event, handler)` | 订阅核心事件，返回取消订阅函数；事件名必须是已声明的事件 |
 | `ctx.effect(fn)` | 立即执行 `fn`（可返回清理函数），清理函数在停用时调用 |
 | `ctx.conversations.rename(id, title)` | 显式动作：请求核心修改会话标题，核心负责校验和持久化 |
+| `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、状态等），用于插件查找已关联会话 |
+| `ctx.conversations.sync({ harnessId, profileId?, workspace?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题与导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、进度条、提示、按钮） |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
@@ -168,7 +170,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 面板、侧栏与密钥相关协议：
 - 宿主 → 主进程：`ready` 的每个插件结果附带 `panels` 与 `sidebar` 元数据（`[{ id, title, description }]`）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action", payload: { pluginId, panelId? / sidebarId?, input?, action? } }`。
-- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form` 六种；宿主负责渲染，插件不直接接触 DOM 或 React。
+- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form`、`list`（可带点击动作的条目）七种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
 - 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情/登录弹窗）。
 
 ### 4.5 设置页
@@ -220,10 +222,11 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 - 面板表单保存并校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；
 - 激活/保存时把 `client.mjs`、`adapter.mjs` 复制到 `~/.acp-remote/smartrouter/`，写入 0600 的 `config.json`，并在 `~/.acp-remote/harnesses.json` 注册 `kind: smartrouter` 的自定义 Harness；
-- 左侧栏插件位展示连接状态/摘要，点击「配置」或「详情」打开面板；面板展示项目、最近会话、对话类型可用性与服务器缓存额度，支持刷新额度、设置默认项目/本机文件夹，以及把一次性的 `attachSessionId` 写入配置；
+- **只配置 Key**：表单不要求选择 Harness/对话类型，也不填写项目 ID 和本机文件夹；项目、会话、可用对话类型与额度都自动拉取；
+- 左侧栏插件位展示连接状态、会话数、运行/排队与额度，并提供「新建会话」「详情/配置」；面板提供可点击的会话列表和「新建 SmartRouter 会话」按钮。插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（客户端侧栏可见、可点击进入），新建会话自动选择最近的 SmartRouter 项目和可用的对话类型；打开时返回 `conversationId` 由客户端选中；
 - Host 启动 Harness 时运行 `adapter.mjs`（独立 ACP 进程，不是插件宿主内代码），适配器用 `?client=mobile` 连接 SmartRouter 网关，翻译 ACP 的 `session/new`、`session/resume`、`session/load`、`session/prompt`、`session/cancel`、`session/request_permission`、`session/set_config_option` 到网关 REST `/v1/*` 与 WS 帧。
 
-它不需要修改 ACP Remote 内核：复用现有“自定义 Harness”接入点与插件密钥存储。限制（仅本机 Host 可一键配置、历史不重放、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
+关联会话不会立即启动 Harness，首次发送消息时才按需恢复 SmartRouter 原生会话；插件同步时会导入/刷新历史与标题。限制（仅本机 Host、外部新消息按刷新周期同步、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
 
 ## 5. 插件类型与内核边界
 

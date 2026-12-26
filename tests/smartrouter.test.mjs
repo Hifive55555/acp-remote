@@ -101,7 +101,7 @@ test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls 
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
   const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-adapter-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket, projectId: "", provider: "claude", folder: "" });
+  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket });
   const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
   t.after(() => client.close());
 
@@ -114,7 +114,7 @@ test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls 
   assert.equal(created.configOptions.find((o) => o.id === "model").currentValue, "opus");
   assert.equal(created.configOptions.find((o) => o.id === "permission_mode").currentValue, "default");
   const projectCreate = gateway.requests.find((r) => r.method === "POST" && r.path === "/v1/projects");
-  assert.equal(projectCreate.body.name, "MyProject");
+  assert.equal(projectCreate.body.name, "SmartRouter");
   const sessionCreate = gateway.requests.find((r) => r.method === "POST" && r.path === "/v1/sessions");
   assert.equal(sessionCreate.body.projectId, gateway.projects[0].projectId);
   assert.equal(sessionCreate.body.provider ?? "claude", "claude");
@@ -174,7 +174,7 @@ test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
   const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-perm-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket, projectId: "", provider: "claude" });
+  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket });
   const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
   t.after(() => client.close());
   let answer = "allow";
@@ -252,7 +252,7 @@ test("SmartRouter ACP adapter resumes, loads history, and attaches an existing s
   assert.equal(sent.content, "继续");
 });
 
-test("official SmartRouter plugin saves the Key, registers the harness, and works end-to-end through Controller", { timeout: 120000 }, async (t) => {
+test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and creates new ones", { timeout: 120000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-home-"));
   const previousHome = process.env.HOME;
@@ -274,7 +274,10 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
   t.after(() => gateway.close());
   const project = { projectId: "p-demo", path: "/srv/projects/demo", displayName: "demo", sessions: [], localFolder: null };
   gateway.projects.push(project);
-  gateway.makeSession(project, "claude", "sess-demo-0001", "旧会话", []);
+  gateway.makeSession(project, "claude", "sess-demo-0001", "旧会话", [
+    { id: "m1", kind: "text", role: "user", content: "旧问题" },
+    { id: "m2", kind: "text", role: "assistant", content: "旧回答" },
+  ]);
 
   const codec = {
     encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
@@ -310,19 +313,20 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
   const initial = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(initial.ok, true, initial.error);
   assert.ok(JSON.stringify(initial.view).includes("SmartRouter Key"));
+  assert.equal(initial.view.controls, undefined, "no provider/Harness selector is shown");
+  const initialForm = initial.view.sections.find((section) => section.type === "form" && section.id === "config");
+  assert.deepEqual(initialForm.fields.map((field) => field.name), ["ticket"], "only the Key field is required");
 
   const saved = await controller.pluginPanelAction(
     "official.smartrouter",
     "smartrouter",
-    { type: "submit", id: "config", values: { ticket: gateway.ticket, project: "", folder: "" } },
-    { provider: "claude" },
+    { type: "submit", id: "config", values: { ticket: gateway.ticket } },
+    {},
   );
   assert.equal(saved.ok, true, saved.error);
 
   const configPath = join(home, ".acp-remote", "smartrouter", "config.json");
-  const config = JSON.parse(readFileSync(configPath, "utf8"));
-  assert.equal(config.ticket, gateway.ticket);
-  assert.equal(config.provider, "claude");
+  assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")), { ticket: gateway.ticket });
   if (process.platform !== "win32") assert.equal(statSync(configPath).mode & 0o777, 0o600);
   assert.ok(statSync(join(home, ".acp-remote", "smartrouter", "adapter.mjs")).isFile());
   assert.ok(statSync(join(home, ".acp-remote", "smartrouter", "client.mjs")).isFile());
@@ -337,53 +341,100 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
   const secretsRaw = readFileSync(join(stateDir, "plugin-secrets.json"), "utf8");
   assert.ok(!secretsRaw.includes(gateway.ticket), "the Key is encrypted at rest by the plugin secret store");
 
-  const rendered = await controller.renderPluginPanel("official.smartrouter", "smartrouter", { provider: "claude" });
+  const rendered = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(rendered.ok, true, rendered.error);
   const viewText = JSON.stringify(rendered.view);
   assert.ok(viewText.includes("sess-demo-0001"), "recent SmartRouter sessions are listed");
   assert.ok(viewText.includes("demo"), "projects are listed");
   assert.ok(!viewText.includes(gateway.ticket), "the Key itself never appears in the panel");
+  assert.equal(rendered.view.controls, undefined, "no provider/Harness selector is shown");
+  assert.ok(
+    rendered.view.sections.some((section) => section.type === "list" && JSON.stringify(section).includes("sess-demo-0001")),
+    "sessions are rendered as clickable list items",
+  );
+  const form = rendered.view.sections.find((section) => section.type === "form" && section.id === "config");
+  assert.deepEqual(form.fields.map((field) => field.name), ["ticket"]);
+  const linked = controller.getSnapshot().conversations.find((conv) => conv.nativeSessionId === "sess-demo-0001");
+  assert.ok(linked, "SmartRouter sessions are automatically mirrored as ACP Remote conversations");
+  assert.equal(linked.harnessKind, "smartrouter");
+  assert.equal(linked.title, "旧会话");
+  assert.ok(linked.messages.some((message) => message.role === "user" && message.text === "旧问题"));
+  assert.ok(JSON.stringify(linked.messages).includes("旧回答"), "session history is imported");
+
   const sidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(sidebar.ok, true, sidebar.error);
   assert.equal(sidebar.view.title, "SmartRouter");
   assert.ok(sidebar.view.subtitle.includes("test-gw"), "sidebar shows the gateway name");
   assert.ok(Array.isArray(sidebar.view.metrics) && sidebar.view.metrics.length >= 2);
-  assert.equal(sidebar.view.action?.openPanel, "smartrouter");
+  assert.ok(
+    sidebar.view.actions?.some((action) => action.id === "new-session"),
+    "sidebar offers creating a SmartRouter session",
+  );
+  assert.ok(
+    sidebar.view.actions?.some((action) => action.openPanel === "smartrouter"),
+    "sidebar opens the management panel",
+  );
 
-  const attached = await controller.pluginPanelAction(
+  // Messages added on the SmartRouter side are synced when the session is opened.
+  gateway.sessions.get("sess-demo-0001").messages.push({
+    id: "m3",
+    kind: "text",
+    role: "assistant",
+    content: "外部新回复",
+  });
+  const opened = await controller.pluginPanelAction(
     "official.smartrouter",
     "smartrouter",
-    { type: "submit", id: "attach", values: { sessionId: "sess-demo-0001" } },
+    { type: "submit", id: "open-session", values: { sessionId: "sess-demo-0001" } },
     {},
   );
-  assert.equal(attached.ok, true, attached.error);
-  assert.equal(JSON.parse(readFileSync(configPath, "utf8")).attachSessionId, "sess-demo-0001");
-  // Attach the existing session through the ACP adapter via a fresh harness list.
-  const connected = await controller.connectProfile({ mode: "local" });
-  assert.equal(connected.ok, true, connected.error);
-  const smartrouter = controller.getSnapshot().connection.info.harnesses.find((h) => h.id === "smartrouter");
-  assert.ok(smartrouter, "local host discovers the registered SmartRouter harness");
-  assert.equal(smartrouter.available, true, smartrouter.error || "");
-  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-sr-workspace-"));
-  const attachedConv = await controller.createConversation({ harnessId: "smartrouter", localWorkspace: workspace });
-  assert.equal(attachedConv.ok, true, attachedConv.error);
-  const attachedConversation = controller.findConversation(attachedConv.id);
-  assert.equal(attachedConversation.nativeSessionId, "sess-demo-0001", "the existing SmartRouter session is attached");
-  // New conversation after the one-shot attach creates a SmartRouter project/session.
-  const createdConv = await controller.createConversation({ harnessId: "smartrouter", localWorkspace: workspace });
-  assert.equal(createdConv.ok, true, createdConv.error);
-  const created = controller.findConversation(createdConv.id);
-  assert.match(created.nativeSessionId, /^sess-/);
-  assert.notEqual(created.nativeSessionId, "sess-demo-0001");
+  assert.equal(opened.ok, true, opened.error);
+  assert.equal(opened.conversationId, linked.id, "opening a session returns its linked conversation id");
+  assert.ok(
+    JSON.stringify(controller.findConversation(linked.id).messages).includes("外部新回复"),
+    "opening a session refreshes its history from SmartRouter",
+  );
+  const sentOld = await controller.sendPrompt(linked.id, "继续旧会话");
+  assert.equal(sentOld.ok, true, sentOld.error);
+  await waitFor(() => {
+    const conv = controller.findConversation(linked.id);
+    return conv && conv.status === "idle" && JSON.stringify(conv.messages).includes("Hello world");
+  });
 
-  const sent = await controller.sendPrompt(createdConv.id, "hello from ACP Remote");
+  const created = await controller.pluginPanelAction(
+    "official.smartrouter",
+    "smartrouter",
+    { type: "submit", id: "new-session", values: {} },
+    {},
+  );
+  assert.equal(created.ok, true, created.error);
+  assert.match(created.sessionId, /^sess-/);
+  const createdConversation = controller.findConversation(created.conversationId);
+  assert.ok(createdConversation, "new SmartRouter session is linked to a client conversation");
+  assert.equal(createdConversation.nativeSessionId, created.sessionId);
+  assert.equal(createdConversation.harnessKind, "smartrouter");
+  assert.equal(createdConversation.status, "idle");
+  const publicCreated = controller.getSnapshot().conversations.find((conv) => conv.id === created.conversationId);
+  assert.equal(publicCreated.hostSessionActive, false, "linked conversations start the harness on demand");
+  assert.equal(gateway.requests.filter((request) => request.method === "POST" && request.path === "/v1/sessions").length, 1, "new session action creates a SmartRouter session");
+
+  const sidebarCreated = await controller.pluginSidebarAction(
+    "official.smartrouter",
+    "smartrouter",
+    { type: "action", id: "new-session" },
+    {},
+  );
+  assert.equal(sidebarCreated.ok, true, sidebarCreated.error);
+  assert.ok(sidebarCreated.conversationId, "sidebar new-session action returns the opened conversation");
+
+  const sent = await controller.sendPrompt(created.conversationId, "hello from ACP Remote");
   assert.equal(sent.ok, true, sent.error);
   await waitFor(() => {
-    const conv = controller.findConversation(createdConv.id);
+    const conv = controller.findConversation(created.conversationId);
     return conv && conv.status === "idle" && conv.messages.some((m) => m.role === "assistant" && JSON.stringify(m).includes("Hello world"));
   });
-  const finalConv = controller.findConversation(createdConv.id);
-  assert.equal(finalConv.nativeSessionId, created.nativeSessionId);
+  const finalConv = controller.findConversation(created.conversationId);
+  assert.equal(finalConv.nativeSessionId, created.sessionId);
 
   await controller.pluginPanelAction(
     "official.smartrouter",
@@ -439,7 +490,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
 
   const installed = await controller.installPluginFromMarket("official.smartrouter");
   assert.equal(installed.ok, true, installed.error);
-  assert.equal(installed.version, "0.1.0");
+  assert.equal(installed.version, entry.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.equal(plugin.enabled, true);
