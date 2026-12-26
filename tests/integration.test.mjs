@@ -4,7 +4,7 @@
 // streaming additions (renderer snapshot, on-demand messages, message events).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import * as nodeModule from "node:module";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,7 +143,15 @@ test("integration: concurrent sendPrompt still emits streaming message events", 
 // main.mjs + preload.cjs: exercise the real IPC wiring with a mocked Electron.
 // ---------------------------------------------------------------------------
 
-test("integration: main.mjs IPC is validated, wired to streaming APIs, and guarded", { timeout: 60000 }, async (t) => {
+test(
+  "integration: main.mjs IPC is validated, wired to streaming APIs, and guarded",
+  {
+    timeout: 60000,
+    // module.registerHooks() landed in Node 22.15 / 23.5; older 22.x releases
+    // that package.json still allows skip this Electron-main wiring test.
+    skip: typeof nodeModule.registerHooks !== "function" ? "node:module registerHooks unavailable" : false,
+  },
+  async (t) => {
   const state = {
     handlers: new Map(),
     appListeners: new Map(),
@@ -230,7 +238,7 @@ test("integration: main.mjs IPC is validated, wired to streaming APIs, and guard
       `}\n`,
   );
 
-  const hooks = registerHooks({
+  const hooks = nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
       if (specifier === "electron") return { url: "electron:mock", shortCircuit: true };
       if (
@@ -371,4 +379,5 @@ test("integration: main.mjs IPC is validated, wired to streaming APIs, and guard
 
   // Fire before-quit so the controller persists and disposes cleanly.
   for (const listener of state.appListeners.get("before-quit") || []) listener();
-});
+  },
+);
