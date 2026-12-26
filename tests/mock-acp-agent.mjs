@@ -18,6 +18,7 @@
 //       agent_message_chunk "from mock ACP agent."
 //       tool_call "mock-tool-1" (pending)
 //       [session/request_permission roundtrip when --permission / --scenario permission]
+//       [elicitation/create roundtrip when --question / --scenario question]
 //       tool_call_update "mock-tool-1" (completed)
 //       agent_message_chunk "Done."
 //       -> { stopReason: "end_turn" }  (or "cancelled" / "refusal")
@@ -29,6 +30,7 @@
 // Deterministic constants:
 //   session ids      mock-session-1, mock-session-2, ... (per process, from 1)
 //   permission ids   9001, 9002, ... (agent -> client request ids)
+//   question ids     8001, 8002, ... (agent -> client request ids)
 //   tool call id     mock-tool-1
 //   prompt chunks    "Hello ", "from mock ACP agent.", "Done."
 //   config options   model=mock-model, reasoning_effort=medium
@@ -37,6 +39,9 @@
 //   basic (default)    full capabilities, normal prompt turn
 //   minimal            only list/resume/close; loadSession=false; mcp {http}
 //   permission         basic + session/request_permission roundtrip in prompt
+//   question           basic + elicitation/create form roundtrip in prompt
+//   question-cancel    like question, but the agent withdraws the request with
+//                      $/cancel_request instead of waiting for an answer
 //   cancelable         basic + 40ms prompt delay so session/cancel can arrive
 //   auth-required      initialize ok; session/new -> -32000 "Authentication required"
 //   crash-on-prompt    exit non-zero immediately on session/prompt (no response)
@@ -46,6 +51,8 @@
 //
 // Generic hooks:
 //   --permission            same as --scenario permission (adds the roundtrip)
+//   --question              same as --scenario question (adds the roundtrip)
+//   --question-cancel-ms <n>  in question-cancel, wait n ms before withdrawing
 //   --crash-on <method>     exit non-zero before handling <method>
 //   --disconnect-on <method> exit non-zero before handling <method>
 //   --prompt-delay-ms <n>   delay between prompt chunks (default 0; needed for cancel)
@@ -83,6 +90,8 @@ export const SCENARIOS = [
   "basic",
   "minimal",
   "permission",
+  "question",
+  "question-cancel",
   "cancelable",
   "auth-required",
   "crash-on-prompt",
@@ -138,6 +147,34 @@ const PERMISSION_OPTIONS = [
   { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
 ];
 
+const QUESTION_SCHEMA = {
+  type: "object",
+  properties: {
+    choice: {
+      type: "string",
+      title: "Choose one",
+      description: "Pick an option",
+      oneOf: [
+        { const: "Option A", title: "Option A", description: "The first option" },
+        { const: "Option B", title: "Option B", description: "The second option" },
+      ],
+    },
+    notes: { type: "string", title: "Notes", description: "Optional free text" },
+    targets: {
+      type: "array",
+      title: "Targets",
+      items: {
+        anyOf: [
+          { const: "alpha", title: "Alpha" },
+          { const: "beta", title: "Beta" },
+        ],
+      },
+    },
+    confirm: { type: "boolean", title: "Confirm" },
+  },
+  required: ["choice"],
+};
+
 const PROMPT_CHUNKS = ["Hello ", "from mock ACP agent."];
 const TOOL_CALL_ID = "mock-tool-1";
 
@@ -148,6 +185,8 @@ export function parseMockArgs(argv = []) {
   const opts = {
     scenario: "basic",
     permission: false,
+    question: false,
+    questionCancelMs: 0,
     crashOn: null,
     disconnectOn: null,
     promptDelayMs: 0,
@@ -174,6 +213,13 @@ export function parseMockArgs(argv = []) {
         break;
       case "--permission":
         opts.permission = true;
+        break;
+      case "--question":
+        opts.question = true;
+        break;
+      case "--question-cancel-ms":
+        opts.questionCancelMs = Number(need(i, arg));
+        i++;
         break;
       case "--crash-on":
         opts.crashOn = need(i, arg);
@@ -231,8 +277,16 @@ export function parseMockArgs(argv = []) {
     throw new Error("--prompt-delay-ms must be a non-negative number");
   }
   if (!Number.isFinite(opts.exitCode)) throw new Error("--exit-code must be a number");
+  if (!Number.isFinite(opts.questionCancelMs) || opts.questionCancelMs < 0) {
+    throw new Error("--question-cancel-ms must be a non-negative number");
+  }
   // Scenario-derived defaults.
   if (opts.scenario === "permission") opts.permission = true;
+  if (opts.scenario === "question") opts.question = true;
+  if (opts.scenario === "question-cancel") {
+    opts.question = true;
+    if (opts.questionCancelMs === 0) opts.questionCancelMs = 100;
+  }
   if (opts.scenario === "cancelable" && opts.promptDelayMs === 0) opts.promptDelayMs = 40;
   if (opts.scenario === "minimal") opts.configOptions = false;
   return opts;
@@ -243,6 +297,8 @@ export class MockAcpAgent {
     this.options = {
       scenario: "basic",
       permission: false,
+      question: false,
+      questionCancelMs: 0,
       crashOn: null,
       disconnectOn: null,
       promptDelayMs: 0,
@@ -256,6 +312,11 @@ export class MockAcpAgent {
       ...options,
     };
     if (this.options.scenario === "permission") this.options.permission = true;
+    if (this.options.scenario === "question") this.options.question = true;
+    if (this.options.scenario === "question-cancel") {
+      this.options.question = true;
+      if (this.options.questionCancelMs === 0) this.options.questionCancelMs = 100;
+    }
     if (this.options.scenario === "cancelable" && this.options.promptDelayMs === 0) this.options.promptDelayMs = 40;
     if (this.options.scenario === "minimal") this.options.configOptions = false;
     this.emit = emit ?? (() => {});
@@ -263,7 +324,10 @@ export class MockAcpAgent {
     this.sessions = new Map();
     this.nextSession = 0;
     this.nextPermissionId = 9000;
+    this.nextQuestionId = 8000;
     this.pendingPermissions = new Map();
+    this.pendingQuestions = new Map();
+    this.clientCapabilities = {};
     this.cancelled = new Set();
     this.fatalCalled = false;
     this.firstPromptFailed = false;
@@ -375,6 +439,10 @@ export class MockAcpAgent {
 
   // ── initialize ───────────────────────────────────────────────────────────
   handleInitialize(id, params) {
+    this.clientCapabilities =
+      params && typeof params === "object" && params.clientCapabilities && typeof params.clientCapabilities === "object"
+        ? params.clientCapabilities
+        : {};
     this.sendResponse(id, {
       protocolVersion: this.options.protocolVersion,
       agentInfo: { name: this.options.agentName, version: this.options.agentVersion },
@@ -536,6 +604,63 @@ export class MockAcpAgent {
         return this.sendResponse(id, { stopReason: "refusal" });
       }
     }
+    if (this.options.question) {
+      if (!this.supportsFormElicitation()) {
+        // Real adapters only ask when the client advertised form elicitation;
+        // without it the model would simply not get the tool / get no answer.
+        this.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Question skipped: no elicitation support." },
+          },
+        });
+      } else if (this.options.questionCancelMs > 0) {
+        const requestId = ++this.nextQuestionId;
+        // Start the request, then withdraw it like an adapter whose turn was
+        // cancelled: the client must dismiss the card via `$/cancel_request`.
+        this.pendingQuestions.set(requestId, { sessionId });
+        this.send({
+          jsonrpc: "2.0",
+          id: requestId,
+          method: "elicitation/create",
+          params: {
+            sessionId,
+            toolCallId: TOOL_CALL_ID,
+            mode: "form",
+            message: "Mock question",
+            requestedSchema: clone(QUESTION_SCHEMA),
+          },
+        });
+        await sleep(this.options.questionCancelMs);
+        if (this.pendingQuestions.has(requestId)) {
+          this.pendingQuestions.delete(requestId);
+          this.notify("$/cancel_request", { requestId });
+        }
+        this.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Question cancelled by agent." },
+          },
+        });
+      } else {
+        const answer = await this.requestQuestion(sessionId);
+        if (answer.cancelled || isCancelled()) return finishCancelled();
+        const summary =
+          answer.action === "accept"
+            ? `Question answered: ${JSON.stringify(answer.content ?? {})}`
+            : answer.action === "decline"
+              ? "Question declined."
+              : "Question cancelled.";
+        this.notify("session/update", {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: summary } },
+        });
+        if (delay > 0) await sleep(delay);
+        if (isCancelled()) return finishCancelled();
+      }
+    }
     if (isCancelled()) return finishCancelled();
 
     // 4. Complete the tool call.
@@ -585,20 +710,69 @@ export class MockAcpAgent {
     });
   }
 
+  supportsFormElicitation() {
+    return Boolean(
+      this.clientCapabilities &&
+        typeof this.clientCapabilities === "object" &&
+        this.clientCapabilities.elicitation &&
+        typeof this.clientCapabilities.elicitation === "object" &&
+        this.clientCapabilities.elicitation.form !== undefined &&
+        this.clientCapabilities.elicitation.form !== null,
+    );
+  }
+
+  requestQuestion(sessionId) {
+    const requestId = ++this.nextQuestionId;
+    return new Promise((resolvePromise) => {
+      this.pendingQuestions.set(requestId, { resolve: resolvePromise, sessionId });
+      this.send({
+        jsonrpc: "2.0",
+        id: requestId,
+        method: "elicitation/create",
+        params: {
+          sessionId,
+          toolCallId: TOOL_CALL_ID,
+          mode: "form",
+          message: "Mock question",
+          requestedSchema: clone(QUESTION_SCHEMA),
+        },
+      });
+    });
+  }
+
   handleResponse(msg) {
     const pending = this.pendingPermissions.get(msg.id);
-    if (!pending) return;
-    this.pendingPermissions.delete(msg.id);
-    if (msg.error) {
-      pending.resolve({ cancelled: true });
+    if (pending) {
+      this.pendingPermissions.delete(msg.id);
+      if (msg.error) {
+        pending.resolve({ cancelled: true });
+        return;
+      }
+      const outcome = msg.result && msg.result.outcome;
+      if (outcome && outcome.outcome === "selected" && typeof outcome.optionId === "string") {
+        pending.resolve({ selected: outcome.optionId });
+      } else {
+        // "cancelled" or malformed outcome
+        pending.resolve({ cancelled: true });
+      }
       return;
     }
-    const outcome = msg.result && msg.result.outcome;
-    if (outcome && outcome.outcome === "selected" && typeof outcome.optionId === "string") {
-      pending.resolve({ selected: outcome.optionId });
+    const question = this.pendingQuestions.get(msg.id);
+    if (!question || typeof question.resolve !== "function") return;
+    this.pendingQuestions.delete(msg.id);
+    if (msg.error) {
+      question.resolve({ action: "cancelled", cancelled: true });
+      return;
+    }
+    const result = msg.result && typeof msg.result === "object" ? msg.result : {};
+    const action = result.action;
+    if (action === "accept" || action === "decline" || action === "cancel") {
+      question.resolve({
+        action,
+        ...(action === "accept" ? { content: result.content ?? {} } : {}),
+      });
     } else {
-      // "cancelled" or malformed outcome
-      pending.resolve({ cancelled: true });
+      question.resolve({ action: "cancelled", cancelled: true });
     }
   }
 
@@ -610,6 +784,12 @@ export class MockAcpAgent {
       if (pending.sessionId === sessionId) {
         this.pendingPermissions.delete(id);
         pending.resolve({ cancelled: true });
+      }
+    }
+    for (const [id, pending] of [...this.pendingQuestions.entries()]) {
+      if (pending.sessionId === sessionId && typeof pending.resolve === "function") {
+        this.pendingQuestions.delete(id);
+        pending.resolve({ action: "cancelled", cancelled: true });
       }
     }
   }
@@ -737,6 +917,8 @@ Scenarios (--scenario):
   basic (default)        full capabilities, normal prompt turn
   minimal                list/resume/close only; loadSession=false; mcp {http}
   permission             basic + session/request_permission roundtrip
+  question               basic + elicitation/create form roundtrip
+  question-cancel        ask, then withdraw with $/cancel_request
   cancelable             basic + 40ms prompt delay (use with session/cancel)
   auth-required          initialize ok; session/new -> -32000 "Authentication required"
   crash-on-prompt        exit non-zero immediately on session/prompt (unknown result)
@@ -746,6 +928,7 @@ Scenarios (--scenario):
 
 Options:
   --permission            Add the permission roundtrip (same as --scenario permission).
+  --question              Add the elicitation question roundtrip (same as --scenario question).
   --crash-on <method>     Exit non-zero before handling <method>.
   --disconnect-on <method> Exit non-zero before handling <method>.
   --prompt-delay-ms <ms>  Delay between prompt chunks (default 0; cancel needs > 0).
