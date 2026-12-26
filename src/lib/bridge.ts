@@ -8,6 +8,7 @@ import type {
   QuestionReplyAction,
   PeerSettings,
   PluginMarketEntry,
+  PluginConnectionView,
   PluginPanelView,
   PluginSidebarView,
   ServerProfile,
@@ -71,6 +72,17 @@ export type AcpRemoteBridge = {
   pluginSidebarAction(
     pluginId: string,
     sidebarId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
+  renderPluginConnections(
+    pluginId: string,
+    connectionId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginConnectionView }>;
+  pluginConnectionAction(
+    pluginId: string,
+    connectionId: string,
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
@@ -942,6 +954,8 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pluginSidebarAction: async () => ({ ok: true }),
+    renderPluginConnections: async () => ({ ok: true, view: { items: [] } }),
+    pluginConnectionAction: async () => ({ ok: true }),
     listPluginMarket: async () => {
       const plugins: PluginMarketEntry[] = [
         {

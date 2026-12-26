@@ -377,6 +377,7 @@ const PLUGIN_VIEW_FIELDS = {
   panel: { idField: "panelId", idLabel: "面板 ID" },
   sidebar: { idField: "sidebarId", idLabel: "侧栏组件 ID" },
   settings: { idField: "settingsId", idLabel: "设置页 ID" },
+  connection: { idField: "connectionId", idLabel: "连接栏组件 ID" },
 };
 
 function pluginViewFields(kind) {

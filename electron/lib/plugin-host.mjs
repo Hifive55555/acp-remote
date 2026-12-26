@@ -164,17 +164,29 @@ function registerHarness(state, contribution) {
     throw new Error(`Harness id 重复：${normalized.id}`);
   }
   state.harnesses.set(normalized.id, normalized);
+  notifyHarnesses(state);
   return () => {
     if (state.harnesses.get(normalized.id) === normalized) {
       state.harnesses.delete(normalized.id);
+      notifyHarnesses(state);
     }
   };
+}
+
+function notifyHarnesses(state) {
+  if (!state.active || !readySent) return;
+  send({
+    op: "harnesses",
+    pluginId: state.entry.id,
+    harnesses: [...state.harnesses.values()],
+  });
 }
 
 const CONTRIBUTION_KINDS = Object.freeze({
   panels: "面板",
   sidebar: "侧栏组件",
   settings: "设置页",
+  connections: "连接栏组件",
 });
 
 function contributionKindLabel(kind) {
@@ -200,6 +212,7 @@ const pendingCalls = new Map();
 let callSeq = 0;
 let shuttingDown = false;
 let queue = Promise.resolve();
+let readySent = false;
 
 function enqueue(task) {
   queue = queue
@@ -317,6 +330,9 @@ function makeContext(state) {
     sidebar: Object.freeze({
       register: (contribution) => registerContribution("sidebar", contribution),
     }),
+    connections: Object.freeze({
+      register: (contribution) => registerContribution("connections", contribution),
+    }),
     settings: Object.freeze({
       register: (contribution) => registerContribution("settings", contribution),
     }),
@@ -343,6 +359,7 @@ async function disposeState(state) {
   state.handlers.clear();
   state.panels.clear();
   state.sidebar.clear();
+  state.connections.clear();
   state.settings.clear();
   state.harnesses.clear();
   state.active = false;
@@ -361,6 +378,7 @@ async function loadPlugin(entry) {
     handlers: new Map(),
     panels: new Map(),
     sidebar: new Map(),
+    connections: new Map(),
     settings: new Map(),
     harnesses: new Map(),
     cleanups: [],
@@ -408,6 +426,7 @@ async function handleInit(msg) {
         ok: true,
         panels: loaded ? summarize(loaded.panels) : [],
         sidebar: loaded ? summarize(loaded.sidebar) : [],
+        connections: loaded ? summarize(loaded.connections) : [],
         settings: loaded ? summarize(loaded.settings) : [],
         harnesses: loaded ? [...loaded.harnesses.values()] : [],
       });
@@ -419,6 +438,7 @@ async function handleInit(msg) {
       });
     }
   }
+  readySent = true;
   send({ op: "ready", results });
 }
 
@@ -430,21 +450,27 @@ async function handleRequest(msg) {
     const kind =
       msg.method === "sidebar.render" || msg.method === "sidebar.action"
         ? "sidebar"
-        : msg.method === "settings.render" || msg.method === "settings.action"
-          ? "settings"
-          : "panels";
+        : msg.method === "connections.render" || msg.method === "connections.action"
+          ? "connections"
+          : msg.method === "settings.render" || msg.method === "settings.action"
+            ? "settings"
+            : "panels";
     const itemId =
       kind === "sidebar"
         ? typeof payload.sidebarId === "string" && payload.sidebarId
           ? payload.sidebarId
           : "default"
-        : kind === "settings"
-          ? typeof payload.settingsId === "string" && payload.settingsId
-            ? payload.settingsId
+        : kind === "connections"
+          ? typeof payload.connectionId === "string" && payload.connectionId
+            ? payload.connectionId
             : "default"
-          : typeof payload.panelId === "string" && payload.panelId
-            ? payload.panelId
-            : "default";
+          : kind === "settings"
+            ? typeof payload.settingsId === "string" && payload.settingsId
+              ? payload.settingsId
+              : "default"
+            : typeof payload.panelId === "string" && payload.panelId
+              ? payload.panelId
+              : "default";
     const state = plugins.get(pluginId);
     if (!state || !state.active) throw new Error(`插件未运行：${pluginId}`);
     const item = state[kind].get(itemId);
@@ -458,12 +484,14 @@ async function handleRequest(msg) {
     if (
       msg.method === "panel.render" ||
       msg.method === "sidebar.render" ||
+      msg.method === "connections.render" ||
       msg.method === "settings.render"
     ) {
       result = await item.render(payload.input && typeof payload.input === "object" ? payload.input : {});
     } else if (
       msg.method === "panel.action" ||
       msg.method === "sidebar.action" ||
+      msg.method === "connections.action" ||
       msg.method === "settings.action"
     ) {
       if (!item.action) {

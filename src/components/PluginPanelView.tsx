@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
 import { Spinner } from "./ui";
@@ -346,7 +346,10 @@ export function PluginPanelView({
   const sections = view?.sections ?? [];
 
   return (
-    <div className="plugin-panel">
+    <div
+      className="plugin-panel"
+      style={view?.accent ? ({ "--plugin-accent": view.accent } as CSSProperties) : undefined}
+    >
       <div className="plugin-panel-head">
         <button type="button" className="btn ghost sm" onClick={onBack}>
           <ArrowLeft size={13} />

@@ -264,6 +264,9 @@ export type Conversation = {
   cancelling?: boolean;
   /** Non-null when the conversation cannot run on the currently selected server. */
   blockedReason?: string | null;
+  /** Plugin-linked conversation scope (for plugins that sync external sessions). */
+  pluginId?: string;
+  pluginConnectionId?: string;
 };
 
 export type PeerInfo = {
@@ -425,6 +428,7 @@ export type PluginInfo = {
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
+  connections?: PluginConnectionMeta[];
   settings?: PluginPanelMeta[];
   harnesses?: {
     id: string;
@@ -451,9 +455,31 @@ export type PluginSidebarMeta = {
   description?: string;
 };
 
+export type PluginConnectionMeta = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+export type PluginConnectionItem = {
+  id: string;
+  label: string;
+  sublabel?: string;
+  status?: "online" | "offline" | "connecting" | "error";
+  active?: boolean;
+  icon?: string;
+  accent?: string;
+};
+
+export type PluginConnectionView = {
+  accent?: string;
+  items: PluginConnectionItem[];
+};
+
 export type PluginSidebarView = {
   title?: string;
   subtitle?: string;
+  accent?: string;
   metrics?: { label: string; value: string }[];
   bars?: { label: string; ratio: number | null; caption?: string }[];
   notice?: { tone?: "info" | "warn" | "error"; text: string };
@@ -533,6 +559,7 @@ export type PluginPanelSection =
 export type PluginPanelView = {
   title?: string;
   description?: string;
+  accent?: string;
   controls?: PluginPanelControl[];
   actions?: { id: string; label: string; values?: Record<string, string>; primary?: boolean }[];
   sections?: PluginPanelSection[];

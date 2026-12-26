@@ -55,6 +55,9 @@
   --warn: oklch(0.53 0.15 70);
   --info: oklch(0.52 0.14 250);
   --violet: oklch(0.54 0.17 295);
+  /* Banana yellow accent used by plugin-contributed connections. */
+  --banana: oklch(0.82 0.17 96);
+  --banana-foreground: oklch(0.24 0.04 90);
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 5%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 9%), 0 1px 3px oklch(0 0 0 / 6%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 18%), 0 4px 12px oklch(0 0 0 / 8%);
@@ -84,6 +87,8 @@
   --warn: oklch(0.78 0.15 75);
   --info: oklch(0.72 0.13 250);
   --violet: oklch(0.74 0.15 295);
+  --banana: oklch(0.88 0.16 98);
+  --banana-foreground: oklch(0.2 0.04 90);
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 30%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 45%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 60%);
@@ -361,6 +366,20 @@ textarea {
 .conn-icon-btn.connecting {
   opacity: 0.85;
 }
+.conn-icon-btn.plugin-conn {
+  --conn-accent: var(--banana);
+  color: var(--banana-foreground);
+  border-color: color-mix(in oklab, var(--banana) 55%, var(--border));
+  background: color-mix(in oklab, var(--banana) 28%, var(--card));
+}
+.conn-icon-btn.plugin-conn.active {
+  border-color: var(--banana);
+  background: color-mix(in oklab, var(--banana) 50%, var(--card));
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--banana) 35%, transparent);
+}
+.conn-icon-btn.plugin-conn .conn-status-dot.online {
+  background: var(--banana);
+}
 .conn-status-dot {
   position: absolute;
   right: -2px;
@@ -602,6 +621,22 @@ textarea {
   color: var(--muted-foreground);
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+.sidebar-label-clear {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.sidebar-label-clear:hover {
+  color: var(--foreground);
+  border-color: var(--border-strong);
 }
 
 .chat-list {
@@ -3291,6 +3326,7 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  --plugin-accent: var(--muted-foreground);
 }
 
 .plugin-panel-head {
@@ -3638,6 +3674,7 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-card {
+  --plugin-accent: var(--muted-foreground);
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--card);
@@ -3646,6 +3683,10 @@ summary:focus-visible {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+.sidebar-plugin-card .sidebar-plugin-title {
+  color: color-mix(in oklab, var(--plugin-accent) 75%, var(--foreground));
 }
 
 .sidebar-plugin-head {
@@ -4506,4 +4547,13 @@ body.preview-tree-resizing {
 .load-older-row .btn {
   gap: 6px;
 
+}
+
+/* Plugin accent ------------------------------------------------------------ */
+.plugin-panel .plugin-panel-title,
+.plugin-panel .plugin-section-title {
+  color: color-mix(in oklab, var(--plugin-accent) 75%, var(--foreground));
+}
+.plugin-panel .plugin-bar-fill {
+  background: var(--plugin-accent);
 }
