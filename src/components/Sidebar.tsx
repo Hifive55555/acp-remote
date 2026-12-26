@@ -16,7 +16,7 @@ import {
   Unplug,
   Wifi,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type {
   AppSnapshot,
@@ -27,8 +27,11 @@ import type {
 } from "../lib/types";
 import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
-import { PeerConnectionMenu } from "./PeerConnectionMenu";
 import { BrandMark, Spinner } from "./ui";
+
+const PeerConnectionMenu = lazy(() =>
+  import("./PeerConnectionMenu").then((module) => ({ default: module.PeerConnectionMenu })),
+);
 
 const CONNECTION_TONES = 4;
 
@@ -494,16 +497,18 @@ export function Sidebar({
                   <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
                 </button>
                 {menuOpen ? (
-                  <PeerConnectionMenu
-                    peer={peer}
-                    peerSettings={peerSettings}
-                    sharedConversations={sharedConversations}
-                    api={api}
-                    onClose={actions.closeMenu}
-                    onSelect={actions.select}
-                    onToast={actions.toast}
-                    onOpenSharingSettings={actions.openPeerSharing}
-                  />
+                  <Suspense fallback={null}>
+                    <PeerConnectionMenu
+                      peer={peer}
+                      peerSettings={peerSettings}
+                      sharedConversations={sharedConversations}
+                      api={api}
+                      onClose={actions.closeMenu}
+                      onSelect={actions.select}
+                      onToast={actions.toast}
+                      onOpenSharingSettings={actions.openPeerSharing}
+                    />
+                  </Suspense>
                 ) : null}
               </div>
             );

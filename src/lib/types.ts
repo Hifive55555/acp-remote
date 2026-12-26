@@ -124,6 +124,18 @@ export type Message = {
   at: string;
 };
 
+/** High-frequency renderer update: one changed message, or a replaced history. */
+export type ConversationMessageEvent =
+  | { conversationId: string; revision: number; message: Message }
+  | { conversationId: string; revision: number; messages: Message[] };
+
+export type ConversationMessagesResult = {
+  ok: boolean;
+  messages?: Message[];
+  revision?: number;
+  error?: string;
+};
+
 export type ConfigOptionChoice = {
   value: string;
   name: string;
@@ -200,6 +212,8 @@ export type Conversation = {
   errorInfo?: ErrorInfo | null;
   lastSyncedAt: string | null;
   messages: Message[];
+  /** Present in renderer snapshots: message count without the message bodies. */
+  messageCount?: number;
   hostSessionActive?: boolean;
   running?: boolean;
   cancelling?: boolean;

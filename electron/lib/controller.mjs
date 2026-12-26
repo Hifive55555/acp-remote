@@ -397,6 +397,11 @@ export class Controller extends EventEmitter {
     this.saveTimer = null;
     this.emitTimer = null;
     this.broadcastQueued = false;
+    /** conversationId -> monotonic revision of its message list (for renderer cache validation). */
+    this.messageRevisions = new Map();
+    /** Pending per-message updates to push to the renderer, keyed by conversationId + messageId. */
+    this.pendingMessageEvents = new Map();
+    this.messageEventTimer = null;
     this.loaded = false;
     this.initPeer();
   }
@@ -566,6 +571,7 @@ export class Controller extends EventEmitter {
     for (let i = conv.messages.length - 1; i >= 0; i--) {
       if (conv.messages[i]?.role === "assistant") {
         this.persistMessages(conv, [conv.messages[i]]);
+        this.emitConversationMessage(conv.id, conv.messages[i]);
         return;
       }
     }
@@ -667,6 +673,118 @@ export class Controller extends EventEmitter {
       loadError: this.lastLoadError || null,
       ...this.peerSnapshotFields(),
     };
+  }
+
+  /**
+   * Snapshot for the renderer: same metadata as getSnapshot() but without
+   * conversation message histories (only their counts). The renderer pulls
+   * messages per selected conversation through getConversationMessages() and
+   * keeps them current from the "conversation-message" events, so streaming
+   * updates no longer serialize every conversation's full history.
+   * getSnapshot() keeps its complete shape for tests and callers that need it.
+   */
+  getRendererSnapshot() {
+    const snapshot = this.getSnapshot();
+    const stripMessages = (conv) => {
+      const { messages, ...rest } = conv;
+      return { ...rest, messageCount: Array.isArray(messages) ? messages.length : 0 };
+    };
+    return {
+      ...snapshot,
+      conversations: snapshot.conversations.map(stripMessages),
+      sharedConversations: (snapshot.sharedConversations || []).map(stripMessages),
+    };
+  }
+
+  /** Messages of a conversation (local or peer-shared) for the renderer cache. */
+  getConversationMessages(conversationId) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: "会话不存在" };
+    }
+    const conv = this.findConversationAny(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    return {
+      ok: true,
+      messages: Array.isArray(conv.messages) ? conv.messages : [],
+      revision: this.messageRevision(conversationId),
+    };
+  }
+
+  findConversationAny(conversationId) {
+    return this.findConversation(conversationId) || this.sharedConversations?.get?.(conversationId) || null;
+  }
+
+  messageRevision(conversationId) {
+    return this.messageRevisions.get(conversationId) || 0;
+  }
+
+  noteConversationMessageChange(conversationId) {
+    const next = this.messageRevision(conversationId) + 1;
+    this.messageRevisions.set(conversationId, next);
+    return next;
+  }
+
+  /**
+   * Queue a changed message for the renderer. Updates are coalesced per
+   * message and flushed at most once per 40ms, so a streaming turn sends only
+   * the one assistant message that is actually changing.
+   */
+  emitConversationMessage(conversationId, message) {
+    if (!conversationId || !message || typeof message.id !== "string") return;
+    this.noteConversationMessageChange(conversationId);
+    this.pendingMessageEvents.set(`${conversationId}\u0000${message.id}`, {
+      conversationId,
+      message,
+    });
+    this.scheduleMessageEvents();
+  }
+
+  emitConversationMessages(conversationId, messages) {
+    for (const message of Array.isArray(messages) ? messages : []) {
+      this.emitConversationMessage(conversationId, message);
+    }
+  }
+
+  /**
+   * Tell the renderer that a conversation's whole message list was replaced
+   * (peer history sync). Pending single-message updates for it are subsumed.
+   */
+  emitConversationMessagesReset(conversationId) {
+    if (!conversationId) return;
+    const conv = this.findConversationAny(conversationId);
+    if (!conv) return;
+    const revision = this.noteConversationMessageChange(conversationId);
+    for (const [key, pending] of [...this.pendingMessageEvents]) {
+      if (pending.conversationId === conversationId) this.pendingMessageEvents.delete(key);
+    }
+    this.emit("conversation-message", {
+      conversationId,
+      messages: Array.isArray(conv.messages) ? conv.messages : [],
+      revision,
+    });
+  }
+
+  scheduleMessageEvents() {
+    if (this.messageEventTimer) return;
+    this.messageEventTimer = setTimeout(() => {
+      this.messageEventTimer = null;
+      this.flushMessageEvents();
+    }, 40);
+    this.messageEventTimer.unref?.();
+  }
+
+  flushMessageEvents() {
+    if (!this.pendingMessageEvents.size) return;
+    const pending = [...this.pendingMessageEvents.values()];
+    this.pendingMessageEvents.clear();
+    for (const { conversationId, message } of pending) {
+      if (!this.findConversationAny(conversationId)) continue;
+      this.emit("conversation-message", {
+        conversationId,
+        message,
+        revision: this.messageRevision(conversationId),
+      });
+    }
   }
 
   publicConversation(conv) {
@@ -918,18 +1036,17 @@ export class Controller extends EventEmitter {
   }
 
   emitState() {
-    const snapshot = this.getSnapshot();
     // Throttle streaming updates so token chunks do not flood IPC.
     if (this.emitTimer) {
       this.broadcastQueued = true;
       return;
     }
-    this.emit("state", snapshot);
+    this.emit("state", this.getRendererSnapshot());
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null;
       if (this.broadcastQueued) {
         this.broadcastQueued = false;
-        this.emit("state", this.getSnapshot());
+        this.emit("state", this.getRendererSnapshot());
       }
     }, 40);
     this.emitTimer.unref?.();
@@ -1486,6 +1603,7 @@ export class Controller extends EventEmitter {
     const message = { id: randomUUID(), role: "system", text, at: nowIso() };
     conv.messages.push(message);
     this.persistMessages(conv, [message]);
+    this.emitConversationMessage(conv.id, message);
   }
 
   async sendPrompt(conversationId, text) {
@@ -1512,6 +1630,7 @@ export class Controller extends EventEmitter {
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
       const userMessage = { id: randomUUID(), role: "user", text, at: nowIso() };
       conv.messages.push(userMessage, assistant);
+      this.emitConversationMessages(conv.id, [userMessage, assistant]);
       // The user message is durable immediately; the assistant message is
       // appended when the turn finishes (or on disconnect / quit).
       this.persistMessages(conv, [userMessage]);
@@ -1691,6 +1810,9 @@ export class Controller extends EventEmitter {
         return;
     }
     conv.updatedAt = nowIso();
+    if (update.sessionUpdate !== "usage_update") {
+      this.emitConversationMessage(conv.id, assistant);
+    }
     this.save();
     this.emitState();
   }

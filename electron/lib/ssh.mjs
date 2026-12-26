@@ -3,7 +3,16 @@
 // the remote host agent.
 
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, win32 as pathWin32 } from "node:path";
 import { resolveCommand } from "./platform.mjs";
@@ -136,9 +145,31 @@ function parsePort(value) {
   return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
 }
 
+/**
+ * Parsed-alias cache keyed by file path. getSnapshot() calls listSshAliases()
+ * on every state broadcast (including 25Hz during streaming), so avoid
+ * re-reading and re-parsing ~/.ssh/config unless its stat signature changed.
+ */
+const sshAliasCache = new Map();
+
 /** Parse ~/.ssh/config Host aliases (first block settings only). */
 export function listSshAliases(file = join(homedir(), ".ssh", "config")) {
-  if (!existsSync(file)) return [];
+  let stat;
+  try {
+    stat = statSync(file);
+  } catch {
+    sshAliasCache.delete(file);
+    return [];
+  }
+  const cached = sshAliasCache.get(file);
+  if (
+    cached &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs &&
+    cached.size === stat.size
+  ) {
+    return cached.aliases;
+  }
   let text;
   try {
     text = readFileSync(file, "utf8");
@@ -169,7 +200,14 @@ export function listSshAliases(file = join(homedir(), ".ssh", "config")) {
     else if (key === "port" && !current.port) current.port = parsePort(value);
     else if (key === "identityfile" && !current.identityFile) current.identityFile = value.replace(/^~(?=\/)/, homedir());
   }
-  return aliases.filter((item) => item && item.alias);
+  const result = aliases.filter((item) => item && item.alias);
+  sshAliasCache.set(file, {
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    size: stat.size,
+    aliases: result,
+  });
+  return result;
 }
 
 /**
