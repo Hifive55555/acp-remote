@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { workspaceIdForKey, workspaceKeyForConversation } from "../electron/lib/peer/peer-controller.mjs";
-import { startSshd, writeMockHarness } from "./helpers.mjs";
+import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
 
 async function makeWorkspace() {
   const root = await mkdtemp(join(tmpdir(), "acp-workspace-files-"));
@@ -311,12 +311,13 @@ test(
   async (t) => {
     const sshd = await startSshd();
     t.after(() => sshd.stop());
-    writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
+    const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
     const stateDir = await mkdtemp(join(tmpdir(), "acp-remote-preview-state-"));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     const controller = new Controller({
       statePath: join(stateDir, "state.json"),
       hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+      officialPluginsDir,
     });
     controller.load();
     t.after(() => controller.dispose());

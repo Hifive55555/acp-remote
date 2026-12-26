@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSshd, writeMockHarness } from "./helpers.mjs";
+import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
 import { ensureSftpKey } from "../electron/lib/sftp-key.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
@@ -42,7 +42,7 @@ test("reverse tunnel exposes computer A's sshd on B's localhost", { timeout: 600
     sshdB.stop();
     sshdA.stop();
   });
-  writeMockHarness(sshdB.home, { scenario: "basic" });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
 
   const prevPort = process.env.ACP_REMOTE_A_SSHD_PORT;
   process.env.ACP_REMOTE_A_SSHD_PORT = String(sshdA.profile.port);
@@ -55,6 +55,7 @@ test("reverse tunnel exposes computer A's sshd on B's localhost", { timeout: 600
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());

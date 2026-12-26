@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { buildContentSecurityPolicy } from "../electron/lib/security-policy.mjs";
 
@@ -41,12 +41,13 @@ function isolateHome(t, prefix) {
 }
 
 test("integration: concurrent sendPrompt still emits streaming message events", { timeout: 60000 }, async (t) => {
-  const home = isolateHome(t, "acp-remote-int-home-");
-  writeMockHarness(home, { scenario: "basic", supportsOnlyA: true });
+  isolateHome(t, "acp-remote-int-home-");
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-int-state-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: HOST_SCRIPT,
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());

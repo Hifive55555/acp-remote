@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 const HOST_SCRIPT = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
@@ -37,10 +37,11 @@ function isolateHome(t, prefix) {
   return home;
 }
 
-function makeController(stateDir, hostScriptPath = HOST_SCRIPT) {
+function makeController(stateDir, hostScriptPath = HOST_SCRIPT, officialPluginsDir = undefined) {
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath,
+    officialPluginsDir,
   });
   controller.load();
   return controller;
@@ -54,9 +55,9 @@ function assistantReplies(controller, id) {
 }
 
 async function connectedLocal(t, { statePrefix = "acp-remote-life-state-", homePrefix = "acp-remote-life-home-" } = {}) {
-  const home = isolateHome(t, homePrefix);
-  writeMockHarness(home, { scenario: "basic", supportsOnlyA: true });
-  const controller = makeController(mkdtempSync(join(tmpdir(), statePrefix)));
+  isolateHome(t, homePrefix);
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
+  const controller = makeController(mkdtempSync(join(tmpdir(), statePrefix)), HOST_SCRIPT, officialPluginsDir);
   t.after(() => controller.dispose());
   const connected = await controller.connectProfile({ mode: "local" });
   assert.equal(connected.ok, true, connected.error);
@@ -459,15 +460,15 @@ test("lifecycle: critical state changes are flushed to state.json immediately", 
 });
 
 test("lifecycle: create/send/complete states reach state.json without waiting for debounce", { timeout: 60000 }, async (t) => {
-  const home = isolateHome(t, "acp-remote-life-home-durable-");
-  writeMockHarness(home, {
+  isolateHome(t, "acp-remote-life-home-durable-");
+  const officialPluginsDir = writeMockHarnessPlugin({
     scenario: "cancelable",
     extraArgs: ["--prompt-delay-ms", "400"],
     supportsOnlyA: true,
   });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-durable2-"));
   const statePath = join(stateDir, "state.json");
-  const controller = makeController(stateDir);
+  const controller = makeController(stateDir, HOST_SCRIPT, officialPluginsDir);
   t.after(() => controller.dispose());
   const readState = () => JSON.parse(readFileSync(statePath, "utf8"));
   const connected = await controller.connectProfile({ mode: "local" });

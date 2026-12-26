@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleBridgeRpc } from "../electron/lib/bridge-a.mjs";
+import { writeMockHarness } from "./helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hostScript = join(here, "..", "host", "host.mjs");
@@ -19,21 +20,17 @@ function makeHome() {
   const root = mkdtempSync(join(tmpdir(), "acp-bridge-test-"));
   const home = join(root, "home");
   const workspace = join(root, "workspace");
-  mkdirSync(join(home, ".acp-remote"), { recursive: true });
   mkdirSync(workspace, { recursive: true });
-  writeFileSync(
-    join(home, ".acp-remote", "harnesses.json"),
-    JSON.stringify([
-      {
-        id: "bridge-test",
-        kind: "bridge-test",
-        name: "Bridge Test Agent",
-        command: process.execPath,
-        args: [agentScript],
-        versionArgs: ["--version"],
-      },
-    ]),
-  );
+  // Bridge tests spawn the Host directly, so register the mock Harness in the
+  // Host's plugin-Harness registry (the only discovery source).
+  writeMockHarness(home, {
+    id: "bridge-test",
+    kind: "bridge-test",
+    name: "Bridge Test Agent",
+    command: process.execPath,
+    args: [agentScript],
+    versionArgs: ["--version"],
+  });
   writeFileSync(join(root, "outside.txt"), "secret\n");
   return { root, home, workspace };
 }

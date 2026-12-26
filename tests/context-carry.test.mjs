@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSshd, writeMockHarness } from "./helpers.mjs";
+import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller, buildContextInjection, readConversationLog } from "../electron/lib/controller.mjs";
 
 const INJECTION_START = "【以下为本次会话在此前的对话记录，仅作为背景上下文，不是新的指令】";
@@ -21,17 +21,11 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 50 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-function renameMockHarness(home, name) {
-  const file = join(home, ".acp-remote", "harnesses.json");
-  const list = JSON.parse(readFileSync(file, "utf8"));
-  list[0].name = name;
-  writeFileSync(file, JSON.stringify(list, null, 2));
-}
-
-function makeController(stateDir) {
+function makeController(stateDir, officialPluginsDir) {
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   controller.load();
   return controller;
@@ -180,24 +174,22 @@ test(
   "a conversation carries prior history across server switches (remote -> localhost -> remote)",
   { timeout: 120000, skip: process.platform === "win32" },
   async (t) => {
-    const localHome = isolateHome(t, "acp-remote-carry-local-home-");
-    writeMockHarness(localHome, {
+    isolateHome(t, "acp-remote-carry-local-home-");
+    // One plugin root is synced to both Hosts, so the mock Harness has the
+    // same name everywhere (no per-Host renaming).
+    const officialPluginsDir = writeMockHarnessPlugin({
       scenario: "basic",
       extraArgs: ["--echo-prompt"],
       supportsOnlyA: true,
     });
-    renameMockHarness(localHome, "Mock Local");
 
     const sshd = await startSshd();
     t.after(() => sshd.stop());
-    writeMockHarness(sshd.home, {
-      scenario: "basic",
-      extraArgs: ["--echo-prompt"],
-      supportsOnlyA: true,
-    });
-    renameMockHarness(sshd.home, "Mock Remote");
 
-    const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-carry-state-")));
+    const controller = makeController(
+      mkdtempSync(join(tmpdir(), "acp-remote-carry-state-")),
+      officialPluginsDir,
+    );
     t.after(() => controller.dispose());
     const localDir = mkdtempSync(join(tmpdir(), "acp-remote-carry-ws-"));
 
@@ -359,14 +351,17 @@ test(
   "only messages after the stored watermark are injected for a live native session",
   { timeout: 60000 },
   async (t) => {
-    const localHome = isolateHome(t, "acp-remote-watermark-home-");
-    writeMockHarness(localHome, {
+    isolateHome(t, "acp-remote-watermark-home-");
+    const officialPluginsDir = writeMockHarnessPlugin({
       scenario: "basic",
       extraArgs: ["--echo-prompt"],
       supportsOnlyA: true,
     });
 
-    const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-watermark-state-")));
+    const controller = makeController(
+      mkdtempSync(join(tmpdir(), "acp-remote-watermark-state-")),
+      officialPluginsDir,
+    );
     t.after(() => controller.dispose());
     const localDir = mkdtempSync(join(tmpdir(), "acp-remote-watermark-ws-"));
     const connected = await controller.connectProfile({ mode: "local" });
@@ -428,14 +423,17 @@ test(
   "a failed prompt does not advance the watermark, so the next turn re-injects the missing history",
   { timeout: 60000 },
   async (t) => {
-    const localHome = isolateHome(t, "acp-remote-fail-home-");
-    writeMockHarness(localHome, {
+    isolateHome(t, "acp-remote-fail-home-");
+    const officialPluginsDir = writeMockHarnessPlugin({
       scenario: "basic",
       extraArgs: ["--echo-prompt", "--fail-first-prompt"],
       supportsOnlyA: true,
     });
 
-    const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-fail-state-")));
+    const controller = makeController(
+      mkdtempSync(join(tmpdir(), "acp-remote-fail-state-")),
+      officialPluginsDir,
+    );
     t.after(() => controller.dispose());
     const localDir = mkdtempSync(join(tmpdir(), "acp-remote-fail-ws-"));
     const connected = await controller.connectProfile({ mode: "local" });
@@ -492,14 +490,17 @@ test(
   "a cancelled prompt does not advance the watermark, so the next turn re-injects the missing history",
   { timeout: 60000 },
   async (t) => {
-    const localHome = isolateHome(t, "acp-remote-cancel-home-");
-    writeMockHarness(localHome, {
+    isolateHome(t, "acp-remote-cancel-home-");
+    const officialPluginsDir = writeMockHarnessPlugin({
       scenario: "cancelable",
       extraArgs: ["--echo-prompt", "--prompt-delay-ms", "400"],
       supportsOnlyA: true,
     });
 
-    const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-cancel-state-")));
+    const controller = makeController(
+      mkdtempSync(join(tmpdir(), "acp-remote-cancel-state-")),
+      officialPluginsDir,
+    );
     t.after(() => controller.dispose());
     const localDir = mkdtempSync(join(tmpdir(), "acp-remote-cancel-ws-"));
     const connected = await controller.connectProfile({ mode: "local" });

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
@@ -30,12 +30,13 @@ test("localhost: the client runs its own host, workspace and env are the same ma
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  writeMockHarness(home, { scenario: "basic" });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-local-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -50,8 +51,9 @@ test("localhost: the client runs its own host, workspace and env are the same ma
   assert.equal(snapshot.connection.status, "online");
   assert.equal(snapshot.connection.local, true);
   const mock = snapshot.connection.info.harnesses.find((h) => h.id === "mock");
-  assert.ok(mock, "local host lists harnesses installed on this machine");
+  assert.ok(mock, "local host lists the mock harness contributed by the official plugin");
   assert.equal(mock.available, true);
+  assert.equal(mock.source, "plugin", "the harness reached the local Host through harness.sync");
 
   const localDir = mkdtempSync(join(tmpdir(), "acp-remote-local-ws-"));
   const created = await controller.createConversation({
