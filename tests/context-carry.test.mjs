@@ -234,8 +234,8 @@ test(
     const remoteSessionIdBefore = remoteEntry.nativeSessionId;
     const turnedCountOnRemote = conv.messages.length;
 
-    // Switch to the built-in localhost server. The conversation stays on the
-    // remote server until the next message is actually sent.
+    // Connect the built-in localhost server (the remote Host stays connected).
+    // The conversation does not move until the user explicitly switches Host.
     const localConnected = await controller.connectProfile({ mode: "local" });
     assert.equal(localConnected.ok, true, localConnected.error);
     conv = controller.findConversation(created.id);
@@ -252,8 +252,12 @@ test(
     );
     assert.equal(conv.nativeSessionId, remoteSessionIdBefore, "the old native session id stays with the old server");
 
-    // Turn 2 moves the conversation lazily to localhost; the new native session
-    // gets the remote history injected.
+    // Explicitly switch to localhost; the new native session gets the remote
+    // history injected.
+    const toLocal = await controller.switchConversationHost(created.id, "localhost");
+    assert.equal(toLocal.ok, true, toLocal.error);
+    conv = controller.findConversation(created.id);
+    assert.equal(conv.profileId, "localhost", "explicit switch moves the conversation to localhost");
     const sent2 = await controller.sendPrompt(created.id, "BETA-MARKER on localhost");
     assert.equal(sent2.ok, true, sent2.error);
     await waitFor(() => {
@@ -287,17 +291,13 @@ test(
     const localSessionIdAfterTurn2 = localEntry.nativeSessionId;
     const localWatermarkAfterTurn2 = localEntry.watermark;
 
-    // Switch back to the remote server. The conversation stays on localhost
-    // until the next send; the restarted mock process then lost its in-memory
-    // session, so resume fails -> new native session + full history.
-    const back = await controller.connectProfile({
-      ...sshd.profile,
-      id: remoteProfileId,
-      name: "remote server",
-    });
+    // Explicitly switch back to the remote Host. The recorded session id and
+    // watermark are restored; resuming the old in-memory mock session fails in
+    // the new host session, so a new native session gets the full history.
+    const back = await controller.switchConversationHost(created.id, remoteProfileId);
     assert.equal(back.ok, true, back.error);
     conv = controller.findConversation(created.id);
-    assert.equal(conv.profileId, "localhost", "switching back does not eagerly move the conversation");
+    assert.equal(conv.profileId, remoteProfileId, "explicit switch moves the conversation back");
     assert.equal(
       conv.nativeSessions[remoteProfileId].nativeSessionId,
       remoteSessionIdBefore,
@@ -306,9 +306,9 @@ test(
     assert.equal(
       conv.nativeSessions[remoteProfileId].watermark,
       turnedCountOnRemote,
-      "remote watermark is preserved before the next send",
+      "remote watermark is preserved across the switch",
     );
-    assert.equal(conv.nativeSessionId, localSessionIdAfterTurn2, "the current native session stays on localhost");
+    assert.equal(conv.nativeSessionId, remoteSessionIdBefore, "the target server's native session is restored");
     assert.equal(
       conv.nativeSessions.localhost.nativeSessionId,
       localSessionIdAfterTurn2,
@@ -327,7 +327,7 @@ test(
       return c && c.status === "idle" && assistantReplies(controller, created.id).length === 3 ? c : null;
     });
     conv = controller.findConversation(created.id);
-    assert.equal(conv.profileId, remoteProfileId, "sending the next message switches back lazily");
+    assert.equal(conv.profileId, remoteProfileId, "sending keeps the conversation on the switched Host");
     const reply3 = assistantText(conv, 2);
     assert.ok(reply3.startsWith(INJECTION_START), "prompt on the third leg starts with the context block");
     assert.ok(reply3.endsWith("GAMMA-MARKER back on remote"));
@@ -338,7 +338,7 @@ test(
 
     assert.ok(
       conv.messages.some((m) => m.role === "system" && /无法恢复|新建/.test(m.text || "")),
-      "resume failure on the restarted server announces the new native session",
+      "resume failure on the restarted host session announces the new native session",
     );
     const remoteEntryAfter = conv.nativeSessions[remoteProfileId];
     assert.ok(remoteEntryAfter.nativeSessionId);
@@ -458,6 +458,8 @@ test(
       return c && c.status === "error" && (c.error || "").includes("mock prompt failure") ? c : null;
     });
     let conv = controller.findConversation(created.id);
+    assert.equal(conv.errorInfo?.kind, "acp-internal", "harness RPC failure is classified as ACP/harness internal");
+    assert.equal(controller.getSnapshot().conversations.find((c) => c.id === created.id).errorInfo?.kind, "acp-internal");
     assert.equal(
       conv.nativeSessions[profileId].watermark,
       0,

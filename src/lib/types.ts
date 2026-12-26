@@ -1,3 +1,5 @@
+import type { ErrorInfo } from "../../electron/lib/error-info.mjs";
+
 export type HarnessInstance = {
   id: string;
   kind: string;
@@ -60,6 +62,10 @@ export type Connection = {
   /** True when the active server is the built-in localhost (this very app). */
   local?: boolean;
   error: string | null;
+  /** ACP/Host error code (e.g. EACP_DISCONNECTED), when available. */
+  errorCode?: string | null;
+  /** Structured classification of `error` for the error card. */
+  errorInfo?: ErrorInfo | null;
   info: HostInfo | null;
   probe: { nodeVersion: string | null; rsync: boolean; tar: boolean; uname: string | null } | null;
   /** Capabilities of this client machine; absent when the client has not reported them. */
@@ -155,6 +161,8 @@ export type EnvAllow = "A" | "B" | "AB";
 
 export type CreateConversationOptions = {
   harnessId: string;
+  /** Host (server profile) to create the conversation on; defaults to the active one. */
+  profileId?: string;
   localWorkspace?: string;
   remoteWorkspace?: string;
   filesSide?: FilesSide;
@@ -188,6 +196,8 @@ export type Conversation = {
   status: ConversationStatus;
   statusText: string | null;
   error: string | null;
+  errorCode?: string | null;
+  errorInfo?: ErrorInfo | null;
   lastSyncedAt: string | null;
   messages: Message[];
   hostSessionActive?: boolean;
@@ -303,6 +313,8 @@ export type AppSnapshot = {
   profiles: ServerProfile[];
   activeProfileId: string | null;
   connection: Connection;
+  /** Connection state for every saved Host profile (profiles can stay connected simultaneously). */
+  connections: Connection[];
   conversations: Conversation[];
   sshAliases: SshAlias[];
   loadError: string | null;
@@ -313,7 +325,7 @@ export type AppSnapshot = {
   peerSettings: PeerSettings;
 };
 
-export type ActionResult = { ok: boolean; error?: string; id?: string };
+export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };
 
 export const EMPTY_CONNECTION: Connection = {
   status: "offline",
@@ -329,6 +341,7 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   profiles: [],
   activeProfileId: null,
   connection: EMPTY_CONNECTION,
+  connections: [],
   conversations: [],
   sshAliases: [],
   loadError: null,

@@ -258,45 +258,158 @@ details.thought[open] .thought-chevron {
   cursor: default;
 }
 
-.conn-card {
+.conn-bar {
   margin: 0 12px 10px;
-  padding: 10px 11px;
-  border-radius: 11px;
+  padding: 5px 6px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--card);
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 6px;
 }
-.conn-card.online {
-  border-color: color-mix(in oklab, var(--ok) 35%, var(--border));
-}
-.conn-card.error {
-  border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
-}
-.conn-top {
+.conn-bar-icons {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  flex: 1;
   min-width: 0;
 }
-.conn-dot {
-  width: 8px;
-  height: 8px;
+.conn-icon-wrap {
+  position: relative;
+  flex: none;
+}
+.conn-icon-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--conn-accent, var(--muted-foreground)) 32%, var(--border));
+  background: color-mix(in oklab, var(--conn-accent, var(--muted-foreground)) 12%, var(--card));
+  color: var(--conn-accent, var(--muted-foreground));
+  transition: background 0.12s ease, border-color 0.12s ease, filter 0.12s ease;
+}
+.conn-icon-btn[data-tone="0"] {
+  --conn-accent: var(--info);
+}
+.conn-icon-btn[data-tone="1"] {
+  --conn-accent: var(--violet);
+}
+.conn-icon-btn[data-tone="2"] {
+  --conn-accent: var(--ok);
+}
+.conn-icon-btn[data-tone="3"] {
+  --conn-accent: var(--warn);
+}
+.conn-icon-btn:hover:not(:disabled),
+.conn-icon-btn.open {
+  filter: brightness(1.04);
+  border-color: var(--conn-accent, var(--border-strong));
+  background: color-mix(in oklab, var(--conn-accent, var(--muted-foreground)) 20%, var(--card));
+}
+.conn-icon-btn.offline,
+.conn-icon-btn.error {
+  opacity: 0.68;
+}
+.conn-icon-btn.connecting {
+  opacity: 0.85;
+}
+.conn-status-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
+  border: 2px solid var(--card);
   background: var(--muted-foreground);
   flex: none;
 }
-.conn-dot.online {
+.conn-status-dot.online {
   background: var(--ok);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ok) 18%, transparent);
 }
-.conn-dot.connecting {
+.conn-status-dot.connecting {
   background: var(--warn);
   animation: pulse 1.1s ease-in-out infinite;
 }
-.conn-dot.error {
+.conn-status-dot.error {
   background: var(--destructive);
+}
+.conn-settings-btn {
+  flex: none;
+  margin-left: auto;
+}
+.conn-menu {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 8px);
+  z-index: 80;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+.conn-menu-head {
+  padding: 4px 7px 6px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.conn-menu-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conn-menu-meta {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conn-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 7px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+.conn-menu-item:hover:not(:disabled) {
+  background: var(--sidebar-accent);
+}
+.conn-menu-item.danger {
+  color: var(--destructive);
+}
+.conn-menu-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.conn-menu-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 7px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
 }
 @keyframes pulse {
   0%,
@@ -307,37 +420,6 @@ details.thought[open] .thought-chevron {
     opacity: 0.35;
   }
 }
-.conn-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1;
-}
-.conn-meta {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.conn-meta span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.conn-actions {
-  display: flex;
-  gap: 6px;
-  margin-top: 1px;
-}
-.conn-actions .btn {
-  flex: 1;
-}
-
 .sidebar-label {
   display: flex;
   align-items: center;
@@ -1388,6 +1470,112 @@ details.thought[open] .thought-chevron {
   margin-top: 1px;
 }
 
+/* Structured error card ----------------------------------------------------- */
+.error-card {
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 6%, var(--card));
+  color: var(--foreground);
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.error-card.compact {
+  padding: 8px 10px;
+  gap: 4px;
+}
+.error-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.error-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--destructive) 45%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 10%, var(--card));
+  color: var(--destructive);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.error-card-title {
+  font-weight: 600;
+  min-width: 0;
+  word-break: break-word;
+}
+.error-card-summary {
+  color: var(--muted-foreground);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.error-card-facts {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--foreground);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  word-break: break-word;
+}
+.error-card-hint {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--warn) 10%, var(--card));
+  border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--border));
+  line-height: 1.5;
+  word-break: break-word;
+}
+.error-card-detail {
+  margin-top: 1px;
+}
+.error-detail-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.error-detail-toggle:hover {
+  color: var(--foreground);
+}
+.error-code-chip {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+.error-detail-pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
+
 .perm-card {
   border: 1px solid color-mix(in oklab, var(--warn) 45%, var(--border));
   background: color-mix(in oklab, var(--warn) 6%, var(--card));
@@ -2121,6 +2309,22 @@ details.thought[open] .thought-chevron {
   color: var(--destructive);
   flex: none;
   margin-top: 1px;
+}
+.toast-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.toast-hint {
+  margin-top: 4px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
 }
 
 .link-btn {

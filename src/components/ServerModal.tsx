@@ -2,6 +2,7 @@ import { AlertTriangle, KeyRound, Server, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal, Spinner } from "./ui";
+import { ErrorBanner } from "./ErrorBanner";
 
 type Mode = "alias" | "manual";
 
@@ -10,13 +11,15 @@ export function ServerModal({
   snapshot,
   onClose,
   onConnect,
+  onDisconnect,
 }: {
   open: boolean;
   snapshot: AppSnapshot;
   onClose: () => void;
   onConnect: (profile: ServerProfile) => Promise<ActionResult>;
+  onDisconnect: (profileId: string) => Promise<ActionResult>;
 }) {
-  const { connection, profiles, sshAliases } = snapshot;
+  const { connections, connection, profiles, sshAliases } = snapshot;
   const [mode, setMode] = useState<Mode>("manual");
   const [alias, setAlias] = useState("");
   const [host, setHost] = useState("");
@@ -26,7 +29,7 @@ export function ServerModal({
   const [name, setName] = useState("");
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const busy = connection.status === "connecting" || submittingId !== null;
+  const busy = submittingId !== null;
 
   useEffect(() => {
     if (!open) return;
@@ -49,8 +52,18 @@ export function ServerModal({
     setError(null);
     try {
       const result = await onConnect(profile);
-      if (result.ok) onClose();
-      else setError(result.error || "连接失败");
+      if (!result.ok) setError(result.error || "连接失败");
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
+  const disconnectSaved = async (profile: ServerProfile) => {
+    setSubmittingId(`disconnect-${profile.id}`);
+    setError(null);
+    try {
+      const result = await onDisconnect(profile.id);
+      if (!result.ok) setError(result.error || "断开失败");
     } finally {
       setSubmittingId(null);
     }
@@ -71,11 +84,7 @@ export function ServerModal({
     };
     try {
       const result = await onConnect(profile);
-      if (result.ok) {
-        onClose();
-      } else {
-        setError(result.error || "连接失败");
-      }
+      if (!result.ok) setError(result.error || "连接失败");
     } finally {
       setSubmittingId(null);
     }
@@ -87,7 +96,7 @@ export function ServerModal({
   return (
     <Modal
       title="服务器设置"
-      subtitle="选择或添加要通过 SSH 连接的服务器"
+      subtitle="可同时连接多个服务器；对话固定在创建它的 Host 上运行"
       onClose={busy ? () => {} : onClose}
       footer={
         <>
@@ -107,7 +116,13 @@ export function ServerModal({
           <div className="profile-list">
             {profiles.map((profile) => {
               const active = profile.id === snapshot.activeProfileId;
-              const online = active && connection.status === "online";
+              const conn =
+                connections.find((item) => item.profileId === profile.id) ||
+                (connection.profileId === profile.id ? connection : null);
+              const status = conn?.status || "offline";
+              const online = status === "online";
+              const connecting = status === "connecting";
+              const disconnecting = submittingId === `disconnect-${profile.id}`;
               return (
                 <div key={profile.id} className={`profile-item ${active ? "active" : ""}`}>
                   <span className="workspace-icon">
@@ -121,16 +136,34 @@ export function ServerModal({
                         : profile.mode === "alias"
                           ? `ssh ${profile.alias}`
                           : `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`}
+                      {connecting
+                        ? " · 连接中…"
+                        : online
+                          ? " · 已连接"
+                          : status === "error" && conn?.error
+                            ? ` · 连接失败：${conn.error}`
+                            : " · 未连接"}
                     </div>
                   </div>
-                  <button
-                    className="btn sm"
-                    disabled={busy}
-                    onClick={() => void connectSaved(profile)}
-                  >
-                    {submittingId === profile.id ? <Spinner size={12} /> : online ? <Wifi size={12} /> : null}
-                    {online ? "已连接" : "连接"}
-                  </button>
+                  {online ? (
+                    <button
+                      className="btn sm"
+                      disabled={busy}
+                      onClick={() => void disconnectSaved(profile)}
+                    >
+                      {disconnecting ? <Spinner size={12} /> : <Wifi size={12} />}
+                      断开
+                    </button>
+                  ) : (
+                    <button
+                      className="btn sm primary"
+                      disabled={busy || connecting}
+                      onClick={() => void connectSaved(profile)}
+                    >
+                      {submittingId === profile.id || connecting ? <Spinner size={12} /> : null}
+                      {connecting ? "连接中" : status === "error" ? "重试" : "连接"}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -257,10 +290,7 @@ export function ServerModal({
       </div>
 
       {error ? (
-        <div className="banner error">
-          <AlertTriangle size={14} />
-          <div style={{ wordBreak: "break-word" }}>{error}</div>
-        </div>
+        <ErrorBanner error={error} />
       ) : null}
     </Modal>
   );

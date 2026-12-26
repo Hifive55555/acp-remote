@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { startAutoUpdater } from "./lib/updater.mjs";
+import { classifyError } from "./lib/error-info.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(__dirname);
@@ -55,18 +56,32 @@ function registerIpc() {
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (_event, ...args) => {
       try {
-        return await fn(...args);
+        const result = await fn(...args);
+        if (
+          result &&
+          typeof result === "object" &&
+          result.ok === false &&
+          typeof result.error === "string" &&
+          !result.errorInfo
+        ) {
+          return { ...result, errorInfo: classifyError(result.error, result.errorCode || null) };
+        }
+        return result;
       } catch (error) {
-        return { ok: false, error: error?.message ? String(error.message) : String(error) };
+        const message = error?.message ? String(error.message) : String(error);
+        return { ok: false, error: message, errorInfo: classifyError(error, error?.code || null) };
       }
     });
   };
 
   handle("app:state", () => controller.getSnapshot());
   handle("host:connect", (profile) => controller.connectProfile(profile));
-  handle("host:disconnect", () => controller.disconnect());
-  handle("host:refresh", () => controller.refreshHarnesses());
+  handle("host:disconnect", (profileId) => controller.disconnect(profileId));
+  handle("host:refresh", (profileId) => controller.refreshHarnesses(profileId));
   handle("conversation:create", (opts) => controller.createConversation(opts));
+  handle("conversation:switchHost", ({ conversationId, profileId }) =>
+    controller.switchConversationHost(conversationId, profileId),
+  );
   handle("conversation:prompt", ({ conversationId, text }) => controller.sendPrompt(conversationId, text));
   handle("conversation:cancel", (conversationId) => controller.cancelTurn(conversationId));
   handle("conversation:permission", ({ conversationId, requestId, optionId }) =>

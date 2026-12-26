@@ -33,6 +33,7 @@ import {
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
+import { classifyError } from "./error-info.mjs";
 
 const STATUS_LABELS = {
   idle: "就绪",
@@ -44,6 +45,23 @@ function nowIso() {
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
+}
+
+function errorCodeOf(error) {
+  return typeof error?.code === "string" && error.code ? error.code : null;
+}
+
+/** Store a conversation error together with its code so the UI can classify it. */
+function setConversationError(conv, error) {
+  conv.error = errorMessage(error);
+  conv.errorCode = errorCodeOf(error);
+  conv.errorInfo = classifyError(conv.error, conv.errorCode);
+}
+
+function clearConversationError(conv) {
+  conv.error = null;
+  conv.errorCode = null;
+  conv.errorInfo = null;
 }
 
 /** Drop bogus version strings (e.g. a `--version` error line) saved by older hosts. */
@@ -366,7 +384,14 @@ export class Controller extends EventEmitter {
     this.conversationsDir = join(this.stateDir, "conversations");
     /** convId -> Map(messageId -> last persisted JSON string) */
     this.persistedMessages = new Map();
-    this.state = { version: 3, profiles: [], activeProfileId: null, conversations: [] };
+    this.state = {
+      version: 3,
+      profiles: [],
+      activeProfileId: null,
+      /** Profiles the user wants connected; all of them are reconnected on startup. */
+      connectedProfileIds: [],
+      conversations: [],
+    };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
     this.saveTimer = null;
@@ -382,25 +407,44 @@ export class Controller extends EventEmitter {
 
   load() {
     let previousVersion = 1;
+    let hadConnectedProfileList = false;
     try {
       if (existsSync(this.statePath)) {
         const parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
         previousVersion = Number(parsed.version) || 1;
+        hadConnectedProfileList = Array.isArray(parsed.connectedProfileIds);
         this.state = {
           version: 3,
           profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
           activeProfileId: parsed.activeProfileId ?? null,
+          connectedProfileIds: Array.isArray(parsed.connectedProfileIds)
+            ? parsed.connectedProfileIds.filter((id) => typeof id === "string")
+            : null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
         };
       }
     } catch (error) {
-      this.state = { version: 3, profiles: [], activeProfileId: null, conversations: [] };
+      this.state = {
+        version: 3,
+        profiles: [],
+        activeProfileId: null,
+        connectedProfileIds: [],
+        conversations: [],
+      };
       this.lastLoadError = errorMessage(error);
     }
     this.ensureLocalProfile();
     // v2: the built-in localhost server is the default. Existing installs
     // switch to it once; afterwards the user's last choice is remembered.
     if (previousVersion < 2) this.state.activeProfileId = LOCAL_PROFILE_ID;
+    // Older state files only remember the selected server. Keep reconnecting
+    // that one; newer files may keep several hosts connected at once.
+    if (!hadConnectedProfileList) {
+      this.state.connectedProfileIds = this.state.activeProfileId ? [this.state.activeProfileId] : [];
+    }
+    this.state.connectedProfileIds = [...new Set(this.state.connectedProfileIds)].filter((id) =>
+      this.state.profiles.some((p) => p.id === id),
+    );
     // Anything that was mid-flight when the previous process exited is not
     // running anymore.
     for (const conv of this.state.conversations) {
@@ -600,6 +644,7 @@ export class Controller extends EventEmitter {
       label: rt?.profile ? profileLabel(rt.profile) : profile ? profile.name || profileLabel(profile) : null,
       local: isLocalProfile(rt?.profile || profile),
       error: rt?.error || null,
+      errorInfo: rt?.error ? classifyError(rt.error, rt.errorCode || null) : null,
       info: rt?.info ? publicHostInfo(rt.info) : null,
       probe: rt?.probe
         ? { nodeVersion: rt.probe.nodeVersion, rsync: Boolean(rt.probe.rsync), tar: Boolean(rt.probe.tar), uname: rt.probe.uname }
@@ -614,6 +659,9 @@ export class Controller extends EventEmitter {
       profiles: this.state.profiles.map(publicProfile),
       activeProfileId,
       connection: this.connectionSnapshot(activeProfileId),
+      // Every saved server keeps its own connection state, so the UI can show
+      // several connected Hosts at once and let a conversation switch Host.
+      connections: this.state.profiles.map((profile) => this.connectionSnapshot(profile.id)),
       conversations: this.state.conversations.map((conv) => this.publicConversation(conv)),
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
@@ -625,6 +673,11 @@ export class Controller extends EventEmitter {
     const rt = this.runtime.get(conv.id);
     return {
       ...conv,
+      errorInfo: conv.error
+        ? conv.errorInfo && conv.errorInfo.detail === conv.error
+          ? conv.errorInfo
+          : classifyError(conv.error, conv.errorCode || null)
+        : null,
       hostSessionActive: Boolean(rt?.hostSessionId),
       running: Boolean(rt?.running),
       blockedReason: this.conversationBlockedReason(conv),
@@ -632,26 +685,15 @@ export class Controller extends EventEmitter {
   }
 
   /**
-   * Why a conversation cannot run against the currently selected server, or
-   * null when it can. A conversation follows the active server when the new
-   * server has the same harness type and can host the same storage model
-   * (workspace files on A; files on a server stay on that server).
+   * Why a conversation cannot run against its own server, or null when it can.
+   * Conversations stay bound to their Host; connecting or disconnecting other
+   * Hosts never changes that. Switching Host is explicit (switchConversationHost).
    */
   conversationBlockedReason(conv) {
-    const activeId = this.state.activeProfileId;
     const originName = this.conversationOriginName(conv);
-    if (conv.profileId !== activeId) {
-      const activeRt = this.connectionFor(activeId);
-      if (!activeRt || activeRt.status !== "online" || !activeRt.agent) {
-        return `此会话属于服务器「${originName}」，当前未连接服务器；请先连接服务器，或新建会话。`;
-      }
-      const target = this.conversationTargetOnServer(conv, activeRt);
-      if (!target.ok) return target.reason;
-      return null;
-    }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
-      return "Host 未连接，请先重新连接服务器";
+      return `此会话属于服务器「${originName}」，该服务器当前未连接；请先连接「${originName}」，或切换到其他已连接的 Host。`;
     }
     const match = matchHarnessOnServer(rt, conv);
     if (!match.ok) {
@@ -841,7 +883,7 @@ export class Controller extends EventEmitter {
     conv.pendingPermission = null;
     conv.status = "idle";
     conv.statusText = null;
-    conv.error = null;
+    clearConversationError(conv);
     conv.cancelling = false;
     conv.updatedAt = nowIso();
     const envNote = model.local
@@ -862,10 +904,7 @@ export class Controller extends EventEmitter {
 
   /**
    * Refresh harness metadata for conversations that already belong to this
-   * server. Conversations on other servers are intentionally NOT moved here:
-   * host switching is lazy and happens only when the user sends a message
-   * (see sendPrompt). Merely switching the active server must not rewrite
-   * transcripts or append "switched server" notices.
+   * server. Conversations on other servers are never moved here.
    */
   syncServerConversations(rt) {
     let changed = false;
@@ -876,22 +915,6 @@ export class Controller extends EventEmitter {
     }
     if (changed) this.save();
     return changed;
-  }
-
-  /**
-   * Switching the active server no longer moves conversations eagerly. Clear
-   * the stale "disconnected" marker on conversations parked on another server
-   * that are compatible with the newly active server, so the UI shows them as
-   * ready; they move lazily on the next send.
-   */
-  markLazySwitchableConversations(rt) {
-    for (const conv of this.state.conversations) {
-      if (conv.profileId === rt.profile.id || conv.status !== "disconnected") continue;
-      const target = this.conversationTargetOnServer(conv, rt);
-      if (!target.ok) continue;
-      conv.status = "idle";
-      conv.statusText = null;
-    }
   }
 
   emitState() {
@@ -930,24 +953,23 @@ export class Controller extends EventEmitter {
       profile.name = input.name || profileLabel(profile);
     }
 
-    // Stop any existing agent to keep one active server connection. Old
-    // agents' exit events are ignored by identity, but their remote sessions
-    // die with them, so mark those conversations disconnected up front.
-    for (const [id, rt] of this.connections) {
-      const oldAgent = rt.agent;
-      if (rt.agent) {
+    const previousRt = this.connections.get(profile.id);
+    if (previousRt?.status === "connecting") {
+      return { ok: false, error: "该服务器正在连接中" };
+    }
+    // Reconnect replaces only this profile's agent. Other Hosts stay connected.
+    // Old agents' exit events are ignored by identity, but their remote
+    // sessions die with them, so mark this profile's conversations disconnected.
+    if (previousRt) {
+      if (previousRt.agent) {
         try {
-          rt.agent.stop();
+          previousRt.agent.stop();
         } catch {
           /* ignore */
         }
       }
-      if (id !== profile.id) {
-        this.markProfileDisconnected(id);
-        this.connections.delete(id);
-      } else if (oldAgent) {
-        this.markProfileDisconnected(id);
-      }
+      this.markProfileDisconnected(profile.id);
+      this.connections.delete(profile.id);
     }
 
     let entry = this.state.profiles.find((p) => p.id === profile.id);
@@ -959,6 +981,9 @@ export class Controller extends EventEmitter {
       Object.assign(entry, profile);
     }
     this.state.activeProfileId = profile.id;
+    if (!this.state.connectedProfileIds.includes(profile.id)) {
+      this.state.connectedProfileIds.push(profile.id);
+    }
     const rt = { status: "connecting", error: null, agent: null, info: null, probe: null, profile: entry };
     this.connections.set(profile.id, rt);
     this.save();
@@ -1002,7 +1027,6 @@ export class Controller extends EventEmitter {
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
-      this.markLazySwitchableConversations(rt);
       this.syncServerConversations(rt);
       this.save();
       this.emitState();
@@ -1011,6 +1035,7 @@ export class Controller extends EventEmitter {
       const message = errorMessage(error);
       rt.status = "error";
       rt.error = message;
+      rt.errorCode = errorCodeOf(error);
       if (rt.agent) {
         try {
           rt.agent.stop();
@@ -1025,14 +1050,16 @@ export class Controller extends EventEmitter {
     }
   }
 
-  async refreshHarnesses() {
-    const active = this.activeConnection();
-    if (!active || active.status !== "online") return { ok: false, error: "尚未连接服务器" };
+  async refreshHarnesses(profileId) {
+    const id = profileId || this.state.activeProfileId;
+    const target = id ? this.connections.get(id) : null;
+    if (!target || target.status !== "online" || !target.agent) {
+      return { ok: false, error: "尚未连接服务器" };
+    }
     try {
-      const result = await active.agent.request("harness.list", {}, 20000);
-      active.info = { ...active.info, harnesses: result.harnesses, warnings: result.warnings || [] };
-      this.markLazySwitchableConversations(active);
-      this.syncServerConversations(active);
+      const result = await target.agent.request("harness.list", {}, 20000);
+      target.info = { ...target.info, harnesses: result.harnesses, warnings: result.warnings || [] };
+      this.syncServerConversations(target);
       this.emitState();
       return { ok: true };
     } catch (error) {
@@ -1050,8 +1077,8 @@ export class Controller extends EventEmitter {
     return this.connections.get(profileId) || null;
   }
 
-  async disconnect() {
-    const id = this.state.activeProfileId;
+  async disconnect(profileId) {
+    const id = profileId || this.state.activeProfileId;
     const rt = id ? this.connections.get(id) : null;
     if (rt?.agent) {
       try {
@@ -1070,17 +1097,15 @@ export class Controller extends EventEmitter {
       rt.agent = null;
       rt.error = null;
     }
-    for (const conv of this.state.conversations) {
-      const running = this.runtime.get(conv.id);
-      if (running) {
-        this.runtime.delete(conv.id);
-        if (conv.profileId === id) {
-          conv.status = "disconnected";
-          conv.statusText = null;
-          conv.cancelling = false;
-          conv.pendingPermission = null;
-        }
-      }
+    // Only conversations that belong to this Host are paused; other Hosts and
+    // their running turns must stay untouched.
+    if (id) this.markProfileDisconnected(id);
+    this.state.connectedProfileIds = this.state.connectedProfileIds.filter((p) => p !== id);
+    if (this.state.activeProfileId === id) {
+      const nextOnline = this.state.profiles.find(
+        (p) => p.id !== id && this.connections.get(p.id)?.status === "online",
+      );
+      if (nextOnline) this.state.activeProfileId = nextOnline.id;
     }
     this.save();
     this.emitState();
@@ -1132,6 +1157,7 @@ export class Controller extends EventEmitter {
     if (agent && rt.agent !== agent) return;
     rt.status = "offline";
     rt.error = errorMessage(error);
+    rt.errorCode = errorCodeOf(error);
     rt.agent = null;
     this.markProfileDisconnected(profileId);
     this.save();
@@ -1182,9 +1208,39 @@ export class Controller extends EventEmitter {
     return { keyAdded: key.added };
   }
 
-  async createConversation({ harnessId, localWorkspace, remoteWorkspace, filesSide, envAllow, title }) {
-    const rt = this.activeConnection();
-    if (!rt) return { ok: false, error: "尚未连接，请先连接本机或服务器" };
+  /**
+   * Explicitly move a conversation to another already-connected Host. The UI
+   * offers this when the conversation's own server is disconnected; nothing
+   * moves conversations automatically. Incompatible moves (server-side files,
+   * missing harness type, unsupported storage model) are refused with a reason.
+   */
+  async switchConversationHost(conversationId, profileId) {
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!profileId) return { ok: false, error: "请选择要切换到的 Host" };
+    if (conv.profileId === profileId) return { ok: true };
+    const targetRt = this.connectionFor(profileId);
+    if (!targetRt || targetRt.status !== "online" || !targetRt.agent) {
+      return { ok: false, error: "目标 Host 未连接，请先连接该服务器" };
+    }
+    if (this.runtime.get(conv.id)?.running) {
+      return { ok: false, error: "当前回合仍在运行，无法切换 Host" };
+    }
+    const target = this.conversationTargetOnServer(conv, targetRt);
+    if (!target.ok) return { ok: false, error: target.reason };
+    this.portConversation(conv, targetRt, target);
+    this.save();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    return { ok: true, id: conv.id };
+  }
+
+  async createConversation({ harnessId, profileId, localWorkspace, remoteWorkspace, filesSide, envAllow, title }) {
+    const targetId = profileId || this.state.activeProfileId;
+    const rt = targetId ? this.connectionFor(targetId) : null;
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: "尚未连接目标服务器，请先连接本机或服务器" };
+    }
     const harness = (rt.info.harnesses || []).find((h) => h.id === harnessId);
     if (!harness) return { ok: false, error: "选择的 Harness 实例不存在" };
     if (!harness.available) return { ok: false, error: `Harness 不可用: ${harness.error || harness.name}` };
@@ -1313,7 +1369,7 @@ export class Controller extends EventEmitter {
     } catch (error) {
       conv.status = "error";
       conv.statusText = null;
-      conv.error = errorMessage(error);
+      setConversationError(conv, error);
       conv.updatedAt = nowIso();
       this.save();
       this.emitState();
@@ -1404,7 +1460,7 @@ export class Controller extends EventEmitter {
       if (result.agentInfo) conv.agentInfo = result.agentInfo;
       conv.status = "idle";
       conv.statusText = null;
-      conv.error = null;
+      clearConversationError(conv);
       const entry = {
         hostSessionId: result.sessionId,
         turnId: null,
@@ -1419,7 +1475,7 @@ export class Controller extends EventEmitter {
     } catch (error) {
       conv.status = "error";
       conv.statusText = null;
-      conv.error = errorMessage(error);
+      setConversationError(conv, error);
       this.save();
       this.emitState();
       throw error;
@@ -1437,20 +1493,6 @@ export class Controller extends EventEmitter {
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "消息不能为空" };
-    // A conversation from another server moves here when the active server has
-    // the same harness type and can host its storage model.
-    const activeId = this.state.activeProfileId;
-    if (conv.profileId !== activeId) {
-      const activeRt = this.connectionFor(activeId);
-      if (activeRt && activeRt.status === "online" && activeRt.agent) {
-        const target = this.conversationTargetOnServer(conv, activeRt);
-        if (target.ok) {
-          this.portConversation(conv, activeRt, target);
-          this.save();
-          this.emitState();
-        }
-      }
-    }
     const blocked = this.conversationBlockedReason(conv);
     if (blocked) return { ok: false, error: blocked };
     const rt = this.connectionFor(conv.profileId);
@@ -1474,7 +1516,7 @@ export class Controller extends EventEmitter {
       // appended when the turn finishes (or on disconnect / quit).
       this.persistMessages(conv, [userMessage]);
       conv.updatedAt = nowIso();
-      conv.error = null;
+      clearConversationError(conv);
       conv.cancelling = false;
       conv.status = "running";
       conv.statusText = "正在执行…";
@@ -1505,12 +1547,14 @@ export class Controller extends EventEmitter {
 
   async runTurn(convId, turnId, promptPromise, profile, agent) {
     let promptError = null;
+    let promptErrorCode = null;
     let stopReason = null;
     try {
       const result = await promptPromise;
       stopReason = result?.stopReason ?? null;
     } catch (error) {
       promptError = errorMessage(error);
+      promptErrorCode = errorCodeOf(error);
     }
     const conv = this.findConversation(convId);
     if (!conv) return;
@@ -1533,6 +1577,8 @@ export class Controller extends EventEmitter {
           "Internal error（Harness 内部错误；常见原因是当前所选模型不被服务端网关支持，可在输入框下方切换模型，或新建会话）";
       }
       conv.error = message;
+      conv.errorCode = promptErrorCode;
+      conv.errorInfo = classifyError(message, promptErrorCode);
       this.pushSystemMessage(conv, `远程执行失败：${message}`);
     }
     if (!promptError && !cancelled) {
@@ -1652,12 +1698,12 @@ export class Controller extends EventEmitter {
   onHostNotification(profileId, msg) {
     const params = msg.params || {};
     if (msg.method === "session.event") {
-      const conv = this.conversationForHostSession(params.sessionId);
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) this.applyUpdate(conv, params.turnId, params.update);
       return;
     }
     if (msg.method === "session.permission") {
-      const conv = this.conversationForHostSession(params.sessionId);
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (!conv) return;
       conv.pendingPermission = {
         requestId: params.requestId,
@@ -1678,11 +1724,16 @@ export class Controller extends EventEmitter {
       return;
     }
     if (msg.method === "session.exited") {
-      const conv = this.conversationForHostSession(params.sessionId);
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) {
         this.runtime.delete(conv.id);
         if (conv.status === "running") {
-          conv.error = "Harness 进程已退出";
+          if (!conv.error) {
+            setConversationError(conv, {
+              code: "EACP_DISCONNECTED",
+              message: `Harness 进程已退出 (code=${params.code ?? "null"}, signal=${params.signal ?? "null"})`,
+            });
+          }
         } else if (conv.status === "idle") {
           conv.status = "disconnected";
         }
@@ -1698,8 +1749,9 @@ export class Controller extends EventEmitter {
     }
   }
 
-  conversationForHostSession(hostSessionId) {
+  conversationForHostSession(hostSessionId, profileId) {
     for (const conv of this.state.conversations) {
+      if (profileId && conv.profileId !== profileId) continue;
       const rt = this.runtime.get(conv.id);
       if (rt?.hostSessionId === hostSessionId) return conv;
     }
@@ -1825,10 +1877,27 @@ export class Controller extends EventEmitter {
   }
 
   async autoConnect() {
-    const id = this.state.activeProfileId;
-    const profile = id ? this.state.profiles.find((p) => p.id === id) : null;
-    if (!profile) return { ok: false, error: "没有已保存的服务器" };
-    return this.connectProfile(profile);
+    const ids = [...new Set(this.state.connectedProfileIds || [])];
+    const profiles = ids
+      .map((id) => this.state.profiles.find((p) => p.id === id))
+      .filter(Boolean);
+    if (!profiles.length) return { ok: false, error: "没有已保存的服务器" };
+    const activeId = this.state.activeProfileId;
+    let ok = false;
+    let lastError = null;
+    for (const profile of profiles) {
+      const result = await this.connectProfile(profile);
+      if (result.ok) ok = true;
+      else lastError = result.error || lastError;
+    }
+    // Reconnecting each Host must not change which Host is the default for new
+    // conversations; keep the user's saved selection.
+    if (activeId && this.state.profiles.some((p) => p.id === activeId)) {
+      this.state.activeProfileId = activeId;
+      this.save();
+      this.emitState();
+    }
+    return ok ? { ok: true } : { ok: false, error: lastError || "连接失败" };
   }
 
   dispose() {

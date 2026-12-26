@@ -3,15 +3,48 @@ import { useEffect, useState } from "react";
 import type { ActionResult, Connection, CreateConversationOptions, HarnessInstance } from "../lib/types";
 import { baseName, harnessInitial, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
+import { ErrorBanner } from "./ErrorBanner";
 
 const MOUNT_UNSUPPORTED_REASON =
   "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）";
 const MOUNT_UNSUPPORTED_HINT =
   "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）。请选择“仅 A 环境”，或把工作区放到服务器 B。";
 
+function mountUnsupportedFor(connection: Connection | null, local: boolean): boolean {
+  if (!connection) return false;
+  const capabilitiesAbsent =
+    connection.info?.capabilities == null && connection.clientCapabilities == null;
+  const supported =
+    local ||
+    capabilitiesAbsent ||
+    (connection.clientCapabilities?.mount !== false && connection.info?.capabilities?.mount !== false);
+  return !supported;
+}
+
+function initialModel(connection: Connection | null, harnessId: string): { filesSide: "A" | "B"; envAllow: "A" | "B" | "AB" } {
+  const local = Boolean(connection?.local);
+  const mountUnsupported = mountUnsupportedFor(connection, local);
+  const supportsOnlyA = Boolean(
+    (connection?.info?.harnesses || []).find((h) => h.id === harnessId)?.supportsOnlyA,
+  );
+  if (connection && !local && mountUnsupported) {
+    if (supportsOnlyA) return { filesSide: "A", envAllow: "A" };
+    return { filesSide: "B", envAllow: "B" };
+  }
+  return { filesSide: "A", envAllow: "AB" };
+}
+
+function firstHarnessId(connection: Connection | null, preferred?: string | null): string {
+  const harnesses = connection?.info?.harnesses || [];
+  if (preferred && harnesses.some((h) => h.id === preferred && h.available)) return preferred;
+  return harnesses.find((h) => h.available)?.id || "";
+}
+
 export function NewConversationModal({
   open,
-  connection,
+  connections,
+  activeProfileId,
+  preselectProfileId,
   preselectHarnessId,
   onClose,
   onCreate,
@@ -19,16 +52,17 @@ export function NewConversationModal({
   onCreated,
 }: {
   open: boolean;
-  connection: Connection;
+  connections: Connection[];
+  activeProfileId?: string | null;
+  preselectProfileId?: string | null;
   preselectHarnessId?: string | null;
   onClose: () => void;
   onCreate: (opts: CreateConversationOptions) => Promise<ActionResult>;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
 }) {
-  const harnesses = connection.info?.harnesses || [];
-  const available = harnesses.filter((h) => h.available);
-  const local = Boolean(connection.local);
+  const onlineConnections = connections.filter((item) => item.status === "online" && item.profileId);
+  const [profileId, setProfileId] = useState<string>("");
   const [harnessId, setHarnessId] = useState<string>("");
   const [workspace, setWorkspace] = useState("");
   const [remoteWorkspace, setRemoteWorkspace] = useState("");
@@ -37,48 +71,78 @@ export function NewConversationModal({
   const [title, setTitle] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const connection =
+    onlineConnections.find((item) => item.profileId === profileId) ||
+    onlineConnections.find((item) => item.profileId === activeProfileId) ||
+    onlineConnections[0] ||
+    null;
+  const harnesses = connection?.info?.harnesses || [];
+  const available = harnesses.filter((h) => h.available);
+  const local = Boolean(connection?.local);
   const selectedHarness = harnesses.find((h) => h.id === harnessId);
   const supportsOnlyA = Boolean(selectedHarness?.supportsOnlyA);
-  // Legacy hosts report no capabilities at all; keep the old behavior (mount available).
-  const capabilitiesAbsent =
-    connection.info?.capabilities == null && connection.clientCapabilities == null;
-  const mountSupported =
-    local ||
-    capabilitiesAbsent ||
-    (connection.clientCapabilities?.mount !== false && connection.info?.capabilities?.mount !== false);
-  const mountUnsupported = !mountSupported;
+  const mountUnsupported = mountUnsupportedFor(connection, local);
+
   useEffect(() => {
     if (!open) return;
     setError(null);
     setCreating(false);
     setTitle("");
     setRemoteWorkspace("");
-    const nextHarnessId =
-      preselectHarnessId && harnesses.some((h) => h.id === preselectHarnessId && h.available)
-        ? preselectHarnessId
-        : available[0]?.id || "";
+    const preferredProfileId =
+      preselectProfileId && onlineConnections.some((item) => item.profileId === preselectProfileId)
+        ? preselectProfileId
+        : activeProfileId && onlineConnections.some((item) => item.profileId === activeProfileId)
+          ? activeProfileId
+          : onlineConnections[0]?.profileId || "";
+    setProfileId(preferredProfileId);
+    const target = onlineConnections.find((item) => item.profileId === preferredProfileId) || null;
+    const nextHarnessId = firstHarnessId(target, preselectHarnessId);
     setHarnessId(nextHarnessId);
-    const nextSupportsOnlyA = Boolean(harnesses.find((h) => h.id === nextHarnessId)?.supportsOnlyA);
-    if (!local && mountUnsupported) {
-      if (nextSupportsOnlyA) {
-        // Only A remains possible when shared mount is unavailable.
-        setFilesSide("A");
-        setEnvAllow("A");
-      } else {
-        // Fall back to a file-on-B conversation so the user can still create one.
-        setFilesSide("B");
-        setEnvAllow("B");
-      }
-    } else {
-      setFilesSide("A");
-      setEnvAllow("AB");
-    }
+    const model = initialModel(target, nextHarnessId);
+    setFilesSide(model.filesSide);
+    setEnvAllow(model.envAllow);
     const saved = localStorage.getItem("acp-remote-last-workspace") || "";
     setWorkspace(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preselectHarnessId]);
+  }, [open, preselectProfileId, preselectHarnessId]);
 
   if (!open) return null;
+
+  if (!connection) {
+    return (
+      <Modal
+        title="新对话"
+        subtitle="没有已连接的 Host"
+        onClose={onClose}
+        footer={
+          <button className="btn" onClick={onClose}>
+            关闭
+          </button>
+        }
+      >
+        <div className="hint-box">
+          当前没有已连接的 Host。请在左侧或「服务器设置」中连接一个服务器后再新建对话。
+        </div>
+      </Modal>
+    );
+  }
+
+  const selectHost = (nextProfileId: string) => {
+    setProfileId(nextProfileId);
+    setError(null);
+    setRemoteWorkspace("");
+    const target = onlineConnections.find((item) => item.profileId === nextProfileId) || null;
+    const nextHarnessId =
+      target?.info?.harnesses.some((h) => h.id === harnessId && h.available)
+        ? harnessId
+        : firstHarnessId(target);
+    setHarnessId(nextHarnessId);
+    const model = initialModel(target, nextHarnessId);
+    setFilesSide(model.filesSide);
+    setEnvAllow(model.envAllow);
+  };
 
   const selectHarness = (harness: HarnessInstance) => {
     setHarnessId(harness.id);
@@ -105,7 +169,7 @@ export function NewConversationModal({
     }
   };
 
-  const canCreate = Boolean(harnessId) && (local || filesSide === "B" || Boolean(workspace.trim())) && !creating;
+  const canCreate = Boolean(connection && harnessId) && (local || filesSide === "B" || Boolean(workspace.trim())) && !creating;
 
   const submit = async () => {
     if (!canCreate) return;
@@ -116,6 +180,7 @@ export function NewConversationModal({
         local
           ? {
               harnessId,
+              profileId: connection.profileId || undefined,
               localWorkspace: workspace.trim(),
               filesSide: "A",
               envAllow: "A",
@@ -123,6 +188,7 @@ export function NewConversationModal({
             }
           : {
               harnessId,
+              profileId: connection.profileId || undefined,
               localWorkspace: filesSide === "A" ? workspace.trim() : undefined,
               remoteWorkspace: filesSide === "B" ? remoteWorkspace.trim() || undefined : undefined,
               filesSide,
@@ -150,13 +216,19 @@ export function NewConversationModal({
     }
   };
 
+  const hostLabel = (item: Connection) => {
+    const base = item.local ? "本机 (localhost)" : item.label || item.profileId || "服务器";
+    const host = item.info?.hostname && !item.local && !base.includes(item.info.hostname) ? ` · ${item.info.hostname}` : "";
+    return `${base}${host}`;
+  };
+
   return (
     <Modal
       title="新对话"
       subtitle={
         local
           ? "本机（localhost）：Harness 和你的工作区在同一台电脑上运行，文件与环境统一"
-          : `Harness 在 ${connection.info?.hostname || "服务器"} 上运行；先选好工作区文件放在哪台机器、Harness 的命令允许在哪台机器上执行`
+          : `Harness 在 ${connection.info?.hostname || connection.label || "服务器"} 上运行；先选好工作区文件放在哪台机器、Harness 的命令允许在哪台机器上执行`
       }
       onClose={creating ? () => {} : onClose}
       wide
@@ -172,6 +244,25 @@ export function NewConversationModal({
         </>
       }
     >
+      <div className="field">
+        <div className="field-label">Host（运行 Harness 的服务器）</div>
+        <select
+          className="select"
+          value={connection.profileId || ""}
+          onChange={(event) => selectHost(event.target.value)}
+          disabled={creating}
+        >
+          {onlineConnections.map((item) => (
+            <option key={item.profileId!} value={item.profileId!}>
+              {hostLabel(item)}
+            </option>
+          ))}
+        </select>
+        <div className="field-hint">
+          只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先在「服务器设置」里连接它。
+        </div>
+      </div>
+
       <div className="field">
         <div className="field-label">Harness 实例</div>
         <div className="harness-pick">
@@ -380,10 +471,7 @@ export function NewConversationModal({
       </div>
 
       {error ? (
-        <div className="banner error">
-          <AlertTriangle size={14} />
-          <div style={{ wordBreak: "break-word" }}>{error}</div>
-        </div>
+        <ErrorBanner error={error} />
       ) : null}
     </Modal>
   );

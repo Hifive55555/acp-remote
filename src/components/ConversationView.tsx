@@ -12,6 +12,7 @@ import type { ActionResult, Conversation, Connection, SharedConversation } from 
 import { envAllowOf, envLabel, filesPathOf, harnessInitial, harnessTone, shortenPath } from "../lib/format";
 import { BlockView } from "./Blocks";
 import { Composer } from "./Composer";
+import { ErrorBanner } from "./ErrorBanner";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
 import { Spinner } from "./ui";
@@ -91,23 +92,29 @@ function StatusPill({
 export function ConversationView({
   conversation,
   connection,
+  connections,
   onSend,
   onCancel,
   onReplyPermission,
   onSetOption,
   onDelete,
   onToast,
+  onSwitchHost,
 }: {
   conversation: Conversation | SharedConversation;
   connection: Connection;
+  connections: Connection[];
   onSend: (text: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onSetOption: (configId: string, value: string) => Promise<ActionResult>;
   onDelete: () => void;
   onToast: (text: string, error?: boolean) => void;
+  onSwitchHost: (profileId: string) => Promise<ActionResult>;
 }) {
   const [draft, setDraft] = useState("");
+  const [switchTarget, setSwitchTarget] = useState("");
+  const [switching, setSwitching] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const shared = "shared" in conversation ? conversation.shared : null;
   // Shared conversations run on the peer's machine, so their transport is the peer link,
@@ -122,10 +129,15 @@ export function ConversationView({
     : null;
   const blockedReason = shared
     ? conversation.blockedReason || sharedBlock
-    : connected
-      ? conversation.blockedReason || null
-      : null;
+    : conversation.blockedReason ||
+      (connected ? null : "服务器未连接，请先连接服务器，或切换到其他 Host");
   const blocked = Boolean(blockedReason);
+  const onlineTargets = connections.filter(
+    (item) =>
+      item.status === "online" &&
+      item.profileId &&
+      item.profileId !== conversation.profileId,
+  );
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
@@ -174,6 +186,16 @@ export function ConversationView({
       return false;
     }
     return true;
+  };
+
+  const handleSwitchHost = async () => {
+    if (!switchTarget || switching) return;
+    setSwitching(true);
+    try {
+      await onSwitchHost(switchTarget);
+    } finally {
+      setSwitching(false);
+    }
   };
 
   return (
@@ -341,24 +363,73 @@ export function ConversationView({
           ) : null}
 
           {conversation.error ? (
-            <div className="banner error">
-              <AlertTriangle size={14} />
-              <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{conversation.error}</div>
-            </div>
+            <ErrorBanner
+              error={conversation.error}
+              errorCode={conversation.errorCode}
+              info={conversation.errorInfo}
+            />
           ) : null}
 
           {blockedReason ? (
             <div className="banner warn">
               <AlertTriangle size={14} />
-              <div style={{ wordBreak: "break-word" }}>{blockedReason}</div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ wordBreak: "break-word" }}>{blockedReason}</div>
+                {!shared && !connected ? (
+                  onlineTargets.length > 0 ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: 8,
+                        marginTop: 8,
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                      }}
+                    >
+                      <select
+                        className="select"
+                        style={{ maxWidth: 280 }}
+                        value={switchTarget}
+                        onChange={(event) => setSwitchTarget(event.target.value)}
+                        disabled={switching || running}
+                        aria-label="选择要切换到的 Host"
+                      >
+                        <option value="">选择要切换到的 Host…</option>
+                        {onlineTargets.map((item) => (
+                          <option key={item.profileId!} value={item.profileId!}>
+                            {item.local
+                              ? item.label || "本机 (localhost)"
+                              : `${item.info?.hostname || item.label || item.profileId}${
+                                  item.label && item.info?.hostname && item.label !== item.info.hostname
+                                    ? ` · ${item.label}`
+                                    : ""
+                                }`}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        className="btn sm primary"
+                        onClick={() => void handleSwitchHost()}
+                        disabled={!switchTarget || switching || running}
+                      >
+                        {switching ? <Spinner size={12} /> : null}
+                        切换 Host
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ marginTop: 6, fontSize: 12.5 }}>
+                      当前没有其他在线的 Host。请先在左侧或「服务器设置」中连接一个服务器。
+                    </div>
+                  )
+                ) : null}
+              </div>
             </div>
           ) : null}
 
           {!shared &&
           !blockedReason &&
           conversation.status === "disconnected" &&
-          !conversation.error &&
-          conversation.profileId === connection.profileId ? (
+          !conversation.error ? (
             <div className="banner warn">
               <AlertTriangle size={14} />
               <div>
