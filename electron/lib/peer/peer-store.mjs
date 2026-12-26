@@ -7,7 +7,7 @@
 // paired pair of computers; the Ed25519 identity private key never leaves the
 // computer that created it.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { PEER_DEFAULT_PORT, PEER_DISCOVERY_PORT, generateIdentity, normalizeListen } from "./peer-protocol.mjs";
@@ -30,24 +30,57 @@ export class PeerStore {
     this.identity = null;
     this.settings = DEFAULT_SETTINGS();
     this.peers = [];
+    /** Backups of unparseable state files; the originals are never overwritten. */
+    this.corruptBackups = [];
+  }
+
+  /**
+   * Move an unparseable state file aside instead of overwriting it, so the
+   * identity / paired-peer records can still be recovered by hand.
+   */
+  backupCorrupt(file) {
+    const backup = `${file}.corrupt-${Date.now()}`;
+    try {
+      renameSync(file, backup);
+    } catch (error) {
+      try {
+        copyFileSync(file, backup);
+      } catch (copyError) {
+        this.log("peer corrupt state backup failed", file, copyError?.message || error?.message);
+        return null;
+      }
+    }
+    this.corruptBackups.push(backup);
+    this.log("peer corrupt state backed up", backup);
+    return backup;
   }
 
   load() {
     mkdirSync(this.stateDir, { recursive: true });
+    let identityCorrupt = false;
     try {
       if (existsSync(this.identityPath)) {
         this.identity = JSON.parse(readFileSync(this.identityPath, "utf8"));
       }
     } catch (error) {
       this.log("peer identity load failed", error?.message);
+      this.identity = null;
+      identityCorrupt = true;
+    }
+    if (this.identity && (typeof this.identity !== "object" || !this.identity.peerId || !this.identity.identityPriv)) {
+      identityCorrupt = true;
+      this.identity = null;
     }
     if (!this.identity || !this.identity.peerId || !this.identity.identityPriv) {
+      if (identityCorrupt) this.backupCorrupt(this.identityPath);
       this.identity = generateIdentity({ name: hostname() || "ACP Remote" });
       this.writeFile(this.identityPath, this.identity);
     }
+    let storeCorrupt = false;
     try {
       if (existsSync(this.storePath)) {
         const parsed = JSON.parse(readFileSync(this.storePath, "utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("peer store is not an object");
         this.peers = Array.isArray(parsed.peers) ? parsed.peers.map(migratePeer) : [];
         this.settings = { ...DEFAULT_SETTINGS(), ...(parsed.settings || {}) };
       }
@@ -55,6 +88,8 @@ export class PeerStore {
       this.log("peer store load failed", error?.message);
       this.peers = [];
       this.settings = DEFAULT_SETTINGS();
+      storeCorrupt = true;
+      this.backupCorrupt(this.storePath);
     }
     // Older builds let the owner start listening while leaving shareMode at
     // "off"; a paired guest then connected but saw no workspaces. Listening now
@@ -63,7 +98,9 @@ export class PeerStore {
     if (this.settings.enabled && this.settings.shareMode === "off") {
       this.settings.shareMode = "continue";
     }
-    this.save();
+    // When peers.json was corrupt, leave the (now backed-up) path untouched
+    // during load; the next explicit save writes a fresh file.
+    if (!storeCorrupt) this.save();
     return this;
   }
 

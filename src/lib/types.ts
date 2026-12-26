@@ -74,6 +74,8 @@ export type Connection = {
     localExec?: { shell?: string };
     mount: boolean;
     fileService?: boolean;
+    /** Client can render ACP form elicitations (question cards). */
+    elicitation?: { form?: boolean };
   };
 };
 
@@ -94,6 +96,22 @@ export type PendingPermission = {
     rawInput?: string | null;
   };
   options: PermissionOption[];
+};
+
+export type QuestionReplyAction = "accept" | "decline" | "cancel";
+
+/**
+ * One ACP form-elicitation request surfaced as a question card. `requestedSchema`
+ * is the raw ACP `ElicitationSchema` (JSON Schema subset); the UI normalizes it
+ * into fields at render time.
+ */
+export type PendingQuestion = {
+  requestId: string;
+  turnId: string | null;
+  mode: "form";
+  message: string;
+  requestedSchema: Record<string, unknown>;
+  toolCallId?: string | null;
 };
 
 export type ToolBlock = {
@@ -122,6 +140,34 @@ export type Message = {
   text?: string;
   blocks?: Block[];
   at: string;
+};
+
+/** High-frequency renderer update: one changed message, or a replaced history. */
+export type ConversationMessageEvent =
+  | { conversationId: string; revision: number; message: Message; messageCount?: number }
+  | { conversationId: string; revision: number; messages: Message[]; messageCount?: number };
+
+/** Paging options for a conversation history request. */
+export type ConversationMessagesOptions = {
+  /** Maximum messages to return (1-1000). */
+  limit?: number;
+  /** Exclusive end index in the full message list (defaults to the total). */
+  before?: number;
+};
+
+export type ConversationMessagesResult = {
+  ok: boolean;
+  messages?: Message[];
+  revision?: number;
+  /** Total message count in the full history. */
+  totalCount?: number;
+  /** Index of the first returned message in the full history. */
+  startIndex?: number;
+  /** True when older messages remain before startIndex. */
+  hasMore?: boolean;
+  /** Pass as `before` to fetch the next older page; null when nothing is older. */
+  nextCursor?: number | null;
+  error?: string;
 };
 
 export type ConfigOptionChoice = {
@@ -195,6 +241,8 @@ export type Conversation = {
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;
+  /** Pending ACP elicitation questions (absent in conversations saved by older versions). */
+  pendingQuestions?: PendingQuestion[];
   status: ConversationStatus;
   statusText: string | null;
   error: string | null;
@@ -202,6 +250,8 @@ export type Conversation = {
   errorInfo?: ErrorInfo | null;
   lastSyncedAt: string | null;
   messages: Message[];
+  /** Present in renderer snapshots: message count without the message bodies. */
+  messageCount?: number;
   hostSessionActive?: boolean;
   running?: boolean;
   cancelling?: boolean;

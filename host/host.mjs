@@ -3,8 +3,9 @@
 // speaks newline-delimited JSON-RPC on stdio with the desktop client.
 //
 // It owns remote harness processes (ACP agents such as DSH), exposes the
-// harness instances installed on this server, and proxies ACP session events
-// and permission requests back to the client. Each ACP session also gets a
+// harness instances installed on this server, and proxies ACP session events,
+// approval requests and form questions (ACP elicitation) back to the client.
+// Each ACP session also gets a
 // localhost MCP endpoint ("acp_remote_a") whose tools run on the user's own
 // computer (the desktop client) over the same stdio channel. When files live
 // on A while the harness runs on B, B mounts A's workspace via sshfs through
@@ -12,17 +13,38 @@
 //
 // Zero dependencies. Node.js >= 18.
 
-import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdir as mkdirAsync, readFile as readFileAsync } from "node:fs/promises";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, isAbsolute, posix as pathPosix, relative, resolve, win32 as pathWin32 } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 export const HOST_PROTOCOL = 2;
 export const HOST_VERSION = "0.3.0";
+
+// Protocol/behavior limits. Keep in sync with docs/protocol.md.
+const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
+const DISCOVERY_TTL_MS = 60_000;
+const MAX_CUSTOM_HARNESSES = 32;
+const MAX_HARNESS_ENV_ENTRIES = 100;
+const MAX_PENDING_PERMISSIONS = 128;
+const MAX_SESSIONS = 64;
+const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MOUNT_CMD_TIMEOUT_MS = 4000;
+const MOUNT_TIMEOUT_MS = 20_000;
+const MOUNT_POLL_INTERVAL_MS = 200;
+const PROMPT_TIMEOUT_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_TIMEOUT_MS, 30 * 60 * 1000);
+const PROMPT_CANCEL_GRACE_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_CANCEL_GRACE_MS, 30_000);
+const CLOSE_TIMEOUT_MS = 3000;
+const KILL_GRACE_MS = 1500;
+
+function positiveIntFromEnv(raw, fallback) {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
 
 /** Capabilities advertised to the client in the hello handshake. */
 export function hostCapabilities({ platform = process.platform, hasSshfs } = {}) {
@@ -76,11 +98,160 @@ const log = (...parts) => {
   }
 };
 
-function send(message) {
+// ---------------------------------------------------------------------------
+// Outgoing frames: newline-delimited JSON on stdout, with a queue and drain
+// handling. When the client stops reading, queued output grows; past the high
+// water mark we pause stdin and every harness stdout so the backpressure
+// propagates to the senders instead of buffering without bound in this process.
+// ---------------------------------------------------------------------------
+
+const OUTBOX_HIGH_WATER_BYTES = 8 * 1024 * 1024;
+const outbox = {
+  queue: [],
+  queuedBytes: 0,
+  waitingDrain: false,
+  backpressured: false,
+};
+let outboxBackpressureHandler = null;
+
+function setOutboxBackpressure(paused) {
+  if (outbox.backpressured === paused) return;
+  outbox.backpressured = paused;
   try {
-    process.stdout.write(JSON.stringify(message) + "\n");
+    outboxBackpressureHandler?.(paused);
+  } catch (error) {
+    log("backpressure handler failed", error?.message || error);
+  }
+}
+
+function handleStdoutDrain() {
+  outbox.waitingDrain = false;
+  flushOutbox();
+}
+
+function writeRawLine(line, cb) {
+  try {
+    const ok = process.stdout.write(line, typeof cb === "function" ? cb : undefined);
+    if (!ok) {
+      outbox.waitingDrain = true;
+      process.stdout.once("drain", handleStdoutDrain);
+    }
   } catch {
-    /* client went away */
+    if (typeof cb === "function") {
+      try {
+        cb();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function flushOutbox() {
+  while (!outbox.waitingDrain && outbox.queue.length) {
+    const item = outbox.queue.shift();
+    outbox.queuedBytes -= item.bytes;
+    writeRawLine(item.line, item.cb);
+  }
+  if (outbox.queuedBytes < OUTBOX_HIGH_WATER_BYTES / 2) {
+    setOutboxBackpressure(false);
+  }
+}
+
+function writeOutgoing(message, cb) {
+  let line;
+  try {
+    line = JSON.stringify(message) + "\n";
+  } catch {
+    if (typeof cb === "function") cb();
+    return;
+  }
+  const bytes = Buffer.byteLength(line);
+  if (outbox.waitingDrain || outbox.queue.length) {
+    outbox.queue.push({ line, bytes, cb });
+    outbox.queuedBytes += bytes;
+    if (outbox.queuedBytes >= OUTBOX_HIGH_WATER_BYTES) setOutboxBackpressure(true);
+    return;
+  }
+  writeRawLine(line, cb);
+}
+
+function send(message) {
+  writeOutgoing(message);
+}
+
+/** Write one frame and resolve once it has been handed to the OS pipe. */
+function sendAndFlush(message) {
+  return new Promise((resolvePromise) => {
+    writeOutgoing(message, () => resolvePromise());
+  });
+}
+
+/**
+ * Split a byte stream into newline-delimited UTF-8 frames with a hard size
+ * limit. An oversized frame is reported through onOverflow and discarded up to
+ * the next newline (the stream keeps working for later frames).
+ */
+function createFrameReader(stream, { maxBytes = MAX_FRAME_BYTES, onLine, onOverflow }) {
+  let partial = Buffer.alloc(0);
+  let dropping = false;
+  const handleChunk = (chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let start = 0;
+    for (;;) {
+      const newline = buf.indexOf(0x0a, start);
+      if (newline < 0) {
+        if (!dropping) {
+          const piece = buf.subarray(start);
+          partial = partial.length ? Buffer.concat([partial, piece]) : Buffer.from(piece);
+          if (partial.length > maxBytes) {
+            const length = partial.length;
+            partial = Buffer.alloc(0);
+            dropping = true;
+            onOverflow?.(length);
+          }
+        }
+        return;
+      }
+      if (dropping) {
+        dropping = false;
+        start = newline + 1;
+        continue;
+      }
+      let piece = buf.subarray(start, newline);
+      if (partial.length) {
+        piece = Buffer.concat([partial, piece]);
+        partial = Buffer.alloc(0);
+      }
+      if (piece.length > maxBytes) {
+        onOverflow?.(piece.length);
+      } else {
+        onLine(piece.toString("utf8"));
+      }
+      start = newline + 1;
+    }
+  };
+  stream.on("data", handleChunk);
+  return {
+    stop() {
+      stream.removeListener("data", handleChunk);
+    },
+  };
+}
+
+// JSON parse failures are dropped (requests time out), but they are logged at
+// most once per 5 seconds so a flood cannot turn into a log storm.
+let lastParseLogAt = 0;
+let suppressedParseLogs = 0;
+
+function logParseFailure(scope, length) {
+  const now = Date.now();
+  if (now - lastParseLogAt >= 5000) {
+    log(`${scope}: dropped invalid JSON frame (${length} bytes; ${suppressedParseLogs} similar suppressed)`);
+    lastParseLogAt = now;
+    suppressedParseLogs = 0;
+  } else {
+    suppressedParseLogs += 1;
   }
 }
 
@@ -232,6 +403,99 @@ export function killProcessTree(proc, { platform = process.platform, spawnTaskki
   }
 }
 
+function execFileAsync(file, args, options = {}) {
+  return new Promise((resolvePromise, reject) => {
+    execFile(file, args, options, (error, stdout, stderr) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolvePromise({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    });
+  });
+}
+
+function waitForExit(proc, timeoutMs) {
+  return new Promise((resolvePromise) => {
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+      resolvePromise(true);
+      return;
+    }
+    let settled = false;
+    const finish = (exited) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      proc.removeListener("exit", onExit);
+      resolvePromise(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref?.();
+    proc.once("exit", onExit);
+  });
+}
+
+/**
+ * Asynchronous whole-tree termination used by session close and shutdown.
+ *
+ * POSIX: harness processes are spawned detached, so `-pid` addresses the whole
+ * process group (harness + any tool/subagent children). SIGTERM first, then
+ * SIGKILL after `graceMs`. If the process is not a group leader (detached is
+ * false), fall back to the direct child.
+ * Windows: taskkill /T /F (async, so it does not block the event loop), with a
+ * direct kill as fallback.
+ */
+async function terminateProcessTree(proc, { graceMs = KILL_GRACE_MS, platform = process.platform, detached = false } = {}) {
+  if (!proc) return;
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  if (proc.pid == null) return;
+  if (platform === "win32") {
+    const pid = proc.pid;
+    if (pid) {
+      await new Promise((resolvePromise) => {
+        try {
+          execFile(
+            "taskkill",
+            ["/pid", String(pid), "/T", "/F"],
+            { windowsHide: true, stdio: "ignore", timeout: 5000 },
+            () => resolvePromise(),
+          );
+        } catch {
+          resolvePromise();
+        }
+      });
+    }
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill();
+      } catch {
+        /* ignore */
+      }
+    }
+    return;
+  }
+  const signalTree = (signal) => {
+    if (detached && proc.pid) {
+      try {
+        process.kill(-proc.pid, signal);
+        return;
+      } catch {
+        /* fall back to the direct child */
+      }
+    }
+    try {
+      proc.kill(signal);
+    } catch {
+      /* ignore */
+    }
+  };
+  signalTree("SIGTERM");
+  if (await waitForExit(proc, graceMs)) return;
+  signalTree("SIGKILL");
+  await waitForExit(proc, 500);
+}
+
 function whichSync(command) {
   const resolved = resolveCommandOnPath(command);
   if (resolved) return resolved;
@@ -345,13 +609,46 @@ function readCustomHarnesses() {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8"));
     const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.harnesses) ? parsed.harnesses : [];
-    return { list, warnings: [] };
+    const warnings = [];
+    let bounded = list;
+    if (list.length > MAX_CUSTOM_HARNESSES) {
+      bounded = list.slice(0, MAX_CUSTOM_HARNESSES);
+      warnings.push(`自定义 Harness 数量超过 ${MAX_CUSTOM_HARNESSES}，已忽略其余 ${list.length - MAX_CUSTOM_HARNESSES} 项`);
+    }
+    return { list: bounded, warnings };
   } catch (error) {
     return { list: [], warnings: [`无法解析 ${file}: ${error.message}`] };
   }
 }
 
-export function discoverHarnesses() {
+/** Validate custom harness env: plain object with identifier keys and scalar values. */
+function normalizeHarnessEnv(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= MAX_HARNESS_ENV_ENTRIES) break;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") continue;
+    out[key] = String(value);
+    count += 1;
+  }
+  return count ? out : undefined;
+}
+
+// Probe results (sshfs/fusermount) are cached alongside harness discovery.
+const toolProbeCache = new Map(); // command -> { at, value }
+
+function cachedWhich(command) {
+  const now = Date.now();
+  const hit = toolProbeCache.get(command);
+  if (hit && now - hit.at < DISCOVERY_TTL_MS) return hit.value;
+  const value = whichSync(command);
+  toolProbeCache.set(command, { at: now, value });
+  return value;
+}
+
+function discoverHarnessesUncached() {
   const warnings = [];
   const custom = readCustomHarnesses();
   warnings.push(...custom.warnings);
@@ -364,7 +661,7 @@ export function discoverHarnesses() {
       command: item.command,
       args: Array.isArray(item.args) ? item.args.map(String) : [],
       versionArgs: Array.isArray(item.versionArgs) ? item.versionArgs.map(String) : ["--version"],
-      env: item.env && typeof item.env === "object" ? item.env : undefined,
+      env: normalizeHarnessEnv(item.env),
       supportsOnlyA: item.supportsOnlyA === true,
       source: "custom",
     })),
@@ -400,6 +697,36 @@ export function discoverHarnesses() {
   return { harnesses, warnings };
 }
 
+let harnessDiscoveryCache = null; // { at, result }
+
+function cloneHarnessResult(result) {
+  return {
+    harnesses: result.harnesses.map((harness) => ({
+      ...harness,
+      args: Array.isArray(harness.args) ? [...harness.args] : [],
+      env: harness.env ? { ...harness.env } : undefined,
+    })),
+    warnings: [...result.warnings],
+  };
+}
+
+/**
+ * Discover harness instances. Synchronous for compatibility with existing
+ * callers/tests, but cached for DISCOVERY_TTL_MS so hello and session.create
+ * do not rerun which/--version probes on every call. `fresh: true` (used by
+ * harness.list, i.e. the client's "refresh harnesses" action) re-probes.
+ */
+export function discoverHarnesses({ fresh = false } = {}) {
+  const now = Date.now();
+  if (!fresh && harnessDiscoveryCache && now - harnessDiscoveryCache.at < DISCOVERY_TTL_MS) {
+    return cloneHarnessResult(harnessDiscoveryCache.result);
+  }
+  if (fresh) toolProbeCache.clear();
+  const result = discoverHarnessesUncached();
+  harnessDiscoveryCache = { at: now, result };
+  return cloneHarnessResult(result);
+}
+
 function acpError(code, message) {
   const error = new Error(message);
   error.code = code;
@@ -433,7 +760,10 @@ const DSH_ONLY_A_PATCH = [
   "",
 ].join("\n");
 
+let onlyAPatchFile = null;
+
 function onlyAPatchPath() {
+  if (onlyAPatchFile) return onlyAPatchFile;
   const dir = join(homedir(), ".acp-remote", "patches");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "only-a.yml");
@@ -442,6 +772,7 @@ function onlyAPatchPath() {
   } catch {
     writeFileSync(file, DSH_ONLY_A_PATCH);
   }
+  onlyAPatchFile = file;
   return file;
 }
 
@@ -453,49 +784,81 @@ function onlyAPatchPath() {
 // ---------------------------------------------------------------------------
 
 const activeMounts = new Map(); // mountPoint -> { port, path }
+const mountLocks = new Map(); // mountPoint -> promise chain tail
 
-function mountTablePaths() {
-  const out = new Set();
+/** Serialize operations on one mount point (create/remove/cleanup). */
+function withMountLock(mountPoint, fn) {
+  const key = resolve(mountPoint);
+  const previous = mountLocks.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(fn);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  mountLocks.set(key, tail);
+  tail.then(() => {
+    if (mountLocks.get(key) === tail) mountLocks.delete(key);
+  });
+  return run;
+}
+
+/** Async read of the mount table. Returns null when it cannot be read. */
+async function mountTablePaths() {
+  let text;
   try {
-    for (const line of readFileSync("/proc/mounts", "utf8").split(/\r?\n/)) {
-      if (!line) continue;
-      // /proc/mounts columns: <source> <mountpoint> <fstype> <options> ...
-      const field = line.split(" ")[1] || "";
-      out.add(field.replace(/\\([0-7]{3})/g, (_m, oct) => String.fromCharCode(parseInt(oct, 8))));
-    }
+    text = await readFileAsync("/proc/mounts", "utf8");
   } catch {
-    /* ignore */
+    return null;
+  }
+  const out = new Set();
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    // /proc/mounts columns: <source> <mountpoint> <fstype> <options> ...
+    const field = line.split(" ")[1] || "";
+    out.add(field.replace(/\\([0-7]{3})/g, (_m, oct) => String.fromCharCode(parseInt(oct, 8))));
   }
   return out;
 }
 
-function isMounted(mountPoint) {
-  return mountTablePaths().has(resolve(mountPoint));
+async function isMounted(mountPoint) {
+  const table = await mountTablePaths();
+  return Boolean(table?.has(resolve(mountPoint)));
 }
 
-function unmountPath(mountPoint) {
+const UNMOUNT_COMMANDS = [
+  ["fusermount3", ["-u"]],
+  ["fusermount3", ["-uz"]],
+  ["fusermount", ["-u"]],
+  ["umount", []],
+  ["umount", ["-l"]],
+];
+
+/**
+ * Best-effort asynchronous unmount. Returns { ok, mounted }: ok is false when
+ * the path is still mounted after all attempts (the active mount entry is then
+ * kept so cleanup can retry and callers can report the failure).
+ */
+async function unmountPath(mountPoint) {
   const target = resolve(mountPoint);
-  if (!isMounted(target)) {
+  if (!(await isMounted(target))) {
     activeMounts.delete(target);
-    return;
+    return { ok: true, mounted: false };
   }
-  for (const [bin, args] of [
-    ["fusermount3", ["-u", target]],
-    ["fusermount3", ["-uz", target]],
-    ["fusermount", ["-u", target]],
-    ["umount", [target]],
-    ["umount", ["-l", target]],
-  ]) {
+  for (const [bin, flags] of UNMOUNT_COMMANDS) {
     try {
-      spawnSync(bin, args, { timeout: 8000, stdio: "ignore" });
+      await execFileAsync(bin, [...flags, target], { timeout: MOUNT_CMD_TIMEOUT_MS, stdio: "ignore" });
     } catch {
-      /* ignore */
+      /* try the next strategy */
     }
-    if (!isMounted(target)) break;
+    if (!(await isMounted(target))) break;
   }
+  const stillMounted = await isMounted(target);
+  if (stillMounted) return { ok: false, mounted: true };
   activeMounts.delete(target);
+  return { ok: true, mounted: false };
 }
 
+/** Validate a mount point path. Does not create the directory. */
 function workspaceMountPoint(value) {
   if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0")) {
     throw acpError("EINVAL", "挂载点必须是绝对路径");
@@ -506,35 +869,58 @@ function workspaceMountPoint(value) {
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
     throw acpError("EINVAL", "挂载点必须位于 ~/.acp-remote/workspaces 内");
   }
-  mkdirSync(target, { recursive: true });
   return target;
 }
 
-function waitForMount(child, mountPoint, timeoutMs = 20000) {
+/**
+ * Poll the mount table until the mount shows up or the deadline passes. An
+ * sshfs that exits with code 0 has usually daemonized after mounting, so a
+ * clean exit does not end the wait early; a non-zero exit gets a short grace
+ * period for the mount to appear before giving up.
+ */
+function waitForMount(child, mountPoint, timeoutMs = MOUNT_TIMEOUT_MS) {
   return new Promise((resolvePromise) => {
     let settled = false;
+    let graceTimer = null;
+    let pollTimer = null;
     const finish = (ok) => {
       if (settled) return;
       settled = true;
-      clearInterval(poll);
+      clearInterval(pollTimer);
       clearTimeout(deadline);
+      if (graceTimer) clearTimeout(graceTimer);
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
       resolvePromise(ok);
     };
-    const poll = setInterval(() => {
-      if (isMounted(mountPoint)) finish(true);
-    }, 200);
-    const deadline = setTimeout(() => finish(false), timeoutMs);
-    child.once("error", () => finish(false));
-    child.once("exit", (code) => {
-      if (code === 0) {
-        setTimeout(() => {
-          if (isMounted(mountPoint)) finish(true);
-          else finish(false);
-        }, 200);
-      } else {
-        finish(false);
+    const check = () => {
+      if (settled) return;
+      isMounted(mountPoint)
+        .then((mounted) => {
+          if (mounted) finish(true);
+        })
+        .catch(() => {});
+    };
+    const onError = () => finish(false);
+    const onExit = (code) => {
+      if (code === 0) return; // daemonized; keep polling until deadline
+      if (!graceTimer) {
+        graceTimer = setTimeout(() => {
+          isMounted(mountPoint)
+            .then((mounted) => finish(Boolean(mounted)))
+            .catch(() => finish(false));
+        }, 1000);
       }
-    });
+    };
+    pollTimer = setInterval(check, MOUNT_POLL_INTERVAL_MS);
+    const deadline = setTimeout(() => {
+      isMounted(mountPoint)
+        .then((mounted) => finish(Boolean(mounted)))
+        .catch(() => finish(false));
+    }, timeoutMs);
+    child.once("error", onError);
+    child.once("exit", onExit);
+    check();
   });
 }
 
@@ -623,17 +1009,35 @@ const A_TOOLS = [
   },
 ];
 
+const MAX_BRIDGE_PENDING = 256;
+
 /** Send a request from the server Host to the desktop client (A). */
-function callClient(method, params, timeoutMs = 30000) {
+function callClient(method, params, timeoutMs = 30000, bridgeId = null) {
   return new Promise((resolve, reject) => {
+    if (bridge.pending.size >= MAX_BRIDGE_PENDING) {
+      reject(new Error(`${method} 未被发送：桥接请求过多`));
+      return;
+    }
     const id = `srv-${bridge.nextId++}`;
     const timer = setTimeout(() => {
       bridge.pending.delete(id);
       reject(new Error(`${method} 在电脑 A 上执行超时`));
     }, timeoutMs);
-    bridge.pending.set(id, { resolve, reject, timer });
+    bridge.pending.set(id, { resolve, reject, timer, bridgeId });
     send({ type: "rpc", id, method, params });
   });
+}
+
+/** Forget a bridge id and fail any requests still waiting on that session. */
+function dropBridge(bridgeId) {
+  if (!bridgeId) return;
+  bridge.ids.delete(bridgeId);
+  for (const [id, entry] of [...bridge.pending]) {
+    if (entry.bridgeId !== bridgeId) continue;
+    bridge.pending.delete(id);
+    clearTimeout(entry.timer);
+    entry.reject(new Error("桥接会话已关闭"));
+  }
 }
 
 function handleClientRpcResult(msg) {
@@ -693,20 +1097,21 @@ async function runATool(bridgeId, name, args) {
   if (name === "a_shell") {
     if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command is required");
     const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 60000, 1000), 600000);
-    return callClient("bridge.shell", { bridgeId, command: args.command, timeoutMs }, timeoutMs + 10000);
+    return callClient("bridge.shell", { bridgeId, command: args.command, timeoutMs }, timeoutMs + 10000, bridgeId);
   }
   if (name === "a_read_file") {
     return callClient(
       "bridge.readFile",
       { bridgeId, path: args.path, offset: args.offset, limit: args.limit },
       30000,
+      bridgeId,
     );
   }
   if (name === "a_write_file") {
-    return callClient("bridge.writeFile", { bridgeId, path: args.path, content: args.content }, 30000);
+    return callClient("bridge.writeFile", { bridgeId, path: args.path, content: args.content }, 30000, bridgeId);
   }
   if (name === "a_list_dir") {
-    return callClient("bridge.listDir", { bridgeId, path: args.path ?? "." }, 30000);
+    return callClient("bridge.listDir", { bridgeId, path: args.path ?? "." }, 30000, bridgeId);
   }
   throw new Error(`unknown tool: ${name}`);
 }
@@ -729,6 +1134,9 @@ function startMcpServer() {
         return;
       }
       if (req.method === "DELETE") {
+        // MCP Streamable HTTP session termination: revoke the bridge id and
+        // fail requests the client is still waiting on.
+        dropBridge(bridgeId);
         res.writeHead(200);
         res.end();
         return;
@@ -738,15 +1146,20 @@ function startMcpServer() {
         res.end();
         return;
       }
-      let body = "";
+      let bodyChunks = [];
+      let bodyBytes = 0;
       for await (const chunk of req) {
-        body += chunk;
-        if (body.length > 4 * 1024 * 1024) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bodyBytes += buf.length;
+        if (bodyBytes > MCP_MAX_BODY_BYTES) {
           res.writeHead(413);
           res.end();
           return;
         }
+        bodyChunks.push(buf);
       }
+      const body = Buffer.concat(bodyChunks).toString("utf8");
+      bodyChunks = null;
       let payload;
       try {
         payload = JSON.parse(body);
@@ -780,10 +1193,22 @@ function startMcpServer() {
       }
     }
   });
+  bridge.server.headersTimeout = 30_000;
+  bridge.server.requestTimeout = 35 * 60 * 1000;
   return new Promise((resolve, reject) => {
-    bridge.server.once("error", reject);
-    bridge.server.listen(0, "127.0.0.1", () => {
-      const address = bridge.server.address();
+    const server = bridge.server;
+    const onError = (error) => {
+      // Do not leave a dead server cached: a later session.create must be
+      // able to retry instead of building http://127.0.0.1:null/mcp/...
+      if (bridge.server === server) bridge.server = null;
+      bridge.port = null;
+      reject(error);
+    };
+    server.once("error", onError);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", onError);
+      server.on("error", (error) => log("MCP server error", error?.message || error));
+      const address = server.address();
       bridge.port = typeof address === "object" && address ? address.port : 0;
       resolve(bridge.port);
     });
@@ -791,12 +1216,13 @@ function startMcpServer() {
 }
 
 class AcpSession {
-  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null }) {
+  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false }) {
     this.id = id;
     this.harness = harness;
     this.cwd = cwd;
     this.mcpServers = mcpServers;
     this.bridgeId = bridgeId;
+    this.elicitationForm = Boolean(elicitationForm);
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -807,17 +1233,28 @@ class AcpSession {
     this.configOptions = [];
     this.currentTurnId = null;
     this.permissions = new Map();
-    this.buffer = "";
+    /** requestId -> { acpId, turnId } for pending ACP `elicitation/create` requests. */
+    this.questions = new Map();
+    this.decoder = null;
+    this.stderrTail = "";
+    this.detached = false;
+    this.closing = null;
+    this.registered = false;
   }
 
   start() {
     const env = { ...process.env, ...(this.harness.env || {}) };
     const spec = buildSpawnSpec(this.harness.command, this.harness.args || []);
+    // POSIX: detached puts the harness in its own process group so the whole
+    // tree can be signalled with process.kill(-pid). Windows uses taskkill /T.
+    this.detached = process.platform !== "win32";
     this.proc = spawn(spec.file, spec.args, {
       cwd: this.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
+      detached: this.detached,
+      windowsHide: true,
     });
     this.alive = true;
 
@@ -836,12 +1273,18 @@ class AcpSession {
             (stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ""),
         ),
       );
-      send({ method: "session.exited", params: { sessionId: this.id, code, signal } });
+      this.clearPermissions();
+      this.currentTurnId = null;
+      const registered = sessions.get(this.id) === this;
+      if (registered) {
+        sessions.delete(this.id);
+        send({ method: "session.exited", params: { sessionId: this.id, code, signal } });
+      }
+      dropBridge(this.bridgeId);
     });
     this.proc.stdin.on("error", () => {
       /* surfaced through exit/close */
     });
-    this.proc.stdout.setEncoding("utf8");
     this.stderrTail = "";
     this.proc.stderr.setEncoding("utf8");
     this.proc.stderr.on("data", (chunk) => {
@@ -850,10 +1293,23 @@ class AcpSession {
       this.stderrTail = (this.stderrTail + chunk).slice(-2000);
     });
 
-    // ACP servers can return Content-Length framed or newline-delimited JSON.
-    // We accept both by scanning for complete JSON values.
-    this.decoder = createInterface({ input: this.proc.stdout });
-    this.decoder.on("line", (line) => this.onLine(line));
+    // ACP agents speak newline-delimited JSON. Read with a hard frame-size
+    // limit so a runaway harness cannot grow memory without bound.
+    this.decoder = createFrameReader(this.proc.stdout, {
+      maxBytes: MAX_FRAME_BYTES,
+      onLine: (line) => this.onLine(line),
+      onOverflow: (length) => this.handleOversizedFrame(length),
+    });
+    if (outbox.backpressured) this.proc.stdout.pause();
+  }
+
+  handleOversizedFrame(length) {
+    log(
+      `harness output frame exceeded ${MAX_FRAME_BYTES} bytes (got ${length}); closing session ${this.id}`,
+    );
+    this.failAll(acpError("EACP_PROTOCOL", `harness 输出单帧超过 ${MAX_FRAME_BYTES} 字节，已关闭会话`));
+    this.alive = false;
+    void terminateProcessTree(this.proc, { graceMs: 200, detached: this.detached }).catch(() => {});
   }
 
   failAll(error) {
@@ -862,14 +1318,60 @@ class AcpSession {
       entry.reject(error);
     }
     this.pending.clear();
-    for (const perm of this.permissions.values()) {
+    this.clearPermissions();
+  }
+
+  /**
+   * Answer pending permission and question requests as cancelled (optionally
+   * only those opened during `turnId`) and tell the client to dismiss their
+   * cards. The harness may already be gone, so writes are best effort.
+   */
+  clearPermissions(turnId = null) {
+    for (const [requestId, perm] of [...this.permissions]) {
+      if (turnId && perm.turnId !== turnId) continue;
+      this.permissions.delete(requestId);
       try {
         this.write({ jsonrpc: "2.0", id: perm.acpId, result: { outcome: { outcome: "cancelled" } } });
       } catch {
         /* ignore */
       }
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
     }
-    this.permissions.clear();
+    for (const [requestId, question] of [...this.questions]) {
+      if (turnId && question.turnId !== turnId) continue;
+      this.questions.delete(requestId);
+      try {
+        this.write({ jsonrpc: "2.0", id: question.acpId, result: { action: "cancel" } });
+      } catch {
+        /* ignore */
+      }
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
+  }
+
+  /** Settle approvals and questions opened during `turnId` (alias for callers). */
+  clearTurnInteractions(turnId) {
+    this.clearPermissions(turnId);
+  }
+
+  /**
+   * The harness withdrew one of its own pending requests with
+   * `$/cancel_request` (for example because the turn was cancelled). Drop it
+   * and tell the client so the card disappears instead of staying answerable.
+   */
+  onCancelRequest(params) {
+    const acpId = params && typeof params === "object" ? params.requestId : undefined;
+    if (acpId === undefined || acpId === null) return;
+    for (const [requestId, perm] of [...this.permissions]) {
+      if (perm.acpId !== acpId) continue;
+      this.permissions.delete(requestId);
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
+    for (const [requestId, question] of [...this.questions]) {
+      if (question.acpId !== acpId) continue;
+      this.questions.delete(requestId);
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
   }
 
   write(message) {
@@ -887,18 +1389,29 @@ class AcpSession {
     try {
       msg = JSON.parse(line);
     } catch {
+      logParseFailure(`session ${this.id}`, Buffer.byteLength(line));
       return;
     }
     this.onMessage(msg);
   }
 
   onMessage(msg) {
+    try {
+      this.handleMessage(msg);
+    } catch (error) {
+      // One malformed/adversarial message must not crash the whole Host.
+      log("ACP message handling failed", this.id, error?.message || error);
+    }
+  }
+
+  handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     if (msg.id !== undefined && msg.method === undefined) {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
+      if (entry.timedOut) entry.late?.();
       if (msg.error) {
         entry.reject(acpError("EACP_RPC", msg.error.message || "harness RPC error"));
       } else {
@@ -911,6 +1424,15 @@ class AcpSession {
     if (msg.id !== undefined && msg.id !== null) {
       // Server -> client request.
       if (msg.method === "session/request_permission") {
+        if (this.permissions.size >= MAX_PENDING_PERMISSIONS) {
+          log(`session ${this.id}: too many pending permission requests (${this.permissions.size})`);
+          this.write({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: "too many pending permission requests" },
+          });
+          return;
+        }
         const params = msg.params || {};
         const requestId = randomUUID();
         const toolCall = params.toolCall || {};
@@ -945,6 +1467,10 @@ class AcpSession {
         });
         return;
       }
+      if (msg.method === "elicitation/create") {
+        this.onElicitationCreate(msg);
+        return;
+      }
       this.write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `unsupported: ${msg.method}` } });
       return;
     }
@@ -953,12 +1479,15 @@ class AcpSession {
     if (msg.method === "session/update") {
       const params = msg.params || {};
       if (params.sessionId && params.sessionId !== this.acpSessionId) return;
-      const update = params.update;
+      let update = params.update;
       if (update && typeof update === "object") {
         if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
           this.configOptions = normalizeConfigOptions(update.configOptions);
           update.configOptions = this.configOptions;
         }
+        // Bound tool payloads before they cross the SSH/stdio channel; the
+        // client applies the same limits as defense in depth.
+        update = sanitizeUpdateForClient(update);
       }
       send({
         method: "session.event",
@@ -969,7 +1498,83 @@ class AcpSession {
     // Other harness notifications (quota/status etc.): forward as opaque event.
     if (msg.method === "quota/status_update" || msg.method === "auth/status_update") {
       send({ method: "session.event", params: { sessionId: this.id, turnId: this.currentTurnId, update: { sessionUpdate: msg.method, ...msg.params } } });
+      return;
     }
+    if (msg.method === "$/cancel_request") {
+      this.onCancelRequest(msg.params);
+    }
+  }
+
+  /**
+   * Forward a form elicitation request to the client as a question card.
+   * Unknown modes and unusable schemas are answered with a JSON-RPC error so
+   * the harness falls back instead of waiting forever for a UI that cannot
+   * render the request.
+   */
+  onElicitationCreate(msg) {
+    const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+    const replyError = (code, message) => {
+      try {
+        this.write({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
+      } catch {
+        /* harness already gone */
+      }
+    };
+    if (!this.elicitationForm) {
+      // An adapter asked even though initialize did not advertise form
+      // elicitation; never surface a card the connected client cannot render.
+      replyError(-32601, "elicitation is not supported by the client");
+      return;
+    }
+    if (params.mode !== "form") {
+      replyError(-32602, `unsupported elicitation mode: ${typeof params.mode === "string" ? params.mode : "unknown"}`);
+      return;
+    }
+    if (typeof params.sessionId === "string" && params.sessionId && params.sessionId !== this.acpSessionId) {
+      replyError(-32602, `unknown session: ${params.sessionId}`);
+      return;
+    }
+    const schema = params.requestedSchema;
+    if (
+      !schema ||
+      typeof schema !== "object" ||
+      Array.isArray(schema) ||
+      schema.type !== "object" ||
+      !schema.properties ||
+      typeof schema.properties !== "object" ||
+      Array.isArray(schema.properties)
+    ) {
+      replyError(-32602, "invalid elicitation form schema");
+      return;
+    }
+    let schemaJson;
+    try {
+      schemaJson = JSON.stringify(schema);
+    } catch {
+      replyError(-32602, "invalid elicitation form schema");
+      return;
+    }
+    if (schemaJson.length > MAX_ELICITATION_SCHEMA_CHARS) {
+      replyError(-32602, "elicitation form schema is too large");
+      return;
+    }
+    const requestId = randomUUID();
+    this.questions.set(requestId, { acpId: msg.id, turnId: this.currentTurnId });
+    send({
+      method: "session.question",
+      params: {
+        sessionId: this.id,
+        turnId: this.currentTurnId,
+        requestId,
+        mode: "form",
+        message:
+          typeof params.message === "string" && params.message
+            ? params.message.slice(0, 4000)
+            : "需要你的回答",
+        requestedSchema: JSON.parse(schemaJson),
+        toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : null,
+      },
+    });
   }
 
   request(method, params, timeoutMs = 30000) {
@@ -998,16 +1603,96 @@ class AcpSession {
     this.write({ jsonrpc: "2.0", method, params });
   }
 
+  /**
+   * Run one ACP prompt as the session's current turn. On timeout, send
+   * session/cancel and wait up to cancelGraceMs for the harness to confirm;
+   * a reply that arrives later still clears currentTurnId, so a new prompt
+   * cannot overlap a still-running turn.
+   */
+  startPromptTurn(turnId, text, timeoutMs = PROMPT_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
+    return new Promise((resolve, reject) => {
+      if (!this.alive || this.closing) {
+        reject(acpError("EACP_DISCONNECTED", "harness 未运行"));
+        return;
+      }
+      if (this.currentTurnId) {
+        reject(acpError("EBUSY", "当前会话正在执行一个回合"));
+        return;
+      }
+      this.currentTurnId = turnId;
+      const id = this.nextId++;
+      let settled = false;
+      let graceTimer = null;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (graceTimer) clearTimeout(graceTimer);
+        fn(value);
+      };
+      const timer = setTimeout(() => {
+        try {
+          this.notify("session/cancel", { sessionId: this.acpSessionId });
+        } catch (error) {
+          log("failed to send session/cancel after prompt timeout", error?.message || error);
+        }
+        log(`session ${this.id}: session/prompt timed out after ${timeoutMs}ms; sent session/cancel`);
+        graceTimer = setTimeout(() => {
+          entry.timedOut = true;
+          finish(
+            reject,
+            acpError("EACP_TIMEOUT", "session/prompt 超时（已请求取消，Harness 尚未确认）"),
+          );
+        }, cancelGraceMs);
+      }, timeoutMs);
+      timer.unref?.();
+      const entry = {
+        id,
+        turnId,
+        timer,
+        timedOut: false,
+        late: () => {
+          if (this.currentTurnId === turnId) this.currentTurnId = null;
+        },
+        resolve: (value) => {
+          if (this.currentTurnId === turnId) this.currentTurnId = null;
+          finish(resolve, value);
+        },
+        reject: (error) => {
+          if (this.currentTurnId === turnId) this.currentTurnId = null;
+          finish(reject, error);
+        },
+      };
+      this.pending.set(id, entry);
+      try {
+        this.write({
+          jsonrpc: "2.0",
+          id,
+          method: "session/prompt",
+          params: { sessionId: this.acpSessionId, prompt: [{ type: "text", text }] },
+        });
+      } catch (error) {
+        this.pending.delete(id);
+        if (this.currentTurnId === turnId) this.currentTurnId = null;
+        clearTimeout(timer);
+        if (graceTimer) clearTimeout(graceTimer);
+        reject(error);
+      }
+    });
+  }
+
   async initialize() {
+    const clientCapabilities = {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      session: { configOptions: { boolean: {} } },
+      ...(this.elicitationForm ? { elicitation: { form: {} } } : {}),
+    };
     const result = await this.request(
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-          session: { configOptions: { boolean: {} } },
-        },
+        clientCapabilities,
         clientInfo: { name: "acp-remote", version: HOST_VERSION },
       },
       30000,
@@ -1041,34 +1726,44 @@ class AcpSession {
       throw acpError("EACP_UNSUPPORTED", "该 harness 不支持恢复会话");
     }
     const method = capabilities.sessionCapabilities?.resume ? "session/resume" : "session/load";
+    // session/load replays history as session/update notifications *before*
+    // returning; set the id first so those updates are not filtered out.
+    this.acpSessionId = nativeSessionId;
     const result = await this.request(
       method,
       { sessionId: nativeSessionId, cwd: this.cwd, mcpServers: this.mcpServers },
       60000,
     );
-    this.acpSessionId = nativeSessionId;
     this.configOptions = normalizeConfigOptions(result?.configOptions ?? []);
     return result || {};
   }
 
   async close() {
-    this.alive = false;
-    try {
-      if (this.acpSessionId) {
-        await this.request("session/close", { sessionId: this.acpSessionId }, 3000).catch(() => {});
+    if (this.closing) return this.closing;
+    this.closing = (async () => {
+      this.clearPermissions();
+      try {
+        // Best-effort ACP close while the pipe is still open (3s timeout).
+        if (this.alive && this.acpSessionId) {
+          await this.request("session/close", { sessionId: this.acpSessionId }, CLOSE_TIMEOUT_MS).catch(() => {});
+        }
+      } finally {
+        this.alive = false;
+        this.currentTurnId = null;
+        for (const entry of this.pending.values()) {
+          clearTimeout(entry.timer);
+          entry.reject(acpError("EACP_DISCONNECTED", "会话已关闭"));
+        }
+        this.pending.clear();
+        try {
+          this.decoder?.stop?.();
+        } catch {
+          /* ignore */
+        }
+        await terminateProcessTree(this.proc, { graceMs: KILL_GRACE_MS, detached: this.detached });
       }
-    } finally {
-      killProcessTree(this.proc);
-      if (process.platform !== "win32") {
-        setTimeout(() => {
-          try {
-            this.proc?.kill("SIGKILL");
-          } catch {
-            /* ignore */
-          }
-        }, 1500).unref?.();
-      }
-    }
+    })();
+    return this.closing;
   }
 }
 
@@ -1081,6 +1776,70 @@ function truncateJson(value, limit) {
     return null;
   }
   return text.length > limit ? text.slice(0, limit) + "…" : text;
+}
+
+// Tool payloads are display-only; bound them before forwarding over the Host
+// channel so one huge tool result cannot dominate stdout/JSON parsing.
+const HOST_TOOL_RAW_INPUT_LIMIT = 4000;
+const HOST_TOOL_SUMMARY_LIMIT = 20000;
+const HOST_TOOL_TITLE_LIMIT = 500;
+
+function truncateHostText(value, limit) {
+  if (typeof value !== "string" || value.length <= limit) return value;
+  const note = `\n…（内容过长已截断，原文 ${value.length} 字符）`;
+  if (limit <= note.length) return value.slice(0, Math.max(0, limit));
+  return value.slice(0, limit - note.length) + note;
+}
+
+function stringifyForHost(value) {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function summarizeToolContentForClient(content) {
+  if (!content) return null;
+  if (typeof content === "string") return content.trim() || null;
+  if (!Array.isArray(content)) return null;
+  const parts = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const nested = item.content ?? item;
+    if (typeof nested === "string") parts.push(nested);
+    else if (nested && typeof nested === "object") {
+      if (typeof nested.text === "string") parts.push(nested.text);
+      else if (nested.type === "terminal" && typeof nested.terminalId === "string") {
+        parts.push(`终端 ${nested.terminalId}`);
+      }
+    }
+  }
+  const text = parts.join("\n").trim();
+  return text || null;
+}
+
+/** Bound a harness session/update before forwarding it to the desktop client. */
+export function sanitizeUpdateForClient(update) {
+  if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+    return update;
+  }
+  const copy = { ...update };
+  if (typeof copy.title === "string") copy.title = truncateHostText(copy.title, HOST_TOOL_TITLE_LIMIT);
+  if (copy.rawInput !== undefined) {
+    copy.rawInput = truncateHostText(stringifyForHost(copy.rawInput), HOST_TOOL_RAW_INPUT_LIMIT);
+  }
+  if (copy.rawOutput !== undefined) {
+    copy.rawOutput = truncateHostText(stringifyForHost(copy.rawOutput), HOST_TOOL_SUMMARY_LIMIT);
+  }
+  if (copy.content !== undefined) {
+    const summary = summarizeToolContentForClient(copy.content);
+    copy.content =
+      summary === null ? [] : [{ type: "text", text: truncateHostText(summary, HOST_TOOL_SUMMARY_LIMIT) }];
+  }
+  return copy;
 }
 
 export function normalizeConfigOptions(options) {
@@ -1130,6 +1889,74 @@ export function normalizeConfigOptions(options) {
 
 const sessions = new Map();
 
+/**
+ * Whether the connected client told `hello` it can render ACP form
+ * elicitations. Advertised to every harness in `initialize`; older clients
+ * omit the field and therefore never receive `session.question` cards.
+ */
+let clientSupportsElicitationForm = false;
+
+/** Maximum JSON size of a forwarded elicitation form schema. */
+const MAX_ELICITATION_SCHEMA_CHARS = 256 * 1024;
+const MAX_ELICITATION_STRING_CHARS = 100_000;
+const MAX_ELICITATION_ARRAY_ITEMS = 1000;
+
+/** True when an object looks like an ACP form elicitation capability. */
+export function supportsFormElicitation(clientCapabilities) {
+  if (!clientCapabilities || typeof clientCapabilities !== "object" || Array.isArray(clientCapabilities)) {
+    return false;
+  }
+  const elicitation = clientCapabilities.elicitation;
+  if (!elicitation || typeof elicitation !== "object" || Array.isArray(elicitation)) return false;
+  // The Host protocol advertises a boolean; ACP-style `{}` is accepted too.
+  return elicitation.form !== undefined && elicitation.form !== null && elicitation.form !== false;
+}
+
+/**
+ * Sanitize the `content` of an accepted elicitation reply to the ACP wire
+ * vocabulary (string, number, boolean, string[]). Null/undefined members are
+ * omitted; any other shape is rejected so a reply can never send an object
+ * the agent cannot deserialize.
+ */
+export function normalizeElicitationContent(content) {
+  if (content === undefined || content === null) return {};
+  if (typeof content !== "object" || Array.isArray(content)) {
+    throw acpError("EINVAL", "回答内容必须是对象");
+  }
+  const result = {};
+  for (const [key, value] of Object.entries(content)) {
+    if (!key || value === undefined || value === null) continue;
+    if (typeof value === "string") {
+      if (value.length > MAX_ELICITATION_STRING_CHARS) {
+        throw acpError("EINVAL", `回答内容过长: ${key}`);
+      }
+      result[key] = value;
+      continue;
+    }
+    if (typeof value === "boolean") {
+      result[key] = value;
+      continue;
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw acpError("EINVAL", `回答内容不是有效数字: ${key}`);
+      result[key] = value;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      if (value.length > MAX_ELICITATION_ARRAY_ITEMS) {
+        throw acpError("EINVAL", `回答内容项过多: ${key}`);
+      }
+      if (!value.every((item) => typeof item === "string")) {
+        throw acpError("EINVAL", `回答内容的列表只能包含字符串: ${key}`);
+      }
+      result[key] = value;
+      continue;
+    }
+    throw acpError("EINVAL", `回答内容类型不支持: ${key}`);
+  }
+  return result;
+}
+
 function requireSession(id) {
   const session = sessions.get(id);
   if (!session) throw acpError("ENOENT", "会话不存在");
@@ -1156,13 +1983,14 @@ async function handleRequest(msg) {
         ) {
           log("ignoring malformed clientCapabilities");
         }
+        clientSupportsElicitationForm = supportsFormElicitation(clientCapabilities);
         const { harnesses, warnings } = discoverHarnesses();
-        const hasSshfs = platform === "linux" && Boolean(whichSync("sshfs"));
+        const hasSshfs = platform === "linux" && Boolean(cachedWhich("sshfs"));
         send({
           id,
           result: {
             hostId: process.env.HOSTNAME || "remote",
-            hostname: (await import("node:os")).hostname(),
+            hostname: hostname(),
             platform,
             arch: process.arch,
             node: process.version,
@@ -1177,13 +2005,20 @@ async function handleRequest(msg) {
         return;
       }
       case "harness.list": {
-        const { harnesses, warnings } = discoverHarnesses();
+        // Explicit refresh: bypass the discovery cache so newly installed or
+        // modified harnesses show up immediately.
+        const { harnesses, warnings } = discoverHarnesses({ fresh: true });
         send({ id, result: { harnesses, warnings } });
         return;
       }
       case "sftp.installKey": {
         const { key } = params;
-        if (typeof key !== "string" || !key.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----")) {
+        if (
+          typeof key !== "string" ||
+          key.length > 64 * 1024 ||
+          !key.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----") ||
+          !key.trimEnd().endsWith("-----END OPENSSH PRIVATE KEY-----")
+        ) {
           throw acpError("EINVAL", "无效的 SFTP 私钥");
         }
         const dir = join(homedir(), ".acp-remote");
@@ -1191,8 +2026,8 @@ async function handleRequest(msg) {
         const file = join(dir, "sftp_key");
         writeFileSync(file, key, { mode: 0o600 });
         chmodSync(file, 0o600);
-        const sshfs = whichSync("sshfs");
-        const fusermount = whichSync("fusermount3") || whichSync("fusermount");
+        const sshfs = cachedWhich("sshfs");
+        const fusermount = cachedWhich("fusermount3") || cachedWhich("fusermount");
         send({ id, result: { ok: true, sshfs, fusermount } });
         return;
       }
@@ -1209,74 +2044,100 @@ async function handleRequest(msg) {
         if (!Number.isInteger(tunnelPort) || tunnelPort < 1 || tunnelPort > 65535) {
           throw acpError("EINVAL", "无效的反向隧道端口");
         }
-        const sshfs = whichSync("sshfs");
+        const sshfs = cachedWhich("sshfs");
         if (!sshfs) {
           throw acpError("EUNSUPPORTED", "服务器上没有安装 sshfs，请先在服务器安装（例如 apt-get install sshfs）");
         }
         const keyFile = join(homedir(), ".acp-remote", "sftp_key");
         if (!existsSync(keyFile)) throw acpError("EINVAL", "尚未安装 SFTP 私钥（请先调用 sftp.installKey）");
-        unmountPath(mountDir);
-        mkdirSync(mountDir, { recursive: true });
-        const args = [
-          `${user}@127.0.0.1:${path}`,
-          mountDir,
-          "-p",
-          String(tunnelPort),
-          "-o",
-          "StrictHostKeyChecking=no",
-          "-o",
-          "UserKnownHostsFile=/dev/null",
-          "-o",
-          "BatchMode=yes",
-          "-o",
-          `IdentityFile=${keyFile}`,
-          "-o",
-          "IdentitiesOnly=yes",
-          "-o",
-          "ConnectTimeout=15",
-          "-o",
-          "ServerAliveInterval=15",
-          "-o",
-          "ServerAliveCountMax=3",
-          "-o",
-          "reconnect",
-          "-o",
-          "idmap=user",
-        ];
-        const child = spawn(sshfs, args, { stdio: ["ignore", "ignore", "pipe"] });
-        let stderr = "";
-        child.stderr.setEncoding("utf8");
-        child.stderr.on("data", (chunk) => {
-          if (stderr.length < 4000) stderr += chunk;
-        });
-        const mounted = await waitForMount(child, mountDir);
-        if (!mounted) {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            /* ignore */
+        await withMountLock(mountDir, async () => {
+          // Idempotent: already mounted with the same source/port -> reuse.
+          const existing = activeMounts.get(mountDir);
+          if (
+            existing &&
+            existing.port === tunnelPort &&
+            existing.path === path &&
+            (await isMounted(mountDir))
+          ) {
+            send({ id, result: { ok: true, mountPoint: mountDir } });
+            return;
           }
-          const detail = stderr.trim().slice(-500);
-          throw acpError(
-            "EMOUNT",
-            `挂载电脑 A 的工作区失败${detail ? `: ${detail}` : "（sshfs 未在超时内完成挂载）"}`,
-          );
-        }
-        activeMounts.set(mountDir, { port: tunnelPort, path });
-        send({ id, result: { ok: true, mountPoint: mountDir } });
+          const cleared = await unmountPath(mountDir);
+          if (!cleared.ok) {
+            throw acpError("EMOUNT", `挂载点已有无法卸载的挂载: ${mountDir}`);
+          }
+          await mkdirAsync(mountDir, { recursive: true });
+          const args = [
+            `${user}@127.0.0.1:${path}`,
+            mountDir,
+            "-p",
+            String(tunnelPort),
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            `IdentityFile=${keyFile}`,
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "ConnectTimeout=15",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "reconnect",
+            "-o",
+            "idmap=user",
+          ];
+          const child = spawn(sshfs, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+          let stderr = "";
+          child.stderr.setEncoding("utf8");
+          child.stderr.on("data", (chunk) => {
+            if (stderr.length < 4000) stderr += chunk;
+          });
+          const mounted = await waitForMount(child, mountDir);
+          if (!mounted) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              /* ignore */
+            }
+            // A timed-out sshfs may still have attached a half mount.
+            await unmountPath(mountDir).catch(() => {});
+            const detail = stderr.trim().slice(-500);
+            throw acpError(
+              "EMOUNT",
+              `挂载电脑 A 的工作区失败${detail ? `: ${detail}` : "（sshfs 未在超时内完成挂载）"}`,
+            );
+          }
+          activeMounts.set(mountDir, { port: tunnelPort, path });
+          send({ id, result: { ok: true, mountPoint: mountDir } });
+        });
         return;
       }
       case "mount.remove": {
         const { mountPoint } = params;
         const mountDir = workspaceMountPoint(mountPoint);
-        unmountPath(mountDir);
-        send({ id, result: { ok: true } });
+        await withMountLock(mountDir, async () => {
+          const result = await unmountPath(mountDir);
+          if (!result.ok) {
+            throw acpError("EMOUNT", `卸载挂载点失败（仍处于挂载状态）: ${mountDir}`);
+          }
+          send({ id, result: { ok: true } });
+        });
         return;
       }
       case "session.create": {
         const { harnessId, cwd, resumeNativeId, envAllow } = params;
         if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", "缺少 harnessId");
         if (typeof cwd !== "string" || !cwd) throw acpError("EINVAL", "缺少 cwd");
+        if (sessions.size >= MAX_SESSIONS) {
+          throw acpError("EBUSY", `会话数量已达上限（${MAX_SESSIONS}），请先关闭部分会话`);
+        }
         const { harnesses } = discoverHarnesses();
         const harness = harnesses.find((h) => h.id === harnessId);
         if (!harness || !harness.available) throw acpError("EUNSUPPORTED", "指定的 harness 实例不可用");
@@ -1316,9 +2177,16 @@ async function handleRequest(msg) {
             log("failed to start A bridge", error.message);
           }
         }
-        const session = new AcpSession({ id: sessionId, harness: sessionHarness, cwd, mcpServers, bridgeId });
-        session.start();
+        const session = new AcpSession({
+          id: sessionId,
+          harness: sessionHarness,
+          cwd,
+          mcpServers,
+          bridgeId,
+          elicitationForm: clientSupportsElicitationForm,
+        });
         try {
+          session.start();
           const init = await session.initialize();
           let created;
           if (resumeNativeId) {
@@ -1328,6 +2196,7 @@ async function handleRequest(msg) {
             created = await session.newSession();
           }
           sessions.set(sessionId, session);
+          session.registered = true;
           send({
             id,
             result: {
@@ -1342,7 +2211,7 @@ async function handleRequest(msg) {
           });
         } catch (error) {
           await session.close().catch(() => {});
-          if (bridgeId) bridge.ids.delete(bridgeId);
+          dropBridge(bridgeId);
           throw error;
         }
         return;
@@ -1352,39 +2221,26 @@ async function handleRequest(msg) {
         if (typeof params.text !== "string" || !params.text.trim()) throw acpError("EINVAL", "消息不能为空");
         if (session.currentTurnId) throw acpError("EBUSY", "当前会话正在执行一个回合");
         const turnId = params.turnId || randomUUID();
-        session.currentTurnId = turnId;
         try {
-          const result = await session.request(
-            "session/prompt",
-            {
-              sessionId: session.acpSessionId,
-              prompt: [{ type: "text", text: params.text }],
-            },
-            30 * 60 * 1000,
+          const result = await session.startPromptTurn(
+            turnId,
+            params.text,
+            PROMPT_TIMEOUT_MS,
+            PROMPT_CANCEL_GRACE_MS,
           );
-          // Cancel any lingering permission prompts from this turn.
-          for (const [requestId, perm] of session.permissions) {
-            if (perm.turnId === turnId) {
-              session.write({ jsonrpc: "2.0", id: perm.acpId, result: { outcome: { outcome: "cancelled" } } });
-              session.permissions.delete(requestId);
-            }
-          }
+          // Cancel any lingering approval/question prompts from this turn.
+          session.clearTurnInteractions(turnId);
           send({ id, result: { turnId, stopReason: result?.stopReason ?? null } });
         } catch (error) {
+          session.clearTurnInteractions(turnId);
           send({ id, error: { code: error?.code || "EACP", message: error?.message || String(error) } });
-        } finally {
-          session.currentTurnId = null;
         }
         return;
       }
       case "session.cancel": {
         const session = requireSession(params.sessionId);
         if (!session.alive) throw acpError("EACP_DISCONNECTED", "会话已断开");
-        try {
-          session.notify("session/cancel", { sessionId: session.acpSessionId });
-        } catch (error) {
-          throw error;
-        }
+        session.notify("session/cancel", { sessionId: session.acpSessionId });
         send({ id, result: { ok: true } });
         return;
       }
@@ -1404,6 +2260,21 @@ async function handleRequest(msg) {
         send({ id, result: { ok: true } });
         return;
       }
+      case "session.questionReply": {
+        const session = requireSession(params.sessionId);
+        const question = session.questions.get(params.requestId);
+        if (!question) throw acpError("ENOENT", "提问请求不存在或已结束");
+        const action = params.action;
+        if (action !== "accept" && action !== "decline" && action !== "cancel") {
+          throw acpError("EINVAL", `无效的提问回复动作: ${String(action)}`);
+        }
+        const result =
+          action === "accept" ? { action, content: normalizeElicitationContent(params.content) } : { action };
+        session.questions.delete(params.requestId);
+        session.write({ jsonrpc: "2.0", id: question.acpId, result });
+        send({ id, result: { ok: true } });
+        return;
+      }
       case "session.setOption": {
         const session = requireSession(params.sessionId);
         const { configId, value } = params;
@@ -1420,14 +2291,16 @@ async function handleRequest(msg) {
       case "session.close": {
         const session = requireSession(params.sessionId);
         sessions.delete(params.sessionId);
-        if (session.bridgeId) bridge.ids.delete(session.bridgeId);
+        session.registered = false;
+        dropBridge(session.bridgeId);
         await session.close().catch(() => {});
         send({ id, result: { ok: true } });
         return;
       }
       case "bye": {
-        send({ id, result: { ok: true } });
-        cleanupAndExit(0);
+        // Write the response first, wait until it is flushed, then shut down.
+        await sendAndFlush({ id, result: { ok: true } });
+        await cleanupAndExit(0);
         return;
       }
       default:
@@ -1438,60 +2311,156 @@ async function handleRequest(msg) {
   }
 }
 
-function cleanupAndExit(code) {
-  for (const mountPoint of [...activeMounts.keys()]) {
+function drainOutbox() {
+  return new Promise((resolvePromise) => {
+    if (!outbox.waitingDrain && outbox.queue.length === 0) {
+      resolvePromise();
+      return;
+    }
+    // Never hang shutdown if the client has gone away and "drain" will never
+    // fire: give the pipe a short grace period, then exit anyway.
+    const timer = setTimeout(() => {
+      process.stdout.removeListener("drain", check);
+      resolvePromise();
+    }, 1500);
+    timer.unref?.();
+    const check = () => {
+      flushOutbox();
+      if (!outbox.waitingDrain && outbox.queue.length === 0) {
+        clearTimeout(timer);
+        process.stdout.removeListener("drain", check);
+        resolvePromise();
+      }
+    };
+    process.stdout.on("drain", check);
+    check();
+  });
+}
+
+let shutdownPromise = null;
+
+/**
+ * Idempotent, awaitable shutdown: stop new input, fail bridge RPCs still
+ * waiting on the client, close the MCP server, close sessions (which sends
+ * ACP session/close then terminates each harness process tree), unmount
+ * workspaces, flush any queued frames, and exit.
+ */
+function cleanupAndExit(code = 0, { error = null } = {}) {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    if (error) log("shutting down:", error?.message || error);
     try {
-      unmountPath(mountPoint);
+      process.stdin.pause();
+      process.stdin.removeAllListeners("data");
     } catch {
       /* ignore */
     }
-  }
-  activeMounts.clear();
-  bridge.ids.clear();
-  for (const entry of bridge.pending.values()) {
-    clearTimeout(entry.timer);
-    entry.reject(new Error("连接已关闭"));
-  }
-  bridge.pending.clear();
-  try {
-    bridge.server?.close();
-  } catch {
-    /* ignore */
-  }
+    bridge.ids.clear();
+    for (const entry of bridge.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("连接已关闭"));
+    }
+    bridge.pending.clear();
+    try {
+      bridge.server?.close();
+      bridge.server?.closeAllConnections?.();
+    } catch {
+      /* ignore */
+    }
+    bridge.server = null;
+    bridge.port = null;
+    const closingSessions = [...sessions.values()];
+    sessions.clear();
+    for (const session of closingSessions) session.registered = false;
+    await Promise.allSettled(closingSessions.map((session) => session.close()));
+    const mounts = [...activeMounts.keys()];
+    await Promise.allSettled(
+      mounts.map((mountPoint) =>
+        withMountLock(mountPoint, () => unmountPath(mountPoint)).then((result) => {
+          if (!result?.ok) log("failed to unmount on shutdown", mountPoint);
+        }),
+      ),
+    );
+    await drainOutbox();
+    if (typeof process.exit === "function") process.exit(code);
+  })().catch((error) => {
+    log("shutdown failed", error?.message || error);
+    if (typeof process.exit === "function") process.exit(code);
+  });
+  return shutdownPromise;
+}
+
+/** Best-effort synchronous fallback for an unexpected process exit. */
+function emergencyCleanup() {
   for (const session of sessions.values()) {
     try {
-      killProcessTree(session.proc);
+      if (process.platform !== "win32" && session.proc?.pid && session.detached) {
+        process.kill(-session.proc.pid, "SIGKILL");
+      } else {
+        session.proc?.kill?.("SIGKILL");
+      }
     } catch {
       /* ignore */
     }
   }
-  sessions.clear();
-  if (typeof process.exit === "function") process.exit(code);
+  for (const mountPoint of activeMounts.keys()) {
+    try {
+      spawnSync("fusermount3", ["-uz", mountPoint], { timeout: 1000, stdio: "ignore" });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function handleIncomingLine(rawLine) {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    logParseFailure("stdin", Buffer.byteLength(rawLine));
+    return;
+  }
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "rpc") {
+    handleClientRpcResult(msg);
+    return;
+  }
+  if (typeof msg.method !== "string") return;
+  handleRequest(msg).catch((error) => fail(error, msg.id));
 }
 
 function main() {
-  const rl = createInterface({ input: process.stdin });
-  rl.on("line", (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    let msg;
+  outboxBackpressureHandler = (paused) => {
     try {
-      msg = JSON.parse(trimmed);
+      if (paused) process.stdin.pause();
+      else process.stdin.resume();
     } catch {
-      return;
+      /* ignore */
     }
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "rpc") {
-      handleClientRpcResult(msg);
-      return;
+    for (const session of sessions.values()) {
+      try {
+        if (paused) session.proc?.stdout?.pause();
+        else session.proc?.stdout?.resume();
+      } catch {
+        /* ignore */
+      }
     }
-    if (typeof msg.method !== "string") return;
-    handleRequest(msg).catch((error) => fail(error, msg.id));
+  };
+  createFrameReader(process.stdin, {
+    maxBytes: MAX_FRAME_BYTES,
+    onLine: (line) => handleIncomingLine(line),
+    onOverflow: (length) =>
+      log(`stdin: dropped oversized frame (${length} bytes, limit ${MAX_FRAME_BYTES})`),
   });
-  rl.on("close", () => cleanupAndExit(0));
-  process.on("SIGTERM", () => cleanupAndExit(0));
-  process.on("SIGINT", () => cleanupAndExit(0));
-  process.stdout.on("error", () => cleanupAndExit(0));
+  process.stdin.on("end", () => void cleanupAndExit(0));
+  process.stdin.on("close", () => void cleanupAndExit(0));
+  process.stdin.on("error", (error) => void cleanupAndExit(1, { error }));
+  process.on("SIGTERM", () => void cleanupAndExit(128 + 15));
+  process.on("SIGINT", () => void cleanupAndExit(128 + 2));
+  process.stdout.on("error", (error) => void cleanupAndExit(1, { error }));
+  process.on("exit", emergencyCleanup);
   log(`ready v${HOST_VERSION} node ${process.version}`);
 }
 

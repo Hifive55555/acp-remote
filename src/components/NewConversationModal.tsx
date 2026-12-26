@@ -1,4 +1,4 @@
-import { AlertTriangle, FolderOpen, Server, Sparkles } from "lucide-react";
+import { FolderOpen, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ActionResult, Connection, CreateConversationOptions, HarnessInstance } from "../lib/types";
 import { baseName, harnessTone } from "../lib/format";
@@ -79,7 +79,6 @@ export function NewConversationModal({
     onlineConnections[0] ||
     null;
   const harnesses = connection?.info?.harnesses || [];
-  const available = harnesses.filter((h) => h.available);
   const local = Boolean(connection?.local);
   const selectedHarness = harnesses.find((h) => h.id === harnessId);
   const supportsOnlyA = Boolean(selectedHarness?.supportsOnlyA);

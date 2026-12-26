@@ -12,11 +12,14 @@
   - **远程模式**：`ssh <目标> 'node ~/.acp-remote/host.mjs'`，即系统 OpenSSH 的 stdio；
   - **本机模式**：客户端把 `host/host.mjs` 作为子进程启动（Electron 下通过 `ELECTRON_RUN_AS_NODE=1` 复用应用自带的 Node）。
 - **一帧 = 一行 JSON**：UTF-8 编码，`JSON.stringify(obj) + "\n"`。没有 `Content-Length` 头，也不使用 LSP 式头部分帧。JSON 字符串会转义换行，所以正常消息不会跨行。
-- **宽松解析**：空行、无法解析的 JSON、不是对象的行，接收方都静默忽略（不回复错误）。如果被丢弃的是请求，发送方最终会超时。
+- **宽松解析**：空行、无法解析的 JSON、不是对象的行，接收方都忽略且不回复错误（如果被丢弃的是请求，发送方最终会超时）。Host 对 JSON 解析失败会写一条限频 `stderr` 诊断（最多每 5 秒一条），不会让 Host 崩溃。
+- **帧长度上限**：Host 对单条客户端输入帧和单个 Harness 输出帧默认限制为 16 MiB（环境变量 `ACP_REMOTE_MAX_FRAME_BYTES` 可调）。超限的输入帧被丢弃并写 `stderr`；超限的 Harness 输出帧会关闭该会话（`EACP_PROTOCOL`）并终止其进程树，其它会话不受影响。
+- **背压**：Host 给客户端的输出进入发送队列；当排队数据超过 8 MiB 时暂停读 `stdin` 与 Harness 的 `stdout`，客户端的读取恢复后再继续，避免慢客户端导致 Host 内存无限增长。
 - `params` 可以省略（Host 默认按 `{}` 处理）；`hello` 还明确容忍 `params` 缺失或不是对象。其它方法应始终传对象，否则可能得到 `EINTERNAL`。
 - 双方都忽略未知字段。未知方法名返回错误 `ENOTFOUND`；未知通知/未知 `id` 的响应被忽略。
 - 一条连接上可同时有多个未完成请求，靠 `id` 对应：客户端请求的 `id` 是自增整数；Host 发给客户端的桥接 RPC 使用字符串 `id`（`srv-<n>`）。
-- Host 退出、管道关闭或收到 SIGTERM/SIGINT 时会清理挂载、桥接请求和 Harness 进程；客户端应拒绝所有未完成请求。
+- Host 正常退出（`bye`、管道关闭）或收到 SIGTERM/SIGINT 时执行同一套幂等清理：失败仍等待中的桥接 RPC、关闭 MCP 服务、对每个会话清理权限、尽量发 ACP `session/close` 后终止整棵 Harness 进程树、卸载活动挂载；`bye` 的响应会先写完再开始清理。退出码：`bye` / 输入关闭为 `0`，SIGTERM 为 `143`，SIGINT 为 `130`，`stdout` 写失败为 `1`。客户端应拒绝所有未完成请求。
+- **Host 端可调参数**（环境变量，默认值）：`ACP_REMOTE_MAX_FRAME_BYTES`（16 MiB）、`ACP_REMOTE_PROMPT_TIMEOUT_MS`（30 分钟）、`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`（30 秒，见 §4.7）。
 
 一帧的流向：
 
@@ -33,7 +36,7 @@
 ### 2.1 客户端 → Host：请求与响应
 
 ```json
-{"id":1,"method":"hello","params":{"clientCapabilities":{"platform":"linux","localExec":{"shell":"bash"},"mount":true,"fileService":false}}}
+{"id":1,"method":"hello","params":{"clientCapabilities":{"platform":"linux","localExec":{"shell":"bash"},"mount":true,"fileService":false,"elicitation":{"form":true}}}}
 ```
 
 成功：
@@ -54,8 +57,8 @@
 
 | 错误码 | 含义 |
 | --- | --- |
-| `EINVAL` | 参数缺失或格式不对（无效路径、未知 harnessId、空消息等） |
-| `ENOENT` | 会话 / 权限请求不存在 |
+| `EINVAL` | 参数缺失或格式不对（无效路径、未知 harnessId、空消息、无效的回答动作或内容等） |
+| `ENOENT` | 会话 / 权限请求 / 提问请求不存在 |
 | `EUNSUPPORTED` | 当前环境不支持该操作（Harness 不支持仅 A、Harness 不可用） |
 | `EBUSY` | 当前会话已有回合正在运行 |
 | `ENOTFOUND` | 未知方法 |
@@ -69,7 +72,7 @@
 | `EACP_PROTOCOL` | Harness 返回缺少 `sessionId` 等协议错误 |
 | `EACP_UNSUPPORTED` | Harness 不支持所请求的 ACP 能力（如恢复会话） |
 
-客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`session.create` 120 秒、`session.prompt` 31 分钟（Host 内部等 ACP 回合上限 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` 30 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
+客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`session.create` 120 秒、`session.prompt` 31 分钟（Host 内部等 ACP 回合上限 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` / `session.questionReply` 30 秒 / 15 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
 
 ### 2.2 Host → 客户端：通知
 
@@ -83,6 +86,8 @@
 | --- | --- | --- |
 | `session.event` | `{sessionId, turnId, update}` | Harness 的 ACP 会话事件。`sessionId` 是 `session.create` 返回的 Host 会话 id；`turnId` 是当前回合 id，回合外可能为 `null`；`update` 是 ACP `session/update` 的载荷。客户端已处理的 `sessionUpdate`：`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`、`usage_update`、`config_option_update`、`current_mode_update`；另会把 `quota/status_update`、`auth/status_update` 作为 `{sessionUpdate:"quota/status_update", ...}` 透传。不认识的 `sessionUpdate` 客户端忽略。 |
 | `session.permission` | `{sessionId, turnId, requestId, toolCall, options}` | Harness 通过 ACP `session/request_permission` 请求工具审批。`requestId` 是 Host 生成的 UUID，客户端回复 `session.permissionReply` 时使用。`toolCall` 为 `{toolCallId, title, kind, status, rawInput}`（`rawInput` 是截断到 4000 字符的 JSON 字符串或 `null`；缺省 `title: "请求权限"`、`kind: "other"`）；`options` 为 `[{optionId, name, kind}]`，只保留带字符串 `optionId` 的项。 |
+| `session.question` | `{sessionId, turnId, requestId, mode, message, requestedSchema, toolCallId}` | Harness 通过 ACP `elicitation/create`（`mode: "form"`）请求用户填写/选择答案。`requestId` 是 Host 生成的 UUID，客户端回复 `session.questionReply` 时使用；`requestedSchema` 是校验过的 ACP `ElicitationSchema`（`type: "object"` 且带 `properties`，JSON 长度上限 256 KB）；`toolCallId` 可关联到工具调用。仅当客户端在 `hello` 里声明 `elicitation.form` 时才发给 Harness（见 §3.5）。 |
+| `session.interactionClosed` | `{sessionId, requestId}` | 一个尚未回复的 `session.permission` 或 `session.question` 被撤销：Harness 用 `$/cancel_request` 收回请求、回合结束/失败时 Host 清理，或 Harness 退出。客户端应移除对应卡片；之后再用同一 `requestId` 回复会得到 `ENOENT`。 |
 | `session.exited` | `{sessionId, code, signal}` | Harness 进程退出。此后该会话的未完成请求以 `EACP_DISCONNECTED` 结束；客户端把会话标记为断开/错误。 |
 
 ### 2.3 Host → 客户端：桥接 RPC（在电脑 A 上执行操作）
@@ -136,7 +141,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
       "platform": "win32",
       "localExec": { "shell": "powershell" },
       "mount": false,
-      "fileService": false
+      "fileService": false,
+      "elicitation": { "form": true }
     }
   }
 }
@@ -148,9 +154,10 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `localExec.shell` | string | 客户端本机默认 shell：`bash` 或 `powershell`。 |
 | `mount` | boolean | 客户端这一侧是否支持“共享挂载”（工作区文件在 A、B 通过挂载访问）。Windows 上固定为 `false`；Linux 上当前为 `true`（不代表已确认服务端能挂载）。 |
 | `fileService` | boolean | 预留：客户端是否能提供本地 SFTP 文件服务（阶段 3）。本版本固定 `false`。 |
+| `elicitation.form` | boolean | 客户端是否能渲染 ACP 表单式提问（`elicitation/create` 的 `form` 模式）。本桌面客户端为 `true`；缺省或 `false` 时 Host 不向 Harness 声明该能力，因此不会有提问卡片。 |
 
 - `clientCapabilities` 可以省略；也可以带未知字段。Host 对缺失/非对象（`null`、数组、字符串等）只写一条 `stderr` 诊断并忽略，不报错。
-- **本版本 Host 不读取 `clientCapabilities` 的内容**：是否提供共享挂载由客户端根据自身平台 + Host 的 `capabilities.mount` 决定。字段先按协议发送，留给未来的 Host / 网关使用。
+- Host 当前只读取 `elicitation.form`：存在且非空时，Host 在转发给 Harness 的 ACP `initialize` 里声明 `clientCapabilities.elicitation.form: {}` 并接受其 `elicitation/create` 请求。其余字段（`platform`、`mount`、`localExec`、`fileService`）仍是声明性信息；是否提供共享挂载由客户端根据自身平台 + Host 的 `capabilities.mount` 决定。
 
 ### 3.3 `hello` 响应
 
@@ -208,14 +215,14 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | --- | --- | --- |
 | `localExec.shell` | string | Host 本机默认 shell 名：`bash`（非 Windows）或 `powershell`（Windows）。目前仅声明，不代表 Host 会代客户端执行命令。 |
 | `clientBridge` | boolean | Host 是否支持 `acp_remote_a` 桥接工具（向客户端发 `bridge.*` RPC）。本版本恒为 `true`。 |
-| `processTreeKill` | boolean | Host 是否能结束整棵进程树（Windows 上用 `taskkill /T /F`）。本版本恒为 `true`。 |
+| `processTreeKill` | boolean | Host 是否能结束整棵进程树。本版本恒为 `true`：POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`、宽限期后 `SIGKILL`；Windows 上用 `taskkill /pid <pid> /T /F`（异步执行，不阻塞事件循环）。 |
 | `mount` | boolean | Host 是否能作为 B 端挂载 A 的工作区。**只有 `platform === "linux"` 且 `PATH` 上找到 `sshfs` 时为 `true`**；Windows / macOS 或缺少 `sshfs` 的 Linux 主机为 `false`。 |
 
 规范要求（v2 Host）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（四个字段齐全，布尔字段为真正的布尔值）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
 
 ### 3.5 能力协商当前如何生效
 
-当前真正用于开关功能的只有 **共享挂载**：
+当前真正用于开关功能的有两处：**共享挂载**（客户端按自身平台 + Host `capabilities.mount` 决定）和 **ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力）：
 
 - 触发条件：非 localhost 会话，工作区文件在 A（`filesSide: "A"`），且环境包含 B（`envAllow` 为 `"AB"` 或 `"B"`）。
 - 禁用条件（任一）：
@@ -224,22 +231,25 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - 旧 Host（没有 `capabilities`）：非 Windows 客户端保持历史行为——照常尝试挂载，失败时由 `sftp.installKey` / `mount.create` 给出原有错误；Windows 客户端仍会被自己的平台条件拦截。
 - 界面会把“A 和 B”选项置灰并显示原因；控制器在创建/继续/迁移会话时也会用中文错误拒绝（具体文案见 `docs/windows.md`）。
 - `localExec`、`clientBridge`、`processTreeKill` 目前是声明性信息，不参与开关判断；`protocol` 目前只做版本标记，不触发拒绝（见 §5.5）。
+- 旧客户端（不发 `elicitation.form`）连接到新 Host 时，Host 不会向 Harness 声明 elicitation，Harness 自行降级（Codex/Claude 适配器会跳过提问工具或返回空答案），不会出现客户端无法渲染的卡片。旧 Host 连接新客户端时新能力自然缺席，客户端界面照常工作。
+- 提问支持只在 **form** 模式：Host 对 `mode: "url"` 及其它未知模式回 JSON-RPC `-32602`（`unsupported elicitation mode`）；客户端不宣称 url 能力。
 
 ## 4. 方法清单
 
-`host/host.mjs` 的 `handleRequest` 共实现 12 个方法：
+`host/host.mjs` 的 `handleRequest` 共实现 13 个方法：
 
 | 方法 | 作用 | 常用客户端超时 |
 | --- | --- | --- |
 | `hello` | 握手，返回环境、协议/能力、Harness 列表 | 30 s |
-| `harness.list` | 重新发现 Harness | 20 s |
+| `harness.list` | 重新发现 Harness（绕过缓存；用于客户端“刷新 Harness”） | 20 s |
 | `sftp.installKey` | 把受限 SFTP 私钥写到 B 的 `~/.acp-remote/sftp_key`，并探测 sshfs/fusermount | 15 s |
 | `mount.create` | 在 B 上用 sshfs 挂载 A 的目录（经反向隧道） | 70 s |
 | `mount.remove` | 卸载 B 上的挂载点 | 15 s |
-| `session.create` | 启动 Harness、创建或恢复 ACP 会话、按需开启桥接 | 120 s |
+| `session.create` | 启动 Harness、创建或恢复 ACP 会话、按需开启桥接（同一 Host 最多 64 个会话） | 120 s |
 | `session.prompt` | 发送用户消息并等待本轮结束 | 31 min |
 | `session.cancel` | 取消当前回合（转发 ACP `session/cancel`） | 10 s |
 | `session.permissionReply` | 回复 `session.permission` 权限请求 | 15 s |
+| `session.questionReply` | 回复 `session.question` 提问请求 | 15 s |
 | `session.setOption` | 切换 Harness 配置项（模型/推理强度等） | 30 s |
 | `session.close` | 关闭会话并结束 Harness | 10 s |
 | `bye` | 清理并退出 Host | 3 s |
@@ -254,6 +264,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - **params**：`{}`（无参数）。
 - **result**：`{harnesses, warnings}`，与 `hello` 中的同名字段一致。
+- **缓存**：Host 缓存 Harness 探测结果（PATH 查找 + `--version`，TTL 60 秒）和 `sshfs`/`fusermount` 探测。`hello` 与 `session.create` 复用缓存；`harness.list` 总是重新探测，因此客户端点击“刷新 Harness”能看到新安装或修改过的 Harness。
+- **数量上限**：`~/.acp-remote/harnesses.json` 最多读取 32 项自定义 Harness，超出部分被忽略并在 `warnings` 中说明。
 - **harness 项字段**：
 
 | 字段 | 说明 |
@@ -266,7 +278,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `args` | 启动参数数组。 |
 | `available` | 是否找到可执行文件；`false` 时 `error` 给出原因（如 `未找到命令 dsh`）。 |
 | `version` | 版本字符串，可能为 `null`。 |
-| `env` | 仅自定义 Harness 可能带：附加环境变量。 |
+| `env` | 仅自定义 Harness 可能带：附加环境变量。键必须是标识符形式（`[A-Za-z_][A-Za-z0-9_]*`），值只接受字符串/数字/布尔并统一转成字符串；其它条目被忽略，最多 100 项。 |
 | `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）；内置的 DSH 为 `true`，其余默认 `false`，自定义可声明。 |
 
 ### 4.3 `sftp.installKey`
@@ -276,7 +288,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **params**：`{key}`，`key` 必须是 OpenSSH 私钥文本（以 `-----BEGIN OPENSSH PRIVATE KEY-----` 开头）。
 - **result**：`{ok: true, sshfs, fusermount}`，后两者是 B 上探测到的路径或 `null`。
 - **副作用**：写入 B 的 `~/.acp-remote/sftp_key`（权限 `0600`）。
-- **错误**：`EINVAL`（无效私钥）。
+- **错误**：`EINVAL`（无效私钥：缺少私钥头、缺少 `-----END OPENSSH PRIVATE KEY-----` 结尾，或超过 64 KiB）。
 
 ### 4.4 `mount.create`
 
@@ -287,15 +299,15 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - `port`：A 侧反向隧道在 B 的 `127.0.0.1` 上分配的端口，整数 1–65535。
 - **前置条件**：B 上有 `sshfs`；B 的 `~/.acp-remote/sftp_key` 已由 `sftp.installKey` 写入。
 - **result**：`{ok: true, mountPoint}`。
-- **说明**：Host 先卸载同路径已有挂载，再执行 `sshfs <user>@127.0.0.1:<path> <mountPoint> -p <port>`（`BatchMode=yes`、`StrictHostKeyChecking=no`、`reconnect` 等），轮询 `/proc/mounts`，最多等 20 秒；成功后记录在 Host 的活动挂载表里，`bye` / 断开时自动卸载。
-- **错误**：`EINVAL`（参数/路径/端口非法）、`EUNSUPPORTED`（B 上没有 sshfs 或未安装私钥）、`EMOUNT`（挂载超时或 sshfs 报错，`message` 附 stderr 尾部）。
+- **说明**：同一个挂载点上的 `mount.create` / `mount.remove` / 关闭清理按挂载点串行执行。若该挂载点已记录为相同源路径和隧道端口且当前仍挂载，直接复用（幂等）。否则先卸载同路径已有挂载（失败则返回 `EMOUNT`，不会继续叠加挂载），再执行 `sshfs <user>@127.0.0.1:<path> <mountPoint> -p <port>`（`BatchMode=yes`、`StrictHostKeyChecking=no`、`reconnect` 等）。挂载探测异步轮询 `/proc/mounts`，最多等 20 秒；sshfs 以退出码 0 退出（已 daemon 化）时继续轮询到截止时间，非 0 退出会再宽限约 1 秒确认。超时/失败会终止 sshfs 并尝试卸载残留挂载；成功后记录在 Host 的活动挂载表里，`bye` / 断开时自动卸载。
+- **错误**：`EINVAL`（参数/路径/端口非法）、`EUNSUPPORTED`（B 上没有 sshfs 或未安装私钥）、`EMOUNT`（挂载超时、sshfs 报错或挂载点已有无法卸载的挂载，`message` 附 stderr 尾部）。
 
 ### 4.5 `mount.remove`
 
 - **params**：`{mountPoint}`（必须在 `~/.acp-remote/workspaces/` 内）。
 - **result**：`{ok: true}`。
-- **说明**：按 `fusermount3 -u/-uz`、`fusermount -u`、`umount -l` 依次尝试卸载，直到 `/proc/mounts` 中消失。
-- **错误**：`EINVAL`（挂载点非法）。
+- **说明**：按 `fusermount3 -u/-uz`、`fusermount -u`、`umount`、`umount -l` 依次异步尝试卸载（每条命令超时 4 秒），直到 `/proc/mounts` 中消失；不依赖也不重建挂载目录。
+- **错误**：`EINVAL`（挂载点非法）、`EMOUNT`（所有卸载方式尝试后仍挂载）。
 
 ### 4.6 `session.create`
 
@@ -319,15 +331,15 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 }
 ```
 
-- `bridge` 在 `clientBridge: false` 或 MCP 端点启动失败时为 `null`。
+- `bridge` 在 `clientBridge: false` 或 MCP 端点启动失败时为 `null`；MCP 端点启动失败不会留下无效 URL，下次 `session.create` 会重试监听。
 - `configOptions` 已由 Host 归一化：`id/name/type/currentValue/choices[{value,name,description}]`，分组选项会展平成 `组名 · 项名`。
-- **错误**：`EINVAL`（缺参数、cwd 无法创建）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EACP_*`（子进程、握手、会话创建失败）。
+- **错误**：`EINVAL`（缺参数、cwd 无法创建）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
 
 ### 4.7 `session.prompt`
 
 - **params**：`{sessionId, text, turnId?}`。`text` 去空白后不能为空；`turnId` 可省略，Host 生成 UUID。
 - **result**：`{turnId, stopReason}`；`stopReason` 来自 ACP 回合结果（如 `end_turn`、`cancelled`），可能为 `null`。
-- **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时清理该回合残留的权限请求。Host 等 ACP 结果的上限为 30 分钟，超时返回 `EACP_TIMEOUT`；Harness 中途退出返回 `EACP_DISCONNECTED`。
+- **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时（成功、失败或取消）把该回合残留的权限与提问请求以 `cancelled` 回复给 Harness，并给客户端发 `session.interactionClosed`。Host 等 ACP 结果的上限为 30 分钟（`ACP_REMOTE_PROMPT_TIMEOUT_MS`）：超时后先向 Harness 发 ACP `session/cancel`，再最多等 30 秒（`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`）让 Harness 回复；Harness 确认回复 `EACP_TIMEOUT`，仍未回复也返回 `EACP_TIMEOUT`，但该会话保持占用（返回 `EBUSY`）直到 Harness 真正回复或进程退出，避免旧回合与新回合重叠。Harness 中途退出返回 `EACP_DISCONNECTED`。
 - **错误**：`ENOENT`（会话不存在）、`EINVAL`（空消息）、`EBUSY`、`EACP_TIMEOUT`、`EACP_DISCONNECTED`、`EACP_RPC`、`EACP`。
 
 ### 4.8 `session.cancel`
@@ -341,7 +353,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - **params**：`{sessionId, requestId, optionId?}`。`requestId` 来自 `session.permission` 通知；`optionId` 为所选项，省略/空值表示取消。
 - **result**：`{ok: true}`。
-- **行为**：向 Harness 回 ACP `session/request_permission` 的结果：`{outcome:{outcome:"selected", optionId}}` 或 `{outcome:{outcome:"cancelled"}}`。请求不存在（已回复、已取消、会话关闭）时返回 `ENOENT`。
+- **行为**：向 Harness 回 ACP `session/request_permission` 的结果：`{outcome:{outcome:"selected", optionId}}` 或 `{outcome:{outcome:"cancelled"}}`。请求不存在（已回复、已取消、会话关闭）时返回 `ENOENT`。每个会话同时挂起的权限请求最多 128 个，超出时 Harness 的该请求直接收到 JSON-RPC 错误而不是新增挂起项。
 - **错误**：`ENOENT`。
 
 ### 4.10 `session.setOption`
@@ -355,14 +367,21 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - **params**：`{sessionId}`。
 - **result**：`{ok: true}`。
-- **行为**：从 Host 会话表移除该会话，撤销桥接 id，尽力向 Harness 发 ACP `session/close`（3 秒超时），然后结束 Harness 进程：**Windows 上执行 `taskkill /pid <pid> /T /F` 清理整棵进程树**；POSIX 上发 `SIGTERM`，1.5 秒后再发 `SIGKILL`。Host 整体退出时（`bye`、管道关闭、信号）使用同一套清理逻辑。
+- **行为**：从 Host 会话表移除该会话，撤销桥接 id 并拒绝该会话仍挂起的桥接 RPC，把挂起的权限请求以 `cancelled` 回复，尽量向 Harness 发 ACP `session/close`（3 秒超时，等待其响应），然后终止整棵 Harness 进程树并等待退出：**Windows 上执行 `taskkill /pid <pid> /T /F`**；POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`，宽限 1.5 秒后 `SIGKILL`。关闭中的会话不会重复执行关闭逻辑。Host 整体退出时（`bye`、管道关闭、信号）复用同一套关闭逻辑，并额外卸载活动挂载、关闭 MCP 服务和清空发送队列。
 - **错误**：`ENOENT`。
 
 ### 4.12 `bye`
 
 - **params**：`{}`（无参数）。
 - **result**：`{ok: true}`。
-- **行为**：发送响应后 Host 依次清理：卸载所有活动挂载、清空桥接 id、拒绝挂起桥接 RPC、关闭 MCP HTTP 服务、结束所有 Harness 进程，最后以退出码 0 退出。客户端发完 `bye` 后即可关闭连接，不依赖 Host 后续再发消息。
+- **行为**：Host 先写出并把响应刷到管道，再开始清理：拒绝挂起桥接 RPC、关闭 MCP HTTP 服务、逐个关闭所有会话（ACP `session/close` + 终止进程树）、卸载所有活动挂载、刷完剩余输出，最后以退出码 0 退出。客户端发完 `bye` 后即可关闭连接，不依赖 Host 后续再发消息。
+
+### 4.13 `session.questionReply`
+
+- **params**：`{sessionId, requestId, action, content?}`。`requestId` 来自 `session.question`；`action` 为 `"accept"`、`"decline"` 或 `"cancel"`；`content` 仅在 `accept` 时使用，是 `{字段名: string | number | boolean | string[]}` 对象（键对应 `requestedSchema.properties`，可缺省）。
+- **result**：`{ok: true}`。
+- **行为**：向 Harness 回 ACP `elicitation/create` 的结果：`action: "accept"` 时 `{action:"accept", content}`，`decline`/`cancel` 时 `{action}`。Host 校验 `action` 与 `content` 的值类型（null/undefined 成员被忽略，不支持对象/嵌套数组等值，字符串与数组有上限），校验失败返回 `EINVAL` 且请求保持待答复；请求不存在（已回复、已被 `$/cancel_request` 撤销、回合已结束）时返回 `ENOENT`。
+- **错误**：`ENOENT`、`EINVAL`、`EACP_*`。
 
 ## 5. 兼容性规则
 
@@ -387,12 +406,12 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 ### 5.3 旧客户端 + 新 Host
 
 - 旧客户端（0.2.0）发 `hello` 时不带 `clientCapabilities`，Host 容忍并正常响应；响应里多出的 `protocol`、`capabilities` 字段被旧客户端忽略（按旧字段/方法未变推导，分支内未用 0.2.0 客户端端到端实测）。
-- 12 个方法、通知、桥接 RPC 的名字与载荷均未变，旧客户端连接新 Host 应仍可用。
+- 旧方法的名字与载荷均未变；新增的 `session.questionReply`、`session.question`、`session.interactionClosed` 只有在新客户端声明 `elicitation.form` 后才会出现，旧客户端连接新 Host 应仍可用。
 - 旧客户端不会根据 `capabilities.mount: false` 提前禁用界面选项，但真正挂载时仍会得到原有错误（`EUNSUPPORTED` 等）。
 
 ### 5.4 字段缺失或格式异常
 
-- **客户端 → Host 的 `clientCapabilities`**：缺失、`null`、数组或非对象 → Host 忽略（`null`/数组/非对象会写一条 stderr 诊断），`hello` 仍成功；对象中的未知字段被静默忽略；Host 不使用其内容。
+- **客户端 → Host 的 `clientCapabilities`**：缺失、`null`、数组或非对象 → Host 忽略（`null`/数组/非对象会写一条 stderr 诊断），`hello` 仍成功；对象中的未知字段被静默忽略；Host 只读取 `elicitation.form`（缺失/非对象按不支持提问处理）。
 - **Host → 客户端的 `protocol`**：缺失或不是整数 → 视为 `null`（按 legacy 处理）；任何整数（包括 `0`、`1`、`>2`）都原样保留，不报错。
 - **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，也不会新增限制。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为四个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`），功能判定只看 `capabilities.mount === false`。
 - **当前功能判定以“明确否定”为准**：只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才据此禁用 Linux 客户端的共享挂载；字段缺失不会新增限制。Windows 客户端的共享挂载禁用则始终生效。
@@ -410,29 +429,30 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 ### 6.1 Host ↔ Harness（ACP，JSON-RPC over stdio）
 
-Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: "2.0"` 的一行一个 JSON；Host 的读取器会跳过 `Content-Length:` 行，但不支持真正的头部分帧）。
+Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: "2.0"` 的一行一个 JSON；Host 的读取器会跳过 `Content-Length:` 行，但不支持真正的头部分帧）。单个输出帧上限 16 MiB（`ACP_REMOTE_MAX_FRAME_BYTES`），超过时 Host 记录日志、以 `EACP_PROTOCOL` 结束该会话的挂起请求并终止 Harness 进程树；无法解析的行被丢弃并限频写 `stderr`，不会让 Host 崩溃。
 
 - Host 发起的 ACP 请求：
-  - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}}}`，`clientInfo: {name:"acp-remote", version:"0.3.0"}`；
+  - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}}, elicitation?:{form:{}}}`（仅当客户端在 `hello` 声明 `elicitation.form` 时带 `elicitation`），`clientInfo: {name:"acp-remote", version:"0.3.0"}`；
   - `session/new`：`{cwd, mcpServers}`（`mcpServers` 里是本会话的 `acp_remote_a` HTTP 端点）；
-  - `session/resume` 或 `session/load`（按 Harness 在 `agentCapabilities` 里声明的能力选择）；
+  - `session/resume` 或 `session/load`（按 Harness 在 `agentCapabilities` 里声明的能力选择）。Host 在发请求前就设置 ACP 会话 id，`session/load` 在响应前重放的 `session/update` 历史事件会正常转发为 `session.event`；
   - `session/prompt`：`{sessionId, prompt:[{type:"text", text}]}`；
   - `session/set_config_option`：`{sessionId, configId, value, type?}`；
-  - `session/close`（关闭会话时尽力发送，3 秒超时）。
+  - `session/close`（关闭会话时发送并等待响应，3 秒超时；超时后继续终止进程树）。
 - Host 发出的 ACP 通知：`session/cancel`。
-- Harness 发来的通知：`session/update` → 转成 `session.event`；`quota/status_update`、`auth/status_update` → 转成 `session.event`；其余忽略。
-- Harness 发来的请求：`session/request_permission` → 转成 `session.permission` 并等待 `session.permissionReply`；其它服务器请求一律回 JSON-RPC `-32601`（`unsupported: <method>`）。
+- Harness 发来的通知：`session/update` → 转成 `session.event`；`quota/status_update`、`auth/status_update` → 转成 `session.event`；`$/cancel_request` 撤销对应的待处理权限/提问请求并给客户端发 `session.interactionClosed`；其余忽略。
+- Harness 发来的请求：`session/request_permission` → 转成 `session.permission` 并等待 `session.permissionReply`；`elicitation/create`（`mode: "form"` 且 schema 合法、大小在上限内）→ 转成 `session.question` 并等待 `session.questionReply`；其余 elicitation 模式或非法 schema 回 JSON-RPC `-32602`；其它服务器请求一律回 JSON-RPC `-32601`（`unsupported: <method>`）。
 - Harness 的 `stderr` 只保留末尾 2000 字符；进程异常退出时附在 `EACP_DISCONNECTED` 的错误消息里（最多 400 字符）。
 
 ### 6.2 Host 的 `acp_remote_a` MCP 端点（本机回环 HTTP）
 
-- 仅当会话 `clientBridge !== false` 时启用；监听 `127.0.0.1` 的随机端口，路径 `/mcp/<bridgeId>`（`bridgeId` 为 `b-<uuid>`），只接受 `POST`；`GET` 返回 405，`DELETE` 返回 200，请求体上限 4 MB，无效/未知 `bridgeId` 返回 404；JSON 解析失败返回 400 与 JSON-RPC `-32700`；支持 JSON 数组批量请求（结果按请求顺序返回数组），全是通知时返回 202。
+- 仅当会话 `clientBridge !== false` 时启用；监听 `127.0.0.1` 的随机端口，路径 `/mcp/<bridgeId>`（`bridgeId` 为 `b-<uuid>`），只接受 `POST`；`GET` 返回 405，请求体上限 4 MiB（按字节计，超出返回 413），无效/未知 `bridgeId` 返回 404；JSON 解析失败返回 400 与 JSON-RPC `-32700`；支持 JSON 数组批量请求（结果按请求顺序返回数组），全是通知时返回 202。`DELETE` 撤销该 `bridgeId` 并拒绝该会话仍挂起的桥接 RPC，返回 200；此后该 URL 返回 404。HTTP 服务设置 30 秒头部超时与 35 分钟请求超时；监听失败时 Host 不会缓存失败状态，下次 `session.create` 会重新尝试监听。
+- Host 发往客户端的桥接 RPC 同时挂起数量上限为 256；会话关闭/进程退出/`DELETE` 时该 `bridgeId` 对应的挂起 RPC 立即以错误结束。
 - MCP 方法：`initialize`、`ping`、`tools/list`、`resources/list`、`prompts/list`、`logging/setLevel`、`tools/call`；未知方法返回 JSON-RPC `-32601`。通知（无 `id`）不返回响应体。
 - 工具：`a_shell`（`command`、`timeoutMs?`）、`a_read_file`（`path`、`offset?`、`limit?`）、`a_write_file`（`path`、`content`）、`a_list_dir`（`path?`）；每个工具通过 `bridge.*` RPC 转发给客户端执行，结果包装成 MCP `content: [{type:"text", text}]` + `isError`。
 
 ## 7. 给未来实现者
 
-- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + `capabilities`）、§4 的 12 个方法和 §2 的通知/RPC，客户端无需改动。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
+- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + `capabilities`）、§4 的 13 个方法和 §2 的通知/RPC，客户端无需改动。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`supportsFormElicitation`、`normalizeElicitationContent`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
 - **客户端传输替换**：`electron/lib/transport.mjs` 定义了 `OpenSshConnection`（系统 `ssh`）和 `InProcessConnection`（本机子进程），`createConnection(profile, options)` 按 profile 选择；`HostAgent` 通过该连接启动 Host。换成 SSH 库或网关时，从这两个实现入手。注意：目前的服务器探测、Host 上传（`electron/lib/host-client.mjs` 的 `ensureHostScript`）和 `electron/lib/ssh.mjs` 的 `probeServer` 仍直接使用系统 `ssh`，接 Android/Web 时还需要把这些路径收进连接接口。
 - **Android / Web 客户端**：`clientCapabilities` 的 `platform` 可填新平台名；`mount` 按该平台是否有能力提供文件访问填 `true/false`；本版本 `fileService` 固定 `false`，阶段 3 的客户端 SFTP 服务上线后才可能为 `true`。Web 网关可以在浏览器与 Host 之间转发同一份换行 JSON 帧。
 - **阶段 3 的 `fileService`**：计划用客户端自带的 SFTP 服务（只监听 `127.0.0.1`）经现有 SSH 反向隧道给 B 的 `sshfs` 使用，替代 `sftp.installKey` + A 的 sshd；届时可新增能力字段/方法（需要升 `protocol`），不要改现有字段含义。

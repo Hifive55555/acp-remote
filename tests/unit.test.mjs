@@ -12,6 +12,22 @@ import {
   sshCommandString,
   sshOptionArgs,
 } from "../electron/lib/ssh.mjs";
+import { prettyToolTitle } from "../electron/lib/controller.mjs";
+
+test("prettyToolTitle describes subagent delegations from tool arguments", () => {
+  assert.equal(
+    prettyToolTitle("subagent", { name: "platform", description: "Platform helpers" }),
+    "启动子代理 platform：Platform helpers",
+  );
+  assert.equal(
+    prettyToolTitle("subagent_fork", '{"name":"reviewer","description":"Review diff"}'),
+    "启动分叉子代理 reviewer：Review diff",
+  );
+  assert.equal(prettyToolTitle("subagent", { description: "No explicit name" }), "启动子代理：No explicit name");
+  assert.equal(prettyToolTitle("subagent", "not json"), "启动子代理");
+  assert.equal(prettyToolTitle("a_shell", { command: "ls" }), "在电脑 A 上执行命令");
+  assert.equal(prettyToolTitle("other_tool", { name: "x" }), "other_tool");
+});
 
 test("normalizeConfigOptions flattens grouped choices and keeps descriptions", () => {
   const options = normalizeConfigOptions([

@@ -15,6 +15,9 @@
   "bugs": {
     "url": "https://github.com/Hifive55555/acp-remote/issues"
   },
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "main": "electron/main.mjs",
   "desktopName": "acp-remote",
   "scripts": {

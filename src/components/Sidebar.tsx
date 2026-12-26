@@ -16,14 +16,23 @@ import {
   Unplug,
   Wifi,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { AppSnapshot, PeerInfo } from "../lib/types";
+import type {
+  AppSnapshot,
+  Connection,
+  Conversation,
+  PeerInfo,
+  ServerProfile,
+} from "../lib/types";
 import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
-import { PeerConnectionMenu } from "./PeerConnectionMenu";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
+
+const PeerConnectionMenu = lazy(() =>
+  import("./PeerConnectionMenu").then((module) => ({ default: module.PeerConnectionMenu })),
+);
 
 const CONNECTION_TONES = 4;
 
@@ -43,6 +52,270 @@ function peerStatusText(peer: PeerInfo): string {
   if (peer.outgoing.paused) return "已断开 · 自动重连已暂停";
   return "未连接";
 }
+
+type MenuKind = "server" | "peer";
+
+type SidebarActions = {
+  select: (id: string) => void;
+  newConversation: () => void;
+  openSettings: (tab?: SettingsTab) => void;
+  deleteConversation: (id: string) => void;
+  renameConversation: (id: string) => void;
+  reconnect: (profileId: string) => void;
+  disconnect: (profileId: string) => void;
+  refresh: (profileId: string) => void;
+  toggleTheme: () => void;
+  toggleMenu: (kind: MenuKind, id: string) => void;
+  closeMenu: () => void;
+  openPeerSharing: () => void;
+  toast: (text: string, error?: boolean) => void;
+};
+
+type ConnectionButtonProps = {
+  profileId: string;
+  status: Connection["status"];
+  local: boolean;
+  name: string;
+  statusText: string;
+  hasError: boolean;
+  menuOpen: boolean;
+  busy: boolean;
+  actions: SidebarActions;
+};
+
+/**
+ * One host icon in the connection bar, plus its dropdown when open. Memoized
+ * on primitives so streamed snapshots (which rebuild every object) only
+ * rerender the connection that actually changed.
+ */
+const ConnectionButton = memo(
+  function ConnectionButton({
+    profileId,
+    status,
+    local,
+    name,
+    statusText,
+    hasError,
+    menuOpen,
+    busy,
+    actions,
+  }: ConnectionButtonProps) {
+    const online = status === "online";
+    const connecting = status === "connecting";
+    const HostIcon = local ? Laptop : Server;
+    return (
+      <div className="conn-icon-wrap">
+        <button
+          type="button"
+          className={`conn-icon-btn ${status} ${menuOpen ? "open" : ""}`}
+          data-tone={connectionTone(profileId)}
+          title={`${name} · ${statusText}`}
+          aria-label={`${name} · ${statusText}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => actions.toggleMenu("server", profileId)}
+        >
+          <HostIcon size={15} />
+          <span className={`conn-status-dot ${status}`} />
+        </button>
+        {menuOpen ? (
+          <div className="conn-menu" role="menu" aria-label={`${name} 连接操作`}>
+            <div className="conn-menu-head">
+              <div className="conn-menu-name" title={name}>
+                {name}
+              </div>
+              <div className="conn-menu-meta" title={statusText}>
+                {statusText}
+              </div>
+            </div>
+            {online ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conn-menu-item"
+                  disabled={busy}
+                  onClick={() => {
+                    actions.closeMenu();
+                    actions.refresh(profileId);
+                  }}
+                >
+                  <RefreshCw size={12} />
+                  刷新 Harness
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="conn-menu-item danger"
+                  disabled={busy}
+                  onClick={() => {
+                    actions.closeMenu();
+                    actions.disconnect(profileId);
+                  }}
+                >
+                  <Unplug size={12} />
+                  断开连接
+                </button>
+              </>
+            ) : connecting ? (
+              <div className="conn-menu-note">
+                <Spinner size={12} />
+                {local ? "正在启动本机 Host…" : "正在连接服务器…"}
+              </div>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                className="conn-menu-item"
+                disabled={busy}
+                onClick={() => {
+                  actions.closeMenu();
+                  actions.reconnect(profileId);
+                }}
+              >
+                {hasError ? <AlertTriangle size={12} /> : <Wifi size={12} />}
+                {hasError ? "重试连接" : "连接"}
+              </button>
+            )}
+          </div>
+        ) : null}
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.profileId === next.profileId &&
+    previous.status === next.status &&
+    previous.local === next.local &&
+    previous.name === next.name &&
+    previous.statusText === next.statusText &&
+    previous.hasError === next.hasError &&
+    previous.menuOpen === next.menuOpen &&
+    previous.busy === next.busy &&
+    previous.actions === next.actions,
+);
+
+function connectionButtonView(
+  connection: Connection,
+  profile: ServerProfile | undefined,
+): Omit<ConnectionButtonProps, "menuOpen" | "busy" | "actions"> {
+  const profileId = connection.profileId as string;
+  const online = connection.status === "online";
+  const connecting = connection.status === "connecting";
+  const info = connection.info;
+  const harnesses = info?.harnesses || [];
+  const available = harnesses.filter((h) => h.available).length;
+  const name = online
+    ? connection.local
+      ? connection.label || "本机 (localhost)"
+      : info?.hostname || connection.label || "服务器"
+    : connecting
+      ? connection.label || profile?.name || "正在连接服务器…"
+      : profile?.name || connection.label || "未连接服务器";
+  const statusText = online
+    ? `${available}/${harnesses.length} 个 Harness 可用${
+        connection.label && connection.label !== name ? ` · ${connection.label}` : ""
+      }${info?.node ? ` · node ${info.node}` : ""}`
+    : connecting
+      ? connection.local
+        ? "正在启动本机 Host…"
+        : "正在通过 SSH 连接并启动 Host…"
+      : connection.error
+        ? connection.error
+        : "未连接";
+  return {
+    profileId,
+    status: connection.status,
+    local: Boolean(connection.local),
+    name,
+    statusText,
+    hasError: Boolean(connection.error),
+  };
+}
+
+type ConversationRowProps = {
+  id: string;
+  title: string;
+  status: Conversation["status"];
+  active: boolean;
+  harnessName: string;
+  harnessKind: string;
+  actions: SidebarActions;
+};
+
+const ConversationRow = memo(
+  function ConversationRow({
+    id,
+    title,
+    status,
+    active,
+    harnessName,
+    harnessKind,
+    actions,
+  }: ConversationRowProps) {
+    return (
+      <div className={`chat-item ${active ? "active" : ""}`}>
+        <button
+          type="button"
+          className="chat-item-main"
+          aria-current={active ? "true" : undefined}
+          onClick={() => actions.select(id)}
+        >
+          <span
+            className={`chat-harness-bar ${harnessTone(harnessKind)}`}
+            role="img"
+            aria-label={harnessName}
+            title={harnessName}
+          />
+          <span className="chat-item-title">
+            {status !== "idle" ? (
+              <span
+                className={`mini-dot ${status}`}
+                role="img"
+                aria-label={statusLabel(status)}
+                title={statusLabel(status)}
+              />
+            ) : null}
+            <span className="chat-item-title-text" title={title}>
+              {title}
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="chat-action chat-rename"
+          title="重命名会话"
+          aria-label="重命名会话"
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.renameConversation(id);
+          }}
+        >
+          <Pencil size={12} />
+        </button>
+        <button
+          type="button"
+          className="chat-action chat-delete"
+          title="删除对话"
+          aria-label="删除对话"
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.deleteConversation(id);
+          }}
+        >
+          <Trash2 size={12} />
+        </button>
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.id === next.id &&
+    previous.title === next.title &&
+    previous.status === next.status &&
+    previous.active === next.active &&
+    previous.harnessName === next.harnessName &&
+    previous.harnessKind === next.harnessKind &&
+    previous.actions === next.actions,
+);
 
 export function Sidebar({
   snapshot,
@@ -78,9 +351,56 @@ export function Sidebar({
   onToast: (text: string, error?: boolean) => void;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
-  const onlineConnections = connections.filter((item) => item.status === "online");
   const [openMenu, setOpenMenu] = useState<{ kind: "server" | "peer"; id: string } | null>(null);
   const connectionBarRef = useRef<HTMLDivElement>(null);
+  // The App hands us fresh inline callbacks every render; rows compare
+  // content only, so they call through this stable dispatcher that always
+  // forwards to the latest props.
+  const latestHandlers = useRef({
+    onSelect,
+    onNew,
+    onOpenSettings,
+    onDelete,
+    onRename,
+    onReconnect,
+    onDisconnect,
+    onRefresh,
+    onToggleTheme,
+    onToast,
+  });
+  latestHandlers.current = {
+    onSelect,
+    onNew,
+    onOpenSettings,
+    onDelete,
+    onRename,
+    onReconnect,
+    onDisconnect,
+    onRefresh,
+    onToggleTheme,
+    onToast,
+  };
+  const actions = useMemo<SidebarActions>(
+    () => ({
+      select: (id) => latestHandlers.current.onSelect(id),
+      newConversation: () => latestHandlers.current.onNew(),
+      openSettings: (tab) => latestHandlers.current.onOpenSettings(tab),
+      deleteConversation: (id) => latestHandlers.current.onDelete(id),
+      renameConversation: (id) => latestHandlers.current.onRename(id),
+      reconnect: (profileId) => latestHandlers.current.onReconnect(profileId),
+      disconnect: (profileId) => latestHandlers.current.onDisconnect(profileId),
+      refresh: (profileId) => latestHandlers.current.onRefresh(profileId),
+      toggleTheme: () => latestHandlers.current.onToggleTheme(),
+      toggleMenu: (kind, id) =>
+        setOpenMenu((current) =>
+          current && current.kind === kind && current.id === id ? null : { kind, id },
+        ),
+      closeMenu: () => setOpenMenu(null),
+      openPeerSharing: () => latestHandlers.current.onOpenSettings("peers"),
+      toast: (text, error) => latestHandlers.current.onToast(text, error),
+    }),
+    [],
+  );
 
   useEffect(() => {
     if (!openMenu) return;
@@ -107,14 +427,20 @@ export function Sidebar({
     () => groupConversationsByWorkspace(conversations, profiles),
     [conversations, profiles],
   );
+  const profilesById = useMemo(() => {
+    const map = new Map<string, ServerProfile>();
+    for (const profile of profiles) map.set(profile.id, profile);
+    return map;
+  }, [profiles]);
+  const onlineCount = useMemo(
+    () => connections.filter((item) => item.status === "online").length,
+    [connections],
+  );
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
-
-  const toggleMenu = (kind: "server" | "peer", id: string) => {
-    setOpenMenu((current) =>
-      current && current.kind === kind && current.id === id ? null : { kind, id },
-    );
-  };
+  const toggle = useCallback(
+    (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] })),
+    [],
+  );
 
   return (
     <aside className="sidebar">
@@ -131,7 +457,7 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-section">
-        <button className="new-chat-btn" onClick={onNew} disabled={onlineConnections.length === 0 || busy}>
+        <button className="new-chat-btn" onClick={actions.newConversation} disabled={onlineCount === 0 || busy}>
           <Plus size={15} />
           新对话
         </button>
@@ -142,109 +468,14 @@ export function Sidebar({
           {connections.map((connection) => {
             const profileId = connection.profileId;
             if (!profileId) return null;
-            const profile = profiles.find((item) => item.id === profileId);
-            const online = connection.status === "online";
-            const connecting = connection.status === "connecting";
-            const info = connection.info;
-            const harnesses = info?.harnesses || [];
-            const available = harnesses.filter((h) => h.available).length;
-            const name = online
-              ? connection.local
-                ? connection.label || "本机 (localhost)"
-                : info?.hostname || connection.label || "服务器"
-              : connecting
-                ? connection.label || profile?.name || "正在连接服务器…"
-                : profile?.name || connection.label || "未连接服务器";
-            const statusText = online
-              ? `${available}/${harnesses.length} 个 Harness 可用${
-                  connection.label && connection.label !== name ? ` · ${connection.label}` : ""
-                }${info?.node ? ` · node ${info.node}` : ""}`
-              : connecting
-                ? connection.local
-                  ? "正在启动本机 Host…"
-                  : "正在通过 SSH 连接并启动 Host…"
-                : connection.error
-                  ? connection.error
-                  : "未连接";
-            const HostIcon = connection.local ? Laptop : Server;
-            const menuOpen = openMenu?.kind === "server" && openMenu.id === profileId;
             return (
-              <div className="conn-icon-wrap" key={profileId}>
-                <button
-                  type="button"
-                  className={`conn-icon-btn ${connection.status} ${menuOpen ? "open" : ""}`}
-                  data-tone={connectionTone(profileId)}
-                  title={`${name} · ${statusText}`}
-                  aria-label={`${name} · ${statusText}`}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => toggleMenu("server", profileId)}
-                >
-                  <HostIcon size={15} />
-                  <span className={`conn-status-dot ${connection.status}`} />
-                </button>
-                {menuOpen ? (
-                  <div className="conn-menu" role="menu" aria-label={`${name} 连接操作`}>
-                    <div className="conn-menu-head">
-                      <div className="conn-menu-name" title={name}>
-                        {name}
-                      </div>
-                      <div className="conn-menu-meta" title={statusText}>
-                        {statusText}
-                      </div>
-                    </div>
-                    {online ? (
-                      <>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="conn-menu-item"
-                          disabled={busy}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            onRefresh(profileId);
-                          }}
-                        >
-                          <RefreshCw size={12} />
-                          刷新 Harness
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="conn-menu-item danger"
-                          disabled={busy}
-                          onClick={() => {
-                            setOpenMenu(null);
-                            onDisconnect(profileId);
-                          }}
-                        >
-                          <Unplug size={12} />
-                          断开连接
-                        </button>
-                      </>
-                    ) : connecting ? (
-                      <div className="conn-menu-note">
-                        <Spinner size={12} />
-                        {connection.local ? "正在启动本机 Host…" : "正在连接服务器…"}
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="conn-menu-item"
-                        disabled={busy}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          onReconnect(profileId);
-                        }}
-                      >
-                        {connection.error ? <AlertTriangle size={12} /> : <Wifi size={12} />}
-                        {connection.error ? "重试连接" : "连接"}
-                      </button>
-                    )}
-                  </div>
-                ) : null}
-              </div>
+              <ConnectionButton
+                key={profileId}
+                {...connectionButtonView(connection, profilesById.get(profileId))}
+                menuOpen={openMenu?.kind === "server" && openMenu.id === profileId}
+                busy={busy}
+                actions={actions}
+              />
             );
           })}
 
@@ -261,22 +492,24 @@ export function Sidebar({
                   aria-label={`${peer.name} · ${statusText}`}
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
-                  onClick={() => toggleMenu("peer", peer.id)}
+                  onClick={() => actions.toggleMenu("peer", peer.id)}
                 >
                   <Monitor size={15} />
                   <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
                 </button>
                 {menuOpen ? (
-                  <PeerConnectionMenu
-                    peer={peer}
-                    peerSettings={peerSettings}
-                    sharedConversations={sharedConversations}
-                    api={api}
-                    onClose={() => setOpenMenu(null)}
-                    onSelect={onSelect}
-                    onToast={onToast}
-                    onOpenSharingSettings={() => onOpenSettings("peers")}
-                  />
+                  <Suspense fallback={null}>
+                    <PeerConnectionMenu
+                      peer={peer}
+                      peerSettings={peerSettings}
+                      sharedConversations={sharedConversations}
+                      api={api}
+                      onClose={actions.closeMenu}
+                      onSelect={actions.select}
+                      onToast={actions.toast}
+                      onOpenSharingSettings={actions.openPeerSharing}
+                    />
+                  </Suspense>
                 ) : null}
               </div>
             );
@@ -284,7 +517,7 @@ export function Sidebar({
         </div>
         <button
           className="icon-btn conn-settings-btn"
-          onClick={() => onOpenSettings("servers")}
+          onClick={() => actions.openSettings("servers")}
           disabled={busy}
           title="服务器设置"
           aria-label="服务器设置"
@@ -324,63 +557,18 @@ export function Sidebar({
                 </button>
                 {isCollapsed
                   ? null
-                  : group.conversations.map((conv) => {
-                      const active = conv.id === selectedId;
-                      return (
-                        <div key={conv.id} className={`chat-item ${active ? "active" : ""}`}>
-                          <button
-                            type="button"
-                            className="chat-item-main"
-                            aria-current={active ? "true" : undefined}
-                            onClick={() => onSelect(conv.id)}
-                          >
-                            <span
-                              className={`chat-harness-bar ${harnessTone(conv.harnessKind)}`}
-                              role="img"
-                              aria-label={conv.harnessLabel.split(" · ")[0]}
-                              title={conv.harnessLabel.split(" · ")[0]}
-                            />
-                            <span className="chat-item-title">
-                              {conv.status !== "idle" ? (
-                                <span
-                                  className={`mini-dot ${conv.status}`}
-                                  role="img"
-                                  aria-label={statusLabel(conv.status)}
-                                  title={statusLabel(conv.status)}
-                                />
-                              ) : null}
-                              <span className="chat-item-title-text" title={conv.title}>
-                                {conv.title}
-                              </span>
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-action chat-rename"
-                            title="重命名会话"
-                            aria-label="重命名会话"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onRename(conv.id);
-                            }}
-                          >
-                            <Pencil size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-action chat-delete"
-                            title="删除对话"
-                            aria-label="删除对话"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onDelete(conv.id);
-                            }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      );
-                    })}
+                  : group.conversations.map((conv) => (
+                      <ConversationRow
+                        key={conv.id}
+                        id={conv.id}
+                        title={conv.title}
+                        status={conv.status}
+                        active={conv.id === selectedId}
+                        harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
+                        harnessKind={conv.harnessKind}
+                        actions={actions}
+                      />
+                    ))}
               </div>
             );
           })
@@ -393,7 +581,7 @@ export function Sidebar({
         <button
           type="button"
           className="sidebar-settings-btn"
-          onClick={() => onOpenSettings()}
+          onClick={() => actions.openSettings()}
           title="ACP Remote 设置"
         >
           <Settings size={14} />
@@ -402,7 +590,7 @@ export function Sidebar({
         <button
           type="button"
           className="icon-btn"
-          onClick={onToggleTheme}
+          onClick={actions.toggleTheme}
           title={theme === "dark" ? "切换浅色" : "切换深色"}
           aria-label={theme === "dark" ? "切换浅色" : "切换深色"}
         >
