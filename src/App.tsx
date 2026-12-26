@@ -5,11 +5,9 @@ import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfil
 import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
-import { AppSettingsModal } from "./components/AppSettingsModal";
+import { AppSettingsModal, type SettingsTab } from "./components/AppSettingsModal";
 import { NewConversationModal } from "./components/NewConversationModal";
-import { PeersModal } from "./components/PeersModal";
 import { RenameConversationModal, type RenameTarget } from "./components/RenameConversationModal";
-import { ServerModal } from "./components/ServerModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
@@ -49,9 +47,8 @@ export default function App() {
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
-  const [serverOpen, setServerOpen] = useState(false);
-  const [peersOpen, setPeersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -89,7 +86,8 @@ export default function App() {
     if (!loaded || autoOpenedServer.current || demo) return;
     autoOpenedServer.current = true;
     if (snapshot.profiles.length === 0 && snapshot.connection.status === "offline") {
-      setServerOpen(true);
+      setSettingsTab("servers");
+      setSettingsOpen(true);
     }
   }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo]);
 
@@ -247,7 +245,10 @@ export default function App() {
   const reconnect = useCallback((profileId: string) => {
     const profile = snapshot.profiles.find((p) => p.id === profileId);
     if (profile) void connectProfile(profile);
-    else setServerOpen(true);
+    else {
+      setSettingsTab("servers");
+      setSettingsOpen(true);
+    }
   }, [snapshot.profiles, connectProfile]);
 
   const disconnect = useCallback(async (profileId: string) => {
@@ -269,6 +270,11 @@ export default function App() {
     [api, showToast],
   );
 
+  const openSettings = useCallback((tab: SettingsTab = "appearance") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
   if (!loaded) {
     return (
       <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
@@ -284,9 +290,7 @@ export default function App() {
         selectedId={effectiveSelectedId}
         onSelect={selectConversation}
         onNew={() => openNewConversation(null, null)}
-        onOpenServer={() => setServerOpen(true)}
-        onOpenPeers={() => setPeersOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
         onReconnect={(profileId) => void reconnect(profileId)}
@@ -295,6 +299,8 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         busy={busy}
+        api={api}
+        onToast={showToast}
       />
 
       <main className="main">
@@ -315,7 +321,7 @@ export default function App() {
         ) : (
           <EmptyState
             snapshot={snapshot}
-            onOpenServer={() => setServerOpen(true)}
+            onOpenServer={() => openSettings("servers")}
             onQuickConnect={quickConnect}
             onPickHarness={(profileId, harnessId) => openNewConversation(harnessId, profileId)}
             onRefresh={(profileId) => void refreshHarnesses(profileId)}
@@ -324,35 +330,16 @@ export default function App() {
         )}
       </main>
 
-      <ServerModal
-        open={serverOpen}
-        snapshot={snapshot}
-        onClose={() => setServerOpen(false)}
-        onConnect={connectProfile}
-        onDisconnect={(profileId) => disconnect(profileId)}
-      />
-      <PeersModal
-        open={peersOpen}
-        snapshot={snapshot}
-        api={api}
-        onClose={() => setPeersOpen(false)}
-        onCreated={selectConversation}
-      />
       <AppSettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        tab={settingsTab}
+        onTabChange={setSettingsTab}
         theme={theme}
         onSetTheme={setTheme}
-        profileCount={snapshot.profiles.length}
-        peerCount={snapshot.peers.length}
-        onOpenServer={() => {
-          setSettingsOpen(false);
-          setServerOpen(true);
-        }}
-        onOpenPeers={() => {
-          setSettingsOpen(false);
-          setPeersOpen(true);
-        }}
+        snapshot={snapshot}
+        api={api}
+        onConnectServer={connectProfile}
       />
       <RenameConversationModal
         target={renameTarget}

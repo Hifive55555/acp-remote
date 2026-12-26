@@ -396,7 +396,7 @@ export function ConversationView({
                     </div>
                   ) : (
                     <div style={{ marginTop: 6, fontSize: 12.5 }}>
-                      当前没有其他在线的 Host。请先在左侧或「服务器设置」中连接一个服务器。
+                      当前没有其他在线的 Host。请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」中连接一个服务器。
                     </div>
                   )
                 ) : null}

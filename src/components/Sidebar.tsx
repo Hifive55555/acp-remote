@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Laptop,
   MessageSquare,
+  Monitor,
   Moon,
   Pencil,
   Plus,
@@ -16,12 +17,11 @@ import {
   Wifi,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AppSnapshot, SharedConversation } from "../lib/types";
-import {
-  groupConversationsByWorkspace,
-  groupSharedConversations,
-  harnessTone,
-} from "../lib/format";
+import type { AcpRemoteBridge } from "../lib/bridge";
+import type { AppSnapshot, PeerInfo } from "../lib/types";
+import { groupConversationsByWorkspace, harnessTone } from "../lib/format";
+import type { SettingsTab } from "./AppSettingsModal";
+import { PeerConnectionMenu } from "./PeerConnectionMenu";
 import { BrandMark, Spinner } from "./ui";
 
 const CONNECTION_TONES = 4;
@@ -32,13 +32,22 @@ function connectionTone(profileId: string): number {
   return hash % CONNECTION_TONES;
 }
 
+function peerStatusText(peer: PeerInfo): string {
+  const out = peer.outgoing.online;
+  const inc = peer.incoming.online;
+  if (out && inc) return "双向已连接";
+  if (out) return "我访问对方 · 已连接";
+  if (inc) return "对方访问我 · 已连接";
+  if (peer.outgoing.syncing) return "同步中…";
+  if (peer.outgoing.paused) return "已断开 · 自动重连已暂停";
+  return "未连接";
+}
+
 export function Sidebar({
   snapshot,
   selectedId,
   onSelect,
   onNew,
-  onOpenServer,
-  onOpenPeers,
   onOpenSettings,
   onDelete,
   onRename,
@@ -48,14 +57,14 @@ export function Sidebar({
   theme,
   onToggleTheme,
   busy,
+  api,
+  onToast,
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
-  onOpenServer: () => void;
-  onOpenPeers: () => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
   onDelete: (id: string) => void;
   onRename: (id: string) => void;
   onReconnect: (profileId: string) => void;
@@ -64,20 +73,22 @@ export function Sidebar({
   theme: "light" | "dark";
   onToggleTheme: () => void;
   busy: boolean;
+  api: AcpRemoteBridge;
+  onToast: (text: string, error?: boolean) => void;
 }) {
-  const { connections, conversations, profiles, sharedConversations, peers } = snapshot;
+  const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
   const onlineConnections = connections.filter((item) => item.status === "online");
-  const [connectionMenu, setConnectionMenu] = useState<string | null>(null);
+  const [openMenu, setOpenMenu] = useState<{ kind: "server" | "peer"; id: string } | null>(null);
   const connectionBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!connectionMenu) return;
+    if (!openMenu) return;
     const onPointerDown = (event: MouseEvent) => {
       if (connectionBarRef.current?.contains(event.target as Node)) return;
-      setConnectionMenu(null);
+      setOpenMenu(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setConnectionMenu(null);
+      if (event.key === "Escape") setOpenMenu(null);
     };
     document.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -85,42 +96,18 @@ export function Sidebar({
       document.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [connectionMenu]);
+  }, [openMenu]);
 
   const localGroups = useMemo(
     () => groupConversationsByWorkspace(conversations, profiles),
     [conversations, profiles],
   );
-  const sharedGroups = useMemo(() => groupSharedConversations(sharedConversations), [sharedConversations]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  const onlinePeers = peers.filter((peer) => peer.online).length;
-
-  const renderSharedItem = (conv: SharedConversation) => {
-    const active = conv.id === selectedId;
-    const shared = conv.shared;
-    return (
-      <div
-        key={conv.id}
-        role="button"
-        tabIndex={0}
-        className={`chat-item shared ${active ? "active" : ""} ${!shared.online ? "offline" : ""}`}
-        title={`${shared.workspaceName}（来自 ${shared.peerName}）`}
-        onClick={() => onSelect(conv.id)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") onSelect(conv.id);
-        }}
-      >
-        <span
-          className={`chat-harness-bar ${harnessTone(conv.harnessKind)}`}
-          title={conv.harnessLabel.split(" · ")[0]}
-        />
-        <span className="chat-item-title">
-          {conv.status !== "idle" ? <span className={`mini-dot ${conv.status}`} /> : null}
-          <span className="chat-item-title-text">{conv.title}</span>
-        </span>
-      </div>
+  const toggleMenu = (kind: "server" | "peer", id: string) => {
+    setOpenMenu((current) =>
+      current && current.kind === kind && current.id === id ? null : { kind, id },
     );
   };
 
@@ -175,7 +162,7 @@ export function Sidebar({
                   ? connection.error
                   : "未连接";
             const HostIcon = connection.local ? Laptop : Server;
-            const menuOpen = connectionMenu === profileId;
+            const menuOpen = openMenu?.kind === "server" && openMenu.id === profileId;
             return (
               <div className="conn-icon-wrap" key={profileId}>
                 <button
@@ -186,7 +173,7 @@ export function Sidebar({
                   aria-label={`${name} · ${statusText}`}
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
-                  onClick={() => setConnectionMenu((current) => (current === profileId ? null : profileId))}
+                  onClick={() => toggleMenu("server", profileId)}
                 >
                   <HostIcon size={15} />
                   <span className={`conn-status-dot ${connection.status}`} />
@@ -209,7 +196,7 @@ export function Sidebar({
                           className="conn-menu-item"
                           disabled={busy}
                           onClick={() => {
-                            setConnectionMenu(null);
+                            setOpenMenu(null);
                             onRefresh(profileId);
                           }}
                         >
@@ -222,7 +209,7 @@ export function Sidebar({
                           className="conn-menu-item danger"
                           disabled={busy}
                           onClick={() => {
-                            setConnectionMenu(null);
+                            setOpenMenu(null);
                             onDisconnect(profileId);
                           }}
                         >
@@ -242,7 +229,7 @@ export function Sidebar({
                         className="conn-menu-item"
                         disabled={busy}
                         onClick={() => {
-                          setConnectionMenu(null);
+                          setOpenMenu(null);
                           onReconnect(profileId);
                         }}
                       >
@@ -255,10 +242,44 @@ export function Sidebar({
               </div>
             );
           })}
+
+          {peers.map((peer) => {
+            const menuOpen = openMenu?.kind === "peer" && openMenu.id === peer.id;
+            const statusText = peerStatusText(peer);
+            return (
+              <div className="conn-icon-wrap" key={`peer-${peer.id}`}>
+                <button
+                  type="button"
+                  className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
+                  data-tone={connectionTone(peer.id)}
+                  title={`${peer.name} · ${statusText}`}
+                  aria-label={`${peer.name} · ${statusText}`}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => toggleMenu("peer", peer.id)}
+                >
+                  <Monitor size={15} />
+                  <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
+                </button>
+                {menuOpen ? (
+                  <PeerConnectionMenu
+                    peer={peer}
+                    peerSettings={peerSettings}
+                    sharedConversations={sharedConversations}
+                    api={api}
+                    onClose={() => setOpenMenu(null)}
+                    onSelect={onSelect}
+                    onToast={onToast}
+                    onOpenSharingSettings={() => onOpenSettings("peers")}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
         </div>
         <button
           className="icon-btn conn-settings-btn"
-          onClick={onOpenServer}
+          onClick={() => onOpenSettings("servers")}
           disabled={busy}
           title="服务器设置"
           aria-label="服务器设置"
@@ -274,17 +295,11 @@ export function Sidebar({
 
       <div className="chat-list">
         {localGroups.length === 0 ? (
-          sharedGroups.length === 0 ? (
-            <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: 12 }}>
-              <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
-              <div>还没有对话</div>
-              <div style={{ marginTop: 2 }}>连接本机或服务器后点击「新对话」</div>
-            </div>
-          ) : (
-            <div style={{ padding: "10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: 12 }}>
-              还没有自己的对话
-            </div>
-          )
+          <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: 12 }}>
+            <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+            <div>还没有对话</div>
+            <div style={{ marginTop: 2 }}>连接本机或服务器后点击「新对话」</div>
+          </div>
         ) : (
           localGroups.map((group) => {
             const key = `local:${group.key}`;
@@ -354,61 +369,13 @@ export function Sidebar({
             );
           })
         )}
-
-        {sharedGroups.length > 0 ? (
-          <>
-            <div className="sidebar-label shared-label">
-              <span>共享工作区</span>
-              <span>{sharedConversations.length}</span>
-            </div>
-            {sharedGroups.map((group) => {
-              const key = `shared:${group.key}`;
-              const isCollapsed = Boolean(collapsed[key]);
-              return (
-                <div key={group.key} className={`ws-group shared ${group.online ? "" : "offline"}`}>
-                  <button
-                    className="ws-group-head"
-                    onClick={() => toggle(key)}
-                    title={group.workspacePath}
-                    aria-expanded={!isCollapsed}
-                  >
-                    {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                    <span className="ws-group-name">{group.workspaceName}</span>
-                    <span className="ws-group-meta">{group.peerName} · 共享</span>
-                    <span className="ws-group-count">{group.conversations.length}</span>
-                  </button>
-                  <div className="ws-group-badges">
-                    <span className={`ws-badge ${group.mode === "read" ? "readonly" : "continue"}`}>
-                      {group.mode === "read" ? "只读" : "可继续"}
-                    </span>
-                    {group.online ? null : <span className="ws-badge offline">离线</span>}
-                  </div>
-                  {isCollapsed ? null : group.conversations.map((conv) => renderSharedItem(conv))}
-                </div>
-              );
-            })}
-          </>
-        ) : null}
-      </div>
-
-      <div className="sidebar-peer">
-        <button
-          type="button"
-          className={`peer-icon-btn ${onlinePeers > 0 ? "online" : ""}`}
-          onClick={onOpenPeers}
-          title={`附近电脑 · ${peers.length} 台已配对${peers.length > 0 ? ` · ${onlinePeers} 台在线` : ""}`}
-          aria-label={`附近电脑，已配对 ${peers.length} 台`}
-        >
-          <Laptop size={17} />
-          <span className="peer-icon-count">{peers.length}</span>
-        </button>
       </div>
 
       <div className="sidebar-foot">
         <button
           type="button"
           className="sidebar-settings-btn"
-          onClick={onOpenSettings}
+          onClick={() => onOpenSettings()}
           title="ACP Remote 设置"
         >
           <Settings size={14} />
