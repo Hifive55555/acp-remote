@@ -22,6 +22,7 @@ export type AcpRemoteBridge = {
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
+  renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   // Peer / LAN collaboration -------------------------------------------------
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
@@ -345,6 +346,21 @@ export function createDemoBridge(): AcpRemoteBridge {
     replyPermission: reply,
     setOption: reply,
     deleteConversation: reply,
+    renameConversation: async (conversationId, title) => {
+      const next = title.trim();
+      if (!next) return { ok: false, error: "会话标题不能为空" };
+      if (!snapshot.conversations.some((conv) => conv.id === conversationId)) {
+        return { ok: false, error: "共享会话由对方电脑管理，不能在这里重命名" };
+      }
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, title: next } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
     scanPeers: async () => {
       emit();
       return { ok: true };

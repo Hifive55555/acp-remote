@@ -4,12 +4,14 @@ import {
   FolderOpen,
   Laptop,
   Loader2,
+  Pencil,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionResult, Conversation, Connection, SharedConversation } from "../lib/types";
-import { envAllowOf, envLabel, filesPathOf, harnessInitial, harnessTone, shortenPath } from "../lib/format";
+import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { BlockView } from "./Blocks";
 import { Composer } from "./Composer";
+import { Dropdown } from "./Dropdown";
 import { ErrorBanner } from "./ErrorBanner";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
@@ -95,6 +97,7 @@ export function ConversationView({
   onCancel,
   onReplyPermission,
   onSetOption,
+  onRename,
   onToast,
   onSwitchHost,
 }: {
@@ -105,6 +108,7 @@ export function ConversationView({
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onSetOption: (configId: string, value: string) => Promise<ActionResult>;
+  onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
 }) {
@@ -198,11 +202,21 @@ export function ConversationView({
     <>
       <header className="main-header">
         <div className="header-left">
-          <span className={`chat-avatar ${harnessTone(conversation.harnessKind)}`} style={{ marginTop: 0 }}>
-            {harnessInitial(conversation.harnessKind)}
-          </span>
           <div style={{ minWidth: 0 }}>
-            <div className="header-title">{conversation.title}</div>
+            <div className="header-title-row">
+              <div className="header-title">{conversation.title}</div>
+              {!shared && onRename ? (
+                <button
+                  type="button"
+                  className="icon-btn header-rename-btn"
+                  title="重命名会话"
+                  aria-label="重命名会话"
+                  onClick={onRename}
+                >
+                  <Pencil size={13} />
+                </button>
+              ) : null}
+            </div>
             <div className="header-meta">
               <span>{conversation.harnessLabel}</span>
               <span className="dot">·</span>
@@ -251,12 +265,6 @@ export function ConversationView({
         <div className="transcript-inner">
           {conversation.messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "44px 0 20px" }}>
-              <div
-                className={`chat-avatar ${harnessTone(conversation.harnessKind)}`}
-                style={{ margin: "0 auto 12px", width: 40, height: 40, borderRadius: 12, fontSize: 14 }}
-              >
-                {harnessInitial(conversation.harnessKind)}
-              </div>
               <div style={{ fontSize: 15, fontWeight: 620, marginBottom: 4 }}>
                 和 {harnessName} 开始对话
               </div>
@@ -297,9 +305,6 @@ export function ConversationView({
             }
             return (
               <div className="msg assistant" key={message.id}>
-                <div className={`msg-avatar ${harnessTone(conversation.harnessKind)}`}>
-                  {harnessInitial(conversation.harnessKind)}
-                </div>
                 <div className="msg-body">
                   {(message.blocks || []).map((block, index) => (
                     <BlockView key={index} block={block} />
@@ -311,9 +316,6 @@ export function ConversationView({
 
           {running && lastAssistantEmpty && !conversation.pendingPermission ? (
             <div className="msg assistant">
-              <div className={`msg-avatar ${harnessTone(conversation.harnessKind)}`}>
-                {harnessInitial(conversation.harnessKind)}
-              </div>
               <div className="msg-body">
                 <div className="typing">
                   <span className="typing-dot" />
@@ -364,27 +366,25 @@ export function ConversationView({
                         alignItems: "center",
                       }}
                     >
-                      <select
+                      <Dropdown
                         className="select"
-                        style={{ maxWidth: 280 }}
+                        style={{ width: 280, maxWidth: "100%" }}
                         value={switchTarget}
-                        onChange={(event) => setSwitchTarget(event.target.value)}
                         disabled={switching || running}
-                        aria-label="选择要切换到的 Host"
-                      >
-                        <option value="">选择要切换到的 Host…</option>
-                        {onlineTargets.map((item) => (
-                          <option key={item.profileId!} value={item.profileId!}>
-                            {item.local
-                              ? item.label || "本机 (localhost)"
-                              : `${item.info?.hostname || item.label || item.profileId}${
-                                  item.label && item.info?.hostname && item.label !== item.info.hostname
-                                    ? ` · ${item.label}`
-                                    : ""
-                                }`}
-                          </option>
-                        ))}
-                      </select>
+                        ariaLabel="选择要切换到的 Host"
+                        placeholder="选择要切换到的 Host…"
+                        options={onlineTargets.map((item) => ({
+                          value: item.profileId!,
+                          label: item.local
+                            ? item.label || "本机 (localhost)"
+                            : `${item.info?.hostname || item.label || item.profileId}${
+                                item.label && item.info?.hostname && item.label !== item.info.hostname
+                                  ? ` · ${item.label}`
+                                  : ""
+                              }`,
+                        }))}
+                        onChange={setSwitchTarget}
+                      />
                       <button
                         className="btn sm primary"
                         onClick={() => void handleSwitchHost()}

@@ -1,6 +1,7 @@
 import { Cpu, Send, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { Conversation, SharedConversation } from "../lib/types";
+import { Dropdown } from "./Dropdown";
 
 export function Composer({
   conversation,
@@ -75,22 +76,18 @@ export function Composer({
                   {option.id === "model" ? (
                     <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
                   ) : null}
-                  <select
+                  <Dropdown
                     className="composer-select"
                     value={option.currentValue ?? ""}
                     disabled={running || busy || !connected || blocked}
-                    title={option.name}
-                    onChange={(event) => onSetOption(option.id, event.target.value)}
-                  >
-                    {option.choices.length === 0 && option.currentValue != null ? (
-                      <option value={String(option.currentValue)}>{String(option.currentValue)}</option>
-                    ) : null}
-                    {option.choices.map((choice) => (
-                      <option key={choice.value} value={choice.value}>
-                        {choice.name}
-                      </option>
-                    ))}
-                  </select>
+                    ariaLabel={option.name}
+                    options={
+                      option.choices.length === 0 && option.currentValue != null
+                        ? [{ value: String(option.currentValue), label: String(option.currentValue) }]
+                        : option.choices.map((choice) => ({ value: choice.value, label: choice.name }))
+                    }
+                    onChange={(value) => onSetOption(option.id, value)}
+                  />
                 </label>
               ))}
             </div>

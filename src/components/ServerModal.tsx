@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal, Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
+import { Dropdown } from "./Dropdown";
 
 type Mode = "alias" | "manual";
 
@@ -189,21 +190,20 @@ export function ServerModal({
             SSH 别名
           </label>
           {sshAliases.length > 0 ? (
-            <select
+            <Dropdown
               id="server-alias"
               className="select"
               value={alias}
-              onChange={(event) => setAlias(event.target.value)}
+              onChange={setAlias}
               disabled={busy}
-            >
-              {sshAliases.map((item) => (
-                <option key={item.alias} value={item.alias}>
-                  {item.alias}
-                  {item.hostname ? ` → ${item.hostname}` : ""}
-                  {item.user ? ` (${item.user})` : ""}
-                </option>
-              ))}
-            </select>
+              ariaLabel="SSH 别名"
+              options={sshAliases.map((item) => ({
+                value: item.alias,
+                label: `${item.alias}${item.hostname ? ` → ${item.hostname}` : ""}${
+                  item.user ? ` (${item.user})` : ""
+                }`,
+              }))}
+            />
           ) : (
             <div className="hint-box">
               ~/.ssh/config 中没有可用的 Host 别名。请切换到「手动连接」，或先在终端配置 SSH。

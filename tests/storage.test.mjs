@@ -22,7 +22,7 @@ function logLines(stateDir, id) {
   return readFileSync(file, "utf8").trimEnd().split("\n");
 }
 
-test("storage: v2 state.json messages migrate to a per-conversation JSONL log", () => {
+test("storage: v2 state.json messages migrate to a per-conversation JSONL log", async () => {
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-migrate-"));
   const statePath = join(stateDir, "state.json");
   const now = new Date().toISOString();
@@ -69,6 +69,15 @@ test("storage: v2 state.json messages migrate to a per-conversation JSONL log", 
   assert.equal(JSON.parse(lines[2]).message.id, "m2");
   assert.equal(controller.findConversation("conv-migrate").messages.length, 2);
 
+  // Renaming updates metadata (and the persisted state), without touching the log.
+  const renamed = await controller.renameConversation("conv-migrate", "  新标题  ");
+  assert.equal(renamed.ok, true);
+  assert.equal(controller.findConversation("conv-migrate").title, "新标题");
+  const emptyRename = await controller.renameConversation("conv-migrate", "   ");
+  assert.equal(emptyRename.ok, false);
+  controller.flush();
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).conversations[0].title, "新标题");
+
   // A fresh controller reads the same messages back from the log.
   const reloaded = new Controller({
     statePath,
@@ -81,6 +90,7 @@ test("storage: v2 state.json messages migrate to a per-conversation JSONL log", 
     ["m1", "m2"],
   );
   assert.equal(conv.messages[1].blocks[0].text, "hi");
+  assert.equal(conv.title, "新标题");
 });
 
 test("storage: messages are appended to JSONL, not rewritten into state.json", { timeout: 120000 }, async (t) => {

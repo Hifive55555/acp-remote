@@ -1876,6 +1876,23 @@ export class Controller extends EventEmitter {
     return { ok: true };
   }
 
+  async renameConversation(conversationId, title) {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: "共享会话由对方电脑管理，不能在这里重命名" };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    const next = typeof title === "string" ? title.trim() : "";
+    if (!next) return { ok: false, error: "会话标题不能为空" };
+    if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
+    if (conv.title === next) return { ok: true };
+    conv.title = next;
+    this.save();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    return { ok: true };
+  }
+
   async autoConnect() {
     const ids = [...new Set(this.state.connectedProfileIds || [])];
     const profiles = ids

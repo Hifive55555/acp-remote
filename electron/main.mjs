@@ -91,6 +91,9 @@ function registerIpc() {
     controller.setOption(conversationId, configId, value),
   );
   handle("conversation:delete", (conversationId) => controller.deleteConversation(conversationId));
+  handle("conversation:rename", ({ conversationId, title }) =>
+    controller.renameConversation(conversationId, title),
+  );
   handle("peer:scan", () => controller.scanPeers());
   handle("peer:beginPair", (input) => controller.beginPeerPair(input));
   handle("peer:confirmPair", (input) => controller.confirmPeerPair(input));

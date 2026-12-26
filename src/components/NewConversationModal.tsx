@@ -1,9 +1,10 @@
 import { AlertTriangle, FolderOpen, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ActionResult, Connection, CreateConversationOptions, HarnessInstance } from "../lib/types";
-import { baseName, harnessInitial, harnessTone } from "../lib/format";
+import { baseName, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
+import { Dropdown } from "./Dropdown";
 
 const MOUNT_UNSUPPORTED_REASON =
   "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）";
@@ -246,18 +247,17 @@ export function NewConversationModal({
     >
       <div className="field">
         <div className="field-label">Host（运行 Harness 的服务器）</div>
-        <select
+        <Dropdown
           className="select"
           value={connection.profileId || ""}
-          onChange={(event) => selectHost(event.target.value)}
+          onChange={selectHost}
           disabled={creating}
-        >
-          {onlineConnections.map((item) => (
-            <option key={item.profileId!} value={item.profileId!}>
-              {hostLabel(item)}
-            </option>
-          ))}
-        </select>
+          ariaLabel="Host（运行 Harness 的服务器）"
+          options={onlineConnections.map((item) => ({
+            value: item.profileId!,
+            label: hostLabel(item),
+          }))}
+        />
         <div className="field-hint">
           只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先在「服务器设置」里连接它。
         </div>
@@ -274,9 +274,7 @@ export function NewConversationModal({
               disabled={!harness.available || creating}
               onClick={() => selectHarness(harness)}
             >
-              <span className={`harness-icon ${harnessTone(harness.kind)}`} style={{ width: 30, height: 30 }}>
-                {harnessInitial(harness.kind)}
-              </span>
+              <span className={`harness-bar ${harnessTone(harness.kind)}`} />
               <span className="harness-info">
                 <span className="harness-name">{harness.name}</span>
                 <span className="harness-desc">
