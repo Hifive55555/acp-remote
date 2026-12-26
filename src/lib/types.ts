@@ -173,6 +173,8 @@ export type CreateConversationOptions = {
 export type Conversation = {
   id: string;
   title: string;
+  /** Who last set the title: default = workspace name, manual = user, plugin:<id> = plugin. */
+  titleSource?: string;
   createdAt: string;
   updatedAt: string;
   profileId: string;
@@ -323,6 +325,7 @@ export type AppSnapshot = {
   sharedConversations: SharedConversation[];
   pendingPeerPairings: PendingPeerPairing[];
   peerSettings: PeerSettings;
+  plugins?: PluginInfo[];
 };
 
 export type UpdateStatus =
@@ -353,6 +356,21 @@ export type UpdateState = {
   lastCheckedAt: string | null;
 };
 
+export type PluginInfo = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  source: string;
+  dir: string;
+  apiVersion: number | null;
+  permissions: string[];
+  enabled: boolean;
+  valid: boolean;
+  status: "active" | "disabled" | "loading" | "failed" | "invalid";
+  error: string | null;
+};
+
 export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };
 
 export const EMPTY_CONNECTION: Connection = {
@@ -378,4 +396,5 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   sharedConversations: [],
   pendingPeerPairings: [],
   peerSettings: EMPTY_PEER_SETTINGS,
+  plugins: [],
 };

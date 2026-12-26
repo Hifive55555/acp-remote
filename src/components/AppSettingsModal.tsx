@@ -1,17 +1,19 @@
-import { Info, Laptop, Palette, Server } from "lucide-react";
+import { Info, Laptop, Palette, Puzzle, Server } from "lucide-react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal } from "./ui";
 import { PeerSettingsPage } from "./PeerSettingsPage";
+import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
 
-export type SettingsTab = "appearance" | "servers" | "peers" | "about";
+export type SettingsTab = "appearance" | "servers" | "peers" | "plugins" | "about";
 
 const SETTINGS_TITLES: Record<SettingsTab, { title: string; subtitle: string }> = {
   appearance: { title: "外观", subtitle: "选择应用的浅色或深色外观" },
   servers: { title: "服务器", subtitle: "添加与管理服务器连接" },
   peers: { title: "附近电脑共享", subtitle: "本机共享、局域网发现与新的电脑配对" },
+  plugins: { title: "插件", subtitle: "管理已安装的插件及其启用状态" },
   about: { title: "关于与更新", subtitle: "查看当前版本、检查更新并安装新版本" },
 };
 
@@ -81,6 +83,15 @@ export function AppSettingsModal({
           </button>
           <button
             type="button"
+            className={`settings-nav-item ${tab === "plugins" ? "active" : ""}`}
+            aria-current={tab === "plugins" ? "page" : undefined}
+            onClick={() => onTabChange("plugins")}
+          >
+            <Puzzle size={14} />
+            插件
+          </button>
+          <button
+            type="button"
             className={`settings-nav-item ${tab === "about" ? "active" : ""}`}
             aria-current={tab === "about" ? "page" : undefined}
             onClick={() => onTabChange("about")}
@@ -121,6 +132,7 @@ export function AppSettingsModal({
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
             {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} /> : null}
+            {tab === "plugins" ? <PluginSettingsPage snapshot={snapshot} api={api} /> : null}
             {tab === "about" ? <UpdateSettingsPage api={api} /> : null}
           </div>
         </div>

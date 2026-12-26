@@ -2856,3 +2856,119 @@ summary:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* Plugins settings page ------------------------------------------------ */
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.plugin-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 12px;
+}
+
+.plugin-card.failed,
+.plugin-card.invalid {
+  border-color: color-mix(in oklab, #c2410c 55%, var(--border));
+}
+
+.plugin-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.plugin-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: var(--radius);
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.plugin-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.plugin-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.plugin-version,
+.plugin-source {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.plugin-id {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted-foreground);
+  word-break: break-all;
+}
+
+.plugin-desc {
+  font-size: 0.8rem;
+  color: var(--muted-foreground);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.plugin-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: #b45309;
+  word-break: break-word;
+}
+
+.plugin-error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.plugin-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.plugin-status {
+  font-size: 0.78rem;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.plugin-status.active {
+  color: #15803d;
+}
+
+.plugin-status.failed,
+.plugin-status.invalid {
+  color: #b45309;
+}

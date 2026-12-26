@@ -95,6 +95,10 @@ function registerIpc() {
   handle("conversation:rename", ({ conversationId, title }) =>
     controller.renameConversation(conversationId, title),
   );
+  handle("plugin:setEnabled", ({ pluginId, enabled }) =>
+    controller.setPluginEnabled(pluginId, enabled),
+  );
+  handle("plugin:reload", () => controller.reloadPlugins());
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
   handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
@@ -136,6 +140,12 @@ app.whenReady().then(async () => {
     hostScriptPath: app.isPackaged
       ? join(process.resourcesPath, "host", "host.mjs")
       : join(projectRoot, "host", "host.mjs"),
+    officialPluginsDir: app.isPackaged
+      ? join(process.resourcesPath, "plugins")
+      : join(projectRoot, "plugins"),
+    pluginHostScriptPath: app.isPackaged
+      ? join(process.resourcesPath, "plugin-host", "plugin-host.mjs")
+      : join(__dirname, "lib", "plugin-host.mjs"),
   });
   controller.on("state", (snapshot) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;

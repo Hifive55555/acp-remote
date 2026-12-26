@@ -34,6 +34,7 @@ import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
+import { PluginManager } from "./plugins.mjs";
 
 const STATUS_LABELS = {
   idle: "就绪",
@@ -376,12 +377,22 @@ function prettyToolTitle(title) {
 }
 
 export class Controller extends EventEmitter {
-  constructor({ statePath, hostScriptPath }) {
+  constructor({ statePath, hostScriptPath, officialPluginsDir, pluginHostScriptPath, appVersion }) {
     super();
     this.statePath = statePath;
     this.hostScriptPath = hostScriptPath;
     this.stateDir = dirname(statePath);
     this.conversationsDir = join(this.stateDir, "conversations");
+    this.pluginManager = new PluginManager({
+      stateDir: this.stateDir,
+      officialPluginsDir: officialPluginsDir || null,
+      hostScriptPath: pluginHostScriptPath || null,
+      appVersion: appVersion || undefined,
+      onChange: () => this.emitState(),
+    });
+    this.pluginManager.setCoreCall((pluginId, method, params) =>
+      this.handlePluginCall(pluginId, method, params),
+    );
     /** convId -> Map(messageId -> last persisted JSON string) */
     this.persistedMessages = new Map();
     this.state = {
@@ -486,6 +497,11 @@ export class Controller extends EventEmitter {
         conv.envAllow = "A";
         conv.workspaceRemote = conv.workspaceLocal || conv.workspaceRemote;
       }
+      if (conv.titleSource !== "default" && !String(conv.titleSource || "").startsWith("plugin:")) {
+        // Conversations created before title tracking (or with an unknown
+        // source) are treated as user-owned so plugins do not rename them.
+        conv.titleSource = "manual";
+      }
       conv.filesSide = normalizeFilesSide(conv.filesSide);
       conv.envAllow = normalizeEnvAllow(conv.envAllow);
       if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
@@ -497,6 +513,7 @@ export class Controller extends EventEmitter {
     }
     this.loaded = true;
     this.afterPeerLoad();
+    this.pluginManager.load();
     this.save();
     this.emitState();
   }
@@ -665,6 +682,7 @@ export class Controller extends EventEmitter {
       conversations: this.state.conversations.map((conv) => this.publicConversation(conv)),
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
+      plugins: this.pluginManager.list(),
       ...this.peerSnapshotFields(),
     };
   }
@@ -1303,6 +1321,7 @@ export class Controller extends EventEmitter {
     const conv = {
       id,
       title: (title && title.trim()) || (localDir ? basename(localDir) : basename(remoteDir)) || "新会话",
+      titleSource: title && title.trim() ? "manual" : "default",
       createdAt: nowIso(),
       updatedAt: nowIso(),
       profileId: rt.profile.id,
@@ -1337,6 +1356,9 @@ export class Controller extends EventEmitter {
     }
     this.emitState();
     this.save();
+    this.emitPluginEvent("conversation.created", {
+      conversation: this.pluginConversationSnapshot(conv),
+    });
 
     try {
       conv.status = "starting";
@@ -1530,6 +1552,22 @@ export class Controller extends EventEmitter {
       this.save();
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      this.emitPluginEvent("turn.started", {
+        conversationId: conv.id,
+        turnId,
+        conversation: this.pluginConversationSnapshot(conv),
+      });
+      this.emitPluginEvent("message.completed", {
+        conversationId: conv.id,
+        turnId,
+        conversation: this.pluginConversationSnapshot(conv),
+        message: {
+          id: userMessage.id,
+          role: "user",
+          text: userMessage.text,
+          at: userMessage.at,
+        },
+      });
 
       const profile = rt.profile;
       const agent = rt.agent;
@@ -1604,6 +1642,49 @@ export class Controller extends EventEmitter {
     this.emitState();
     this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
     this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+    const conversation = this.pluginConversationSnapshot(conv);
+    const assistantMessage = [...conv.messages].reverse().find((message) => message.role === "assistant");
+    if (assistantMessage && !cancelled) {
+      const text = Array.isArray(assistantMessage.blocks)
+        ? assistantMessage.blocks
+            .filter((block) => block?.type === "text")
+            .map((block) => block.text || "")
+            .join("")
+        : assistantMessage.text || "";
+      this.emitPluginEvent("message.completed", {
+        conversationId: conv.id,
+        turnId,
+        conversation,
+        message: {
+          id: assistantMessage.id,
+          role: "assistant",
+          text,
+          at: assistantMessage.at,
+        },
+      });
+    }
+    if (promptError) {
+      this.emitPluginEvent("turn.failed", {
+        conversationId: conv.id,
+        turnId,
+        error: promptError,
+        conversation,
+      });
+    } else if (cancelled) {
+      this.emitPluginEvent("turn.cancelled", {
+        conversationId: conv.id,
+        turnId,
+        stopReason,
+        conversation,
+      });
+    } else {
+      this.emitPluginEvent("turn.completed", {
+        conversationId: conv.id,
+        turnId,
+        stopReason,
+        conversation,
+      });
+    }
   }
 
   applyUpdate(conv, turnId, update) {
@@ -1873,6 +1954,7 @@ export class Controller extends EventEmitter {
     this.save();
     this.emitState();
     this.broadcastPeerCatalog();
+    this.emitPluginEvent("conversation.deleted", { conversationId });
     return { ok: true };
   }
 
@@ -1887,10 +1969,86 @@ export class Controller extends EventEmitter {
     if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
     if (conv.title === next) return { ok: true };
     conv.title = next;
+    conv.titleSource = "manual";
     this.save();
     this.emitState();
     this.broadcastPeerCatalog();
+    this.emitPluginEvent("conversation.renamed", {
+      conversationId,
+      title: next,
+      titleSource: conv.titleSource,
+    });
     return { ok: true };
+  }
+
+  pluginConversationSnapshot(conv) {
+    return {
+      id: conv.id,
+      title: conv.title,
+      titleSource: conv.titleSource || "manual",
+    };
+  }
+
+  emitPluginEvent(name, payload) {
+    try {
+      this.pluginManager.emitEvent(name, payload);
+    } catch {
+      /* plugin failures must not break the core */
+    }
+  }
+
+  /**
+   * Core calls made by plugins through the extension host. The plugin id is
+   * supplied by the host process and is trusted only within the current
+   * trusted-plugin model.
+   */
+  async handlePluginCall(pluginId, method, params) {
+    if (method === "conversations.rename") {
+      const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
+      const title = typeof params.title === "string" ? params.title : "";
+      return this.renameConversationByPlugin(pluginId, conversationId, title);
+    }
+    throw new Error(`未知的插件核心调用：${String(method)}`);
+  }
+
+  async renameConversationByPlugin(pluginId, conversationId, title) {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: "共享会话由对方电脑管理，不能由插件重命名" };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    const next = typeof title === "string" ? title.trim() : "";
+    if (!next) return { ok: false, error: "会话标题不能为空" };
+    if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
+    const source = `plugin:${pluginId}`;
+    const owner = conv.titleSource || "manual";
+    if (owner !== "default" && owner !== source) {
+      return { ok: false, error: "会话标题已由用户或其他插件设置，插件不能覆盖" };
+    }
+    if (conv.title === next && conv.titleSource === source) return { ok: true };
+    conv.title = next;
+    conv.titleSource = source;
+    this.save();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    this.emitPluginEvent("conversation.renamed", {
+      conversationId: conv.id,
+      title: next,
+      titleSource: source,
+    });
+    return { ok: true };
+  }
+
+  async setPluginEnabled(pluginId, enabled) {
+    const result = await this.pluginManager.setEnabled(pluginId, enabled);
+    this.emitState();
+    return result;
+  }
+
+  async reloadPlugins() {
+    const result = await this.pluginManager.reload();
+    this.emitState();
+    return result;
   }
 
   async autoConnect() {
@@ -1919,6 +2077,11 @@ export class Controller extends EventEmitter {
 
   dispose() {
     this.disposePeer();
+    try {
+      this.pluginManager.dispose();
+    } catch {
+      /* ignore */
+    }
     for (const conv of this.state.conversations) {
       this.persistLatestAssistant(conv);
     }
