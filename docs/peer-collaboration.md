@@ -72,12 +72,12 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `discoveryPort` | 发现 UDP 端口，默认 `45871`（一般无需改） |
 | `name` | 本机显示名，默认主机名 |
 
-共享模式效果（都只作用在“别人访问本机”的连接上，不影响本机访问别人）：`off` 时 `catalog.pull` 返回空、`conversation.history`/`attach` 返回 `EPERM`、`session.prompt`/`cancel`/`setOption`/`conversation.create` 返回 `EPERM`；`read` 可看工作区清单、会话摘要与历史、收事件、`attach`，但 `prompt`/`cancel`/`setOption`/`create` 都被本机以 `EPERM` 拒绝，访问方输入框与相关控件禁用；`continue` 在 `read` 基础上可发消息、取消回合、改选项、在本机授权时审批，并可在共享工作区新建会话。
+共享模式效果（都只作用在“别人访问本机”的连接上，不影响本机访问别人）：`off` 时 `catalog.pull` 返回空、`conversation.history`/`attach` 返回 `EPERM`、`session.prompt`/`cancel`/`setOption`/`conversation.create` 返回 `EPERM`；`read` 可看工作区清单、会话摘要与历史、收事件、`attach`，但 `prompt`/`cancel`/`setOption`/`create` 都被本机以 `EPERM` 拒绝，访问方输入框与相关控件禁用；`continue` 在 `read` 基础上可发消息、取消回合、改选项、在本机授权时审批和回答提问，并可在共享工作区新建会话。
 界面上的“允许被发现”“允许配对与连接”“只读/可继续”都是**点选即保存**（无需再点“保存”）；只有显示名需要单独保存。旧版本留下的 `enabled=true` + `shareMode="off"` 状态在加载时会自动升级为 `continue`，避免配对后看到空工作区。关闭“允许配对与连接”会停止监听并断开现有入站连接，但配对记录与 token 保留；重新打开后已配对电脑可再次连入（或由其 `autoConnectPeers`/手动重连）。
 
 > “只读”**不是**文件浏览——第一版没有读取对方文件内容的接口，访问方看到的只是工作区路径/名称元数据与会话消息（含工具调用标题、输入摘要等）。
 
-**工具审批归属（每方向独立）**：每台电脑对自己的每个已配对 peer 各存一份 `approve`，只控制“对方访问我”时的审批：默认 `approve:"owner"` 由本机确认；在「附近电脑」里把该 peer 改成“对方可审批工具”（`approve:"peer"`）后，对方访问本机时可直接批准/拒绝本机上的工具请求，经 `session.permissionReply` 回到本机的 `replyPermission` 再回 Host。本机可随时改回，并始终保留在自己界面取消回合的权利（对方的取消也经本机的 `cancelTurn` 执行）。本机访问对方时的审批权由**对方**的设置决定，本机只能在“我访问对方”区块看到只读徽标（“本机可审批工具 / 审批由对方确认”），不能在本机修改。审批来源**没有**独立审计日志；访问方发的消息在被访问方记录里就是一条普通用户消息（协议不带 actor）。
+**工具审批与提问归属（每方向独立）**：每台电脑对自己的每个已配对 peer 各存一份 `approve`，只控制“对方访问我”时的互动：默认 `approve:"owner"` 由本机确认；在「附近电脑」里把该 peer 改成“对方可审批工具”（`approve:"peer"`）后，对方访问本机时可直接批准/拒绝本机上的工具请求，并代本机回答 Agent 的提问，分别经 `session.permissionReply` 回到本机的 `replyPermission`、经 `session.questionReply` 回到本机的 `replyQuestion` 再回 Host。本机可随时改回，并始终保留在自己界面取消回合的权利（对方的取消也经本机的 `cancelTurn` 执行）。本机访问对方时的审批/回答权由**对方**的设置决定，本机只能在“我访问对方”区块看到只读徽标（“本机可审批工具 / 审批由对方确认”），不能在本机修改。审批与回答来源**没有**独立审计日志；访问方发的消息在被访问方记录里就是一条普通用户消息（协议不带 actor）。
 
 ### 4.2 镜像、侧边栏与两方向视图
 
@@ -223,6 +223,7 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `session.prompt` | `{conversationId, text}` | `{turnId, stopReason, error}` | 仅 `continue`；调用监听方 `sendPrompt` 并等待回合结束（最长 31 分钟）；监听方忙/运行中 → `EBUSY`；空文本或发送失败 → `EINVAL` |
 | `session.cancel` | `{conversationId}` | `{ok:true}` | 仅 `continue`；否则 `EPERM`（“对方以只读方式共享了此工作区，不能操作会话”）；调用监听方 `cancelTurn` |
 | `session.permissionReply` | `{conversationId, requestId, optionId}` | `{ok:true}` | 只有监听方把当前访问方的 `approve` 设为 `peer` 才允许，否则 `EPERM`；`optionId` 为 `null` 表示取消 |
+| `session.questionReply` | `{conversationId, requestId, action, content?}` | `{ok:true}` | 同样只有监听方把当前访问方的 `approve` 设为 `peer` 才允许；`action` 为 `accept`/`decline`/`cancel`，`accept` 时可带 `content`；调用监听方 `replyQuestion` |
 | `session.setOption` | `{conversationId, configId, value}` | `{ok:true, configOptions}` | 仅 `continue`；否则 `EPERM`（“对方以只读方式共享了此工作区，不能修改会话配置”）；调用监听方 `setOption` 并回传最新选项 |
 | `conversation.create` | `{workspaceId, harnessId?, title?}` | `{conversationId}` | 仅 `continue`；工作区须属于监听方当前 active 服务器，否则 `EUNSUPPORTED`；在监听方上调用 `createConversation`（本机工作区走本机模式；服务器工作区按同工作区兄弟会话的 `filesSide`/`envAllow` 复用，默认 `filesSide=A`、`envAllow=AB`）；`harnessId` 缺省沿用同工作区已有会话的 Harness |
 
@@ -240,6 +241,8 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `conversation.changed` | `{conversationId}` | 回合结束/取消、权限回复、监听方删除会话；访问方重新拉取该会话历史 |
 | `session.event` | `{conversationId, turnId, update}` | 转发监听方 `applyUpdate` 产生的 ACP `session/update`，访问方对镜像应用同样更新 |
 | `session.permission` | `{conversationId, turnId, requestId, toolCall, options}` | 访问方设置待处理权限卡片（能否点击由监听方对该访问方的 `approve` 决定） |
+| `session.question` | `{conversationId, turnId, requestId, mode, message, requestedSchema, toolCallId}` | 访问方设置待回答的提问卡片（能否提交同样由监听方对该访问方的 `approve` 决定） |
+| `session.interactionClosed` | `{conversationId, requestId}` | 监听方的 Host 撤销了待处理的权限或提问（`$/cancel_request`、回合结束、Harness 退出）；访问方移除对应卡片 |
 | `session.exited` | `{conversationId, code, signal}` | 监听方的 Harness 进程退出；访问方清除 runtime 并把会话标为错误/断开 |
 | `peer.revoked` | `{}` | 任一侧取消配对时，在仍可达的连接上发送（监听方 `kickPeer` 经入站会话发给访问方；访问方 `unpairPeer` 在出站连接上直接发事件给监听方）；接收方清掉该 peer 的信任记录、双向连接与共享镜像并提示“对方已取消配对” |
 | `peer.detached` | `{}` | 监听方点“对方访问我 → 断开”时先发此事件再关入站会话；访问方收到后把“我访问对方”的自动重连暂停（原因 `detached`、清掉错误提示），不删除配对/信任 |
@@ -247,7 +250,7 @@ A 的电脑（本机）                                      B 的电脑（对�
 
 ### 6.8 与 Host 协议的关系
 
-Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每条对等连接里，被访问方的 `peer-controller` 只调用它自己 `Controller` 的现有方法，再把 Host 通知转成上表事件；访问方从不直接接触被访问方的 Host。对访问方暴露的是**目的受限的 API**而非 Host 方法透传：`sftp.*`/`mount.*`/`bye`/`session.create`/`session.close` 等不暴露；`conversation.create` 由被访问方校验工作区后转成它自己的 `createConversation`。工作区在被访问方本机或它连接的服务器 S 时，桥接 RPC 仍只发给被访问方的客户端；访问方不执行桥接，也拿不到对方的 SSH 配置、`env`/API Key 或 SFTP 密钥。两个方向各自独立：A 访问 B 时执行在 B 的 Host，B 访问 A 时执行在 A 的 Host。
+Host 协议仍为 v2（只增不改：新增 `session.question`/`session.interactionClosed` 通知与 `session.questionReply` 方法，见 [docs/protocol.md](protocol.md)）。每条对等连接里，被访问方的 `peer-controller` 只调用它自己 `Controller` 的现有方法，再把 Host 通知转成上表事件；访问方从不直接接触被访问方的 Host。对访问方暴露的是**目的受限的 API**而非 Host 方法透传：`sftp.*`/`mount.*`/`bye`/`session.create`/`session.close` 等不暴露；`conversation.create` 由被访问方校验工作区后转成它自己的 `createConversation`。工作区在被访问方本机或它连接的服务器 S 时，桥接 RPC 仍只发给被访问方的客户端；访问方不执行桥接，也拿不到对方的 SSH 配置、`env`/API Key 或 SFTP 密钥。两个方向各自独立：A 访问 B 时执行在 B 的 Host，B 访问 A 时执行在 A 的 Host。
 
 ## 7. 权限与安全模型
 
@@ -273,8 +276,8 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每�
 
 - **对称信任、每方向独立策略**：一条配对关系共享双方身份与 token；每个方向访问权限由**被访问方**的 `shareMode` 和 `approve` 决定。我的共享模式/审批设置只影响“别人访问我”，不授予我访问别人的任何权限。
 - **共享粒度**：每台电脑对“别人访问我”只有一个全局 `shareMode`（`off`/`read`/`continue`），不按单个工作区或会话细分；`shareMode != off` 时，访问本机的对方拿到本机当前全部会话目录与历史。
-- **能做什么**：`session.prompt`、`session.cancel`、`session.setOption`、`conversation.create` 都受监听方 `shareMode=continue` 约束（只读时监听方返回 `EPERM`，提示只读共享不能操作/修改配置/新建会话）；`conversation.history`/`attach` 在 `off` 时 `EPERM`；`catalog.pull` 在 `off` 时返回空目录（`peer.info` 仍返回基础信息供访问方显示在线状态与审批方式）；`session.permissionReply` 单独只校验监听方对该访问方的 `approve=peer`（不再看 `shareMode`；只读/离线时访问方界面会禁用审批按钮）。
-- **较粗的校验（如实）**：`conversation.detach` 只校验/清除登记，未按 `shareMode` 拒绝；`session.permissionReply` 只校验 `approve=peer`，不再区分会话或 `shareMode`（同一监听方的所有会话共用它对当前访问方的 `approve`；只读/离线时靠访问方 UI 禁用审批按钮）；`conversation.history` 只校验 `off`（`read` 与 `continue` 都可读全部会话历史）。
+- **能做什么**：`session.prompt`、`session.cancel`、`session.setOption`、`conversation.create` 都受监听方 `shareMode=continue` 约束（只读时监听方返回 `EPERM`，提示只读共享不能操作/修改配置/新建会话）；`conversation.history`/`attach` 在 `off` 时 `EPERM`；`catalog.pull` 在 `off` 时返回空目录（`peer.info` 仍返回基础信息供访问方显示在线状态与审批方式）；`session.permissionReply` 与 `session.questionReply` 单独只校验监听方对该访问方的 `approve=peer`（不再看 `shareMode`；只读/离线时访问方界面会禁用审批/回答按钮）。
+- **较粗的校验（如实）**：`conversation.detach` 只校验/清除登记，未按 `shareMode` 拒绝；`session.permissionReply`/`session.questionReply` 只校验 `approve=peer`，不再区分会话或 `shareMode`（同一监听方的所有会话共用它对当前访问方的 `approve`；只读/离线时靠访问方 UI 禁用按钮）；`conversation.history` 只校验 `off`（`read` 与 `continue` 都可读全部会话历史）。
 - **审批默认在被访问方**：每台电脑始终保留自己界面上的允许/拒绝与取消权；把某 peer 的 `approve` 改为 `peer` 等于允许对方代批本机上的工具请求，本机可随时改回。`continue` 模式下能发消息的访问方也能取消回合。
 - **断开 ≠ 撤销**：`断开`/`peer.detached` 只切断某个方向并暂停该方向的自动回连；配对、token 与身份仍然有效，恢复后（本机点“重新连接”、重启、或对方重新连入）仍按原配对信任放行。要真正收回对方的访问权，必须**取消配对**（或关闭本机监听使新连接无法建立；但关闭监听不会删除配对记录，重新打开后对方仍可连入）。
 - **撤销**：取消配对删除本机信任记录、关闭双向连接，并在仍可达的连接上通知对方（`peer.revoked`）；没有“吊销 token 但保留配对”，也没有授权列表/过期时间。对方完全离线时旧记录仍在，重连会被 `ENOTRUSTED` 拒绝（与旧版相同的诚实限制）。

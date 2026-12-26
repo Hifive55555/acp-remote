@@ -3,8 +3,9 @@
 // speaks newline-delimited JSON-RPC on stdio with the desktop client.
 //
 // It owns remote harness processes (ACP agents such as DSH), exposes the
-// harness instances installed on this server, and proxies ACP session events
-// and permission requests back to the client. Each ACP session also gets a
+// harness instances installed on this server, and proxies ACP session events,
+// approval requests and form questions (ACP elicitation) back to the client.
+// Each ACP session also gets a
 // localhost MCP endpoint ("acp_remote_a") whose tools run on the user's own
 // computer (the desktop client) over the same stdio channel. When files live
 // on A while the harness runs on B, B mounts A's workspace via sshfs through
@@ -791,12 +792,13 @@ function startMcpServer() {
 }
 
 class AcpSession {
-  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null }) {
+  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false }) {
     this.id = id;
     this.harness = harness;
     this.cwd = cwd;
     this.mcpServers = mcpServers;
     this.bridgeId = bridgeId;
+    this.elicitationForm = Boolean(elicitationForm);
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -807,6 +809,8 @@ class AcpSession {
     this.configOptions = [];
     this.currentTurnId = null;
     this.permissions = new Map();
+    /** requestId -> { acpId, turnId } for pending ACP `elicitation/create` requests. */
+    this.questions = new Map();
     this.buffer = "";
   }
 
@@ -870,6 +874,62 @@ class AcpSession {
       }
     }
     this.permissions.clear();
+    for (const question of this.questions.values()) {
+      try {
+        this.write({ jsonrpc: "2.0", id: question.acpId, result: { action: "cancel" } });
+      } catch {
+        /* ignore */
+      }
+    }
+    this.questions.clear();
+  }
+
+  /**
+   * Settle every approval/question interaction opened during `turnId` as
+   * cancelled (the turn ended or failed) and tell the client to dismiss its
+   * cards. The harness may already be gone, so writes are best effort.
+   */
+  clearTurnInteractions(turnId) {
+    for (const [requestId, perm] of [...this.permissions]) {
+      if (perm.turnId !== turnId) continue;
+      this.permissions.delete(requestId);
+      try {
+        this.write({ jsonrpc: "2.0", id: perm.acpId, result: { outcome: { outcome: "cancelled" } } });
+      } catch {
+        /* ignore */
+      }
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
+    for (const [requestId, question] of [...this.questions]) {
+      if (question.turnId !== turnId) continue;
+      this.questions.delete(requestId);
+      try {
+        this.write({ jsonrpc: "2.0", id: question.acpId, result: { action: "cancel" } });
+      } catch {
+        /* ignore */
+      }
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
+  }
+
+  /**
+   * The harness withdrew one of its own pending requests with
+   * `$/cancel_request` (for example because the turn was cancelled). Drop it
+   * and tell the client so the card disappears instead of staying answerable.
+   */
+  onCancelRequest(params) {
+    const acpId = params && typeof params === "object" ? params.requestId : undefined;
+    if (acpId === undefined || acpId === null) return;
+    for (const [requestId, perm] of [...this.permissions]) {
+      if (perm.acpId !== acpId) continue;
+      this.permissions.delete(requestId);
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
+    for (const [requestId, question] of [...this.questions]) {
+      if (question.acpId !== acpId) continue;
+      this.questions.delete(requestId);
+      send({ method: "session.interactionClosed", params: { sessionId: this.id, requestId } });
+    }
   }
 
   write(message) {
@@ -945,6 +1005,10 @@ class AcpSession {
         });
         return;
       }
+      if (msg.method === "elicitation/create") {
+        this.onElicitationCreate(msg);
+        return;
+      }
       this.write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `unsupported: ${msg.method}` } });
       return;
     }
@@ -969,7 +1033,83 @@ class AcpSession {
     // Other harness notifications (quota/status etc.): forward as opaque event.
     if (msg.method === "quota/status_update" || msg.method === "auth/status_update") {
       send({ method: "session.event", params: { sessionId: this.id, turnId: this.currentTurnId, update: { sessionUpdate: msg.method, ...msg.params } } });
+      return;
     }
+    if (msg.method === "$/cancel_request") {
+      this.onCancelRequest(msg.params);
+    }
+  }
+
+  /**
+   * Forward a form elicitation request to the client as a question card.
+   * Unknown modes and unusable schemas are answered with a JSON-RPC error so
+   * the harness falls back instead of waiting forever for a UI that cannot
+   * render the request.
+   */
+  onElicitationCreate(msg) {
+    const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+    const replyError = (code, message) => {
+      try {
+        this.write({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
+      } catch {
+        /* harness already gone */
+      }
+    };
+    if (!this.elicitationForm) {
+      // An adapter asked even though initialize did not advertise form
+      // elicitation; never surface a card the connected client cannot render.
+      replyError(-32601, "elicitation is not supported by the client");
+      return;
+    }
+    if (params.mode !== "form") {
+      replyError(-32602, `unsupported elicitation mode: ${typeof params.mode === "string" ? params.mode : "unknown"}`);
+      return;
+    }
+    if (typeof params.sessionId === "string" && params.sessionId && params.sessionId !== this.acpSessionId) {
+      replyError(-32602, `unknown session: ${params.sessionId}`);
+      return;
+    }
+    const schema = params.requestedSchema;
+    if (
+      !schema ||
+      typeof schema !== "object" ||
+      Array.isArray(schema) ||
+      schema.type !== "object" ||
+      !schema.properties ||
+      typeof schema.properties !== "object" ||
+      Array.isArray(schema.properties)
+    ) {
+      replyError(-32602, "invalid elicitation form schema");
+      return;
+    }
+    let schemaJson;
+    try {
+      schemaJson = JSON.stringify(schema);
+    } catch {
+      replyError(-32602, "invalid elicitation form schema");
+      return;
+    }
+    if (schemaJson.length > MAX_ELICITATION_SCHEMA_CHARS) {
+      replyError(-32602, "elicitation form schema is too large");
+      return;
+    }
+    const requestId = randomUUID();
+    this.questions.set(requestId, { acpId: msg.id, turnId: this.currentTurnId });
+    send({
+      method: "session.question",
+      params: {
+        sessionId: this.id,
+        turnId: this.currentTurnId,
+        requestId,
+        mode: "form",
+        message:
+          typeof params.message === "string" && params.message
+            ? params.message.slice(0, 4000)
+            : "需要你的回答",
+        requestedSchema: JSON.parse(schemaJson),
+        toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : null,
+      },
+    });
   }
 
   request(method, params, timeoutMs = 30000) {
@@ -999,15 +1139,17 @@ class AcpSession {
   }
 
   async initialize() {
+    const clientCapabilities = {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      session: { configOptions: { boolean: {} } },
+      ...(this.elicitationForm ? { elicitation: { form: {} } } : {}),
+    };
     const result = await this.request(
       "initialize",
       {
         protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-          session: { configOptions: { boolean: {} } },
-        },
+        clientCapabilities,
         clientInfo: { name: "acp-remote", version: HOST_VERSION },
       },
       30000,
@@ -1130,6 +1272,74 @@ export function normalizeConfigOptions(options) {
 
 const sessions = new Map();
 
+/**
+ * Whether the connected client told `hello` it can render ACP form
+ * elicitations. Advertised to every harness in `initialize`; older clients
+ * omit the field and therefore never receive `session.question` cards.
+ */
+let clientSupportsElicitationForm = false;
+
+/** Maximum JSON size of a forwarded elicitation form schema. */
+const MAX_ELICITATION_SCHEMA_CHARS = 256 * 1024;
+const MAX_ELICITATION_STRING_CHARS = 100_000;
+const MAX_ELICITATION_ARRAY_ITEMS = 1000;
+
+/** True when an object looks like an ACP form elicitation capability. */
+export function supportsFormElicitation(clientCapabilities) {
+  if (!clientCapabilities || typeof clientCapabilities !== "object" || Array.isArray(clientCapabilities)) {
+    return false;
+  }
+  const elicitation = clientCapabilities.elicitation;
+  if (!elicitation || typeof elicitation !== "object" || Array.isArray(elicitation)) return false;
+  // The Host protocol advertises a boolean; ACP-style `{}` is accepted too.
+  return elicitation.form !== undefined && elicitation.form !== null && elicitation.form !== false;
+}
+
+/**
+ * Sanitize the `content` of an accepted elicitation reply to the ACP wire
+ * vocabulary (string, number, boolean, string[]). Null/undefined members are
+ * omitted; any other shape is rejected so a reply can never send an object
+ * the agent cannot deserialize.
+ */
+export function normalizeElicitationContent(content) {
+  if (content === undefined || content === null) return {};
+  if (typeof content !== "object" || Array.isArray(content)) {
+    throw acpError("EINVAL", "回答内容必须是对象");
+  }
+  const result = {};
+  for (const [key, value] of Object.entries(content)) {
+    if (!key || value === undefined || value === null) continue;
+    if (typeof value === "string") {
+      if (value.length > MAX_ELICITATION_STRING_CHARS) {
+        throw acpError("EINVAL", `回答内容过长: ${key}`);
+      }
+      result[key] = value;
+      continue;
+    }
+    if (typeof value === "boolean") {
+      result[key] = value;
+      continue;
+    }
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw acpError("EINVAL", `回答内容不是有效数字: ${key}`);
+      result[key] = value;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      if (value.length > MAX_ELICITATION_ARRAY_ITEMS) {
+        throw acpError("EINVAL", `回答内容项过多: ${key}`);
+      }
+      if (!value.every((item) => typeof item === "string")) {
+        throw acpError("EINVAL", `回答内容的列表只能包含字符串: ${key}`);
+      }
+      result[key] = value;
+      continue;
+    }
+    throw acpError("EINVAL", `回答内容类型不支持: ${key}`);
+  }
+  return result;
+}
+
 function requireSession(id) {
   const session = sessions.get(id);
   if (!session) throw acpError("ENOENT", "会话不存在");
@@ -1156,6 +1366,7 @@ async function handleRequest(msg) {
         ) {
           log("ignoring malformed clientCapabilities");
         }
+        clientSupportsElicitationForm = supportsFormElicitation(clientCapabilities);
         const { harnesses, warnings } = discoverHarnesses();
         const hasSshfs = platform === "linux" && Boolean(whichSync("sshfs"));
         send({
@@ -1316,7 +1527,14 @@ async function handleRequest(msg) {
             log("failed to start A bridge", error.message);
           }
         }
-        const session = new AcpSession({ id: sessionId, harness: sessionHarness, cwd, mcpServers, bridgeId });
+        const session = new AcpSession({
+          id: sessionId,
+          harness: sessionHarness,
+          cwd,
+          mcpServers,
+          bridgeId,
+          elicitationForm: clientSupportsElicitationForm,
+        });
         session.start();
         try {
           const init = await session.initialize();
@@ -1362,15 +1580,11 @@ async function handleRequest(msg) {
             },
             30 * 60 * 1000,
           );
-          // Cancel any lingering permission prompts from this turn.
-          for (const [requestId, perm] of session.permissions) {
-            if (perm.turnId === turnId) {
-              session.write({ jsonrpc: "2.0", id: perm.acpId, result: { outcome: { outcome: "cancelled" } } });
-              session.permissions.delete(requestId);
-            }
-          }
+          // Cancel any lingering approval/question prompts from this turn.
+          session.clearTurnInteractions(turnId);
           send({ id, result: { turnId, stopReason: result?.stopReason ?? null } });
         } catch (error) {
+          session.clearTurnInteractions(turnId);
           send({ id, error: { code: error?.code || "EACP", message: error?.message || String(error) } });
         } finally {
           session.currentTurnId = null;
@@ -1401,6 +1615,21 @@ async function handleRequest(msg) {
             ? { outcome: { outcome: "selected", optionId } }
             : { outcome: { outcome: "cancelled" } },
         });
+        send({ id, result: { ok: true } });
+        return;
+      }
+      case "session.questionReply": {
+        const session = requireSession(params.sessionId);
+        const question = session.questions.get(params.requestId);
+        if (!question) throw acpError("ENOENT", "提问请求不存在或已结束");
+        const action = params.action;
+        if (action !== "accept" && action !== "decline" && action !== "cancel") {
+          throw acpError("EINVAL", `无效的提问回复动作: ${String(action)}`);
+        }
+        const result =
+          action === "accept" ? { action, content: normalizeElicitationContent(params.content) } : { action };
+        session.questions.delete(params.requestId);
+        session.write({ jsonrpc: "2.0", id: question.acpId, result });
         send({ id, result: { ok: true } });
         return;
       }

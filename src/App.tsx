@@ -250,6 +250,9 @@ export default function App() {
             onSend={(text) => api.sendPrompt(selected.id, text)}
             onCancel={() => api.cancelTurn(selected.id)}
             onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
+            onReplyQuestion={(requestId, action, content) =>
+              api.replyQuestion(selected.id, requestId, action, content)
+            }
             onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
             onDelete={() => void deleteConversation(selected.id)}
             onToast={showToast}

@@ -42,6 +42,23 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+/** Normalize an owner's forwarded `session.question` payload for the mirror. */
+function normalizePeerQuestion(params = {}) {
+  if (typeof params.requestId !== "string" || !params.requestId) return null;
+  const schema = params.requestedSchema;
+  return {
+    requestId: params.requestId,
+    turnId: typeof params.turnId === "string" ? params.turnId : null,
+    mode: "form",
+    message: typeof params.message === "string" && params.message ? params.message : "需要你的回答",
+    requestedSchema:
+      schema && typeof schema === "object" && !Array.isArray(schema)
+        ? schema
+        : { type: "object", properties: {} },
+    toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : null,
+  };
+}
+
 function normalizeFilesSide(value) {
   return value === "B" ? "B" : "A";
 }
@@ -315,6 +332,24 @@ const peerMethods = {
     return { ok: true };
   },
 
+  async peerSessionQuestionReply(params = {}, ctx = {}) {
+    const peer = this.peerStore.getPeer(ctx.peerId);
+    if (!peer || peer.approve !== "peer") {
+      throw new PeerError(
+        "EPERM",
+        "提问由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里改为“对方可审批工具”",
+      );
+    }
+    const result = await this.replyQuestion(
+      params.conversationId,
+      params.requestId,
+      params.action,
+      params.content,
+    );
+    if (!result.ok) throw new PeerError("EINVAL", result.error || "回答失败");
+    return { ok: true };
+  },
+
   async peerSessionSetOption(params = {}) {
     if (this.peerStore.settings.shareMode !== "continue") {
       throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能修改会话配置");
@@ -382,6 +417,7 @@ const peerMethods = {
       "session.prompt": (params, ctx) => this.peerSessionPrompt(params, ctx),
       "session.cancel": (params, ctx) => this.peerSessionCancel(params, ctx),
       "session.permissionReply": (params, ctx) => this.peerSessionPermissionReply(params, ctx),
+      "session.questionReply": (params, ctx) => this.peerSessionQuestionReply(params, ctx),
       "session.setOption": (params, ctx) => this.peerSessionSetOption(params, ctx),
       "conversation.create": (params, ctx) => this.peerCreateConversation(params, ctx),
     };
@@ -1286,11 +1322,37 @@ const peerMethods = {
       this.emitState();
       return;
     }
+    if (method === "session.question") {
+      const conv = this.sharedConversations.get(`peer:${peerId}:${params.conversationId}`);
+      if (!conv) return;
+      const question = normalizePeerQuestion(params);
+      if (!question) return;
+      conv.pendingQuestions = (Array.isArray(conv.pendingQuestions) ? conv.pendingQuestions : []).filter(
+        (item) => item.requestId !== question.requestId,
+      );
+      conv.pendingQuestions.push(question);
+      conv.updatedAt = nowIso();
+      this.emitState();
+      return;
+    }
+    if (method === "session.interactionClosed") {
+      const conv = this.sharedConversations.get(`peer:${peerId}:${params.conversationId}`);
+      if (!conv) return;
+      if (conv.pendingPermission?.requestId === params.requestId) conv.pendingPermission = null;
+      if (Array.isArray(conv.pendingQuestions)) {
+        conv.pendingQuestions = conv.pendingQuestions.filter((item) => item.requestId !== params.requestId);
+      }
+      conv.updatedAt = nowIso();
+      this.emitState();
+      return;
+    }
     if (method === "session.exited") {
       const id = `peer:${peerId}:${params.conversationId}`;
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
       this.runtime.delete(id);
+      conv.pendingPermission = null;
+      conv.pendingQuestions = [];
       if (conv.status === "running") conv.error = "Harness 进程已退出";
       else if (conv.status === "idle") conv.status = "disconnected";
       this.emitState();
@@ -1338,6 +1400,7 @@ const peerMethods = {
         conv.status = "disconnected";
         conv.statusText = null;
         conv.pendingPermission = null;
+        conv.pendingQuestions = [];
         conv.cancelling = false;
       }
     }
@@ -1406,6 +1469,7 @@ const peerMethods = {
       }
       conv.running = false;
       conv.pendingPermission = null;
+      conv.pendingQuestions = [];
       conv.cancelling = false;
       if (result?.stopReason === "cancelled" || result?.stopReason === "canceled") {
         conv.messages.push({ id: `s-${Date.now()}`, role: "system", text: "已停止本轮生成。", at: nowIso() });
@@ -1436,6 +1500,7 @@ const peerMethods = {
       conv.statusText = null;
       conv.error = errorMessage(error);
       conv.pendingPermission = null;
+      conv.pendingQuestions = [];
       conv.cancelling = false;
       conv.updatedAt = nowIso();
       // Resync the mirror with the owner's history so a failed/raced send does
@@ -1480,6 +1545,41 @@ const peerMethods = {
         15000,
       );
       if (conv.pendingPermission?.requestId === requestId) conv.pendingPermission = null;
+      conv.updatedAt = nowIso();
+      this.emitState();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  },
+
+  async replySharedQuestion(conversationId, requestId, action, content) {
+    const ids = parsePeerConversationId(conversationId);
+    const conv = this.sharedConversations.get(conversationId);
+    if (!ids || !conv) return { ok: false, error: "共享会话不存在" };
+    const live = this.peerState.get(ids.peerId);
+    if (live?.approve !== "peer") {
+      return {
+        ok: false,
+        error:
+          "提问由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里把本机设为“对方可审批工具”",
+      };
+    }
+    try {
+      await this.peerClient.request(
+        ids.peerId,
+        "session.questionReply",
+        {
+          conversationId: ids.convId,
+          requestId,
+          action,
+          ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
+        },
+        15000,
+      );
+      if (Array.isArray(conv.pendingQuestions)) {
+        conv.pendingQuestions = conv.pendingQuestions.filter((q) => q.requestId !== requestId);
+      }
       conv.updatedAt = nowIso();
       this.emitState();
       return { ok: true };

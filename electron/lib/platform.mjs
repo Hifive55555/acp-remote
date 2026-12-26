@@ -201,5 +201,7 @@ export function clientCapabilities(platformName = process.platform) {
     localExec: { shell: defaultShellName(platformName) },
     mount: platformName !== "win32",
     fileService: false,
+    /** This client renders ACP form elicitations as question cards. */
+    elicitation: { form: true },
   };
 }

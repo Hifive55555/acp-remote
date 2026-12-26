@@ -191,6 +191,22 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 模型是否能真正调用由服务器 B 上的 Harness 配置（base URL、密钥、模型名）决定；客户端只负责把 Harness 报告的选项呈现出来并通过 `session/set_config_option` 切换。
 
+## 工具审批与提问卡片（ACP）
+
+对话里会出现两类等待你决定的卡片，都来自标准 ACP 请求，经 Host 转发到客户端：
+
+- **工具审批**：Harness 发 `session/request_permission` → Host 转成 `session.permission` 通知 → 界面显示允许/拒绝卡片（`PermissionCard`）。回复走 `session.permissionReply`，Host 再回 ACP 的 selected/cancelled 结果。
+- **提问/表单**：Harness 发 `elicitation/create`（`mode: "form"`）→ Host 校验 schema 后转成 `session.question` 通知 → 界面显示 `QuestionCard`。支持单选（`oneOf`/`enum`）、多选（`array` + 选项）、文本、数字/整数、布尔和自由输入的数组字段；按钮为「提交回答」「跳过」「取消」，分别对应 ACP 的 `accept`/`decline`/`cancel`。回复走 `session.questionReply`，Host 校验动作与内容类型后写回 ACP 结果。
+
+哪些 Harness 会用到提问卡片取决于它自己的 ACP 适配器：
+
+- **Codex ACP**（`@agentclientprotocol/codex-acp` ≥ 2.17）：把 app-server 的 `request_user_input` 映射为 ACP form elicitation（`oneOf` 选项 + 备注字段），客户端声明 `clientCapabilities.elicitation.form` 后才会提问。
+- **Claude Agent ACP**（`@agentclientprotocol/claude-agent-acp` ≥ 0.119）：把 `AskUserQuestion`、MCP 表单 elicitation 与拒绝回退确认映射为 ACP form elicitation；未声明 form 能力时会禁用 `AskUserQuestion`。
+- **DSH**（`dsh --profile acp`，0.3.0-rc.4）：该配置目前不发送 ACP elicitation，也不把 `ask_user_question` 暴露给模型（只有 `session/request_permission` 审批），所以暂时看不到 DSH 的选择题卡片；需要等 DSH ACP 侧支持 elicitation 或在 DSH 组合里挂载相应的答题插件。
+- **其它自定义 Harness**：只要在 `initialize` 中按 ACP schema 发 form elicitation，且客户端声明了 `elicitation.form`，就会显示卡片。`url` 模式的 elicitation 暂不支持，Host 会回 `-32602` 让 Harness 降级。
+
+能力协商：客户端的 `hello` 带 `clientCapabilities.elicitation.form: true`；Host 仅在此声明时向 Harness 的 `initialize` 传递 `elicitation: { form: {} }`。旧客户端不会收到 `session.question`，Harness 自行降级（Codex/Claude 返回空答案或跳过提问）。回合结束、失败、取消或 Harness 退出时，Host 会取消该回合残留的审批/提问并通知客户端收起卡片；Harness 用 `$/cancel_request` 收回请求时同样通过 `session.interactionClosed` 收起卡片。局域网共享会话里，提问卡片与审批卡片一样显示给访问方，回答权限受被访问方那台电脑的「对方可审批工具」设置控制。
+
 ## 局域网对等协同（附近电脑）
 
 除“电脑 A ↔ 服务器 B”这条纵向主线外，本分支还支持同一局域网内两台电脑的**对等协同 MVP**，并且是**对称双工**的：每台电脑都可以共享本机的工作区与会话来让别人访问，也可以访问对方共享的工作区与会话——查看历史、接收实时事件、在授权范围内继续发消息与审批。配对一次，同一对电脑之间可以同时存在两个方向（`A→B` 与 `B→A`），各自有独立的 TCP 连接、握手、会话密钥、断开与审批策略；会话仍在被访问的那台电脑（或其连接的服务器 B）上执行，**不复制文件、记录归被访问方**，访问方不接触对方的 SSH 密钥与 API Key；Host 协议仍为 v2、不因对等协同改变。完整说明见 **[docs/peer-collaboration.md](docs/peer-collaboration.md)**。
@@ -220,7 +236,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 1. 客户端通过 `ssh <host> 'node ~/.acp-remote/host.mjs'` 启动 Host，Host 的标准输入/输出是换行分隔的 JSON-RPC。
 2. `hello` / `harness.list` 让服务器返回它能启动的 Harness 实例（内置 + 自定义）。
-3. `session.create` 启动 `dsh --profile acp`，并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/update`、`session/request_permission`、`session/cancel`。
+3. `session.create` 启动 `dsh --profile acp`，并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/update`、`session/request_permission`、`elicitation/create`（form）、`session/cancel`，以及 `$/cancel_request`。
 4. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
 > 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`），客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
@@ -237,7 +253,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/platform.mjs` | 平台相关纯函数：命令查找（PATH/PATHEXT）、shell 选择、进程树终止、工作区路径边界、客户端能力 |
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
-| `electron/lib/controller.mjs` | 连接、对话、回合、权限、挂载的状态机 |
+| `electron/lib/controller.mjs` | 连接、对话、回合、权限与提问、挂载的状态机 |
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
@@ -255,6 +271,7 @@ pnpm test
 ```
 
 - `tests/vertical.test.mjs`：用临时 sshd（只监听 `127.0.0.1`，独立 `HOME`，不动个人 SSH 配置）连接、发现 mock Harness、创建会话、发送消息、审批工具权限、流式回复。
+- `tests/questions.test.mjs`：ACP form 提问端到端（本机 Host + mock Harness）：`session.question` 转发、提交/跳过/取消、无效内容校验、`$/cancel_request` 收回卡片，以及旧客户端未声明 `elicitation.form` 时不下发提问。
 - `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。
 - `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
 - `tests/platform.test.mjs`、`tests/bridge-windows.test.mjs`、`tests/host-platform.test.mjs`、`tests/transport.test.mjs`：Windows 平台语义（命令查找、`cmd.exe` 启动 `.cmd`/`.bat`、PowerShell 桥接、win32 路径边界、进程树终止、协议 v2 握手与共享挂载拦截）。在 Linux 上通过注入平台语义运行；真实 Windows 机器的人工验证清单见 [docs/windows.md](docs/windows.md)。
@@ -292,7 +309,8 @@ node --test tests/vertical.test.mjs
 - **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前仅 DSH 支持。已有 Windows 安装包（未做代码签名，但支持应用内自动更新），并已在真实 Windows 机器上做过人工验收（清单见 [docs/windows.md](docs/windows.md)）。
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接（局域网对等协同的每个方向连接都独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
-- **局域网对等协同（MVP，对称双工）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步/按工作区授权；哪一侧切服务器、退出或断网，该侧被访问的共享就断，另一方向不受影响；审批默认由被访问本机确认；双方都监听才双工，且两台都要放行入站端口；手动“断开”仅暂停该方向自动回连、不是撤销；真机记录见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4——旧单向时期的 Windows 同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机共享，以及双工版本 Linux↔Windows 真机双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连与旧记录迁移；两台物理 Windows 机器之间的完整流程、真实 DSH 下的工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用待实测。
+- **局域网对等协同（MVP，对称双工）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步/按工作区授权；哪一侧切服务器、退出或断网，该侧被访问的共享就断，另一方向不受影响；审批与回答提问默认由被访问本机确认；双方都监听才双工，且两台都要放行入站端口；手动“断开”仅暂停该方向自动回连、不是撤销；真机记录见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4——旧单向时期的 Windows 同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机共享，以及双工版本 Linux↔Windows 真机双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连与旧记录迁移；两台物理 Windows 机器之间的完整流程、真实 DSH 下的工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用待实测。
+- **提问卡片**：只支持 ACP `elicitation/create` 的 `form` 模式（不支持 `url` 模式、定时/后台提问或 DSH 的 `ask_user_question`）；Codex ACP 与 Claude Agent ACP 需要客户端声明 form 能力后才会启用；真实 Codex / Claude 账号下的提问链路尚未在真机验证。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。

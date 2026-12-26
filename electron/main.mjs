@@ -72,6 +72,9 @@ function registerIpc() {
   handle("conversation:permission", ({ conversationId, requestId, optionId }) =>
     controller.replyPermission(conversationId, requestId, optionId),
   );
+  handle("conversation:question", ({ conversationId, requestId, action, content }) =>
+    controller.replyQuestion(conversationId, requestId, action, content),
+  );
   handle("conversation:setOption", ({ conversationId, configId, value }) =>
     controller.setOption(conversationId, configId, value),
   );

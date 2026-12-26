@@ -68,6 +68,8 @@ export type Connection = {
     localExec?: { shell?: string };
     mount: boolean;
     fileService?: boolean;
+    /** Client can render ACP form elicitations (question cards). */
+    elicitation?: { form?: boolean };
   };
 };
 
@@ -88,6 +90,22 @@ export type PendingPermission = {
     rawInput?: string | null;
   };
   options: PermissionOption[];
+};
+
+export type QuestionReplyAction = "accept" | "decline" | "cancel";
+
+/**
+ * One ACP form-elicitation request surfaced as a question card. `requestedSchema`
+ * is the raw ACP `ElicitationSchema` (JSON Schema subset); the UI normalizes it
+ * into fields at render time.
+ */
+export type PendingQuestion = {
+  requestId: string;
+  turnId: string | null;
+  mode: "form";
+  message: string;
+  requestedSchema: Record<string, unknown>;
+  toolCallId?: string | null;
 };
 
 export type ToolBlock = {
@@ -185,6 +203,8 @@ export type Conversation = {
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;
+  /** Pending ACP elicitation questions (absent in conversations saved by older versions). */
+  pendingQuestions?: PendingQuestion[];
   status: ConversationStatus;
   statusText: string | null;
   error: string | null;

@@ -3,6 +3,7 @@ import type {
   AppSnapshot,
   CreateConversationOptions,
   PeerSettings,
+  QuestionReplyAction,
   ServerProfile,
 } from "./types";
 import { EMPTY_PEER_SETTINGS } from "./types";
@@ -19,6 +20,12 @@ export type AcpRemoteBridge = {
   sendPrompt(conversationId: string, text: string): Promise<ActionResult & { turnId?: string }>;
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
+  replyQuestion(
+    conversationId: string,
+    requestId: string,
+    action: QuestionReplyAction,
+    content?: Record<string, unknown>,
+  ): Promise<ActionResult>;
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   // Peer / LAN collaboration -------------------------------------------------
@@ -340,6 +347,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     sendPrompt: async () => ({ ok: false, error: "演示模式：未连接真实服务器" }),
     cancelTurn: reply,
     replyPermission: reply,
+    replyQuestion: reply,
     setOption: reply,
     deleteConversation: reply,
     scanPeers: async () => {
