@@ -291,6 +291,11 @@ test(
   assert.equal(state.windowOptions.webPreferences.sandbox, true, "renderer sandbox stays enabled");
   assert.equal(state.windowOptions.webPreferences.contextIsolation, true);
   assert.equal(state.windowOptions.webPreferences.nodeIntegration, false);
+  assert.equal(
+    state.windowOptions.minWidth,
+    640,
+    "narrow windows are allowed because the sidebars auto-collapse",
+  );
   assert.equal(typeof state.onHeaders, "function", "CSP response hook is installed");
   let cspResponse = null;
   state.onHeaders(
