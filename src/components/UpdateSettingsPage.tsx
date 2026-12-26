@@ -12,7 +12,7 @@ import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, UpdateState } from "../lib/types";
 import { BrandMark, Spinner } from "./ui";
 
-const RELEASES_URL = "https://github.com/Hifive55555/acp-remote/releases";
+const DOWNLOADS_URL = "https://api.hi55555.cn/dl/acp-remote/";
 
 function platformLabel(platform: string): string {
   switch ((platform || "").toLowerCase()) {
@@ -73,7 +73,7 @@ function statusTitle(state: UpdateState): string {
 function statusDetail(state: UpdateState): string {
   switch (state.status) {
     case "checking":
-      return "正在连接 GitHub Releases 获取最新版本信息。";
+      return "正在连接更新服务器获取最新版本信息。";
     case "available":
       return `当前版本 ${state.currentVersion}，可下载新版本 ${state.availableVersion ?? ""}。`;
     case "downloading":
@@ -85,11 +85,11 @@ function statusDetail(state: UpdateState): string {
     case "not-available":
       return `当前版本 ${state.currentVersion} 已是最新版本。`;
     case "error":
-      return "请检查网络连接后重试，或前往 GitHub Releases 手动下载。";
+      return "请检查网络连接后重试，或前往下载页面手动下载。";
     case "unsupported":
       return state.reason || "当前版本不支持应用内自动更新。";
     default:
-      return "应用启动时会自动检查 GitHub Releases，也可以立即手动检查。";
+      return "应用启动时会自动检查更新服务器，也可以立即手动检查。";
   }
 }
 
@@ -349,15 +349,15 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
       </div>
 
       <div className="field">
-        <div className="field-hint">无法在应用内更新时，可以前往 GitHub Releases 手动下载安装包。</div>
+        <div className="field-hint">无法在应用内更新时，可以前往下载页面手动下载安装包。</div>
         <div>
           <button
             type="button"
             className="btn ghost sm"
-            onClick={() => void api.openExternal(RELEASES_URL)}
+            onClick={() => void api.openExternal(DOWNLOADS_URL)}
           >
             <ExternalLink size={13} />
-            打开发布页面
+            打开下载页面
           </button>
         </div>
       </div>

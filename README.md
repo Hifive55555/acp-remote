@@ -54,12 +54,13 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 
 ### 下载安装包
 
-从 [Releases](https://github.com/Hifive55555/acp-remote/releases) 下载 beta 构建：
+下载页面：<https://api.hi55555.cn/dl/acp-remote/>（由本机服务器镜像 GitHub Releases，见 [deploy/acp-remote-downloads](deploy/acp-remote-downloads/README.md)）。[GitHub Releases](https://github.com/Hifive55555/acp-remote/releases) 仍保留发布记录与原始构建产物。
 
 - **Windows x64**：`acp-remote-<版本>-win-x64-setup.exe`（NSIS 安装包）。当前没有代码签名，首次运行 SmartScreen 可能提示“未知发布者”，选择“仍要运行”即可。
 - **Linux x64**：`acp-remote-<版本>-linux-x86_64.AppImage`（`chmod +x` 后直接运行）或 `acp-remote-<版本>-linux-amd64.deb`（`sudo apt install ./acp-remote-<版本>-linux-amd64.deb`）。
+- 下载服务器按通道提供目录：`https://api.hi55555.cn/dl/acp-remote/stable/`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/beta/`（预发布版）。
 
-安装包从 GitHub Releases 下载，本身不包含 Harness 或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness（例如 `dsh`）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。发布页同时提供 `SHA256SUMS.txt` 校验文件。
+安装包不包含 Harness 或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness（例如 `dsh`）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。下载目录同时提供 `SHA256SUMS.txt` 校验文件。
 
 ### 从源码运行
 
@@ -292,8 +293,8 @@ node --test tests/vertical.test.mjs
   ```
 
   推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml` 和 `SHA256SUMS.txt`。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）。
-- **版本管理**：应用版本号以 `package.json` 的 `version` 为准，构建时写入安装包和 `app-update.yml`，发布 tag 必须与之一致（`v` 前缀）。目前没有自动递增版本号或自动生成变更日志的工具，发布前手动修改 `version`、提交、打 tag 并推送。版本号中的预发布后缀同时决定 electron-updater 是否检查预发布版本。
-- **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查 GitHub Releases；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。当前版本带预发布后缀（如 `-beta.1`）时也会检查预发布版本，正式版只检查正式发布。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
+- **版本管理**：应用版本号以 `package.json` 的 `version` 为准，构建时写入安装包和 `app-update.yml`，发布 tag 必须与之一致（`v` 前缀）。目前没有自动递增版本号或自动生成变更日志的工具，发布前手动修改 `version`、提交、打 tag 并推送。版本号中是否带 `-` 决定应用使用 `beta` 还是 `stable` 更新通道。
+- **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查更新服务器；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。更新清单和安装包来自 `https://api.hi55555.cn/dl/acp-remote/<通道>/`，构建时 `publish` 配置为 generic provider；服务器上的 `acp-remote-downloads.timer` 每 5 分钟把 GitHub Release 的新产物同步到该目录。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
 - 当前构建未做 Windows 代码签名。
 
 ## 已知边界

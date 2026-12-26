@@ -4,6 +4,16 @@
 // tested without Electron.
 
 const UPDATE_TITLE = "ACP Remote 更新";
+export const UPDATE_DOWNLOAD_BASE = "https://api.hi55555.cn/dl/acp-remote";
+
+/** Prerelease builds follow the beta channel; stable builds follow stable. */
+export function updateChannelForVersion(version) {
+  return String(version).includes("-") ? "beta" : "stable";
+}
+
+export function updateFeedUrl(version, base = UPDATE_DOWNLOAD_BASE) {
+  return `${String(base).replace(/\/+$/, "")}/${updateChannelForVersion(version)}`;
+}
 
 function errorMessage(error) {
   if (error instanceof Error) return error.message || error.name;
@@ -50,6 +60,7 @@ export function createUpdateManager({
   env = process.env,
   log = console,
   delayMs = 4000,
+  feedBaseUrl = UPDATE_DOWNLOAD_BASE,
 }) {
   const currentVersion = app.getVersion();
   const disabled = env.ACP_REMOTE_DISABLE_UPDATER === "1";
@@ -348,6 +359,13 @@ export function createUpdateManager({
   }
 
   if (supported) {
+    // electron-builder writes the GitHub-style feed into app-update.yml; the
+    // downloads are mirrored on our own server, split by release channel.
+    autoUpdater.setFeedURL?.({
+      provider: "generic",
+      url: updateFeedUrl(currentVersion, feedBaseUrl),
+      useMultipleRangeRequest: false,
+    });
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.on("checking-for-update", onChecking);
