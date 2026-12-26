@@ -20,7 +20,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | `acp-remote-extensions/plugins/official-smartrouter/index.mjs` | 插件入口：侧栏与面板、密钥与配置文件同步、Harness 注册 |
 | `acp-remote-extensions/plugins/official-smartrouter/client.mjs` | 网关客户端：`cf2.` Key 解析、REST、WebSocket 重连与订阅补发 |
 | `acp-remote-extensions/plugins/official-smartrouter/adapter.mjs` | ACP 适配器：stdio JSON-RPC 与 SmartRouter REST/WS 的双向翻译 |
-| `acp-remote-extensions/public/packages/official.smartrouter-0.2.0.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
+| `acp-remote-extensions/public/packages/official.smartrouter-0.2.1.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
 | 插件激活/保存时复制的文件 | 把 `client.mjs`、`adapter.mjs` 复制到 `~/.acp-remote/smartrouter/` |
 | `~/.acp-remote/smartrouter/config.json` | 适配器配置（0600）：只保存 Key（`{ "ticket": "cf2...." }`） |
 | `~/.acp-remote/harnesses.json` | 注册的 `smartrouter` Harness（0600） |
