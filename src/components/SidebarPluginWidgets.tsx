@@ -1,7 +1,13 @@
 import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
+import type {
+  AppSnapshot,
+  PluginInfo,
+  PluginSidebarHarness,
+  PluginSidebarMeta,
+  PluginSidebarView,
+} from "../lib/types";
 import { PluginPanelView } from "./PluginPanelView";
 import { PluginGaugeCard, formatRatioPercent } from "./PluginVisuals";
 import { Modal, Spinner } from "./ui";
@@ -27,6 +33,7 @@ function errorMessage(error: unknown): string {
 
 export function SidebarPluginWidgets({
   snapshot,
+  selectedId,
   api,
   onSelect,
   refreshToken = 0,
@@ -34,6 +41,7 @@ export function SidebarPluginWidgets({
   onOpenPluginSettings,
 }: {
   snapshot: AppSnapshot;
+  selectedId: string | null;
   api: AcpRemoteBridge;
   onSelect: (id: string) => void;
   refreshToken?: number;
@@ -54,6 +62,29 @@ export function SidebarPluginWidgets({
   const entrySignature = entries
     .map(({ plugin, sidebar }) => `${plugin.id}:${plugin.version}:${sidebar.id}`)
     .join("|");
+  const selectedConversation = useMemo(
+    () =>
+      selectedId
+        ? (snapshot.conversations.find((conversation) => conversation.id === selectedId) ??
+          snapshot.sharedConversations.find((conversation) => conversation.id === selectedId) ??
+          null)
+        : null,
+    [selectedId, snapshot.conversations, snapshot.sharedConversations],
+  );
+  const selectedHarnessId = selectedConversation?.harnessId ?? "";
+  const selectedHarnessKind = selectedConversation?.harnessKind ?? "";
+  const selectedHarnessLabel = selectedConversation?.harnessLabel ?? "";
+  const selectedHarness = useMemo<PluginSidebarHarness | null>(
+    () =>
+      selectedHarnessId || selectedHarnessKind || selectedHarnessLabel
+        ? {
+            id: selectedHarnessId,
+            kind: selectedHarnessKind,
+            label: selectedHarnessLabel,
+          }
+        : null,
+    [selectedHarnessId, selectedHarnessKind, selectedHarnessLabel],
+  );
   const [views, setViews] = useState<Record<string, ViewState>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [openPanel, setOpenPanel] = useState<{
@@ -83,7 +114,9 @@ export function SidebarPluginWidgets({
       entries.map(async ({ plugin, sidebar }) => {
         const key = entryKey(plugin.id, sidebar.id);
         try {
-          const result = await api.renderPluginSidebar(plugin.id, sidebar.id, {});
+          const result = await api.renderPluginSidebar(plugin.id, sidebar.id, {
+            context: { selectedHarness },
+          });
           if (result.ok && result.view) {
             return [key, { loading: false, view: result.view, error: null }] as const;
           }
@@ -97,14 +130,14 @@ export function SidebarPluginWidgets({
       }),
     );
     setViews(Object.fromEntries(results));
-  }, [api, entries]);
+  }, [api, entries, selectedHarness]);
 
   useEffect(() => {
     void refresh();
-    // Refresh only when the set of active sidebar contributions changes; a
-    // snapshot update alone should not re-trigger network-backed renders.
+    // Refresh when active sidebar contributions or the selected conversation's
+    // harness change; unrelated snapshot updates should not re-trigger renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entrySignature, api, refreshToken]);
+  }, [entrySignature, api, refreshToken, selectedHarness]);
 
   useEffect(() => {
     const onSettingsChanged = () => {

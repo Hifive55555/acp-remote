@@ -508,6 +508,16 @@ export type PluginSidebarHeaderAction = PluginSidebarAction & {
   icon: PluginSidebarIcon;
 };
 
+export type PluginSidebarHarness = {
+  id: string;
+  kind: string;
+  label: string;
+};
+
+export type PluginSidebarContext = {
+  selectedHarness: PluginSidebarHarness | null;
+};
+
 export type PluginSidebarView = {
   title?: string;
   subtitle?: string;

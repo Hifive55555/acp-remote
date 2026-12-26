@@ -754,6 +754,7 @@ export function Sidebar({
 
         <SidebarPluginWidgets
           snapshot={snapshot}
+          selectedId={selectedId}
           api={api}
           onSelect={onSelect}
           refreshToken={sidebarRefreshToken}

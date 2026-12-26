@@ -11,6 +11,7 @@ import type {
   PluginMarketEntry,
   PluginConnectionView,
   PluginPanelView,
+  PluginSidebarContext,
   PluginSidebarView,
   ServerProfile,
   SystemFontsResult,
@@ -1108,17 +1109,35 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pluginSettingsAction: async () => ({ ok: true }),
-    renderPluginSidebar: async (pluginId, sidebarId) => {
+    renderPluginSidebar: async (pluginId, sidebarId, input) => {
       if (pluginId === "official.quota-commons" && sidebarId === "quota") {
+        const context = input?.context as PluginSidebarContext | undefined;
+        const harness = context?.selectedHarness;
+        const harnessText = harness
+          ? [harness.id, harness.kind, harness.label].join(" ").toLowerCase()
+          : "";
+        const bars = /deepseek|dsh/.test(harnessText)
+          ? [
+              { label: "5 小时额度", ratio: 0.72 },
+              { label: "周额度", ratio: 0.8 },
+            ]
+          : /codex/.test(harnessText)
+            ? [
+                { label: "5 小时额度", ratio: 0.22 },
+                { label: "周额度", ratio: 0.34 },
+              ]
+            : /kimi/.test(harnessText)
+              ? [
+                  { label: "5 小时额度", ratio: 0.64 },
+                  { label: "周额度", ratio: 0.83 },
+                ]
+              : [];
         return {
           ok: true,
           view: {
             title: "额度公社",
             metrics: [{ label: "总费用", value: "¥12.34" }],
-            bars: [
-              { label: "5 小时额度", ratio: 0.64 },
-              { label: "周额度", ratio: 0.81 },
-            ],
+            bars,
             headerActions: [
               { id: "details", label: "详情", icon: "info", openPanel: "quota" },
             ],

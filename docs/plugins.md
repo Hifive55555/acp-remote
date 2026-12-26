@@ -116,7 +116,7 @@ export default async function activate(ctx) {
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.settings.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件设置页；在「设置 → 插件」中点击插件卡片的「设置」进入，`render` 返回与面板相同的声明式视图模型，`action` 处理表单提交 |
-| `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、环形仪表、进度条、提示、按钮） |
+| `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、环形仪表、进度条、提示、按钮），其 `input.context.selectedHarness` 提供当前选中会话的 Harness `{ id, kind, label }` |
 | `ctx.connections.register({ id, title, description?, render(input), action(action, input) })` | 向左侧服务器连接栏注册组件；`render` 返回 `{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，点击条目触发 `action({ type: "select", id })` |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
@@ -180,6 +180,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 可视化分区：`gauges` 的每个条目是 `{ label, ratio, caption?, tone? }`，以圆环和中央百分比展示 0..1 的比例（常用于剩余额度）；`donut` 是 `{ items: [{ label, value, display?, tone? }], center? }`，按 `value` 计算并绘制占比环图与图例。`tone` 可选 `neutral | ok | warn | danger | info | violet`，缺省时使用中性色或调色板；无效比例会显示为 `—`。
 - 设置页 `render` 返回与面板相同的声明式视图模型，由「设置 → 插件 → 点击插件的设置」打开；插件配置表单应放在设置页中，面板只放展示内容。
 - 侧栏 `render` 返回：`{ title?, subtitle?, accent?, metrics?, gauges?, bars?, notice?, action?, actions?, headerActions? }`，其中 `gauges` 使用与面板相同的 `{ label, ratio, caption?, tone? }` 结构并以紧凑圆环展示；`action`/`actions` 在卡片底部渲染为按钮，可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页；`headerActions` 渲染在标题栏右侧、刷新图标左侧，目前支持 `icon: "info"`，同样支持 `openPanel`/`openSettings`；`accent` 是插件主题色，用于侧栏卡片标题与连接栏。
+- 侧栏 `render(input)` 会收到宿主上下文：`input.context.selectedHarness` 为当前选中会话的 Harness `{ id, kind, label }`，没有选中会话时为 `null`。切换会话且 Harness 变化时，宿主会重新请求侧栏视图；同一 Harness 内切换会话不会重复请求。
 - 连接栏 `render` 返回：`{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，渲染在左侧服务器连接栏中；点击条目发送 `action({ type: "select", id })`，由插件切换当前连接。
 
 ### 4.5 设置页
@@ -210,7 +211,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 左侧栏（摘要，位于左侧栏底部）：
 
 - 未登录时显示「请登录」按钮，点击直接打开「设置 → 插件 → 额度公社」的设置页；
-- 登录后只显示当前账号的「总费用」，以及「5 小时额度」「周额度」两个直线进度条；两者优先取个人限额的 `5h`/`7d` 窗口，没有时取订阅额度里对应时长的窗口；不再显示请求数、额度当量占比和底部按钮。
+- 登录后只显示当前账号的「总费用」，以及「5 小时额度」「周额度」两个直线进度条；两者优先取个人限额的 `5h`/`7d` 窗口，没有时取订阅额度里对应时长的窗口；额度条按当前会话 Harness 的 `id`/`kind`/`label` 匹配对应渠道（如 DSH → DeepSeek、Codex → Codex、Claude → Claude），匹配不到渠道的 Harness（如 SmartRouter、当前没有对应渠道的 Antigravity）不显示额度条；不再显示请求数、额度当量占比和底部按钮。
 - 标题栏右上角（刷新图标左侧）显示信息图标，只用于打开额度详情。
 
 详情面板：
