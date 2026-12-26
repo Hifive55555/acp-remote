@@ -8,8 +8,8 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { createDemoBridge, type AcpRemoteBridge } from "../lib/bridge";
+import { useEffect, useState } from "react";
+import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, PeerSettings } from "../lib/types";
 import { Spinner } from "./ui";
 
@@ -34,15 +34,11 @@ function digitsOnly(value: string, max = 6): string {
 
 export function PeerSettingsPage({
   snapshot,
-  api: apiProp,
+  api,
 }: {
   snapshot: AppSnapshot;
-  api?: AcpRemoteBridge;
+  api: AcpRemoteBridge;
 }) {
-  const api = useMemo<AcpRemoteBridge>(
-    () => apiProp ?? window.acpRemote ?? createDemoBridge(),
-    [apiProp],
-  );
   const { peers, discoveredPeers, pendingPeerPairings, peerSettings } = snapshot;
 
   // 本机共享设置

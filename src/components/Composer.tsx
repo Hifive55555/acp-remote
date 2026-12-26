@@ -1,9 +1,40 @@
 import { Cpu, Send, Square } from "lucide-react";
-import { useEffect, useRef } from "react";
-import type { Conversation, SharedConversation } from "../lib/types";
+import { memo, useEffect, useRef } from "react";
+import type { ConfigOption, Conversation, SharedConversation } from "../lib/types";
 import { Dropdown } from "./Dropdown";
 
-export function Composer({
+function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
+  if (previous === next) return true;
+  if (previous.length !== next.length) return false;
+  for (let index = 0; index < previous.length; index++) {
+    const a = previous[index];
+    const b = next[index];
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.currentValue !== b.currentValue ||
+      a.choices.length !== b.choices.length
+    ) {
+      return false;
+    }
+    for (let choice = 0; choice < a.choices.length; choice++) {
+      if (
+        a.choices[choice].value !== b.choices[choice].value ||
+        a.choices[choice].name !== b.choices[choice].name
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Memoized so streamed assistant tokens (which rebuild the conversation
+ * object every snapshot) do not rerender the input unless something the
+ * composer actually shows changed. Callers must pass stable callbacks.
+ */
+export const Composer = memo(function Composer({
   conversation,
   disabled,
   draft,
@@ -125,4 +156,18 @@ export function Composer({
       </div>
     </div>
   );
-}
+}, (previous, next) =>
+  previous.disabled === next.disabled &&
+  previous.draft === next.draft &&
+  previous.connected === next.connected &&
+  previous.blockedReason === next.blockedReason &&
+  previous.onDraftChange === next.onDraftChange &&
+  previous.onSend === next.onSend &&
+  previous.onCancel === next.onCancel &&
+  previous.onSetOption === next.onSetOption &&
+  previous.conversation.status === next.conversation.status &&
+  previous.conversation.cancelling === next.conversation.cancelling &&
+  previous.conversation.harnessLabel === next.conversation.harnessLabel &&
+  previous.conversation.harnessKind === next.conversation.harnessKind &&
+  configOptionsEqual(previous.conversation.configOptions, next.conversation.configOptions),
+);

@@ -141,12 +141,26 @@ export function resolveWorkspacePath(root, input, { platform = process.platform,
 }
 
 /**
- * Kill `child` and, on Windows, its whole process tree via `taskkill /T /F`.
- * Never rejects: if taskkill cannot be spawned it falls back to `child.kill()`.
+ * Kill `child` and its descendants. POSIX kills the child's process group when
+ * the child was spawned detached (its own group, pgid == pid); Windows always
+ * uses `taskkill /T /F`. Never rejects: if the tree kill cannot be attempted
+ * it falls back to `child.kill()`.
  */
 export function terminateProcessTree(child, { platform = process.platform, waitMs = 2000 } = {}) {
   if (!child) return Promise.resolve();
   if (!isWindows(platform)) {
+    // Callers that need tree termination spawn the child detached so it leads
+    // its own process group. Prefer killing that group (shell + grandchildren);
+    // fall back to the direct child when it is not a group leader.
+    const pid = child.pid;
+    if (pid) {
+      try {
+        process.kill(-pid, "SIGKILL");
+        return Promise.resolve();
+      } catch {
+        /* not a process-group leader; kill only the direct child below */
+      }
+    }
     try {
       child.kill("SIGKILL");
     } catch {
@@ -201,5 +215,7 @@ export function clientCapabilities(platformName = process.platform) {
     localExec: { shell: defaultShellName(platformName) },
     mount: platformName !== "win32",
     fileService: false,
+    /** This client renders ACP form elicitations as question cards. */
+    elicitation: { form: true },
   };
 }

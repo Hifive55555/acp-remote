@@ -72,12 +72,12 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `discoveryPort` | 发现 UDP 端口，默认 `45871`（一般无需改） |
 | `name` | 本机显示名，默认主机名 |
 
-共享模式效果（都只作用在“别人访问本机”的连接上，不影响本机访问别人）：`off` 时 `catalog.pull` 返回空、`conversation.history`/`attach`/`workspace.list`/`workspace.read` 返回 `EPERM`、`session.prompt`/`cancel`/`setOption`/`conversation.create` 返回 `EPERM`；`read` 可看工作区清单、会话摘要与历史、收事件、`attach`、只读浏览并预览工作区文件，但 `prompt`/`cancel`/`setOption`/`create` 都被本机以 `EPERM` 拒绝，访问方输入框与相关控件禁用；`continue` 在 `read` 基础上可发消息、取消回合、改选项、在本机授权时审批，并可在共享工作区新建会话。
+共享模式效果（都只作用在“别人访问本机”的连接上，不影响本机访问别人）：`off` 时 `catalog.pull` 返回空、`conversation.history`/`attach`/`workspace.list`/`workspace.read` 返回 `EPERM`、`session.prompt`/`cancel`/`setOption`/`conversation.create` 返回 `EPERM`；`read` 可看工作区清单、会话摘要与历史、收事件、`attach`、只读浏览并预览工作区文件，但 `prompt`/`cancel`/`setOption`/`create`/`permissionReply`/`questionReply` 都被本机以 `EPERM` 拒绝，访问方输入框与相关控件禁用；`continue` 在 `read` 基础上可发消息、取消回合、改选项、在本机授权时审批和回答提问，并可在共享工作区新建会话。所有写操作（`prompt`/`cancel`/`setOption`/`create`/`permissionReply`/`questionReply`）都在监听方处理函数内再校验一次 `shareMode` 与会话存在，不依赖访问方 UI 禁用。
 界面上的“允许被发现”“允许配对与连接”“只读/可继续”都是**点选即保存**（无需再点“保存”）；只有显示名需要单独保存。旧版本留下的 `enabled=true` + `shareMode="off"` 状态在加载时会自动升级为 `continue`，避免配对后看到空工作区。关闭“允许配对与连接”会停止监听并断开现有入站连接，但配对记录与 token 保留；重新打开后已配对电脑可再次连入（或由其 `autoConnectPeers`/手动重连）。
 
 > “只读”允许**只读浏览**对方共享工作区的文件：访问方右侧的“文件预览”栏通过 `workspace.list` / `workspace.read` 读取目录与文本/PDF 内容并做代码、Markdown、PDF 预览，但不会复制到本机，也不能写入。路径限制在被访问方的工作区目录内（含符号链接检查），超出范围会被拒绝。
 
-**工具审批归属（每方向独立）**：每台电脑对自己的每个已配对 peer 各存一份 `approve`，只控制“对方访问我”时的审批：默认 `approve:"owner"` 由本机确认；在「附近电脑」里把该 peer 改成“对方可审批工具”（`approve:"peer"`）后，对方访问本机时可直接批准/拒绝本机上的工具请求，经 `session.permissionReply` 回到本机的 `replyPermission` 再回 Host。本机可随时改回，并始终保留在自己界面取消回合的权利（对方的取消也经本机的 `cancelTurn` 执行）。本机访问对方时的审批权由**对方**的设置决定，本机只能在“我访问对方”区块看到只读徽标（“本机可审批工具 / 审批由对方确认”），不能在本机修改。审批来源**没有**独立审计日志；访问方发的消息在被访问方记录里就是一条普通用户消息（协议不带 actor）。
+**工具审批与提问归属（每方向独立）**：每台电脑对自己的每个已配对 peer 各存一份 `approve`，只控制“对方访问我”时的互动：默认 `approve:"owner"` 由本机确认；在「附近电脑」里把该 peer 改成“对方可审批工具”（`approve:"peer"`）后，对方访问本机时可直接批准/拒绝本机上的工具请求，并代本机回答 Agent 的提问，分别经 `session.permissionReply` 回到本机的 `replyPermission`、经 `session.questionReply` 回到本机的 `replyQuestion` 再回 Host。本机可随时改回，并始终保留在自己界面取消回合的权利（对方的取消也经本机的 `cancelTurn` 执行）。本机访问对方时的审批/回答权由**对方**的设置决定，本机只能在“我访问对方”区块看到只读徽标（“本机可审批工具 / 审批由对方确认”），不能在本机修改。审批与回答来源**没有**独立审计日志；访问方发的消息在被访问方记录里就是一条普通用户消息（协议不带 actor）。
 
 ### 4.2 镜像、侧边栏与两方向视图
 
@@ -112,7 +112,7 @@ A 的电脑（本机）                                      B 的电脑（对�
 - 点“扫描”时 `scanPeers()` 才发探测：向 `255.255.255.255`、`127.0.0.1` 及每块非内部 IPv4 网卡的定向广播地址发 `probe`，**同时**对本机所在的 /24（或更小）IPv4 子网做一次**单播扫描**（跳过自身地址、网络地址、广播地址；/16 及更大网段与 169.254.* 不扫，最多 254 个目标），所有目标在 0 ms 与 350 ms 各一次，收集 1.5 秒内的单播 `announce`，忽略自身 `peerId`；两个实例在同一台电脑上也能经 `127.0.0.1` 互相发现。
   - 单播扫描是兜底：实测在默认启用了有状态防火墙的 Linux 扫描端上，广播探测的单播应答可能被丢弃（应答源地址是对方单播地址，而连接跟踪记录的是广播目标地址）；对每个主机单独发单播探测后应答稳定到达。广播仍保留，兼容不响应单播探测的实现。
   - 探测会按 `planProbeBatches()` 分摊到少量 UDP socket 上（每个最多 64 个探测、最多 8 个 socket）。单个 UDP socket 的默认发送缓冲只有约 208 KiB，发往尚无 ARP 表项的主机的数据报会先排队等 ARP；把整段 /24 × 2 个端口（500+ 探测）从一个 socket 一次发出会把发送队列撑满，排在后面的高地址主机（例如 `10.x.x.214`）的探测会被延迟数秒或被丢弃，表现为“同一 /24 内能 ping 通、单独探测有应答，但扫描总是发现不了”。拆成多个 socket 后每个发送队列都远低于上限，`10.x.x.214` 这类靠后的地址也能稳定发现。
-- **默认不监听、不广播**；**手动地址兜底**：发现不到时在“手动配对”填对方的 `地址` + `端口`（默认 `45872`）直接进入配对。配对后记录的 `address` 与 `listen`（对方公告的监听端点）会保存下来，之后重连不再依赖发现。扫描到已配对电脑时，会用发现结果里的地址与端口刷新该记录的地址与监听端点（对方换端口或刚打开共享时不必重新配对，见 §5.3）。
+- **默认不监听、不广播**；**手动地址兜底**：发现不到时在“手动配对”填对方的 `地址` + `端口`（默认 `45872`）直接进入配对。配对后记录的 `address` 与 `listen`（对方公告的监听端点）会保存下来，之后重连不再依赖发现。扫描到的公告先对已配对电脑的 `identityPub` 校验 Ed25519 签名；**只有验签通过的公告**才会刷新该记录的地址与监听端点（对方换端口或刚打开共享时不必重新配对，见 §5.3），未验签/伪造的公告只进入界面的“发现的电脑”展示、不落盘。扫描入口有互斥与 3 秒冷却；应答方对每个来源做令牌桶限速（默认每秒 20 个探测、突发 40 个）并丢弃超过 2 KiB 的数据报。
 
 ### 5.2 配对流程
 
@@ -124,9 +124,9 @@ A 的电脑（本机）                                      B 的电脑（对�
    - **双方都监听**：一次配对自动建立 A→B 与 B→A 两条连接，双方各自自动同步对方共享的工作区与会话历史到本机的“共享工作区”，**不需要再点“连接”，也不需要逐个手动同步**。
    - **只有被配对方监听（发起方未开监听）**：只建立发起方→对方这一条连接；对方卡片上“我访问对方”离线、“对方访问我”在线。发起方之后打开监听时，对端可由 `peer.endpoint` 公告、再次扫描到它或对方重新连入来补上反向连接。
    - **发起方自动连接失败**（例如对端刚退出或网络抖动）：配对仍有效，返回 `connected:false` 与 `connectError`，界面提示并保留“重新连接”按钮。
-   - 应用启动时 `autoConnectPeers()` 会清空暂停状态，并对所有已配对且记录里有可用监听端点（或旧版地址/端口）的 peer 尽力自动重连；每次 `connected` 事件都会触发一次自动同步（`refreshPeer` 会合并并发调用）。启动尝试只做一轮，之后**没有后台定时重连循环**；连接靠入站连接 / `peer.endpoint` 公告触发的自动回连，或用户点“重新连接”。
+   - 应用启动时 `autoConnectPeers()` 会清空暂停状态，并对所有已配对且记录里有可用监听端点（或旧版地址/端口）的 peer 尽力自动重连；每次 `connected` 事件都会触发一次自动同步（`refreshPeer` 会合并并发调用）。启动尝试只做一轮；之后**出站连接意外断开**（非手动断开/非 `detached`/未取消配对）会自动重连，延迟从 2 秒起按指数退避（上限 30 秒），连接成功后清零。`manual`/`detached` 暂停、取消配对或应用退出会取消已排队的重连。自动回连（`maybeAutoReverse`）有 5 秒冷却，避免重复的 `peer.endpoint` 公告引发拨号风暴。
 
-配对码由用户经可信渠道传递；被配对方的“允许”是必要步骤，拒绝或 120 秒超时则失败。监听方待处理配对最多 16 个。
+配对码由用户经可信渠道传递；被配对方的“允许”是必要步骤，拒绝或 120 秒超时则失败。监听方待处理配对最多 16 个，同一来源地址最多 4 个；配对码错误累计 5 次会作废该配对请求并关闭配对连接（防暴力枚举 6 位码）。配对连接在超时、取消、校验失败时都会清理定时器、等待者与 socket。
 
 ### 5.3 按方向断开、暂停、重新连接与取消配对
 
@@ -155,7 +155,7 @@ A 的电脑（本机）                                      B 的电脑（对�
 ### 6.1 传输与分帧
 
 - TCP 默认端口 `45872`（`PEER_DEFAULT_PORT`），发现用 UDP `45871`（`PEER_DISCOVERY_PORT`）；两者存在 `peers.json` 的 `settings.port`/`settings.discoveryPort` 里，界面只读显示实际监听端口，不提供修改端口或发现端口的入口。
-- 一帧 = 一行 UTF-8 JSON + `\n`；单帧上限 8 MiB，超限或解析失败断开/忽略；`peerProtocol: 1`，握手 magic `acp-peer/1`。
+- 一帧 = 一行 UTF-8 JSON + `\n`；单帧上限 8 MiB。接收端**先按行拆分再逐行**判断长度（同一块里的多个小帧不会被累计误判），超长的未结束行达到上限即报错断开；解析失败忽略。发送端在组帧前检查大小，加密消息明文上限约 `3/4 × 8 MiB`（留出 base64 与信封开销），超限抛出 `PeerError(ETOOBIG)` 而不会让对端断开；`sendEncrypted`/`request` 失败返回错误、不消耗序号。`peerProtocol: 1`，握手 magic `acp-peer/1`。
 - 一条 TCP 连接分两阶段：**明文阶段**只允许 `pair.*` 与 `hello` 握手消息；收到加密后的 `hello.ok` 后切入**加密记录层**。明文阶段收到未知消息直接忽略。
 - 连接上可同时有多个未完成请求，靠自增整数 `id` 对应；客户端默认请求超时 30 秒（`session.prompt`、`conversation.create` 等在调用处放宽到 31 分钟/120 秒）。
 - 同一对电脑的两条连接（A→B 与 B→A）各自握手、各自派生会话密钥、各自维护 `seq`，互不复用密钥或序号；断开一条不影响另一条。
@@ -198,14 +198,14 @@ A 的电脑（本机）                                      B 的电脑（对�
 - `shared = X25519(ephA, ephB)`；`sessionKey = HKDF-SHA256(shared, salt="<aNonce>|<bNonce>", info="acp-peer/session")`；方向密钥 `c2s`/`s2c` 分别由 `HKDF-SHA256(sessionKey, salt="c2s"/"s2c", info="acp-peer/record")` 派生。
 - **监听端点随握手更新**：`hello` 携带发起方的 `listen`；监听方在 `hello.auth` 通过后把它写入发起方记录，并据此决定是否**自动回连**（发起方在监听且本机尚未连到发起方时拨回去）；`hello.ok.self` 携带监听方自己的 `listen`（`{peerId, name, platform, listen?}`），发起方收到后刷新对方记录的 `listen`。因此即使一方中途换了端口或刚打开监听，下一次握手/公告就能对齐端点。
 - 错误：`hello.error {code, message}`，`EPROTO`（版本不符）、`ENOTRUSTED`（未配对或身份公钥不符）、`EINVAL`、`EAUTH`（proof/签名错误）；发起方在 `hello.challenge` 身份与配对记录不一致时报 `EIDENTITY_CHANGED`。
-- `hello.ok.features` 当前为 `["catalog","attach","host-share","duplex"]`；客户端记录但 MVP 不据此做能力门控（`duplex` 只是可选能力标记）。
+- `hello.ok.features` 当前为 `["catalog","attach","host-share","duplex","heartbeat"]`；客户端记录这些值。若对方也声明 `heartbeat`，发起方每 15 秒发送加密 `{t:"ping"}`、监听方回 `{t:"pong"}`，超过 45 秒未收到任何入站帧会销毁连接；监听方对声明了 `heartbeat` 的会话同样启用空闲超时。旧端不声明 `heartbeat`，退化为仅靠 SSH/TCP 本身（本协议不经过 SSH，故仅靠 TCP 行为）与用户手动重连，不做主动心跳。
 - **旧/新混用**：旧版对端忽略未知字段（`listen`、`self.listen`、`features` 里的 `duplex`），也不会在配对/握手里带 `listen`；它不认识 `peer.endpoint`/`peer.reconnect`（返回 `ENOTFOUND`，新端忽略）与 `peer.detached`/`peer.endpoint` 事件（旧端忽略不认识的 evt）。结果是**退化为旧单向行为**：只有知道对方端点的一侧能拨号，旧端不会自动回连，取消配对也只能单侧清理。升级一侧即可，不需要同时升级两端，也不需要重新配对（旧记录迁移见 §7.1）。同一 `peerId` 在同一方向重连会替换旧连接；相反方向是独立会话，互不替换。
 
 ### 6.5 加密记录层
 
 - 每帧为 `{"n": <序号>, "d": "<base64>"}`；`n` 每条连接、每个方向各自从 1 严格递增；`d = base64(nonce12 || AES-256-GCM(ciphertext) || tag16)`，AAD 为 `"<dir>:<seq>"`（`c2s`/`s2c`）。
 - 序号不连续、解密失败或帧格式错误会立即销毁连接。
-- 内部消息：`{t:"req", id, method, params}` → `{t:"res", id, result}` 或 `{t:"res", id, error:{code,message}}`；`{t:"evt", method, params}`；`{t:"bye"}`（两端都可发；明文阶段收到 `bye` 也会结束连接）。
+- 内部消息：`{t:"req", id, method, params}` → `{t:"res", id, result}` 或 `{t:"res", id, error:{code,message}}`；`{t:"evt", method, params}`；`{t:"ping"}`/`{t:"pong"}`（心跳，见 §6.4）；`{t:"bye"}`（两端都可发；明文阶段收到 `bye` 也会结束连接）。响应若超过明文上限，监听方改发 `ETOOBIG` 错误响应而不是静默断开。
 
 ### 6.6 应用层方法
 
@@ -217,20 +217,21 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `peer.endpoint` | `{listen}` | `{ok:true}` | 访问方公告自己的监听端点 `{enabled, port}`；监听方更新对方记录的 `listen` 与镜像 `port`，若对方在监听且本机尚未连到对方则自动回连；未配对 → `ENOTRUSTED` |
 | `peer.reconnect` | — | `{ok:true}` | 访问方请监听方主动连回自己（用于监听方界面“对方访问我 → 重新连接”）；监听方按 `force` 处理自动回连：可解除 `detached` 暂停，但尊重 `manual` 暂停；未配对 → `ENOTRUSTED` |
 | `catalog.pull` | — | `{shareMode, approve, hostName, harnesses, workspaces, conversations}` | `off` 时 workspaces/conversations 为空；会话项是摘要（不含 `messages`，补 `workspaceId`、`running`、`blockedReason`、`messageCount`） |
-| `conversation.history` | `{conversationId}` | `{conversation, workspace:{id,name,path}, messages}` | `off` → `EPERM`；用于访问方拉取/刷新镜像 |
+| `conversation.history` | `{conversationId}` | `{conversation, workspace:{id,name,path}, messages, truncated, messageCount}` | `off` → `EPERM`；用于访问方拉取/刷新镜像。消息按时间从最新往前累计，序列化后最多约 5 MiB（`PEER_HISTORY_MAX_BYTES`），更早的消息被丢弃并置 `truncated: true`（`messageCount` 为真实总数）；成功返回同时把访问方登记到该会话的附着集合 |
 | `workspace.list` | `{workspaceId, path?}` | `{path, entries:[{name,path,type}]}` | `off` → `EPERM`；`read`/`continue` 可只读列出共享工作区目录（路径相对工作区） |
 | `workspace.read` | `{workspaceId, path}` | `{file:{kind,name,path,size,...}}` | `off` → `EPERM`；`read`/`continue` 可只读预览文本/PDF（PDF 返回 base64，二进制仅返回元数据），路径限制在工作区内 |
-| `conversation.attach` | `{conversationId}` | `{ok:true, conversationId, shareMode}` | `off` → `EPERM`；在监听方登记访问方 `peerId` 的附着集合（当前仅记录，未参与订阅/租约判定） |
-| `conversation.detach` | `{conversationId}` | `{ok:true}` | 清除附着登记 |
+| `conversation.attach` | `{conversationId}` | `{ok:true, conversationId, shareMode}` | `off` → `EPERM`；在监听方登记访问方 `peerId` 的附着集合，用于事件订阅过滤 |
+| `conversation.detach` | `{conversationId}` | `{ok:true}` | 清除附着登记（空集合会删除） |
 | `session.prompt` | `{conversationId, text}` | `{turnId, stopReason, error}` | 仅 `continue`；调用监听方 `sendPrompt` 并等待回合结束（最长 31 分钟）；监听方忙/运行中 → `EBUSY`；空文本或发送失败 → `EINVAL` |
 | `session.cancel` | `{conversationId}` | `{ok:true}` | 仅 `continue`；否则 `EPERM`（“对方以只读方式共享了此工作区，不能操作会话”）；调用监听方 `cancelTurn` |
-| `session.permissionReply` | `{conversationId, requestId, optionId}` | `{ok:true}` | 只有监听方把当前访问方的 `approve` 设为 `peer` 才允许，否则 `EPERM`；`optionId` 为 `null` 表示取消 |
+| `session.permissionReply` | `{conversationId, requestId, optionId}` | `{ok:true}` | 必须同时满足：会话存在且被共享、`shareMode === "continue"`、监听方把当前访问方的 `approve` 设为 `peer`；否则 `ENOENT`/`EPERM`；`optionId` 为 `null` 表示取消 |
+| `session.questionReply` | `{conversationId, requestId, action, content?}` | `{ok:true}` | 与 `session.permissionReply` 相同的共享模式与审批权校验；`action` 为 `accept`/`decline`/`cancel`，`accept` 时可带 `content`；调用监听方 `replyQuestion` |
 | `session.setOption` | `{conversationId, configId, value}` | `{ok:true, configOptions}` | 仅 `continue`；否则 `EPERM`（“对方以只读方式共享了此工作区，不能修改会话配置”）；调用监听方 `setOption` 并回传最新选项 |
 | `conversation.create` | `{workspaceId, harnessId?, title?}` | `{conversationId}` | 仅 `continue`；工作区须属于监听方当前 active 服务器，否则 `EUNSUPPORTED`；在监听方上调用 `createConversation`（本机工作区走本机模式；服务器工作区按同工作区兄弟会话的 `filesSide`/`envAllow` 复用，默认 `filesSide=A`、`envAllow=AB`）；`harnessId` 缺省沿用同工作区已有会话的 Harness |
 
 > 表中 `peer.info`/`catalog.pull` 的 `approve` 是监听方对**当前访问者**的策略，`shareMode` 是监听方自己的共享模式：同一监听方可对不同访问者设不同 `approve`，但 `shareMode` 是全局值。
 >
-> 当前访问方流程：连接后 `peer.info` → `catalog.pull` → 逐个 `conversation.history`，之后靠事件刷新，**并不强制调用** `conversation.attach`/`detach`；监听方事件广播发给所有已连入的访问方（`broadcastEvent`），也未按附着集合过滤。
+> 当前访问方流程：连接后 `peer.info` → `catalog.pull` → 并发拉取（最多 4 个并发）`conversation.history`，之后靠事件刷新，**并不强制调用** `conversation.attach`/`detach`。拉取 `conversation.history` 本身即把访问方登记为该会话的附着者；后续带 `conversationId` 的会话事件（`session.event`/`session.permission`/`session.exited`/`conversation.changed`）只广播给该会话的附着者（`broadcastEvent(method, params, {peerIds})`），未附着或已取消配对的访问方收不到，也不会看到未拉取的本地会话事件。`catalog.changed` 仍广播给所有已连入的访问方（不含会话内容）。
 
 ### 6.7 事件
 
@@ -242,6 +243,8 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `conversation.changed` | `{conversationId}` | 回合结束/取消、权限回复、监听方删除会话；访问方重新拉取该会话历史 |
 | `session.event` | `{conversationId, turnId, update}` | 转发监听方 `applyUpdate` 产生的 ACP `session/update`，访问方对镜像应用同样更新 |
 | `session.permission` | `{conversationId, turnId, requestId, toolCall, options}` | 访问方设置待处理权限卡片（能否点击由监听方对该访问方的 `approve` 决定） |
+| `session.question` | `{conversationId, turnId, requestId, mode, message, requestedSchema, toolCallId}` | 访问方设置待回答的提问卡片（能否提交同样由监听方对该访问方的 `approve` 决定） |
+| `session.interactionClosed` | `{conversationId, requestId}` | 监听方的 Host 撤销了待处理的权限或提问（`$/cancel_request`、回合结束、Harness 退出）；访问方移除对应卡片 |
 | `session.exited` | `{conversationId, code, signal}` | 监听方的 Harness 进程退出；访问方清除 runtime 并把会话标为错误/断开 |
 | `peer.revoked` | `{}` | 任一侧取消配对时，在仍可达的连接上发送（监听方 `kickPeer` 经入站会话发给访问方；访问方 `unpairPeer` 在出站连接上直接发事件给监听方）；接收方清掉该 peer 的信任记录、双向连接与共享镜像并提示“对方已取消配对” |
 | `peer.detached` | `{}` | 监听方点“对方访问我 → 断开”时先发此事件再关入站会话；访问方收到后把“我访问对方”的自动重连暂停（原因 `detached`、清掉错误提示），不删除配对/信任 |
@@ -249,7 +252,7 @@ A 的电脑（本机）                                      B 的电脑（对�
 
 ### 6.8 与 Host 协议的关系
 
-Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每条对等连接里，被访问方的 `peer-controller` 只调用它自己 `Controller` 的现有方法，再把 Host 通知转成上表事件；访问方从不直接接触被访问方的 Host。对访问方暴露的是**目的受限的 API**而非 Host 方法透传：`sftp.*`/`mount.*`/`bye`/`session.create`/`session.close` 等不暴露；`conversation.create` 由被访问方校验工作区后转成它自己的 `createConversation`。工作区在被访问方本机或它连接的服务器 S 时，桥接 RPC 仍只发给被访问方的客户端；访问方不执行桥接，也拿不到对方的 SSH 配置、`env`/API Key 或 SFTP 密钥。两个方向各自独立：A 访问 B 时执行在 B 的 Host，B 访问 A 时执行在 A 的 Host。
+Host 协议仍为 v2（只增不改：新增 `session.question`/`session.interactionClosed` 通知与 `session.questionReply` 方法，见 [docs/protocol.md](protocol.md)）。每条对等连接里，被访问方的 `peer-controller` 只调用它自己 `Controller` 的现有方法，再把 Host 通知转成上表事件；访问方从不直接接触被访问方的 Host。对访问方暴露的是**目的受限的 API**而非 Host 方法透传：`sftp.*`/`mount.*`/`bye`/`session.create`/`session.close` 等不暴露；`conversation.create` 由被访问方校验工作区后转成它自己的 `createConversation`。工作区在被访问方本机或它连接的服务器 S 时，桥接 RPC 仍只发给被访问方的客户端；访问方不执行桥接，也拿不到对方的 SSH 配置、`env`/API Key 或 SFTP 密钥。两个方向各自独立：A 访问 B 时执行在 B 的 Host，B 访问 A 时执行在 A 的 Host。
 
 ## 7. 权限与安全模型
 
@@ -275,8 +278,8 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每�
 
 - **对称信任、每方向独立策略**：一条配对关系共享双方身份与 token；每个方向访问权限由**被访问方**的 `shareMode` 和 `approve` 决定。我的共享模式/审批设置只影响“别人访问我”，不授予我访问别人的任何权限。
 - **共享粒度**：每台电脑对“别人访问我”只有一个全局 `shareMode`（`off`/`read`/`continue`），不按单个工作区或会话细分；`shareMode != off` 时，访问本机的对方拿到本机当前全部会话目录与历史。
-- **能做什么**：`session.prompt`、`session.cancel`、`session.setOption`、`conversation.create` 都受监听方 `shareMode=continue` 约束（只读时监听方返回 `EPERM`，提示只读共享不能操作/修改配置/新建会话）；`conversation.history`/`attach` 在 `off` 时 `EPERM`；`catalog.pull` 在 `off` 时返回空目录（`peer.info` 仍返回基础信息供访问方显示在线状态与审批方式）；`session.permissionReply` 单独只校验监听方对该访问方的 `approve=peer`（不再看 `shareMode`；只读/离线时访问方界面会禁用审批按钮）。
-- **较粗的校验（如实）**：`conversation.detach` 只校验/清除登记，未按 `shareMode` 拒绝；`session.permissionReply` 只校验 `approve=peer`，不再区分会话或 `shareMode`（同一监听方的所有会话共用它对当前访问方的 `approve`；只读/离线时靠访问方 UI 禁用审批按钮）；`conversation.history` 只校验 `off`（`read` 与 `continue` 都可读全部会话历史）；`workspace.list`/`workspace.read` 只校验 `off` 与文件必须位于工作区内，`read`/`continue` 都可只读浏览全部共享工作区文件。
+- **能做什么**：`session.prompt`、`session.cancel`、`session.setOption`、`conversation.create` 都受监听方 `shareMode=continue` 约束（只读时监听方返回 `EPERM`，提示只读共享不能操作/修改配置/新建会话）；`session.permissionReply` 与 `session.questionReply` 同时要求 `shareMode=continue` 且监听方对该访问方的 `approve=peer`，只读模式下服务端直接 `EPERM`；`conversation.history`/`attach` 在 `off` 时 `EPERM`；`catalog.pull` 在 `off` 时返回空目录（`peer.info` 仍返回基础信息供访问方显示在线状态与审批方式）。
+- **较粗的校验（如实）**：`shareMode` 仍是全局值，不按工作区/会话细分；`conversation.detach` 只清除登记、不按 `shareMode` 拒绝（没有破坏性影响）；`session.permissionReply`/`session.questionReply` 除 `approve=peer` 外还要求 `shareMode === "continue"` 且会话存在/属于共享范围，只读模式下由监听方直接拒绝（不依赖访问方 UI）；`conversation.history` 在 `read` 与 `continue` 下都可读全部会话历史，但历史按 5 MiB 上限截断。`conversation.history` 的返回内容可能含工具调用的输入/输出摘要，仍受共享模式约束；`workspace.list`/`workspace.read` 只校验 `off` 与文件必须位于工作区内，`read`/`continue` 都可只读浏览全部共享工作区文件。
 - **审批默认在被访问方**：每台电脑始终保留自己界面上的允许/拒绝与取消权；把某 peer 的 `approve` 改为 `peer` 等于允许对方代批本机上的工具请求，本机可随时改回。`continue` 模式下能发消息的访问方也能取消回合。
 - **断开 ≠ 撤销**：`断开`/`peer.detached` 只切断某个方向并暂停该方向的自动回连；配对、token 与身份仍然有效，恢复后（本机点“重新连接”、重启、或对方重新连入）仍按原配对信任放行。要真正收回对方的访问权，必须**取消配对**（或关闭本机监听使新连接无法建立；但关闭监听不会删除配对记录，重新打开后对方仍可连入）。
 - **撤销**：取消配对删除本机信任记录、关闭双向连接，并在仍可达的连接上通知对方（`peer.revoked`）；没有“吊销 token 但保留配对”，也没有授权列表/过期时间。对方完全离线时旧记录仍在，重连会被 `ENOTRUSTED` 拒绝（与旧版相同的诚实限制）。
@@ -286,13 +289,13 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每�
 
 - **仅局域网、无中继**：两台机器必须能直接互访（同子网或路由可达）；不能跨 NAT/公网；没有 TLS 证书/PKI 或 mDNS。
 - **发现是明文**：开启“允许被发现”后，局域网内任何人都能通过 UDP 探测得到 `peerId`、显示名、主机名、平台、TCP 端口与源地址，也能向端口发垃圾数据（未配对连接只做基本帧解析，会被忽略或断开）。未开启发现时仍监听 TCP，未配对连接在 `hello` 阶段被 `ENOTRUSTED` 拒绝。
-- **配对依赖 6 位码与用户核对**：被配对方必须点“允许”，屏幕上的配对码要由可信渠道告知发起方；但 6 位码空间只有 10⁶ 且配对尝试没有速率限制，能主动中间人的局域网攻击者理论上可在 120 秒内枚举配对码（配对通道由 X25519 保护，但中间人可分别与两端协商并枚举 code 推导配对密钥）。因此**应在可信局域网内配对**；配对完成后的连接有 token + 身份签名，不依赖配对码。
-- **监听端点公告的边界**：`listen` 只影响“对方向哪里拨号”，不授予访问权。`peer.endpoint` 公告在已认证的加密连接上传输；`pair.begin`/`pair.challenge`/`hello`/`hello.ok.self` 里的 `listen` 在明文阶段与配对阶段传输，与发现信息同级，可被局域网观察者看到。伪造/篡改端点最多让对端连错地址、握手被身份校验拒绝或产生大量失败拨号（DoS），不能冒充受信任的电脑；但**扫描/发现应答是明文且未认证**，攻击者可伪造带某个已配对 `peerId` 的 `announce`，把本机该 peer 记录里的地址/监听端口改错——后续连接仍会因身份校验失败而连不上，只会造成该方向离线/失败拨号，不会泄露数据；再次扫描到真实对端或收到 `peer.endpoint` 公告即可恢复。
+- **配对依赖 6 位码与用户核对**：被配对方必须点“允许”，屏幕上的配对码要由可信渠道告知发起方；监听方对每个配对请求累计错误 5 次即作废该请求（并关闭其连接），限制了在线枚举，但单个配对请求内 5 次机会与 10⁶ 码空间仍意味着主动中间人理论上可在多次重新发起配对时反复尝试（配对通道由 X25519 保护，但中间人可分别与两端协商并枚举 code 推导配对密钥）。因此**应在可信局域网内配对**；配对完成后的连接有 token + 身份签名，不依赖配对码。
+- **监听端点公告的边界**：`listen` 只影响“对方向哪里拨号”，不授予访问权。`peer.endpoint` 公告在已认证的加密连接上传输；`pair.begin`/`pair.challenge`/`hello`/`hello.ok.self` 里的 `listen` 在明文阶段与配对阶段传输，与发现信息同级，可被局域网观察者看到。伪造/篡改端点最多让对端连错地址、握手被身份校验拒绝或产生大量失败拨号（DoS），不能冒充受信任的电脑。**扫描/发现应答是明文**：应答可携带 Ed25519 签名（绑定 peerId/port/nonce），新端扫描到已配对电脑时会用其 `identityPub` 验签，**只有验签通过的 `announce` 才会刷新该 peer 记录里的地址/监听端口**；未签名或被篡改的公告只进入界面展示，不落盘。旧版对端不签名，因此扫描不会自动刷新其端点，可用 `peer.endpoint` 公告或手动地址。
 - **无前向保密之外的更强保证**：每条连接有临时 X25519（前向保密），两条连接各自独立；身份私钥与 token 是长期静态密钥，泄露后可冒充该设备，直到对方取消配对。
 - **token/私钥静态存储**：明文存放在 `0600` 文件里，无 keychain/系统凭据库；能读该用户状态目录的人可冒充设备。
 - **访问方被授予的能力不小（两个方向都如此）**：某台电脑被设为 `continue` + `approve=peer` 时，对方可以在它的机器（或它连接的服务器 S）上触发 Harness 工具执行（`a_shell` 只限制 cwd，不限制命令可访问范围）；只应把 `approve` 交给信任的电脑。访问方还能读取该方向共享的全部会话历史，包括消息中出现的代码/密钥片段。由于是双工，双方都要各自评估“我给对方的权限”，不要默认信任对方给出的设置。
 - **无审计与来源**：被访问方无法区分某条消息/审批来自访问方还是本地；没有操作日志。取消配对时若对端离线，对端旧记录仍在（需对端自行取消或重连时被拒）；旧版对端不认识双向 `peer.revoked` 时也不会自动清理。
-- **可用性**：无速率限制/连接上限；`shareMode` 每台电脑只有全局值；无多 peer 隔离；某方向断线时正在进行中的回合不会自动取消（由被访问方取消或等回合结束）；访问方无离线队列；两端都监听时同一对电脑维持两条连接（资源与端口占用翻倍）。
+- **可用性**：监听方有连接总数（128）、每来源连接数（32）、每来源连接速率（20/秒，突发 60）、待配对总数（16）与每来源待配对（4）、配对码错误上限（5 次）、每连接消息速率（500/秒，突发 1000）、pre-auth 空闲超时（20 秒，握手阶段 30 秒）等限额；扫描有互斥与 3 秒冷却，应答方有每来源探测限速。发现应答未签名时无法验证来源，仅影响展示，不刷新已配对记录。`shareMode` 每台电脑只有全局值；无多 peer 隔离；某方向断线时正在进行中的回合不会自动取消（由被访问方取消或等回合结束）；访问方无离线队列；两端都监听时同一对电脑维持两条连接（资源与端口占用翻倍）。配对仍不做 TLS、配对码尝试次数只在单个配对请求内计数（重新发起会重置）。
 - **数据边界**：不传文件；只有会话元数据与消息（含工具调用标题/输入摘要/输出摘要）经对等连接传输。
 
 ## 8. 使用步骤
@@ -328,14 +331,14 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每�
 - **不复制文件、无文件浏览**：文件只在被访问方（或其服务器 S）；访问方看不到文件树/文件内容，只能通过会话消息了解。
 - **不做移交/接管**：没有 epoch/lease、没有 `resume`/`load` 迁移；两个方向都是就地访问，不会把会话搬到对方电脑。
 - **手动断开即暂停**：某方向断开后不会自动回连，必须在该方向点“重新连接”或重启应用；对方访问本机的方向被本机断开后，对方自己点“重新连接”即可恢复（`detached` 暂停可被 `peer.reconnect` 解除），但对方手动断开自己访问本机的方向后不会被本机的“对方访问我 → 重新连接”绕过。
-- **自动连接是尽力而为**：`autoConnectPeers()` 只在启动时尝试一轮；没有后台定时重连/退避循环；断线后靠入站连接、`peer.endpoint` 公告或用户点“重新连接”恢复。自动连接失败时只保留配对，不自动重试。
+- **自动连接是尽力而为**：`autoConnectPeers()` 只在启动时尝试一轮；之后出站连接意外断开会自动按指数退避重连（2 秒起、上限 30 秒），`manual`/`detached` 暂停时不会自动重连；断线后也可靠入站连接、`peer.endpoint` 公告或用户点“重新连接”恢复。自动连接失败时只保留配对。
 - **旧/新混用**：旧版对等端只支持单向（旧端不带 `listen`、不认识 `peer.endpoint`/`peer.reconnect`/`peer.detached`）。混合时退化为旧单向行为：只有知道对方端点的一侧能拨号、旧端不会自动回连、旧端可能忽略双向 `peer.revoked`。升级一侧即可，无需重新配对；旧记录迁移见 §7.1。
 - **多 peer**：实现上可同时存在多个已配对/已连接 peer（每个 peer 最多两个方向），但第一版没有多 peer 的占用/隔离/审计，按单对 peer 场景设计与验证；同一 peer 同一方向重连会替换旧连接，两个方向各自独立。
 - **审批可能久等**：默认由被访问方确认，对方不在或没看到时请求会挂着；访问方无法代批（除非被访问方把该 peer 改为 `approve=peer`）；无超时自动拒绝/转交；无审计。
-- **授权粒度较粗**：`shareMode` 与 `approve` 都是每台电脑对“别人访问我”的全局设置，不能按工作区/会话细分；只读拦截覆盖 `prompt`/`cancel`/`setOption`/`create`/`history`/`attach`，但 `detach` 不做只读校验；`attach`/`detach` 只做登记，不参与事件过滤。访问方界面在只读/离线时也会禁用相应控件。
+- **授权粒度较粗**：`shareMode` 与 `approve` 都是每台电脑对“别人访问我”的全局设置，不能按工作区/会话细分；只读拦截由监听方服务端执行，覆盖 `prompt`/`cancel`/`setOption`/`create`/`permissionReply`（`history`/`attach` 允许只读），`detach` 不做只读校验。附着集合（拉取历史或显式 `attach`）控制会话事件的广播范围，但不单独授权——能拉取历史的访问方就能收到对应会话事件。访问方界面在只读/离线时也会禁用相应控件。
 - **端口/地址变化的跟随仍有边界**：监听端口被占用换临时端口、开关监听时，已连接的对方能收到 `peer.endpoint` 公告并更新记录；再次扫描到对方也会刷新；只是未连接且不在扫描范围时（例如对方离线后换了地址/端口，或旧版对端）不会自动跟随，需重新扫描/手动地址/让对端先连入。监听地址仍是 `0.0.0.0`，不支持只绑单网卡。
 - **没有 actor/审计日志**：访问方的消息在被访问方与本地消息无法区分；任一侧离线时取消配对不会自动清掉离线方的旧记录（重连被 `ENOTRUSTED` 拒绝）。
-- **配对阶段的安全限制**：见 §7.5（6 位码无速率限制、发现与握手明文、无 TLS 证书、token/私钥明文落盘、明文扫描应答可被伪造诱导错误端点）。
+- **配对阶段的安全限制**：见 §7.5（配对码每个请求 5 次错误后作废、发现与握手明文、无 TLS 证书、token/私钥明文落盘、发现应答未签名只用于展示）。
 - **Windows**：对等代码平台中立（`node:net`/`node:dgram`/`node:crypto`）。已在真实 Windows 11 上验证：旧单向设计时期的同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机（历史记录见 §10.4），以及**双工版本与 Linux 真机互为两端**（双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连、旧记录迁移，见 §10.4）；两台物理 Windows 机器之间的完整 GUI 流程仍未实测；双工要求两台都放行入站端口，`0600` 语义不生效。
 - **没有 mDNS、公网中继、多主机 fabric、多跳 mesh**。
 
@@ -344,6 +347,8 @@ Host 协议 v2 完全不变（见 [docs/protocol.md](protocol.md) §9）。每�
 ### 10.1 自动化测试
 
 `tests/peer-unit.test.mjs`（纯单元测试，无需网络/进程）：Ed25519 身份与签名、X25519 ECDH、配对/握手 proof、AES-256-GCM 记录层（方向/序号 AAD、篡改失败）、`pair.accepted` 密封载荷、发现帧编解码、目标选择（广播地址、单播扫描的 /24 限制与自身/网络地址跳过）、回环 `PeerResponder` 应答；`PeerStore` 的“开启监听即共享 / 旧 `enabled=true`+`off` 迁移”、`listen` 公告校验（`normalizeListen`）、旧 `role` 记录迁移（guest→按保存端口监听、owner→不监听、无效端口→禁用、`role` 被移除）、`addPeer`/`updatePeer` 对 `listen` 的规范化与 `role` 清理。
+
+`tests/peer-robustness.test.mjs`（新增，纯单元/回环）：帧上限与拆行（先拆行再按行限长、`ETOOBIG` 发包错误）、历史 5 MiB 截断（`truncated`）、发现公告签名/过期钳制/字段校验、应答方每来源探测限速、`PeerServer.stop()` 立即销毁未认证连接、配对码 5 次错误作废、只读/owner 的 `permissionReply` 等服务端拒绝、拉取历史登记附着并按附着过滤广播、被替换连接的迟到 `close` 不覆盖新状态且 `disconnect` 只发一次事件、损坏的 `peers.json`/`peer-identity.json` 备份为 `.corrupt-*` 且加载时不覆盖。
 
 `tests/peer.test.mjs`：
 

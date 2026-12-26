@@ -2,13 +2,14 @@
 // its harnesses, create a conversation whose workspace lives on A or B and
 // whose tools run on A, B, or both, and stream ACP events.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -41,6 +42,74 @@ const STATUS_LABELS = {
   idle: "就绪",
 };
 
+// The Host times out session.prompt after 30 minutes; wait a little longer so
+// the Host's timeout error (and its turn cleanup) is what reaches the UI
+// instead of a client-only timeout while the Host may still be running.
+const HOST_PROMPT_TIMEOUT_MS = 30 * 60 * 1000;
+const PROMPT_TIMEOUT_MS = HOST_PROMPT_TIMEOUT_MS + 60_000;
+// Host session.create covers initialize (30s) + session/new (60s), plus
+// discovery/mount setup on slower servers.
+const SESSION_CREATE_TIMEOUT_MS = 150_000;
+
+// ---------------------------------------------------------------------------
+// History limits
+// ---------------------------------------------------------------------------
+
+// Only a bounded number of conversation histories stay resident in the main
+// process. Idle histories are dropped after being persisted and reloaded from
+// their JSONL log on demand (the log is the source of truth).
+const MAX_LOADED_HISTORIES = 12;
+
+// JSONL compaction: rewrite the log with only the latest snapshot per message
+// once duplicate records dominate the file or it grows too large.
+const LOG_COMPACT_MIN_RECORDS = 120;
+const LOG_COMPACT_MAX_BYTES = 8 * 1024 * 1024;
+
+// Tool payloads shown in the UI and persisted in the conversation log are
+// bounded so one tool call cannot make a message/event several MB large. The
+// model/harness side never receives these truncated copies.
+export const TOOL_RAW_INPUT_LIMIT = 4000;
+export const TOOL_SUMMARY_LIMIT = 20000;
+export const TOOL_TITLE_LIMIT = 500;
+export const THOUGHT_BLOCK_LIMIT = 200_000;
+export const TEXT_BLOCK_LIMIT = 1_000_000;
+/** Maximum messages returned by one paginated history request. */
+export const MAX_HISTORY_PAGE_SIZE = 1000;
+
+/** Truncate text to `limit` characters with a readable marker (result <= limit). */
+export function truncateDisplayText(value, limit) {
+  if (typeof value !== "string" || value.length <= limit) return value;
+  const note = `\n…（内容过长已截断，原文 ${value.length} 字符）`;
+  if (limit <= note.length) return value.slice(0, Math.max(0, limit));
+  return value.slice(0, limit - note.length) + note;
+}
+
+/** Validate history paging options for getConversationMessages(). */
+export function normalizeHistoryOptions(options) {
+  if (options === undefined || options === null) return { limit: undefined, before: undefined };
+  if (typeof options !== "object" || Array.isArray(options)) {
+    return { error: "无效的历史分页参数" };
+  }
+  let limit;
+  let before;
+  if (options.limit !== undefined && options.limit !== null) {
+    if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > MAX_HISTORY_PAGE_SIZE) {
+      return { error: `无效的分页条数（1-${MAX_HISTORY_PAGE_SIZE}）` };
+    }
+    limit = options.limit;
+  }
+  if (options.before !== undefined && options.before !== null) {
+    if (!Number.isInteger(options.before) || options.before < 0) {
+      return { error: "无效的历史位置" };
+    }
+    before = options.before;
+  }
+  if (before !== undefined && limit === undefined) {
+    return { error: "分页参数缺少 limit" };
+  }
+  return { limit, before };
+}
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -51,6 +120,18 @@ function errorMessage(error) {
 
 function errorCodeOf(error) {
   return typeof error?.code === "string" && error.code ? error.code : null;
+}
+
+/**
+ * Compact fingerprint for the persisted-message cache. Keeping the full JSON
+ * string of every message in memory would double the conversation footprint.
+ */
+function messageFingerprint(message) {
+  return createHash("sha1").update(JSON.stringify(message)).digest("base64");
+}
+
+function jsonFingerprint(json) {
+  return createHash("sha1").update(json).digest("base64");
 }
 
 /** Store a conversation error together with its code so the UI can classify it. */
@@ -64,6 +145,35 @@ function clearConversationError(conv) {
   conv.error = null;
   conv.errorCode = null;
   conv.errorInfo = null;
+}
+
+/** Normalize a Host `session.question` payload into the stored pending shape. */
+function normalizePendingQuestion(params) {
+  if (!params || typeof params !== "object" || typeof params.requestId !== "string" || !params.requestId) return null;
+  const schema = params.requestedSchema;
+  return {
+    requestId: params.requestId,
+    turnId: typeof params.turnId === "string" ? params.turnId : null,
+    mode: "form",
+    message: typeof params.message === "string" && params.message ? params.message : "需要你的回答",
+    requestedSchema:
+      schema && typeof schema === "object" && !Array.isArray(schema)
+        ? schema
+        : { type: "object", properties: {} },
+    toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : null,
+  };
+}
+
+/** Append or replace one pending question, preserving arrival order. */
+function upsertPendingQuestion(conv, question) {
+  if (!Array.isArray(conv.pendingQuestions)) conv.pendingQuestions = [];
+  conv.pendingQuestions = conv.pendingQuestions.filter((item) => item.requestId !== question.requestId);
+  conv.pendingQuestions.push(question);
+}
+
+function clearPendingQuestions(conv) {
+  if (Array.isArray(conv.pendingQuestions) && conv.pendingQuestions.length === 0) return;
+  conv.pendingQuestions = [];
 }
 
 /** Drop bogus version strings (e.g. a `--version` error line) saved by older hosts. */
@@ -300,33 +410,81 @@ function matchHarnessOnServer(rt, conv) {
 }
 
 /**
- * Read one conversation's message log. Each line is a complete message
- * snapshot; later snapshots for the same message id win, so in-place updates
- * (streaming assistant text, tool status) can be appended without rewriting
- * the file. A torn trailing line is ignored.
+ * Read one conversation's message log with bookkeeping for lazy loading and
+ * compaction. Each line is a complete message snapshot; later snapshots for
+ * the same message id win, so in-place updates (streaming assistant text,
+ * tool status) can be appended without rewriting the file. A torn trailing
+ * line or an unparsable record is ignored.
  */
-export function readConversationLog(file) {
-  if (!existsSync(file)) return [];
-  const byId = new Map();
+export function readConversationLogWithStats(file) {
+  const empty = {
+    messages: [],
+    recordCount: 0,
+    invalidLines: 0,
+    bytes: 0,
+    rawText: "",
+    header: null,
+  };
+  if (!existsSync(file)) return empty;
   let text;
   try {
     text = readFileSync(file, "utf8");
   } catch {
-    return [];
+    return empty;
   }
+  const byId = new Map();
+  let header = null;
+  let recordCount = 0;
+  let invalidLines = 0;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let record;
     try {
       record = JSON.parse(line);
     } catch {
+      invalidLines += 1;
       continue;
     }
     if (record?.type === "message" && record.message && typeof record.message.id === "string") {
       byId.set(record.message.id, record.message);
+      recordCount += 1;
+    } else if (record?.type === "header") {
+      if (!header) header = record;
+    } else {
+      invalidLines += 1;
     }
   }
-  return [...byId.values()];
+  return {
+    messages: [...byId.values()],
+    recordCount,
+    invalidLines,
+    bytes: Buffer.byteLength(text),
+    rawText: text,
+    header,
+  };
+}
+
+/** Read one conversation's message log as the latest snapshot of each message. */
+export function readConversationLog(file) {
+  return readConversationLogWithStats(file).messages;
+}
+
+/** Serialize a conversation log: one header line, then the latest snapshot per message in order. */
+export function serializeConversationLog(conversationId, messages, { createdAt = nowIso() } = {}) {
+  const lines = [JSON.stringify({ type: "header", version: 1, conversationId, createdAt })];
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message?.id) continue;
+    lines.push(`{"type":"message","message":${JSON.stringify(message)}}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Atomically replace a file (temp file in the same directory + rename). */
+function writeFileAtomicSync(file, content, mode = 0o600) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  writeFileSync(tmp, content, { mode });
+  renameSync(tmp, file);
 }
 
 function normalizeToolStatus(raw) {
@@ -401,6 +559,58 @@ export function prettyToolTitle(title, rawInput) {
   return title;
 }
 
+function safeJsonStringify(value) {
+  try {
+    return typeof value === "string" ? value : JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Bound tool-call payloads in a display update before they are stored in a
+ * message, broadcast to peers, or sent to the renderer. The harness/model
+ * never receives this copy, so prompt context is unaffected.
+ */
+export function sanitizeDisplayUpdate(update) {
+  if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+    return update;
+  }
+  const copy = { ...update };
+  if (typeof copy.title === "string") copy.title = truncateDisplayText(copy.title, TOOL_TITLE_LIMIT);
+  if (copy.rawInput !== undefined) {
+    copy.rawInput = truncateDisplayText(safeJsonStringify(copy.rawInput), TOOL_RAW_INPUT_LIMIT);
+  }
+  if (copy.rawOutput !== undefined) {
+    copy.rawOutput = truncateDisplayText(safeJsonStringify(copy.rawOutput), TOOL_SUMMARY_LIMIT);
+  }
+  if (copy.content !== undefined) {
+    const summary = toolSummary(copy.content);
+    copy.content = summary === null ? [] : [{ type: "text", text: truncateDisplayText(summary, TOOL_SUMMARY_LIMIT) }];
+  }
+  return copy;
+}
+
+/** Bound a permission request's toolCall payload for display and persistence. */
+export function sanitizePermissionToolCall(toolCall) {
+  if (!toolCall || typeof toolCall !== "object") return {};
+  const copy = { ...toolCall };
+  if (typeof copy.title === "string") copy.title = truncateDisplayText(copy.title, TOOL_TITLE_LIMIT);
+  if (copy.rawInput !== undefined) {
+    copy.rawInput = truncateDisplayText(safeJsonStringify(copy.rawInput), TOOL_RAW_INPUT_LIMIT);
+  }
+  return copy;
+}
+
+/** Append streamed text while keeping the block bounded. */
+function appendBoundedText(block, field, chunk, limit) {
+  const current = typeof block[field] === "string" ? block[field] : "";
+  if (current.length >= limit) return;
+  const combined = current + chunk;
+  block[field] = combined.length > limit ? truncateDisplayText(combined, limit) : combined;
+}
+
 export class Controller extends EventEmitter {
   constructor({
     statePath,
@@ -428,8 +638,20 @@ export class Controller extends EventEmitter {
     this.pluginManager.setCoreCall((pluginId, method, params) =>
       this.handlePluginCall(pluginId, method, params),
     );
-    /** convId -> Map(messageId -> last persisted JSON string) */
+    /** convId -> Map(messageId -> fingerprint of the last persisted snapshot) */
     this.persistedMessages = new Map();
+    /**
+     * convId -> in-memory message array for local conversations whose log has
+     * been loaded. Conversations absent from this map are loaded lazily from
+     * their JSONL file when first accessed (conv.messages getter or paging).
+     */
+    this.messageCache = new Map();
+    /** Loaded history order for simple LRU eviction. */
+    this.historyOrder = [];
+    /** convId -> { recordCount, bytes, header } for compaction decisions. */
+    this.logStats = new Map();
+    /** Number of JSONL history reads; used by tests to prove load() is lazy. */
+    this.historyReadCount = 0;
     this.state = {
       version: 3,
       profiles: [],
@@ -440,9 +662,20 @@ export class Controller extends EventEmitter {
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
+    /** profileId -> monotonic counter invalidating in-flight connectProfile calls. */
+    this.connectGenerations = new Map();
+    /** convId -> host session id whose harness exited; remembered for a later delete. */
+    this.endedHostSessionIds = new Map();
+    /** Cached result of ensureSftpKey(); avoids running ssh-keygen on every mount. */
+    this.sftpKeyCache = null;
     this.saveTimer = null;
     this.emitTimer = null;
     this.broadcastQueued = false;
+    /** conversationId -> monotonic revision of its message list (for renderer cache validation). */
+    this.messageRevisions = new Map();
+    /** Pending per-message updates to push to the renderer, keyed by conversationId + messageId. */
+    this.pendingMessageEvents = new Map();
+    this.messageEventTimer = null;
     this.loaded = false;
     this.initPeer();
   }
@@ -496,17 +729,19 @@ export class Controller extends EventEmitter {
     for (const conv of this.state.conversations) {
       // v3: messages live in per-conversation JSONL logs, not state.json.
       if (Array.isArray(conv.messages)) {
+        // Legacy state files still embed messages; migrate them to JSONL once.
         const legacyMessages = conv.messages;
+        delete conv.messages;
         this.writeConversationLog(conv, legacyMessages);
-        conv.messages = legacyMessages;
+        this.attachConversationHistory(conv, legacyMessages);
       } else {
-        const file = this.conversationLogPath(conv.id);
-        conv.messages = readConversationLog(file);
-        const cache = new Map();
-        for (const message of conv.messages) {
-          if (message?.id) cache.set(message.id, JSON.stringify(message));
+        // Messages are loaded lazily on first access; startup only reads the
+        // conversation metadata (including the carried messageCount).
+        if (conv.messages !== undefined) delete conv.messages;
+        this.attachConversationHistory(conv);
+        if (!Number.isInteger(conv.messageCount) || conv.messageCount < 0) {
+          delete conv.messageCount;
         }
-        this.persistedMessages.set(conv.id, cache);
       }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
       // Older state files predate per-profile native session tracking. Seed the
@@ -516,7 +751,10 @@ export class Controller extends EventEmitter {
       if (conv.profileId) {
         const existingEntry = nativeSessionEntry(conv, conv.profileId);
         const entryId = existingEntry?.nativeSessionId || conv.nativeSessionId || null;
-        const fallbackWatermark = entryId ? conv.messages.length : 0;
+        // Without a stored count (state written before messageCount existed)
+        // assume 0 so a legacy session re-receives history instead of losing it.
+        const knownCount = Number.isInteger(conv.messageCount) ? conv.messageCount : 0;
+        const fallbackWatermark = entryId ? knownCount : 0;
         setNativeSessionEntry(conv, conv.profileId, {
           nativeSessionId: entryId,
           watermark: existingEntry
@@ -545,11 +783,12 @@ export class Controller extends EventEmitter {
         conv.cancelling = false;
       }
       conv.pendingPermission = null;
+      clearPendingQuestions(conv);
     }
     this.loaded = true;
     this.afterPeerLoad();
     this.pluginManager.load();
-    this.save();
+    this.flush();
     this.emitState();
   }
 
@@ -558,21 +797,144 @@ export class Controller extends EventEmitter {
     return join(this.conversationsDir, `${safe}.jsonl`);
   }
 
+  // -------------------------------------------------------------------------
+  // Conversation history storage
+  // -------------------------------------------------------------------------
+
+  /**
+   * Install the lazy `messages` accessor on a conversation object. Local
+   * conversations keep the array in `messageCache`; the accessor loads it
+   * from the JSONL log on first access. The property is non-enumerable so
+   * metadata copies (`{...conv}`, saveNow) never trigger a load.
+   */
+  attachConversationHistory(conv, messages = null) {
+    if (Object.prototype.hasOwnProperty.call(conv, "messages")) delete conv.messages;
+    const self = this;
+    Object.defineProperty(conv, "messages", {
+      configurable: true,
+      enumerable: false,
+      get() {
+        return self.messageArrayFor(conv);
+      },
+      set(value) {
+        self.setConversationHistory(conv, value);
+      },
+    });
+    if (Array.isArray(messages)) this.setConversationHistory(conv, messages);
+  }
+
+  isSharedConversation(conv) {
+    return Boolean(conv && this.sharedConversations?.get?.(conv.id) === conv);
+  }
+
+  isHistoryLoaded(conv) {
+    return Boolean(conv && this.messageCache.has(conv.id));
+  }
+
+  /** Put a fully loaded message array into the in-memory cache. */
+  setConversationHistory(conv, messages) {
+    const list = Array.isArray(messages) ? messages : [];
+    this.messageCache.set(conv.id, list);
+    conv.messageCount = list.length;
+    const cache = new Map();
+    for (const message of list) {
+      if (message?.id) cache.set(message.id, messageFingerprint(message));
+    }
+    this.persistedMessages.set(conv.id, cache);
+    this.touchHistory(conv.id);
+  }
+
+  touchHistory(conversationId) {
+    this.historyOrder = this.historyOrder.filter((id) => id !== conversationId);
+    this.historyOrder.push(conversationId);
+  }
+
+  /**
+   * The message array for a local conversation. Loads the JSONL log on first
+   * access (synchronously, to keep existing synchronous callers working).
+   */
+  messageArrayFor(conv) {
+    if (this.isSharedConversation(conv)) return Array.isArray(conv.messages) ? conv.messages : [];
+    const cached = this.messageCache.get(conv.id);
+    if (cached) {
+      this.touchHistory(conv.id);
+      return cached;
+    }
+    const stats = readConversationLogWithStats(this.conversationLogPath(conv.id));
+    this.historyReadCount += 1;
+    this.logStats.set(conv.id, { recordCount: stats.recordCount, bytes: stats.bytes, header: stats.header });
+    this.setConversationHistory(conv, stats.messages);
+    this.evictHistories(conv.id);
+    return this.messageCache.get(conv.id) || [];
+  }
+
+  /**
+   * Bound main-process memory: drop the least-recently-used idle histories
+   * when too many conversations are loaded. Running/starting conversations
+   * and those with pending permissions are never evicted.
+   */
+  evictHistories(keepId = null) {
+    while (this.messageCache.size > MAX_LOADED_HISTORIES) {
+      let victim = null;
+      for (const id of this.historyOrder) {
+        if (id === keepId) continue;
+        const conv = this.findConversation(id);
+        if (!conv) {
+          victim = id;
+          break;
+        }
+        if (conv.status === "running" || conv.status === "starting") continue;
+        const rt = this.runtime.get(id);
+        if (rt?.running || rt?.starting || rt?.cancelRequested) continue;
+        if (conv.pendingPermission) continue;
+        victim = id;
+        break;
+      }
+      if (!victim) break;
+      this.messageCache.delete(victim);
+      this.historyOrder = this.historyOrder.filter((id) => id !== victim);
+      this.persistedMessages.delete(victim);
+      this.logStats.delete(victim);
+    }
+  }
+
+  /**
+   * Number of messages without necessarily loading a history. Shared
+   * conversations keep their mirror in memory. `load: true` resolves an
+   * unknown legacy count by reading the log.
+   */
+  conversationMessageCount(conv, { load = false } = {}) {
+    if (!conv) return undefined;
+    if (this.isSharedConversation(conv)) {
+      if (Array.isArray(conv.messages)) return conv.messages.length;
+      return Number.isInteger(conv.messageCount) && conv.messageCount >= 0 ? conv.messageCount : 0;
+    }
+    const cached = this.messageCache.get(conv.id);
+    if (cached) return cached.length;
+    if (Number.isInteger(conv.messageCount) && conv.messageCount >= 0) return conv.messageCount;
+    if (load) return this.messageArrayFor(conv).length;
+    return undefined;
+  }
+
+  noteMessageCount(conv, count) {
+    if (!conv || this.isSharedConversation(conv)) return;
+    const next = Number.isInteger(count) && count >= 0 ? count : 0;
+    if (conv.messageCount === next) return;
+    conv.messageCount = next;
+    if (this.loaded) this.save();
+  }
+
   /** Replace a conversation's log with the given messages (migration only). */
   writeConversationLog(conv, messages) {
-    mkdirSync(this.conversationsDir, { recursive: true });
+    const list = (Array.isArray(messages) ? messages : []).filter((message) => message?.id);
+    const content = serializeConversationLog(conv.id, list);
+    writeFileAtomicSync(this.conversationLogPath(conv.id), content);
     const cache = new Map();
-    const lines = [
-      JSON.stringify({ type: "header", version: 1, conversationId: conv.id, createdAt: nowIso() }),
-    ];
-    for (const message of messages) {
-      if (!message?.id) continue;
-      const json = JSON.stringify(message);
-      cache.set(message.id, json);
-      lines.push(JSON.stringify({ type: "message", message }));
+    for (const message of list) {
+      cache.set(message.id, messageFingerprint(message));
     }
-    writeFileSync(this.conversationLogPath(conv.id), `${lines.join("\n")}\n`, { mode: 0o600 });
     this.persistedMessages.set(conv.id, cache);
+    this.logStats.set(conv.id, { recordCount: list.length, bytes: Buffer.byteLength(content), header: null });
   }
 
   /**
@@ -582,42 +944,148 @@ export class Controller extends EventEmitter {
    */
   persistMessages(conv, messages = conv.messages) {
     if (!this.loaded || !conv?.id || !Array.isArray(messages)) return;
+    // Make sure the fingerprint cache reflects what is already on disk (the
+    // history may still be lazy after a restart or after LRU eviction).
+    if (!this.isHistoryLoaded(conv)) this.messageArrayFor(conv);
     let cache = this.persistedMessages.get(conv.id);
     if (!cache) {
       cache = new Map();
       this.persistedMessages.set(conv.id, cache);
     }
-    const lines = [];
+    const pending = [];
     for (const message of messages) {
       if (!message?.id) continue;
       const json = JSON.stringify(message);
-      if (cache.get(message.id) === json) continue;
-      cache.set(message.id, json);
-      lines.push(JSON.stringify({ type: "message", message }));
+      const fingerprint = jsonFingerprint(json);
+      if (cache.get(message.id) === fingerprint) continue;
+      pending.push({ id: message.id, fingerprint, line: `{"type":"message","message":${json}}` });
     }
-    if (!lines.length) return;
+    if (!pending.length) return;
     try {
       mkdirSync(this.conversationsDir, { recursive: true });
       const file = this.conversationLogPath(conv.id);
+      const knownCount = Number.isInteger(conv.messageCount) ? conv.messageCount : 0;
+      const stats = this.logStats.get(conv.id) || {
+        // Lower bound for an existing log written by a previous process: every
+        // current message has at least one record on disk.
+        recordCount: existsSync(file) ? knownCount : 0,
+        bytes: existsSync(file) ? statSync(file).size : 0,
+        header: null,
+      };
       if (!existsSync(file)) {
-        appendFileSync(
-          file,
-          JSON.stringify({ type: "header", version: 1, conversationId: conv.id, createdAt: nowIso() }) + "\n",
-          { mode: 0o600 },
-        );
+        const headerLine = JSON.stringify({
+          type: "header",
+          version: 1,
+          conversationId: conv.id,
+          createdAt: nowIso(),
+        });
+        appendFileSync(file, headerLine + "\n", { mode: 0o600 });
+        stats.bytes += Buffer.byteLength(headerLine + "\n");
       }
-      appendFileSync(file, lines.join("\n") + "\n", { mode: 0o600 });
+      const payload = pending.map((entry) => entry.line).join("\n") + "\n";
+      appendFileSync(file, payload, { mode: 0o600 });
+      for (const entry of pending) cache.set(entry.id, entry.fingerprint);
+      stats.recordCount += pending.length;
+      stats.bytes += Buffer.byteLength(payload);
+      this.logStats.set(conv.id, stats);
+      this.maybeCompactConversationLog(conv);
     } catch {
       /* persistence failures must not break the session */
     }
   }
 
+  /** Compact a conversation log when duplicate snapshots dominate it. */
+  maybeCompactConversationLog(conv) {
+    const stats = this.logStats.get(conv.id);
+    if (!stats) return;
+    const count = this.isHistoryLoaded(conv)
+      ? (this.messageCache.get(conv.id) || []).length
+      : Number.isInteger(conv.messageCount)
+        ? conv.messageCount
+        : 0;
+    const duplicateHeavy =
+      stats.recordCount >= LOG_COMPACT_MIN_RECORDS &&
+      stats.recordCount > Math.max(count * 2, count + LOG_COMPACT_MIN_RECORDS);
+    const oversized = stats.bytes > LOG_COMPACT_MAX_BYTES;
+    if (!duplicateHeavy && !oversized) return;
+    try {
+      this.compactConversationLog(conv.id);
+    } catch {
+      /* compaction is best-effort */
+    }
+  }
+
+  /**
+   * Rewrite a conversation log with only the latest snapshot per message (in
+   * first-seen order), dropping duplicate earlier snapshots, torn lines and
+   * unparsable records. Atomic (tmp + rename) and idempotent.
+   */
+  compactConversationLog(conversationId) {
+    const id = typeof conversationId === "string" ? conversationId : conversationId?.id;
+    if (!id) return { ok: false, error: "会话不存在" };
+    const file = this.conversationLogPath(id);
+    if (!existsSync(file)) {
+      return {
+        ok: true,
+        compacted: false,
+        beforeRecords: 0,
+        afterRecords: 0,
+        beforeBytes: 0,
+        afterBytes: 0,
+      };
+    }
+    const stats = readConversationLogWithStats(file);
+    this.historyReadCount += 1;
+    const createdAt =
+      stats.header && typeof stats.header.createdAt === "string" ? stats.header.createdAt : nowIso();
+    const content = serializeConversationLog(id, stats.messages, { createdAt });
+    const afterBytes = Buffer.byteLength(content);
+    const result = {
+      ok: true,
+      compacted: false,
+      beforeRecords: stats.recordCount + stats.invalidLines,
+      afterRecords: stats.messages.length,
+      beforeBytes: stats.bytes,
+      afterBytes,
+    };
+    if (stats.rawText !== content) {
+      writeFileAtomicSync(file, content);
+      result.compacted = true;
+    }
+    this.logStats.set(id, { recordCount: stats.messages.length, bytes: afterBytes, header: stats.header });
+    // The latest snapshot in the log is the persisted source of truth for
+    // loaded histories; unloaded ones only keep their finger-print cache if it
+    // was already present (compacting must not pull histories into memory).
+    if (this.messageCache.has(id)) {
+      const cache = new Map();
+      for (const message of stats.messages) {
+        if (message?.id) cache.set(message.id, messageFingerprint(message));
+      }
+      this.persistedMessages.set(id, cache);
+    }
+    return result;
+  }
+
+  /** Explicit compaction pass over every local conversation log. */
+  compactAllConversationLogs() {
+    const results = [];
+    for (const conv of this.state.conversations) {
+      if (!existsSync(this.conversationLogPath(conv.id))) continue;
+      results.push({ conversationId: conv.id, ...this.compactConversationLog(conv.id) });
+    }
+    return results;
+  }
+
   /** Persist the newest assistant message (partial or complete). */
   persistLatestAssistant(conv) {
-    if (!conv || !Array.isArray(conv.messages)) return;
-    for (let i = conv.messages.length - 1; i >= 0; i--) {
-      if (conv.messages[i]?.role === "assistant") {
-        this.persistMessages(conv, [conv.messages[i]]);
+    // Only loaded local histories can have unsaved in-memory changes.
+    if (!conv || this.isSharedConversation(conv) || !this.isHistoryLoaded(conv)) return;
+    const messages = this.messageCache.get(conv.id);
+    if (!Array.isArray(messages)) return;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "assistant") {
+        this.persistMessages(conv, [messages[i]]);
+        this.emitConversationMessage(conv.id, messages[i]);
         return;
       }
     }
@@ -642,10 +1110,20 @@ export class Controller extends EventEmitter {
       mkdirSync(dirname(this.statePath), { recursive: true });
       const tmp = `${this.statePath}.tmp`;
       // Messages are stored separately in per-conversation JSONL logs.
+      // Copy metadata with Object.keys instead of destructuring so a lazy
+      // `messages` getter is never invoked while saving.
+      const stripMessages = (conv) => {
+        const meta = {};
+        for (const key of Object.keys(conv)) {
+          if (key === "messages") continue;
+          meta[key] = conv[key];
+        }
+        return meta;
+      };
       const metadata = {
         ...this.state,
         version: 3,
-        conversations: this.state.conversations.map(({ messages, ...meta }) => meta),
+        conversations: this.state.conversations.map(stripMessages),
       };
       writeFileSync(tmp, JSON.stringify(metadata, null, 2), { mode: 0o600 });
       renameSync(tmp, this.statePath);
@@ -722,10 +1200,199 @@ export class Controller extends EventEmitter {
     };
   }
 
+  /**
+   * Snapshot for the renderer: same metadata as getSnapshot() but without
+   * conversation message histories (only their counts). The renderer pulls
+   * messages per selected conversation through getConversationMessages() and
+   * keeps them current from the "conversation-message" events, so streaming
+   * updates no longer serialize every conversation's full history.
+   * getSnapshot() keeps its complete shape for tests and callers that need it.
+   */
+  getRendererSnapshot() {
+    const peerFields = this.peerSnapshotFields();
+    return {
+      profiles: this.state.profiles.map(publicProfile),
+      activeProfileId: this.state.activeProfileId,
+      connection: this.connectionSnapshot(this.state.activeProfileId),
+      connections: this.state.profiles.map((profile) => this.connectionSnapshot(profile.id)),
+      // Never touch conv.messages here: local conversations carry only their
+      // metadata and messageCount, so emitting state does not load logs.
+      conversations: this.state.conversations.map((conv) => this.rendererConversation(conv)),
+      sshAliases: listSshAliases(),
+      loadError: this.lastLoadError || null,
+      plugins: this.pluginManager.list(),
+      ...peerFields,
+      sharedConversations: (peerFields.sharedConversations || []).map((conv) =>
+        this.rendererConversation(conv, { shared: true }),
+      ),
+    };
+  }
+
+  /** Metadata-only copy of a local conversation for the renderer. */
+  rendererConversation(conv, { shared = false } = {}) {
+    const copy = {};
+    for (const key of Object.keys(conv)) {
+      if (key === "messages") continue;
+      copy[key] = conv[key];
+    }
+    if (shared) {
+      // Shared mirrors keep their messages in memory; count them directly.
+      copy.messageCount = Array.isArray(conv.messages)
+        ? conv.messages.length
+        : Number.isInteger(conv.messageCount)
+          ? conv.messageCount
+          : 0;
+      return copy;
+    }
+    const rt = this.runtime.get(conv.id);
+    copy.errorInfo = conv.error
+      ? conv.errorInfo && conv.errorInfo.detail === conv.error
+        ? conv.errorInfo
+        : classifyError(conv.error, conv.errorCode || null)
+      : null;
+    copy.hostSessionActive = Boolean(rt?.hostSessionId);
+    copy.running = Boolean(rt?.running);
+    copy.blockedReason = this.conversationBlockedReason(conv);
+    const count = this.conversationMessageCount(conv);
+    if (count !== undefined) copy.messageCount = count;
+    return copy;
+  }
+
+  /**
+   * Messages of a conversation (local or peer-shared) for the renderer cache.
+   * Without options the complete history is returned (legacy contract).
+   * With `{ limit, before }` returns the window ending at `before` (exclusive,
+   * default total count) containing at most `limit` messages, plus paging
+   * metadata. A windowed read of a lazy conversation does not keep the whole
+   * history in the main process.
+   */
+  getConversationMessages(conversationId, options) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: "会话不存在" };
+    }
+    const conv = this.findConversationAny(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    const paging = normalizeHistoryOptions(options);
+    if (paging.error) return { ok: false, error: paging.error };
+    const { limit, before } = paging;
+    let all;
+    if (this.isSharedConversation(conv)) {
+      all = Array.isArray(conv.messages) ? conv.messages : [];
+    } else if (this.messageCache.has(conv.id)) {
+      all = this.messageCache.get(conv.id) || [];
+    } else if (limit !== undefined) {
+      // Windowed read of a lazy history: parse the log for this request only
+      // and do not keep the entire array resident in the main process.
+      const stats = readConversationLogWithStats(this.conversationLogPath(conv.id));
+      this.historyReadCount += 1;
+      this.logStats.set(conv.id, { recordCount: stats.recordCount, bytes: stats.bytes, header: stats.header });
+      this.noteMessageCount(conv, stats.messages.length);
+      all = stats.messages;
+    } else {
+      all = this.messageArrayFor(conv);
+    }
+    const totalCount = all.length;
+    const end = limit === undefined ? totalCount : Math.min(before ?? totalCount, totalCount);
+    const start = limit === undefined ? 0 : Math.max(0, end - limit);
+    const messages = all.slice(start, end);
+    const hasMore = start > 0;
+    return {
+      ok: true,
+      messages,
+      revision: this.messageRevision(conversationId),
+      totalCount,
+      startIndex: start,
+      hasMore,
+      nextCursor: hasMore ? start : null,
+    };
+  }
+
+  findConversationAny(conversationId) {
+    return this.findConversation(conversationId) || this.sharedConversations?.get?.(conversationId) || null;
+  }
+
+  messageRevision(conversationId) {
+    return this.messageRevisions.get(conversationId) || 0;
+  }
+
+  noteConversationMessageChange(conversationId) {
+    const next = this.messageRevision(conversationId) + 1;
+    this.messageRevisions.set(conversationId, next);
+    return next;
+  }
+
+  /**
+   * Queue a changed message for the renderer. Updates are coalesced per
+   * message and flushed at most once per 40ms, so a streaming turn sends only
+   * the one assistant message that is actually changing.
+   */
+  emitConversationMessage(conversationId, message) {
+    if (!conversationId || !message || typeof message.id !== "string") return;
+    this.noteConversationMessageChange(conversationId);
+    this.pendingMessageEvents.set(`${conversationId}\u0000${message.id}`, {
+      conversationId,
+      message,
+    });
+    this.scheduleMessageEvents();
+  }
+
+  emitConversationMessages(conversationId, messages) {
+    for (const message of Array.isArray(messages) ? messages : []) {
+      this.emitConversationMessage(conversationId, message);
+    }
+  }
+
+  /**
+   * Tell the renderer that a conversation's whole message list was replaced
+   * (peer history sync). Pending single-message updates for it are subsumed.
+   */
+  emitConversationMessagesReset(conversationId) {
+    if (!conversationId) return;
+    const conv = this.findConversationAny(conversationId);
+    if (!conv) return;
+    const revision = this.noteConversationMessageChange(conversationId);
+    for (const [key, pending] of [...this.pendingMessageEvents]) {
+      if (pending.conversationId === conversationId) this.pendingMessageEvents.delete(key);
+    }
+    this.emit("conversation-message", {
+      conversationId,
+      messages: Array.isArray(conv.messages) ? conv.messages : [],
+      revision,
+      messageCount: this.conversationMessageCount(conv) ?? undefined,
+    });
+  }
+
+  scheduleMessageEvents() {
+    if (this.messageEventTimer) return;
+    this.messageEventTimer = setTimeout(() => {
+      this.messageEventTimer = null;
+      this.flushMessageEvents();
+    }, 40);
+    this.messageEventTimer.unref?.();
+  }
+
+  flushMessageEvents() {
+    if (!this.pendingMessageEvents.size) return;
+    const pending = [...this.pendingMessageEvents.values()];
+    this.pendingMessageEvents.clear();
+    for (const { conversationId, message } of pending) {
+      const conv = this.findConversationAny(conversationId);
+      if (!conv) continue;
+      this.emit("conversation-message", {
+        conversationId,
+        message,
+        revision: this.messageRevision(conversationId),
+        messageCount: this.conversationMessageCount(conv) ?? undefined,
+      });
+    }
+  }
+
   publicConversation(conv) {
     const rt = this.runtime.get(conv.id);
+    const messages = this.messageArrayFor(conv);
     return {
       ...conv,
+      messages,
       errorInfo: conv.error
         ? conv.errorInfo && conv.errorInfo.detail === conv.error
           ? conv.errorInfo
@@ -734,6 +1401,7 @@ export class Controller extends EventEmitter {
       hostSessionActive: Boolean(rt?.hostSessionId),
       running: Boolean(rt?.running),
       blockedReason: this.conversationBlockedReason(conv),
+      messageCount: messages.length,
     };
   }
 
@@ -908,6 +1576,7 @@ export class Controller extends EventEmitter {
       });
     }
     this.runtime.delete(conv.id);
+    this.endedHostSessionIds.delete(conv.id);
     conv.profileId = rt.profile.id;
     conv.hostName = rt.info?.hostname || rt.profile.name;
     conv.local = model.local;
@@ -934,6 +1603,7 @@ export class Controller extends EventEmitter {
     conv.usage = null;
     conv.currentModeId = null;
     conv.pendingPermission = null;
+    clearPendingQuestions(conv);
     conv.status = "idle";
     conv.statusText = null;
     clearConversationError(conv);
@@ -966,23 +1636,27 @@ export class Controller extends EventEmitter {
       if (conv.profileId !== rt.profile.id) continue;
       if (this.syncConversationHarness(conv, rt)) changed = true;
     }
-    if (changed) this.save();
+    if (changed) this.flush();
     return changed;
   }
 
   emitState() {
-    const snapshot = this.getSnapshot();
     // Throttle streaming updates so token chunks do not flood IPC.
     if (this.emitTimer) {
       this.broadcastQueued = true;
       return;
     }
-    this.emit("state", snapshot);
+    // Deliver queued message updates before the snapshot that already
+    // reflects them, so the renderer's per-conversation cache skips a
+    // full-window refetch on every new message.
+    this.flushMessageEvents();
+    this.emit("state", this.getRendererSnapshot());
     this.emitTimer = setTimeout(() => {
       this.emitTimer = null;
       if (this.broadcastQueued) {
         this.broadcastQueued = false;
-        this.emit("state", this.getSnapshot());
+        this.flushMessageEvents();
+        this.emit("state", this.getRendererSnapshot());
       }
     }, 40);
     this.emitTimer.unref?.();
@@ -1037,9 +1711,28 @@ export class Controller extends EventEmitter {
     if (!this.state.connectedProfileIds.includes(profile.id)) {
       this.state.connectedProfileIds.push(profile.id);
     }
-    const rt = { status: "connecting", error: null, agent: null, info: null, probe: null, profile: entry };
+    // Every connect attempt gets a generation. disconnect() bumps it, so a
+    // connect that finishes after the user clicked "断开" notices that it is
+    // stale, stops the agent it created, and never resurrects the connection.
+    const generation = (this.connectGenerations.get(profile.id) || 0) + 1;
+    this.connectGenerations.set(profile.id, generation);
+    const rt = {
+      status: "connecting",
+      error: null,
+      agent: null,
+      info: null,
+      probe: null,
+      profile: entry,
+      generation,
+      cancelled: false,
+    };
     this.connections.set(profile.id, rt);
-    this.save();
+    const isCurrent = () =>
+      this.connections.get(profile.id) === rt &&
+      this.connectGenerations.get(profile.id) === generation &&
+      !rt.cancelled;
+    const cancelledResult = () => ({ ok: false, error: "连接已取消" });
+    this.flush();
     this.emitState();
 
     try {
@@ -1060,15 +1753,25 @@ export class Controller extends EventEmitter {
           if (sshPath && isWindowsSystemSsh(sshPath)) throw new Error(WINDOWS_SYSTEM_SSH_HINT);
         }
         const probe = await probeServer(entry);
+        if (!isCurrent()) return cancelledResult();
         if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
         rt.probe = probe;
 
         const hostScript = readFileSync(this.hostScriptPath, "utf8");
         await ensureHostScript(entry, hostScript);
+        if (!isCurrent()) return cancelledResult();
 
         agent = new HostAgent(entry, probe.nodePath, {
           reverseForwardPort: localSshdPort(),
         });
+      }
+      if (!isCurrent()) {
+        try {
+          agent.stop();
+        } catch {
+          /* ignore */
+        }
+        return cancelledResult();
       }
       rt.agent = agent;
       agent.on("notification", (msg) => this.onHostNotification(entry.id, msg));
@@ -1076,15 +1779,37 @@ export class Controller extends EventEmitter {
       agent.on("exit", (info) => this.onAgentExit(entry.id, info, agent));
       agent.start();
       const info = await agent.hello();
+      if (!isCurrent()) {
+        try {
+          agent.stop();
+        } catch {
+          /* ignore */
+        }
+        if (rt.agent === agent) rt.agent = null;
+        return cancelledResult();
+      }
       rt.info = info;
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
       this.syncServerConversations(rt);
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: true, info: publicHostInfo(info) };
     } catch (error) {
+      if (!isCurrent()) {
+        // The connection was superseded by disconnect(); leave its state alone
+        // and make sure the agent we created does not linger.
+        if (rt.agent) {
+          try {
+            rt.agent.stop();
+          } catch {
+            /* ignore */
+          }
+          rt.agent = null;
+        }
+        return cancelledResult();
+      }
       const message = errorMessage(error);
       rt.status = "error";
       rt.error = message;
@@ -1097,7 +1822,11 @@ export class Controller extends EventEmitter {
         }
         rt.agent = null;
       }
-      this.save();
+      // A profile that fails to connect must not stay queued for autoConnect,
+      // otherwise every app launch retries it with no backoff. An explicit
+      // retry adds it back through connectProfile().
+      this.state.connectedProfileIds = this.state.connectedProfileIds.filter((p) => p !== entry.id);
+      this.flush();
       this.emitState();
       return { ok: false, error: message };
     }
@@ -1133,12 +1862,24 @@ export class Controller extends EventEmitter {
   async disconnect(profileId) {
     const id = profileId || this.state.activeProfileId;
     const rt = id ? this.connections.get(id) : null;
-    if (rt?.agent) {
+    const wasConnecting = rt?.status === "connecting";
+    if (id) {
+      // Invalidate any connectProfile still awaiting probe/upload/hello.
+      this.connectGenerations.set(id, (this.connectGenerations.get(id) || 0) + 1);
+    }
+    if (rt) rt.cancelled = true;
+    // While still connecting the Host protocol is not up yet, so skip the
+    // courtesy "bye" (it would only wait for the 3s timeout) and stop the
+    // agent directly; the in-flight connect exits through its cancellation
+    // check instead of marking the connection online.
+    if (rt?.agent && !wasConnecting) {
       try {
         await rt.agent.request("bye", {}, 3000).catch(() => {});
       } catch {
         /* ignore */
       }
+    }
+    if (rt?.agent) {
       try {
         rt.agent.stop();
       } catch {
@@ -1160,7 +1901,7 @@ export class Controller extends EventEmitter {
       );
       if (nextOnline) this.state.activeProfileId = nextOnline.id;
     }
-    this.save();
+    this.flush();
     this.emitState();
     return { ok: true };
   }
@@ -1176,6 +1917,7 @@ export class Controller extends EventEmitter {
       }
       conv.cancelling = false;
       conv.pendingPermission = null;
+      clearPendingQuestions(conv);
       if (conv.status === "running") {
         conv.status = "disconnected";
         conv.statusText = null;
@@ -1201,19 +1943,21 @@ export class Controller extends EventEmitter {
       }
       conv.cancelling = false;
       conv.pendingPermission = null;
+      clearPendingQuestions(conv);
     }
   }
 
   onAgentExit(profileId, { error }, agent) {
     const rt = this.connections.get(profileId);
     if (!rt) return;
+    if (this.connections.get(profileId) !== rt) return;
     if (agent && rt.agent !== agent) return;
     rt.status = "offline";
     rt.error = errorMessage(error);
     rt.errorCode = errorCodeOf(error);
     rt.agent = null;
     this.markProfileDisconnected(profileId);
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
   }
@@ -1240,7 +1984,13 @@ export class Controller extends EventEmitter {
         "反向隧道不可用：服务器可能禁用了 TCP 端口转发，或电脑 A 的 SSH 连接未允许远程转发",
       );
     }
-    const key = ensureSftpKey(this.stateDir);
+    // ensureSftpKey() runs ssh-keygen synchronously; cache its result while the
+    // key file is still present instead of spawning it on every mount.
+    let key = this.sftpKeyCache;
+    if (!key || !key.keyPath || !existsSync(key.keyPath)) {
+      key = ensureSftpKey(this.stateDir);
+      this.sftpKeyCache = key;
+    }
     if (!rt.sftpInstalled) {
       const installed = await agent.request("sftp.installKey", { key: key.privateKey }, 15000);
       if (!installed?.sshfs) {
@@ -1276,13 +2026,37 @@ export class Controller extends EventEmitter {
     if (!targetRt || targetRt.status !== "online" || !targetRt.agent) {
       return { ok: false, error: "目标 Host 未连接，请先连接该服务器" };
     }
-    if (this.runtime.get(conv.id)?.running) {
+    const live = this.runtime.get(conv.id);
+    if (live?.running) {
       return { ok: false, error: "当前回合仍在运行，无法切换 Host" };
+    }
+    if (live?.starting) {
+      return { ok: false, error: "当前会话正在启动，无法切换 Host" };
     }
     const target = this.conversationTargetOnServer(conv, targetRt);
     if (!target.ok) return { ok: false, error: target.reason };
+    // Moving the conversation leaves its harness session (and any sshfs
+    // workspace mount) behind on the old Host. Close them best-effort so the
+    // old server does not keep processes/mounts for a conversation it no
+    // longer owns. An offline old Host is skipped (its sessions died with it).
+    const oldRt = this.connectionFor(conv.profileId);
+    const oldEntry = this.runtime.get(conv.id);
+    const oldHadMount = usesWorkspaceMount(conv);
+    const oldMountPoint = conv.workspaceRemote;
+    if (oldRt?.status === "online" && oldRt.agent) {
+      if (oldEntry?.hostSessionId) {
+        await oldRt.agent
+          .request("session.close", { sessionId: oldEntry.hostSessionId }, 5000)
+          .catch(() => {});
+      }
+      if (oldHadMount) {
+        await oldRt.agent
+          .request("mount.remove", { mountPoint: oldMountPoint }, 8000)
+          .catch(() => {});
+      }
+    }
     this.portConversation(conv, targetRt, target);
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true, id: conv.id };
@@ -1376,12 +2150,15 @@ export class Controller extends EventEmitter {
       usage: null,
       currentModeId: null,
       pendingPermission: null,
+      pendingQuestions: [],
       status: "starting",
       statusText: "正在启动 Harness…",
       error: null,
       lastSyncedAt: null,
       messages: [],
     };
+    this.attachConversationHistory(conv, []);
+    this.logStats.set(id, { recordCount: 0, bytes: 0, header: null });
     this.state.conversations.unshift(conv);
     if (mountKeyAdded) {
       this.pushSystemMessage(
@@ -1390,7 +2167,7 @@ export class Controller extends EventEmitter {
       );
     }
     this.emitState();
-    this.save();
+    this.flush();
     this.emitPluginEvent("conversation.created", {
       conversation: this.pluginConversationSnapshot(conv),
     });
@@ -1419,7 +2196,7 @@ export class Controller extends EventEmitter {
         bridgeId: result.bridge?.id || null,
         profileId: conv.profileId,
       });
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerCatalog();
       return { ok: true, id };
@@ -1428,7 +2205,7 @@ export class Controller extends EventEmitter {
       conv.statusText = null;
       setConversationError(conv, error);
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: false, error: conv.error, id };
     }
@@ -1458,7 +2235,7 @@ export class Controller extends EventEmitter {
         ) {
           setNativeSessionEntry(conv, conv.profileId, { nativeSessionId, watermark, harnessKind });
           conv.nativeSessionId = nativeSessionId;
-          this.save();
+          this.flush();
         }
         return state.hostSessionId;
       }
@@ -1467,7 +2244,7 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       throw new Error("Host 未连接，请先重新连接服务器");
     }
-    if (this.syncConversationHarness(conv, rt)) this.save();
+    if (this.syncConversationHarness(conv, rt)) this.flush();
     const profileId = conv.profileId;
     const storedEntry = nativeSessionEntry(conv, profileId);
     const storedWatermark = normalizeWatermark(storedEntry?.watermark, 0);
@@ -1484,7 +2261,7 @@ export class Controller extends EventEmitter {
           result = await rt.agent.request(
             "session.create",
             sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }),
-            120000,
+            SESSION_CREATE_TIMEOUT_MS,
           );
           resumed = true;
         } catch {
@@ -1495,11 +2272,17 @@ export class Controller extends EventEmitter {
         result = await rt.agent.request(
           "session.create",
           sessionCreateParams(conv),
-          120000,
+          SESSION_CREATE_TIMEOUT_MS,
         );
         if (conv.nativeSessionId) {
           this.pushSystemMessage(conv, `旧会话无法恢复，已新建一个远程会话；${CONTEXT_CARRY_ON_SEND_NOTE}。`);
         }
+      }
+      if (!this.findConversation(conv.id)) {
+        // The conversation was deleted while its harness session was starting;
+        // do not leave the session/process behind on the Host.
+        await rt.agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
+        throw new Error("会话已删除");
       }
       // A resumed native session keeps whatever history it already knows; a
       // freshly created one knows nothing, so its profile must re-inject it.
@@ -1518,22 +2301,27 @@ export class Controller extends EventEmitter {
       conv.status = "idle";
       conv.statusText = null;
       clearConversationError(conv);
+      const previousEntry = this.runtime.get(conv.id);
       const entry = {
+        ...(previousEntry || {}),
         hostSessionId: result.sessionId,
         turnId: null,
         running: false,
+        // Keep the startup claim's flags until sendPrompt() consumes them, so
+        // cancelTurn() during startup stays observable across this handoff.
+        starting: Boolean(previousEntry?.starting),
         bridgeId: result.bridge?.id || null,
         profileId,
       };
       this.runtime.set(conv.id, entry);
-      this.save();
+      this.flush();
       this.emitState();
       return result.sessionId;
     } catch (error) {
       conv.status = "error";
       conv.statusText = null;
       setConversationError(conv, error);
-      this.save();
+      this.flush();
       this.emitState();
       throw error;
     }
@@ -1542,7 +2330,9 @@ export class Controller extends EventEmitter {
   pushSystemMessage(conv, text) {
     const message = { id: randomUUID(), role: "system", text, at: nowIso() };
     conv.messages.push(message);
+    this.noteMessageCount(conv, conv.messages.length);
     this.persistMessages(conv, [message]);
+    this.emitConversationMessage(conv.id, message);
   }
 
   async sendPrompt(conversationId, text) {
@@ -1556,10 +2346,43 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: "Host 未连接，请先重新连接服务器" };
     }
-    if (this.runtime.get(conv.id)?.running) return { ok: false, error: "当前回合仍在运行" };
+    const existing = this.runtime.get(conv.id);
+    if (existing?.running) return { ok: false, error: "当前回合仍在运行" };
+    if (existing?.starting) return { ok: false, error: "当前会话正在启动，请稍候" };
+
+    // Claim the conversation before ensureSession()'s first await. Two prompts
+    // arriving together must not each create/resume a remote harness session.
+    // Existing runtime fields (hostSessionId/bridgeId) are kept so ensureSession
+    // can still take its "live session" fast path.
+    const startClaim = {
+      ...(existing || {}),
+      turnId: null,
+      running: false,
+      starting: true,
+      cancelRequested: false,
+      profileId: conv.profileId,
+    };
+    this.runtime.set(conv.id, startClaim);
 
     try {
       const hostSessionId = await this.ensureSession(conv);
+      const claimed = this.runtime.get(conv.id);
+      if (startClaim.cancelRequested || claimed?.cancelRequested) {
+        // cancelTurn() was called while the session was starting: do not send
+        // the prompt. Keep the now-live session idle for the next message.
+        const entry = claimed || startClaim;
+        entry.starting = false;
+        entry.running = false;
+        entry.turnId = null;
+        delete entry.cancelRequested;
+        this.runtime.set(conv.id, entry);
+        conv.cancelling = false;
+        conv.statusText = null;
+        if (conv.status === "starting") conv.status = "idle";
+        this.flush();
+        this.emitState();
+        return { ok: false, error: "已取消启动" };
+      }
       const profileId = conv.profileId;
       const baseCount = conv.messages.length;
       const watermark = currentProfileWatermark(conv);
@@ -1569,6 +2392,8 @@ export class Controller extends EventEmitter {
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
       const userMessage = { id: randomUUID(), role: "user", text, at: nowIso() };
       conv.messages.push(userMessage, assistant);
+      this.noteMessageCount(conv, conv.messages.length);
+      this.emitConversationMessages(conv.id, [userMessage, assistant]);
       // The user message is durable immediately; the assistant message is
       // appended when the turn finishes (or on disconnect / quit).
       this.persistMessages(conv, [userMessage]);
@@ -1577,14 +2402,16 @@ export class Controller extends EventEmitter {
       conv.cancelling = false;
       conv.status = "running";
       conv.statusText = "正在执行…";
-      const entry = this.runtime.get(conv.id) || {};
+      const entry = this.runtime.get(conv.id) || startClaim;
+      entry.starting = false;
+      delete entry.cancelRequested;
       entry.hostSessionId = hostSessionId;
       entry.turnId = turnId;
       entry.running = true;
       entry.profileId = profileId;
       entry.baseCount = baseCount;
       this.runtime.set(conv.id, entry);
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
       this.emitPluginEvent("turn.started", {
@@ -1609,11 +2436,21 @@ export class Controller extends EventEmitter {
       const promptPromise = agent.request(
         "session.prompt",
         { sessionId: hostSessionId, text: agentPrompt, turnId },
-        31 * 60 * 1000,
+        PROMPT_TIMEOUT_MS,
       );
       this.runTurn(conv.id, turnId, promptPromise, profile, agent).catch(() => {});
       return { ok: true, turnId };
     } catch (error) {
+      // Release the startup claim so the conversation is not stuck "starting".
+      const entry = this.runtime.get(conv.id);
+      if (entry && (entry === startClaim || entry.starting)) {
+        if (entry.hostSessionId) {
+          entry.starting = false;
+          delete entry.cancelRequested;
+        } else {
+          this.runtime.delete(conv.id);
+        }
+      }
       return { ok: false, error: errorMessage(error) };
     }
   }
@@ -1630,14 +2467,26 @@ export class Controller extends EventEmitter {
       promptErrorCode = errorCodeOf(error);
     }
     const conv = this.findConversation(convId);
-    if (!conv) return;
+    if (!conv) {
+      this.runtime.delete(convId);
+      this.resolvePeerTurnWaiters(convId, { turnId, stopReason, error: null });
+      return;
+    }
     const entry = this.runtime.get(conv.id);
-    if (entry) {
+    if (entry && (entry.starting || (entry.turnId && entry.turnId !== turnId))) {
+      // A newer turn now owns this conversation; the stale turn's result must
+      // not overwrite its status/messages.
+      this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
+      return;
+    }
+    if (entry && entry.turnId === turnId) {
       entry.running = false;
       entry.turnId = null;
+      entry.starting = false;
     }
     const cancelled = stopReason === "cancelled" || stopReason === "canceled";
     conv.pendingPermission = null;
+    clearPendingQuestions(conv);
     conv.cancelling = false;
     conv.updatedAt = nowIso();
     if (cancelled) {
@@ -1673,7 +2522,7 @@ export class Controller extends EventEmitter {
     conv.statusText = null;
     conv.updatedAt = nowIso();
     this.persistLatestAssistant(conv);
-    this.save();
+    this.flush();
     this.emitState();
     this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
     this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
@@ -1724,6 +2573,10 @@ export class Controller extends EventEmitter {
 
   applyUpdate(conv, turnId, update) {
     if (!update || typeof update !== "object") return;
+    // Tool payloads can be huge (file contents, command output). Bound them
+    // once here so the stored message, peer broadcasts and renderer events
+    // all stay small regardless of whether the Host already truncated them.
+    update = sanitizeDisplayUpdate(update);
     if (update.sessionUpdate === "config_option_update") {
       if (Array.isArray(update.configOptions)) conv.configOptions = update.configOptions;
       conv.updatedAt = nowIso();
@@ -1755,15 +2608,15 @@ export class Controller extends EventEmitter {
       case "agent_message_chunk": {
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
-        if (last()?.type === "text") last().text += text;
-        else blocks.push({ type: "text", text });
+        if (last()?.type === "text") appendBoundedText(last(), "text", text, TEXT_BLOCK_LIMIT);
+        else blocks.push({ type: "text", text: truncateDisplayText(text, TEXT_BLOCK_LIMIT) });
         break;
       }
       case "agent_thought_chunk": {
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
-        if (last()?.type === "thought") last().text += text;
-        else blocks.push({ type: "thought", text });
+        if (last()?.type === "thought") appendBoundedText(last(), "text", text, THOUGHT_BLOCK_LIMIT);
+        else blocks.push({ type: "thought", text: truncateDisplayText(text, THOUGHT_BLOCK_LIMIT) });
         break;
       }
       case "tool_call":
@@ -1775,19 +2628,27 @@ export class Controller extends EventEmitter {
           blocks.push(block);
         }
         if (typeof update.title === "string" && update.title) {
-          block.title = prettyToolTitle(update.title, update.rawInput ?? block.rawInput);
+          block.title = prettyToolTitle(
+            truncateDisplayText(update.title, TOOL_TITLE_LIMIT),
+            update.rawInput ?? block.rawInput,
+          );
         }
         if (typeof update.kind === "string") block.kind = update.kind;
         if (update.status) block.status = normalizeToolStatus(update.status);
-        if (update.rawInput !== undefined) block.rawInput = typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
+        if (update.rawInput !== undefined) {
+          block.rawInput = truncateDisplayText(
+            typeof update.rawInput === "string" ? update.rawInput : safeJsonStringify(update.rawInput),
+            TOOL_RAW_INPUT_LIMIT,
+          );
+        }
         const summary = toolSummary(update.content);
-        if (summary) block.summary = summary;
+        if (summary) block.summary = truncateDisplayText(summary, TOOL_SUMMARY_LIMIT);
         break;
       }
       case "plan": {
         const entries = Array.isArray(update.entries)
-          ? update.entries.map((e) => ({
-              content: typeof e.content === "string" ? e.content : "",
+          ? update.entries.slice(0, 200).map((e) => ({
+              content: truncateDisplayText(typeof e.content === "string" ? e.content : "", 2000),
               priority: e.priority || "medium",
               status: e.status || "pending",
             }))
@@ -1809,6 +2670,9 @@ export class Controller extends EventEmitter {
         return;
     }
     conv.updatedAt = nowIso();
+    if (update.sessionUpdate !== "usage_update") {
+      this.emitConversationMessage(conv.id, assistant);
+    }
     this.save();
     this.emitState();
   }
@@ -1826,11 +2690,11 @@ export class Controller extends EventEmitter {
       conv.pendingPermission = {
         requestId: params.requestId,
         turnId: params.turnId,
-        toolCall: params.toolCall || {},
+        toolCall: sanitizePermissionToolCall(params.toolCall),
         options: Array.isArray(params.options) ? params.options : [],
       };
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("session.permission", {
         conversationId: conv.id,
@@ -1841,10 +2705,53 @@ export class Controller extends EventEmitter {
       });
       return;
     }
+    if (msg.method === "session.question") {
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
+      if (!conv) return;
+      const question = normalizePendingQuestion(params);
+      if (!question) return;
+      upsertPendingQuestion(conv, question);
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+      this.broadcastPeerEvent("session.question", { conversationId: conv.id, ...question });
+      return;
+    }
+    if (msg.method === "session.interactionClosed") {
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
+      if (!conv) return;
+      let changed = false;
+      if (conv.pendingPermission?.requestId === params.requestId) {
+        conv.pendingPermission = null;
+        changed = true;
+      }
+      if (
+        Array.isArray(conv.pendingQuestions) &&
+        conv.pendingQuestions.some((item) => item.requestId === params.requestId)
+      ) {
+        conv.pendingQuestions = conv.pendingQuestions.filter((item) => item.requestId !== params.requestId);
+        changed = true;
+      }
+      if (!changed) return;
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+      this.broadcastPeerEvent("session.interactionClosed", {
+        conversationId: conv.id,
+        requestId: params.requestId,
+      });
+      return;
+    }
     if (msg.method === "session.exited") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) {
+        const entry = this.runtime.get(conv.id);
+        if (entry?.hostSessionId) this.endedHostSessionIds.set(conv.id, entry.hostSessionId);
         this.runtime.delete(conv.id);
+        conv.pendingPermission = null;
+        conv.cancelling = false;
+        conv.statusText = null;
+        clearPendingQuestions(conv);
         if (conv.status === "running") {
           if (!conv.error) {
             setConversationError(conv, {
@@ -1852,11 +2759,12 @@ export class Controller extends EventEmitter {
               message: `Harness 进程已退出 (code=${params.code ?? "null"}, signal=${params.signal ?? "null"})`,
             });
           }
-        } else if (conv.status === "idle") {
+          conv.status = "error";
+        } else if (conv.status === "idle" || conv.status === "starting") {
           conv.status = "disconnected";
         }
         this.persistLatestAssistant(conv);
-        this.save();
+        this.flush();
         this.emitState();
         this.broadcastPeerEvent("session.exited", {
           conversationId: conv.id,
@@ -1908,6 +2816,16 @@ export class Controller extends EventEmitter {
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
+    if (entry?.starting) {
+      // The prompt has not been sent yet; sendPrompt() will observe the flag
+      // after ensureSession() returns and abort before starting the turn.
+      entry.cancelRequested = true;
+      conv.cancelling = true;
+      conv.statusText = "正在停止…";
+      this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      return { ok: true };
+    }
     if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "没有正在运行的会话" };
     try {
       await rt.agent.request("session.cancel", { sessionId: entry.hostSessionId }, 10000);
@@ -1945,6 +2863,43 @@ export class Controller extends EventEmitter {
     }
   }
 
+  async replyQuestion(conversationId, requestId, action, content) {
+    if (isPeerConversationId(conversationId)) {
+      return this.replySharedQuestion(conversationId, requestId, action, content);
+    }
+    if (action !== "accept" && action !== "decline" && action !== "cancel") {
+      return { ok: false, error: "无效的回答动作" };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    const entry = this.runtime.get(conv.id);
+    const rt = this.connectionFor(conv.profileId);
+    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "会话未连接" };
+    if (!Array.isArray(conv.pendingQuestions) || !conv.pendingQuestions.some((q) => q.requestId === requestId)) {
+      return { ok: false, error: "提问请求不存在或已结束" };
+    }
+    try {
+      await rt.agent.request(
+        "session.questionReply",
+        {
+          sessionId: entry.hostSessionId,
+          requestId,
+          action,
+          ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
+        },
+        15000,
+      );
+      conv.pendingQuestions = conv.pendingQuestions.filter((q) => q.requestId !== requestId);
+      conv.updatedAt = nowIso();
+      this.save();
+      this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
   async setOption(conversationId, configId, value) {
     if (isPeerConversationId(conversationId)) return this.setSharedOption(conversationId, configId, value);
     const conv = this.findConversation(conversationId);
@@ -1974,21 +2929,32 @@ export class Controller extends EventEmitter {
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
-    if (entry?.hostSessionId && rt?.agent) {
-      await rt.agent.request("session.close", { sessionId: entry.hostSessionId }, 10000).catch(() => {});
+    // The harness may already have exited (runtime cleared by session.exited);
+    // remember its host session id so the Host can still be told to drop it.
+    const hostSessionId = entry?.hostSessionId || this.endedHostSessionIds.get(conv.id);
+    if (hostSessionId && rt?.agent) {
+      await rt.agent.request("session.close", { sessionId: hostSessionId }, 10000).catch(() => {});
     }
     if (rt?.agent && usesWorkspaceMount(conv)) {
       await rt.agent.request("mount.remove", { mountPoint: conv.workspaceRemote }, 15000).catch(() => {});
     }
     this.runtime.delete(conv.id);
+    this.endedHostSessionIds.delete(conv.id);
     this.persistedMessages.delete(conv.id);
+    this.messageCache.delete(conv.id);
+    this.historyOrder = this.historyOrder.filter((id) => id !== conv.id);
+    this.logStats.delete(conv.id);
+    this.messageRevisions.delete(conv.id);
+    for (const [key, pending] of [...this.pendingMessageEvents]) {
+      if (pending.conversationId === conv.id) this.pendingMessageEvents.delete(key);
+    }
     this.state.conversations = this.state.conversations.filter((c) => c.id !== conversationId);
     try {
       unlinkSync(this.conversationLogPath(conversationId));
     } catch {
       /* the log may not exist yet */
     }
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     this.emitPluginEvent("conversation.deleted", { conversationId });
@@ -2007,7 +2973,7 @@ export class Controller extends EventEmitter {
     if (conv.title === next) return { ok: true };
     conv.title = next;
     conv.titleSource = "manual";
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     this.emitPluginEvent("conversation.renamed", {
@@ -2156,7 +3122,7 @@ export class Controller extends EventEmitter {
     if (conv.title === next && conv.titleSource === source) return { ok: true };
     conv.title = next;
     conv.titleSource = source;
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     this.emitPluginEvent("conversation.renamed", {
@@ -2218,18 +3184,26 @@ export class Controller extends EventEmitter {
       .filter(Boolean);
     if (!profiles.length) return { ok: false, error: "没有已保存的服务器" };
     const activeId = this.state.activeProfileId;
+    // Connect saved Hosts in parallel; one slow or failing Host must not delay
+    // or block the others.
+    const results = await Promise.all(
+      profiles.map((profile) =>
+        Promise.resolve()
+          .then(() => this.connectProfile(profile))
+          .catch((error) => ({ ok: false, error: errorMessage(error) })),
+      ),
+    );
     let ok = false;
     let lastError = null;
-    for (const profile of profiles) {
-      const result = await this.connectProfile(profile);
-      if (result.ok) ok = true;
-      else lastError = result.error || lastError;
+    for (const result of results) {
+      if (result?.ok) ok = true;
+      else lastError = result?.error || lastError;
     }
     // Reconnecting each Host must not change which Host is the default for new
     // conversations; keep the user's saved selection.
     if (activeId && this.state.profiles.some((p) => p.id === activeId)) {
       this.state.activeProfileId = activeId;
-      this.save();
+      this.flush();
       this.emitState();
     }
     return ok ? { ok: true } : { ok: false, error: lastError || "连接失败" };
@@ -2245,12 +3219,24 @@ export class Controller extends EventEmitter {
     for (const conv of this.state.conversations) {
       this.persistLatestAssistant(conv);
     }
-    for (const rt of this.connections.values()) {
+    for (const [id, rt] of this.connections) {
+      // Invalidate in-flight connects and make stale results harmless.
+      rt.cancelled = true;
+      this.connectGenerations.set(id, (this.connectGenerations.get(id) || 0) + 1);
       try {
         rt.agent?.stop();
       } catch {
         /* ignore */
       }
+      rt.agent = null;
+    }
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.emitTimer) {
+      clearTimeout(this.emitTimer);
+      this.emitTimer = null;
     }
     this.flush();
   }

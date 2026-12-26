@@ -12,6 +12,7 @@ import { hostname as osHostname } from "node:os";
 import {
   PEER_PROTOCOL,
   PeerError,
+  assertMessageSize,
   authProof,
   buildTranscript,
   createLineSplitter,
@@ -36,6 +37,8 @@ import {
 
 const PAIR_TIMEOUT_MS = 15000;
 const HELLO_TIMEOUT_MS = 10000;
+const HEARTBEAT_INTERVAL_MS = 15000;
+const HEARTBEAT_TIMEOUT_MS = 45000;
 
 /**
  * One authenticated, encrypted connection to a paired peer.
@@ -65,6 +68,8 @@ export class PeerConnection extends EventEmitter {
     this.handshake = null;
     this.features = [];
     this.selfInfo = null;
+    this.lastInboundAt = Date.now();
+    this.heartbeatTimer = null;
   }
 
   /** Connect and complete the authenticated hello handshake. */
@@ -112,6 +117,7 @@ export class PeerConnection extends EventEmitter {
       socket.on("close", () => {
         clearTimeout(timer);
         this.alive = false;
+        this.clearHeartbeat();
         if (this.mode !== "encrypted") {
           fail(new PeerError("ECONN", "对端关闭了连接"));
           return;
@@ -136,6 +142,7 @@ export class PeerConnection extends EventEmitter {
               ephPub: eph.publicKey,
               nonce: nonceA,
               listen: this.listen || undefined,
+              features: ["heartbeat"],
             }),
           );
         } catch (error) {
@@ -144,6 +151,7 @@ export class PeerConnection extends EventEmitter {
       });
     });
     this.alive = true;
+    this.startHeartbeat();
     this.emit("ready");
     return { peer: this.peer, self: this.selfInfo, features: this.features };
   }
@@ -263,6 +271,7 @@ export class PeerConnection extends EventEmitter {
       return;
     }
     this.seqIn = frame.n;
+    this.lastInboundAt = Date.now();
     if (msg.t === "res") {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
@@ -283,18 +292,52 @@ export class PeerConnection extends EventEmitter {
         return;
       }
       this.emit("event", { method: msg.method, params: msg.params || {} });
+      return;
     }
+    if (msg.t === "ping") {
+      this.sendEncrypted({ t: "pong" });
+    }
+  }
+
+  startHeartbeat() {
+    this.clearHeartbeat();
+    if (!this.features.includes("heartbeat")) return;
+    this.lastInboundAt = Date.now();
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.alive || this.mode !== "encrypted" || this.closed) return;
+      if (Date.now() - this.lastInboundAt > HEARTBEAT_TIMEOUT_MS) {
+        this.log("peer heartbeat timed out", this.peerId);
+        this.clearHeartbeat();
+        try {
+          this.socket?.destroy();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      this.sendEncrypted({ t: "ping" });
+    }, HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
+  }
+
+  clearHeartbeat() {
+    if (!this.heartbeatTimer) return;
+    clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
   }
 
   sendEncrypted(msg) {
     if (!this.alive || this.mode !== "encrypted" || this.closed) return false;
     try {
-      this.seqOut += 1;
-      const frame = encryptJson(this.outKey, msg, { seq: this.seqOut, dir: "c2s" });
-      this.socket.write(encodeFrame(frame));
+      assertMessageSize(msg, { encrypted: true });
+      const seq = this.seqOut + 1;
+      const frame = encryptJson(this.outKey, msg, { seq, dir: "c2s" });
+      const line = encodeFrame(frame);
+      this.seqOut = seq;
+      this.socket.write(line);
       return true;
     } catch (error) {
-      this.log("peer send failed", error?.message);
+      this.log("peer send failed", error?.code || "", error?.message);
       return false;
     }
   }
@@ -311,7 +354,16 @@ export class PeerConnection extends EventEmitter {
         reject(new PeerError("ETIMEDOUT", `${method} 超时`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      if (!this.sendEncrypted({ t: "req", id, method, params })) {
+      const message = { t: "req", id, method, params };
+      try {
+        assertMessageSize(message, { encrypted: true });
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(error);
+        return;
+      }
+      if (!this.sendEncrypted(message)) {
         this.pending.delete(id);
         clearTimeout(timer);
         reject(new PeerError("EDISCONNECTED", "与对端的连接已断开"));
@@ -322,6 +374,7 @@ export class PeerConnection extends EventEmitter {
   close() {
     this.closed = true;
     this.alive = false;
+    this.clearHeartbeat();
     try {
       this.socket?.end();
     } catch {
@@ -370,6 +423,7 @@ export class PeerClient extends EventEmitter {
     const socket = netConnect({ host, port: tcpPort });
     socket.setEncoding("utf8");
     socket.setNoDelay?.(true);
+    socket.setTimeout(Math.max(timeoutMs * 2, PAIR_TIMEOUT_MS));
     const session = {
       pairingId,
       socket,
@@ -384,6 +438,11 @@ export class PeerClient extends EventEmitter {
     this.pending.set(pairingId, session);
     const onMessage = (msg) => {
       if (msg.t === "pair.challenge") {
+        if (typeof msg.identityPub !== "string" || !msg.identityPub || typeof msg.ephPub !== "string" || !msg.ephPub) {
+          this.rejectPairWaiters(session, new PeerError("EPROTO", "配对挑战格式无效"));
+          this.finishPair(session);
+          return;
+        }
         session.challenge = msg;
         const waiter = session.challengeWaiter;
         session.challengeWaiter = null;
@@ -402,8 +461,10 @@ export class PeerClient extends EventEmitter {
         const error = new PeerError(msg.code || "EPAIR", msg.message || "配对失败");
         // "Not approved yet" and "wrong code" are retryable: keep the pending
         // session so the user can approve on the other computer or correct the
-        // 6-digit code without starting over.
-        if (msg.code === "EPAIR_PENDING" || msg.code === "EBADCODE") {
+        // 6-digit code without starting over. A code locked out after too many
+        // attempts ends the pairing session instead.
+        const lockedOut = Boolean(msg.message && /错误次数过多/.test(msg.message));
+        if ((msg.code === "EPAIR_PENDING" || msg.code === "EBADCODE") && !lockedOut) {
           for (const waiter of [...session.acceptedWaiters]) waiter.reject(error);
           session.acceptedWaiters = new Set();
           this.emit("peers");
@@ -414,7 +475,11 @@ export class PeerClient extends EventEmitter {
       }
     };
     const splitter = createLineSplitter((line) => {
-      if (line === null) return;
+      if (line === null) {
+        this.rejectPairWaiters(session, new PeerError("EPROTO", "对端发送了过大的帧"));
+        this.finishPair(session);
+        return;
+      }
       const msg = parseFrame(line);
       if (msg) onMessage(msg);
     });
@@ -429,9 +494,16 @@ export class PeerClient extends EventEmitter {
         this.finishPair(session);
       }
     });
+    socket.on("timeout", () => {
+      this.rejectPairWaiters(session, new PeerError("ETIMEDOUT", "配对连接空闲超时"));
+      this.finishPair(session);
+    });
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new PeerError("ETIMEDOUT", "连接对端超时，请检查地址、端口和防火墙"));
+        const error = new PeerError("ETIMEDOUT", "连接对端超时，请检查地址、端口和防火墙");
+        this.rejectPairWaiters(session, error);
+        this.finishPair(session);
+        reject(error);
       }, timeoutMs);
       session.timer = timer;
       socket.once("connect", () => {
@@ -457,13 +529,19 @@ export class PeerClient extends EventEmitter {
       });
       socket.once("error", (error) => {
         clearTimeout(timer);
-        reject(new PeerError("ECONN", `连接对端失败: ${error.message}`));
+        const wrapped = new PeerError("ECONN", `连接对端失败: ${error.message}`);
+        this.rejectPairWaiters(session, wrapped);
+        this.finishPair(session);
+        reject(wrapped);
       });
     });
     // Wait for the challenge so the caller can show the peer's name.
     const challenge = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        reject(new PeerError("ETIMEDOUT", "等待对方响应超时"));
+        const error = new PeerError("ETIMEDOUT", "等待对方响应超时");
+        this.rejectPairWaiters(session, error);
+        this.finishPair(session);
+        reject(error);
       }, timeoutMs);
       session.challengeWaiter = {
         timer,
@@ -559,9 +637,25 @@ export class PeerClient extends EventEmitter {
   }
 
   finishPair(session) {
+    if (!session || session.finished) return;
+    session.finished = true;
+    if (session.timer) {
+      clearTimeout(session.timer);
+      session.timer = null;
+    }
+    if (session.challengeWaiter) {
+      const waiter = session.challengeWaiter;
+      session.challengeWaiter = null;
+      clearTimeout(waiter.timer);
+      waiter.reject(new PeerError("EPAIR", "配对已取消"));
+    }
+    for (const waiter of [...(session.acceptedWaiters || [])]) {
+      waiter.reject(new PeerError("EPAIR", "配对已取消"));
+    }
+    session.acceptedWaiters = new Set();
     this.pending.delete(session.pairingId);
     try {
-      session.socket.end();
+      session.socket.destroy();
     } catch {
       /* ignore */
     }
@@ -634,10 +728,7 @@ export class PeerClient extends EventEmitter {
     });
     conn.peerId = peerId;
     conn.on("event", (event) => this.emit("event", { peerId, ...event }));
-    conn.on("close", (info) => {
-      if (this.connections.get(peerId) === conn) this.connections.delete(peerId);
-      this.emit("disconnected", { peerId, error: info?.error || null });
-    });
+    conn.on("close", (info) => this.handleConnectionClosed(peerId, conn, info));
     this.connections.set(peerId, conn);
     const promise = (async () => {
       try {
@@ -671,7 +762,17 @@ export class PeerClient extends EventEmitter {
     return this.connecting.has(peerId);
   }
 
-  disconnect(peerId) {
+  /**
+   * A replaced connection's late close event must never touch the state of the
+   * connection that replaced it. Exposed for unit tests.
+   */
+  handleConnectionClosed(peerId, conn, info) {
+    if (this.connections.get(peerId) !== conn) return;
+    this.connections.delete(peerId);
+    this.emit("disconnected", { peerId, error: info?.error || null });
+  }
+
+  disconnect(peerId, { quiet = false } = {}) {
     const conn = this.connections.get(peerId);
     if (!conn) return;
     this.connections.delete(peerId);
@@ -680,7 +781,9 @@ export class PeerClient extends EventEmitter {
     } catch {
       /* ignore */
     }
-    this.emit("disconnected", { peerId, error: null });
+    // Removing the entry above makes the socket's later "close" event a no-op,
+    // so this is the one and only disconnected emission for a manual cut.
+    if (!quiet) this.emit("disconnected", { peerId, error: null });
   }
 
   request(peerId, method, params = {}, timeoutMs = 30000) {

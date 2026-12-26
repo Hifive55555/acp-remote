@@ -4,3 +4,10 @@ release/
 *.log
 .DS_Store
 .local/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.vscode/
+.idea/

@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("acpRemote", {
   platform: process.platform,
   getState: () => ipcRenderer.invoke("app:state"),
+  getConversationMessages: (conversationId, options) =>
+    ipcRenderer.invoke("conversation:getMessages", conversationId, options),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   getUpdateState: () => ipcRenderer.invoke("app:updateState"),
@@ -19,6 +21,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   cancelTurn: (conversationId) => ipcRenderer.invoke("conversation:cancel", conversationId),
   replyPermission: (conversationId, requestId, optionId) =>
     ipcRenderer.invoke("conversation:permission", { conversationId, requestId, optionId }),
+  replyQuestion: (conversationId, requestId, action, content) =>
+    ipcRenderer.invoke("conversation:question", { conversationId, requestId, action, content }),
   setOption: (conversationId, configId, value) =>
     ipcRenderer.invoke("conversation:setOption", { conversationId, configId, value }),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
@@ -64,5 +68,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
     const listener = (_event, updateState) => callback(updateState);
     ipcRenderer.on("update-state", listener);
     return () => ipcRenderer.removeListener("update-state", listener);
+  },
+  onConversationMessage: (callback) => {
+    const listener = (_event, event) => callback(event);
+    ipcRenderer.on("conversation-message", listener);
+    return () => ipcRenderer.removeListener("conversation-message", listener);
   },
 });
