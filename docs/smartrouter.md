@@ -66,7 +66,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 ## 范围与已知限制
 
 - **同一时间连接一个 SmartRouter 网关**：与 SmartRouter 桌面客户端一致（可保存多把 Key，但只连接当前一把）；切换连接时不会迁移已有会话，已有会话仍使用创建它的连接对应的 Harness。
-- **只支持本机 Host**：插件运行在 ACP Remote 的扩展宿主进程里；通过 `ctx.harnesses.register` 贡献的适配器会随 `harness.sync` 同步到已连接且支持该能力的 Host，但关联会话目前只在本机 Host 上创建。
+- **只支持本机 Host**：插件运行在 ACP Remote 的扩展宿主进程里；通过 `ctx.harnesses.register` 贡献的适配器会随 `harness.sync` 同步到所有已连接的 Host，但关联会话目前只在本机 Host 上创建。
 - **历史与同步**：首次同步/打开会话或刷新侧栏卡片时，插件会导入/刷新 SmartRouter 历史；正在运行的会话不会被历史替换。外部新消息按侧栏刷新/连接切换同步。
 - **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。
 - **不支持 `supportsOnlyA`**：适配器无法隐藏 SmartRouter 服务端原生工具，`supportsOnlyA: false`。

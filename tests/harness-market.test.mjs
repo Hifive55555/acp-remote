@@ -98,16 +98,14 @@ const DSH_PLUGIN = EXPECTED_BY_ID.get("official.harness-dsh");
 
 /**
  * Resolve a built market whose index contains all four official.harness-*
- * entries. Candidate order: explicit env overrides, then the sibling extensions
- * checkouts (the migration worktree comes before the older DSH-only one).
+ * entries. Candidate order: explicit env overrides, then the sibling
+ * acp-remote-extensions checkout.
  */
 function resolveMarketDir() {
   const candidates = [
     process.env.ACP_REMOTE_EXTENSIONS_MARKET_DIR,
     process.env.ACP_REMOTE_DSH_MARKET_DIR,
     join(repoRoot, "..", "acp-remote-extensions", "public"),
-    join(repoRoot, "..", "acp-remote-extensions-harness-all", "public"),
-    join(repoRoot, "..", "acp-remote-extensions-harness", "public"),
   ].filter(Boolean);
   for (const candidate of candidates) {
     const dir = resolve(candidate);
