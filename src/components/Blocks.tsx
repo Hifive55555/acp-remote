@@ -4,8 +4,10 @@ import {
   Check,
   Circle,
   ChevronRight,
+  ListTodo,
   Loader2,
   TerminalSquare,
+  X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { Block, ToolBlock } from "../lib/types";
@@ -25,10 +27,12 @@ function Disclosure({
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const Head = hasBody ? "button" : "div";
   return (
     <div className="disclosure">
-      <button
-        type="button"
+      <Head
+        // A disclosure with nothing to reveal must not be an interactive button.
+        {...(hasBody ? { type: "button" as const } : {})}
         className="disclosure-head"
         onClick={() => hasBody && setOpen((value) => !value)}
         aria-expanded={hasBody ? open : undefined}
@@ -42,7 +46,7 @@ function Disclosure({
         {hasBody ? (
           <ChevronRight size={13} className={`disclosure-chevron ${open ? "open" : ""}`} />
         ) : null}
-      </button>
+      </Head>
       {open && hasBody ? <div className="disclosure-body">{children}</div> : null}
     </div>
   );
@@ -52,14 +56,14 @@ function ToolStatus({ status }: { status: ToolBlock["status"] }) {
   if (status === "completed") {
     return (
       <span className="tool-status completed" title="完成" aria-label="完成">
-        ✅
+        <Check size={12} />
       </span>
     );
   }
   if (status === "failed") {
     return (
       <span className="tool-status failed" title="失败" aria-label="失败">
-        ❌
+        <X size={12} />
       </span>
     );
   }
@@ -93,24 +97,30 @@ function ToolCard({ block }: { block: ToolBlock }) {
 }
 
 function PlanCard({ block }: { block: Extract<Block, { type: "plan" }> }) {
+  const done = block.entries.filter((entry) => entry.status === "completed").length;
   return (
-    <div className="plan-card">
-      <div className="plan-title">任务计划</div>
-      {block.entries.map((entry, index) => (
-        <div className="plan-row" key={index}>
-          <span className={`plan-mark ${entry.status}`}>
-            {entry.status === "completed" ? (
-              <Check size={12} />
-            ) : entry.status === "in_progress" ? (
-              <Loader2 size={11} className="spin" />
-            ) : (
-              <Circle size={8} />
-            )}
-          </span>
-          <span>{entry.content}</span>
-        </div>
-      ))}
-    </div>
+    <Disclosure
+      icon={<ListTodo size={13} />}
+      title="任务计划"
+      trailing={<span className="plan-count">{done}/{block.entries.length}</span>}
+    >
+      <div className="plan-list">
+        {block.entries.map((entry, index) => (
+          <div className="plan-row" key={index}>
+            <span className={`plan-mark ${entry.status}`}>
+              {entry.status === "completed" ? (
+                <Check size={12} />
+              ) : entry.status === "in_progress" ? (
+                <Loader2 size={11} className="spin" />
+              ) : (
+                <Circle size={8} />
+              )}
+            </span>
+            <span>{entry.content}</span>
+          </div>
+        ))}
+      </div>
+    </Disclosure>
   );
 }
 

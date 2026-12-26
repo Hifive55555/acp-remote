@@ -53,6 +53,7 @@ export function AppSettingsModal({
           <button
             type="button"
             className={`settings-nav-item ${tab === "appearance" ? "active" : ""}`}
+            aria-current={tab === "appearance" ? "page" : undefined}
             onClick={() => onTabChange("appearance")}
           >
             <Palette size={14} />
@@ -61,6 +62,7 @@ export function AppSettingsModal({
           <button
             type="button"
             className={`settings-nav-item ${tab === "servers" ? "active" : ""}`}
+            aria-current={tab === "servers" ? "page" : undefined}
             onClick={() => onTabChange("servers")}
           >
             <Server size={14} />
@@ -69,6 +71,7 @@ export function AppSettingsModal({
           <button
             type="button"
             className={`settings-nav-item ${tab === "peers" ? "active" : ""}`}
+            aria-current={tab === "peers" ? "page" : undefined}
             onClick={() => onTabChange("peers")}
           >
             <Laptop size={14} />

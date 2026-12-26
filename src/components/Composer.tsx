@@ -53,6 +53,7 @@ export function Composer({
           <textarea
             ref={textareaRef}
             value={draft}
+            aria-label={`给 ${harnessName} 发送消息`}
             onChange={(event) => onDraftChange(event.target.value)}
             placeholder={
               blocked
@@ -63,7 +64,12 @@ export function Composer({
             }
             disabled={!connected || disabled || blocked}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (
+                event.key === "Enter" &&
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing &&
+                event.keyCode !== 229
+              ) {
                 event.preventDefault();
                 void submit();
               }
@@ -72,7 +78,7 @@ export function Composer({
           <div className="composer-bar">
             <div className="composer-left">
               {conversation.configOptions.map((option) => (
-                <label key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
                   {option.id === "model" ? (
                     <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
                   ) : null}
@@ -88,15 +94,29 @@ export function Composer({
                     }
                     onChange={(value) => onSetOption(option.id, value)}
                   />
-                </label>
+                </span>
               ))}
             </div>
             {running ? (
-              <button className="composer-send stop" onClick={onCancel} title="停止生成" disabled={conversation.cancelling}>
+              <button
+                type="button"
+                className="composer-send stop"
+                onClick={onCancel}
+                title="停止生成"
+                aria-label="停止生成"
+                disabled={conversation.cancelling}
+              >
                 <Square size={13} fill="currentColor" />
               </button>
             ) : (
-              <button className="composer-send" onClick={() => void submit()} disabled={!canSend} title="发送">
+              <button
+                type="button"
+                className="composer-send"
+                onClick={() => void submit()}
+                disabled={!canSend}
+                title="发送"
+                aria-label="发送消息"
+              >
                 <Send size={14} />
               </button>
             )}
