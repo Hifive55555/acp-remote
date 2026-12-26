@@ -1,8 +1,8 @@
 # ACP Remote 插件系统设计与路线
 
-> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件与静态插件市场）。
+> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
-> 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/plugin-market.mjs`，对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
+> 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
 ## 1. 已确定的方向
 
@@ -19,9 +19,10 @@
   - 插件面板贡献（用于详情/登录等展示页）与左侧栏插件位（`ctx.sidebar`），均为声明式视图模型，由宿主统一渲染；
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
+  - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到在线且支持 `capabilities.harnessSync` 的 Host（本机或 SSH），Host 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）；
   - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）与插件市场安装/更新；不在设置页里放插件的展示页。
 - 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。
-- 连接方式插件化、主题插件、统一供应商管理都在后续阶段，不在这一版里。
+- 连接方式插件化、主题插件和统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 描述符与 ACP 适配器包已经可以由插件贡献（见 §4.9）。
 
 ## 2. 可以借鉴的成熟做法
 
@@ -114,6 +115,9 @@ export default async function activate(ctx) {
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、进度条、提示、按钮） |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
+| `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
+
+API 版本保持 `1`；上述成员均为向后兼容的增量。
 
 v1 核心事件（payload 都是纯 JSON 快照）：
 
@@ -159,14 +163,14 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 宿主 → 主进程：
 
-- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar? }] }`
+- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, harnesses? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9）
 - `call`：`{ id, pluginId, method, params }`
 - `log`：`{ pluginId, level, message }`
 
 宿主进程会接管 `process.stdout.write`，把插件里的 `console.log` 也变成 `log` 消息，避免污染协议通道；插件抛错或激活失败只影响自己（激活阶段），事件处理器异常由宿主捕获并记录。宿主异常退出时，主进程会有限次自动重启；短时间内连续崩溃会停止并标记失败。事件在宿主启动/重启期间会短暂排队（有上限），启动完成后补发。
 
 - 面板、侧栏与密钥相关协议：
-- 宿主 → 主进程：`ready` 的每个插件结果附带 `panels` 与 `sidebar` 元数据（`[{ id, title, description }]`）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏请求结果。
+- 宿主 → 主进程：`ready` 的每个插件结果附带 `panels` 与 `sidebar` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action", payload: { pluginId, panelId? / sidebarId?, input?, action? } }`。
 - 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form` 六种；宿主负责渲染，插件不直接接触 DOM 或 React。
 - 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情/登录弹窗）。
@@ -214,6 +218,107 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 服务地址可在面板表单里修改，默认网关地址也可用环境变量 `ACP_QUOTA_COMMONS_URL` 覆盖（测试用）。
 - 错误信息和日志不包含密码或 token。
 
+### 4.9 插件贡献 Harness 与适配器包
+
+插件可以在激活时通过 `ctx.harnesses.register(contribution)` 声明 ACP Harness，并可选地携带一组自包含的 Node ACP 适配器文件。控制器把当前所有已启用插件的贡献**全量同步**给每个在线且支持 `capabilities.harnessSync` 的 Host（本机 localhost 或 SSH 远程），Host 把适配器文件和注册表落盘到自己的 `~/.acp-remote/` 下，并把它们作为 `source: "plugin"` 的 Harness 加入 `hello` / `harness.list`。现有的 Harness 列表、新建会话、切换 Host 等界面与流程不需要改动，插件 Harness 自动出现。
+
+#### 4.9.1 描述符
+
+```js
+export default async function activate(ctx) {
+  ctx.harnesses.register({
+    id: "my-agent",
+    kind: "my-agent",
+    name: "My Agent",
+    description: "内部 ACP Agent", // 可选
+    args: ["--verbose"], // 可选：追加在适配器入口之后的启动参数
+    versionArgs: ["--version"], // 可选：用于探测版本
+    adapter: {
+      entry: "adapter.mjs",
+      files: ["adapter.mjs", "lib/helper.mjs"], // 省略时默认 [entry]；entry 会自动补入
+    },
+    env: { MY_AGENT_MODE: "acp" }, // 可选；随注册表写到 Host，不要放密钥
+    secrets: { MY_AGENT_API_KEY: "apiKey" }, // 可选：ENV 名 -> 插件密钥 key
+    supportsOnlyA: true,
+    onlyA: { args: ["--only-a"], env: { MY_AGENT_TOOLS: "bridge" } },
+  });
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 是 | 实例唯一 id，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；不能与内置 Harness（`dsh`、`codex`、`claude`、`antigravity`）或 `~/.acp-remote/harnesses.json` 中自定义 Harness 的 id 冲突。 |
+| `kind` | 是 | Harness 类型，同样匹配上述 id 规则，也不能与内置/自定义 Harness 的 kind 冲突。 |
+| `name` | 是 | 显示名，非空字符串，最长 120 字符。 |
+| `description` | 否 | 描述文本（当前保存于描述符与 Host 注册表，不放入 `harness.list` 项）。 |
+| `command` | 视情况 | 不带 `adapter` 时必填，非空字符串；与 `adapter` 互斥（同时提供会被拒绝）。 |
+| `args` | 否 | 字符串数组，最多 64 项、每项 ≤1000 字符，默认 `[]`。 |
+| `versionArgs` | 否 | 字符串数组，同上；用于探测版本。 |
+| `version` | 否 | 声明的版本字符串；存在时优先于 `versionArgs` 探测。 |
+| `env` | 否 | 附加环境变量，最多 100 项；键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值可为字符串/数字/布尔并统一转成字符串。会以明文写入 Host 注册表（0600），**不能放密钥**。 |
+| `supportsOnlyA` | 否 | 是否支持“仅 A 环境”；为 `true` 时必须同时提供非空的 `onlyA.args` 或 `onlyA.env`（见 §4.9.4）。 |
+| `onlyA` | 否 | `{ args?: string[], env?: envObject }`；仅当 `envAllow === "A"` 时由 Host 追加参数并合并环境变量。 |
+| `adapter` | 否 | `{ entry: string, files?: string[] }`；文件路径相对插件目录，见 §4.9.2。 |
+| `secrets` | 否 | `{ ENV_NAME: secretKey }`，把环境变量名映射到该插件自己的密钥 key（`ctx.secrets`）；Host 只保存映射，不保存密钥值，见 §4.9.3。 |
+
+- 未知字段被忽略；所有已启用插件合计最多贡献 **16** 个 Harness。
+- 校验分两层：
+  1. `ctx.harnesses.register` 立即同步抛错：贡献不是普通对象；`id`/`kind` 不匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；缺少/空 `name`；同一插件内 `id` 重复；字段类型不对（`description`/`version` 非字符串，`args`/`versionArgs`/`onlyA.args`/`onlyA.env`/`env`/`onlyA`/`adapter`/`secrets` 的形状不对，`adapter.entry` 为空，`adapter.files` 非数组）；同时提供 `adapter` 与 `command`；既没有 `adapter` 也没有非空 `command`；声明 `supportsOnlyA: true` 却没有非空的 `onlyA.args`/`onlyA.env`。这些错误发生在插件 `activate` 阶段，插件会加载失败并显示原因。
+  2. 插件宿主 `ready` 后由核心 `normalizePluginHarness` 校验：`name` 长度（≤120）、`description` 去空白、`version` 长度（≤200 字符，去除首尾空白，不含 NUL/CR/LF）、`args`/`versionArgs`/`onlyA.args` 的条数与每项长度（≤64 项、每项 ≤1000 字符）、`env`/`onlyA.env` 的键与值（≤100 项、键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`、值为标量）、`secrets` 的键与密钥名（≤100 项、密钥名匹配 `^[A-Za-z0-9_.:-]{1,120}$`）、适配器路径语法/越界/符号链接/存在性/普通文件/大小/文件数/总大小，以及内置 Harness `id`/`kind` 冲突、跨插件 `id`/`kind` 冲突、全局 16 个上限。这些失败项记入插件的 `harnessErrors` 且不贡献该 Harness，插件本身仍保持启用；与 `harnesses.json` 自定义 Harness 的 `id`/`kind` 冲突由 Host 在 `harness.sync` 时拒绝（控制器会记录到该连接的 `harnessSyncError`）。错误信息为中文并尽量指出具体字段/文件。
+- `register` 返回取消注册函数；在 `ready` 之前取消注册会把它从 `ready.harnesses` 中移除，取消后可以再次注册相同 `id`。插件停用/重载时由宿主自动清理。
+- 插件的 Harness 元数据（`{ id, kind, name, supportsOnlyA, adapter }`）和 `harnessErrors` 会出现在插件管理接口的列表结果中；「设置 → 插件」的插件卡片会显示贡献的 Harness 与无效条目原因。本版不新增 Harness 专属 UI。
+
+#### 4.9.2 适配器文件与 Host 部署
+
+- 适配器是随插件目录打包的 Node 脚本（入口推荐 `.mjs`），按 ACP（stdio JSON-RPC）与 Host 通信；Host 以 `[适配器入口绝对路径, ...描述符 args]` 启动它。
+- `adapter.entry` 是入口文件相对插件目录的路径；`adapter.files` 是要部署的全部文件（相对路径），省略时为 `[entry]`，`entry` 不在 `files` 中时会自动补入。文件必须真实位于插件目录内（解析符号链接后仍在插件目录内，且必须是普通文件）；路径必须是相对路径、用 `/` 分隔，不含 `\`、NUL/CR/LF、`.`/`..` 段，长度 ≤200 字符，不能有前导/结尾斜杠。
+- 限制（控制器与 Host 两侧一致）：每个 Harness 最多 **16** 个文件、单文件 ≤**1 MiB**、单 Harness 合计 ≤**8 MiB**；所有插件合计最多 **16** 个 Harness。
+- 控制器读取每个文件的内容（UTF-8），随 `harness.sync` 发送 `{ path, content, sha256 }`；Host 校验路径、大小与 SHA-256 后，把文件写到 `~/.acp-remote/plugin-harnesses/<pluginId>/<相对路径>`（尽量 `0600`），注册表写到 `~/.acp-remote/plugin-harnesses.json`（`{ version: 1, harnesses: [{ pluginId, pluginVersion, harness }] }`，`0600`）。注册表只保存描述符，不含文件内容与密钥值；完整协议见 [docs/protocol.md](protocol.md) 的 `harness.sync`。
+- 启动适配器 Harness 时，Host 用 Host 自己的 Node 运行：`command` = Host 上解析到的 Node 可执行文件（`process.execPath`，优先 `whichSync` 结果），`args` = `[已部署入口的绝对路径, ...描述符 args]`。因此适配器必须能直接用 Host 的 Node 运行（Host 保持零依赖，只有 Node 内置模块；需要其它依赖时把依赖文件一并放进 `adapter.files`，Host 不会执行 `npm install`）。
+- 版本显示：描述符声明了 `version` 就直接使用；适配器 Harness 未声明 `version` 时，若 `versionArgs` 非空则执行 `node <入口> ...versionArgs` 探测，否则版本为 `null`。命令型 Harness 沿用现有版本探测逻辑。
+- `~/.acp-remote/plugin-harnesses/` 由 `harness.sync` 独占管理：每次同步后 Host 会移除不再属于期望集合的旧文件和插件目录；同步空列表会清空注册表并删除该目录内容。不要手工往该目录放文件。
+- 如果插件目录中的适配器文件在同步前被改动或删除（读取失败或 SHA-256 与归一化时不一致），该 Harness 会被跳过并记入同步错误，不会把坏文件发到 Host。
+- Host 发现阶段若发现注册表里的适配器入口文件缺失，会跳过该 Harness 并写 `warnings`；注册表中与内置/自定义 Harness 冲突的过期项也会被跳过并告警。
+
+#### 4.9.3 密钥映射与环境变量
+
+- `secrets: { ENV_NAME: secretKey }` 只声明“环境变量 ← 插件密钥 key”的映射；密钥值仍保存在电脑 A 的插件密钥存储中（`ctx.secrets`，见 §4.7），不写入 Host 的注册表、`harnesses.json`、`plugin-harnesses/`、会话日志或事件 payload。
+- 每次创建/恢复会话前，控制器按 Harness 的 `secrets` 映射向插件密钥存储取值，组成 `env` 随本次 `session.create` 发给 Host。缺少任一映射的密钥时，本次会话创建失败并提示 `插件 Harness 缺少密钥：<ENV>`；密钥值不会写入日志。
+- Host 侧会话环境合并优先级（低 → 高）：Host 进程环境（含 `~/.acp-remote/env`） < 描述符 `env` < `onlyA.env`（仅 `envAllow === "A"` 时） < `session.create` 的会话级 `env`。因此同一 Harness 的不同会话可以注入不同的密钥/环境值。
+- 密钥名在插件侧必须匹配 `^[A-Za-z0-9_.:-]{1,120}$`（否则登记为 `harnessErrors`；环境变量名仍匹配 `^[A-Za-z_][A-Za-z0-9_]*$`）；Host 侧 `harness.sync` 接受 ≤200 字符且不含 NUL/CR/LF 的密钥名。密钥只能通过环境变量注入，不支持写入 Host 配置文件或命令行参数。描述符 `env` 是明文落盘的，不能放密钥。
+
+#### 4.9.4 仅 A 环境（onlyA）策略
+
+- 插件 Harness 声明 `supportsOnlyA: true` 时，必须提供非空的 `onlyA.args` 或 `onlyA.env`；否则核心归一化与 Host `harness.sync` 都会拒绝该贡献（Host 注册表中 `supportsOnlyA` 也按“存在 `onlyA.args`/`onlyA.env`”计算）。这防止插件 Harness 在没有隐藏 B 原生工具措施的情况下声称支持仅 A。
+- 当 `envAllow === "A"` 时：Host 先要求 `supportsOnlyA` 为真，否则返回 `EUNSUPPORTED`；若描述符带 `onlyA`，追加 `onlyA.args` 并合并 `onlyA.env`；`kind === "dsh"` 的内置特例仍会追加 `--patch ~/.acp-remote/patches/only-a.yml`。
+- 手工 `~/.acp-remote/harnesses.json` 自定义 Harness 保持旧行为：仍可只声明 `"supportsOnlyA": true` 而不提供 `onlyA`（由用户自行保证能隐藏原生工具）；同时支持可选的 `onlyA` 和 `version` 字段。
+- Host 只能执行描述符声明的参数/环境策略，无法验证适配器是否真的隐藏了原生工具；这是插件作者的责任与信任边界。
+
+#### 4.9.5 同步生命周期
+
+- **插件操作**：启用/停用、重新加载、从市场安装或更新插件后，控制器触发同步（即使操作失败或插件被停用也会同步，以便移除已停用的 Harness）。只有插件宿主成功重启并处理完所有已启用插件后，核心才发出 Harness 变更事件；加载/重启的中间状态不触发同步；宿主崩溃且尚未恢复时不触发（连续崩溃达到上限后插件标记失败，会触发一次空贡献同步，把对应 Harness 从 Host 移除）。
+- **建立连接**：`hello` 成功、连接标记在线后，控制器先对支持 `harnessSync` 的 Host 做一次全量同步（包括空列表，用于清理），再刷新 Harness 列表，之后才同步会话列表/状态。`hello` 自带发现结果，因此未同步过的 Host 在同步完成前的短暂窗口内不会包含插件 Harness。
+- **Host 崩溃/重连**：Host 重启后仍可从落盘的注册表和 `plugin-harnesses/` 发现插件 Harness；控制器重连成功后会再次全量同步，修正离线期间插件启停/更新造成的差异。
+- **离线 Host**：收不到同步，可能暂时保留旧的插件 Harness；离线期间停用或更新的插件，会在该 Host 下次连接后的首次同步中移除或替换。
+- **串行与错误**：同一连接上的同步串行执行，避免并发全量替换交错。同步失败不会导致连接失败或中断已有会话，也不向连接流程抛错（连接流程会等本次同步尝试结束再返回）；错误写入该连接的 `harnessSyncError` 并通过连接快照暴露（「服务器设置」的服务器列表会显示「Harness 同步失败」，不会泄漏密钥值）；同步成功但部分插件 Harness 校验/读取失败时，错误信息也汇总到 `harnessSyncError`。旧 Host 跳过同步，不视为错误。
+- **对已有会话的影响**：同步只替换 Host 上的注册表与适配器文件，不重启、不迁移正在运行的会话进程。之后新建/恢复会话按最新 Harness 列表解析：被停用的 Harness 不可再选，已有对话会因 Harness 不可用而禁用/报错。
+
+#### 4.9.6 远端 Host 与旧 Host 兼容
+
+- 支持 `capabilities.harnessSync` 的 Host（0.4.0 及以上）无论是本机还是 SSH 远程都走同一条 stdio `harness.sync` 通道，不需要额外端口、反向隧道或服务器端配置；部署目标始终是**该 Host 用户**的 `~/.acp-remote/`（本机模式下即当前用户主目录）。
+- 旧 Host（`hello` 未返回 `capabilities.harnessSync: true`，包括所有 0.3.0 及更早 Host）：控制器静默跳过同步，不报错、不阻塞连接；旧 Host 上看不到插件 Harness，内置 Harness 和手工 `harnesses.json` 照旧。客户端重连时会按现有 Host 上传逻辑把 `~/.acp-remote/host.mjs` 更新到当前版本，是否能同步以该连接实际 `hello` 能力为准。
+- 手工 `~/.acp-remote/harnesses.json` 仍然有效且独立于插件同步；插件 Harness 的 id/kind 不能与它冲突。`harnesses.json` 与插件注册表的解析问题只影响对应条目，并出现在 `warnings` / 插件错误中。
+- 旧客户端（不认识 `harnessSync` / `harness.sync`）不会调用同步；如果 Host 上已有其他客户端同步的插件 Harness，旧客户端会在 `hello`/`harness.list` 里看到 `source: "plugin"` 的条目并按普通 Harness 处理（忽略未知字段），但不会解析插件密钥，因此这类会话不会注入 `secrets` 映射的环境变量。
+
+#### 4.9.7 已知限制
+
+- **适配器运行时**：适配器只能用 Host 的 Node 运行，不能假设服务器上另装了运行时或 npm 依赖；Host 不执行安装步骤。额外的 npm 依赖文件可一并放进 `adapter.files`（仍由 Host 的 Node 运行）；其它运行时或系统依赖仍需通过手工 `harnesses.json` / 系统安装提供。
+- **可信代码与 Host 范围**：启用带 Harness 的插件后，其描述符与适配器文件会被同步到所有已连接且支持 `harnessSync` 的 Host；插件代码与适配器代码在这些 Host 上执行。当前**没有按插件选择目标 Host 的授权/白名单**，也没有适配器签名、审核或沙箱；安装/启用插件等同于信任它能在这些 Host 上运行。只给特定 Host 安装插件不受支持。
+- **无任意 UI**：只贡献 Harness 与适配器，不提供 Harness 专属界面/设置表单；插件 Harness 复用现有 Harness 列表与新建会话界面。
+- **onlyA 由插件负责**：Host 只执行 `onlyA` 参数/环境策略，无法验证适配器是否真的隐藏原生工具。
+- **密钥与运行中会话**：密钥只映射为环境变量；运行中会话环境不可变，没有自动重启/恢复或统一凭据切换（见 §7）。密钥缺失会导致新会话创建失败。
+- **手工 `plugin-harnesses/` 目录**：由同步独占管理，不是用户配置入口；自定义 Harness 仍应写 `harnesses.json`。
+
 ## 5. 插件类型与内核边界
 
 | 类型 | 例子 | 形态 | 阶段 |
@@ -223,10 +328,11 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 | 工具插件 | A 侧工具通过桥接 MCP 暴露给 Harness | 工具注册 | 后续 |
 | Connection Provider | SSH、本机、其他接入方式 | 配置 Schema + 代码提供者 | Phase 2 |
 | Workspace Provider | A 侧文件挂载、B 侧文件、同步 | 能力声明 + 代码提供者 | Phase 2 |
+| Harness 插件（适配器包） | 自带 ACP 适配器的自定义 Harness（如内部 Agent） | `ctx.harnesses.register` + 适配器文件同步到 Host；`onlyA` 策略与密钥环境变量映射 | Phase 1（本分支已支持，见 §4.9） |
 | 统一供应商管理 | API Key、供应商、额度 | 高权限服务 + 各 Harness 适配器 | 单独阶段，见 §7 |
 | UI 插件 | 左侧栏插件位、详情面板、消息渲染 | 先声明式；后续沙箱页面 | Phase 1 已有侧栏与面板，Phase 3 再做任意页面 |
 
-内核不插件化：会话/消息日志与恢复、持久化与迁移、权限审批规则、状态同步、Host 协议客户端、插件运行时与信任管理、基础 UI 外壳。审批边界尤其不能交给插件直接改写。
+内核不插件化：会话/消息日志与恢复、持久化与迁移、权限审批规则、状态同步、Host 协议客户端、插件运行时与信任管理、基础 UI 外壳。审批边界尤其不能交给插件直接改写。Harness 的发现、会话与进程管理仍在内核，但 Harness 描述符与 ACP 适配器包现在可以由插件贡献并同步到 Host（§4.9）；适配器运行在 Host 上，属于受信代码。
 
 ## 6. 连接方式插件化（后续设计）
 
@@ -261,7 +367,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 各个 Harness 的供应商和 Key 通常由自己的环境变量或配置文件管理：
   - Host 当前在启动时加载 `~/.acp-remote/env`（只补未设置的变量）；
   - 每个 Harness 实例可在 `~/.acp-remote/harnesses.json` 中配置 `env`；
-  - Harness 进程启动时环境变量是 `{ ...Host环境, ...harness.env }`，进程启动后环境不可变；
+  - Harness 进程启动时环境变量按优先级合并：Host 环境（含 `~/.acp-remote/env`） < `harness.env` < `onlyA.env`（仅 A 环境） < 会话级 `session.create.env`（见 §4.9.3），进程启动后环境不可变；
   - 因此"动态覆盖运行中的 Harness 的供应商/Key"没有一个通用方式。重启 Harness 并恢复会话（`session/resume` / `session/load`）是唯一相对通用的办法，而且是否支持恢复取决于 Harness。
 - 所以如果做"统一供应商管理"，需要我们自己定义**应用层协议/贡献点**（ACP Remote 的 Host 协议扩展 + 插件 API + 各 Harness 适配器），不是对接某个现成的 ACP 能力。
 
@@ -279,13 +385,13 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 因此第一步最现实的实现是：**"新会话生效 + 切换时可选重启旧会话"**，并且必须按 Harness 做适配器。不能对外声称是 ACP 标准能力。
 
-需要新增的扩展点（后续设计，不在本版实现）：
+需要新增的扩展点（部分已落地，其余仍在后续）：
 
-- 核心的 Provider/Credential 服务（或插件 API 的高权限命名空间）：保存供应商列表和密钥，操作注册表与错误信息；密钥使用系统安全存储（Electron `safeStorage`/keychain）或至少 0600 文件并明确警告，绝不写入 `state.json`、会话日志或事件 payload。
-- Host 协议增量：`session.create` / `session.resume` 增加可选的每一会话凭据/环境覆盖字段（或由 Host 侧插件执行），以及"应用后重启会话"的控制命令；未知字段保持向后兼容。
-- Harness 适配器：声明某类 Harness 需要哪些环境变量/配置覆盖项（例如某 Harness 的 `DEEPSEEK_API_KEY`、base URL、模型配置，另一个 Harness 的配置文件格式）。适配器本身应是可插件的贡献点，而不是把供应商逻辑写死在核心。
-- 动态切换策略：切换供应商/Key 时默认只影响新会话；提供显式动作"立即应用到运行中的会话"（逐个重启/恢复并报告失败）；绝不静默中断正在运行的回合，除非用户确认。
-- 与 Quota Commons 的对应：后续若做额度管理，需要从未知供应商 API 获取用量或通过代理转发来统计；第一步最多记录本地估算/用量事件，不应假装有准确额度。
+- 核心的 Provider/Credential 服务（或插件 API 的高权限命名空间）：保存供应商列表和密钥，操作注册表与错误信息；密钥使用系统安全存储（Electron `safeStorage`/keychain）或至少 0600 文件并明确警告，绝不写入 `state.json`、会话日志或事件 payload。**尚未实现**；本版只有按插件隔离的 `ctx.secrets` 存储与"密钥 → 环境变量"映射（见 §4.9.3）。
+- Host 协议增量：`session.create` 的可选会话级 `env` 已实现（见 §4.9.3 与 `docs/protocol.md`）；`session.resume` 的环境覆盖、"应用后重启会话"的控制命令仍未实现；未知字段保持向后兼容。
+- Harness 适配器：**部分实现**——插件可以通过 `ctx.harnesses.register` 贡献 Harness 描述符与自包含 Node 适配器文件（见 §4.9）；适配器自行读取环境变量/配置，核心不承载供应商语义；核心统一的供应商/凭据适配层仍未实现。
+- 动态切换策略：切换供应商/Key 时默认只影响新会话；提供显式动作"立即应用到运行中的会话"（逐个重启/恢复并报告失败）；绝不静默中断正在运行的回合，除非用户确认。**未实现**。
+- 与 Quota Commons 的对应：后续若做额度管理，需要从未知供应商 API 获取用量或通过代理转发来统计；第一步最多记录本地估算/用量事件，不应假装有准确额度。**未实现**。
 
 ### 7.4 需要继续确认的问题
 
@@ -298,12 +404,12 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 ### 7.5 建议
 
-不要把统一供应商管理硬塞进 ACP 或第一阶段的最小插件框架里。先确认上面的问题，再立项为"高权限官方插件 + 核心 Provider 服务 + Host 协议增量"；第一阶段先做"新会话按统一配置注入环境变量，凭据安全存储，运行中会话显式重启/恢复"，之后再考虑代理网关和额度归因。
+不要把统一供应商管理硬塞进 ACP 或第一阶段的最小插件框架里。先确认上面的问题，再立项为"高权限官方插件 + 核心 Provider 服务 + Host 协议增量"；其中"新会话按插件密钥映射注入环境变量"的底层通道已随 Harness 插件落地（见 §4.9），但统一凭据/供应商服务、运行中会话显式重启/恢复、代理网关和额度归因仍未实现，需按 §7.4 确认后再立项。
 
 ## 8. 阶段路线
 
 - **Phase 0（前置整理，未做）**：把 `Controller` 对 Host 的调用抽象成会话后端接口；整理统一事件；把连接能力声明从硬编码中抽出。
-- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
+- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
 - **Phase 2**：连接提供者（先 SSH 官方插件）、主题、工具、配置 Schema 表单、声明式 UI 贡献。
 - **Phase 3**：插件市场发布/发布者/签名/审核/权限分级（索引与下载已完成，见 §11）、沙箱 UI 页面、AI 编写插件的模板与校验工具。
 - **独立线**：统一供应商管理（按 §7 确认后立项）。
@@ -313,7 +419,8 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 1. 在用户插件目录创建应用数据目录下的 `plugins/<id>/plugin.json` 和 `index.mjs`（开发时可在独立市场仓库 `acp-remote-extensions/plugins/` 放插件源码并构建）。
 2. 入口导出 `activate(ctx)`（或 `default` 函数），只使用 `ctx` 提供的 API；不要假设能 import 应用内部模块，不要直接改文件状态。
 3. 用 `ctx.on(event, handler)` 观察事件；需要修改会话时调用 `ctx.conversations.rename` 这类显式动作，由核心校验与持久化。
-4. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限。
+4. 如果插件要贡献 Harness：调用 `ctx.harnesses.register(...)`，带适配器时把入口和所有需要的文件放进插件目录并在 `adapter.files` 里列出；密钥用 `secrets` 映射，不要写进 `env`（见 §4.9）。启用后核心会把 Harness 同步到已连接且支持 `harnessSync` 的 Host。
+5. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
 
 ## 10. 未决问题
 
@@ -322,6 +429,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 模型调用服务（供自动标题等插件使用）的权限和成本控制。
 - 插件市场发布者、身份/签名、权限分级、更新与回滚策略（基础索引/下载/更新已实现，见 §11）。
 - 插件日志的持久化与界面展示。
+- 插件 Harness 的选择性 Host 授权、适配器签名/审核，以及非 Host Node 运行时的适配器支持。
 
 ## 11. 插件市场是怎么运作的
 

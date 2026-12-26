@@ -229,7 +229,11 @@ export function sharedMountUnavailableReason({
   return null;
 }
 
-function sessionCreateParams(conv, extra = {}) {
+function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
+  const envParams =
+    sessionEnv && typeof sessionEnv === "object" && !Array.isArray(sessionEnv) && Object.keys(sessionEnv).length
+      ? { env: sessionEnv }
+      : {};
   if (conv.local) {
     // Localhost: the harness runs on the same machine as the workspace, so it
     // uses its native tools directly (no bridge, no SSHFS mount).
@@ -238,6 +242,7 @@ function sessionCreateParams(conv, extra = {}) {
       cwd: conv.workspaceRemote,
       envAllow: "AB",
       clientBridge: false,
+      ...envParams,
       ...extra,
     };
   }
@@ -248,6 +253,7 @@ function sessionCreateParams(conv, extra = {}) {
     cwd: conv.workspaceRemote,
     envAllow: env,
     clientBridge: files === "A" && env !== "B",
+    ...envParams,
     ...extra,
   };
 }
@@ -637,6 +643,13 @@ export class Controller extends EventEmitter {
     this.pluginManager.setCoreCall((pluginId, method, params) =>
       this.handlePluginCall(pluginId, method, params),
     );
+    /** profileId -> promise chain serializing harness.sync per Host. */
+    this.harnessSyncChains = new Map();
+    if (typeof this.pluginManager.onHarnessChange === "function") {
+      this.pluginManager.onHarnessChange(() => {
+        void this.syncPluginHarnesses();
+      });
+    }
     /** convId -> Map(messageId -> fingerprint of the last persisted snapshot) */
     this.persistedMessages = new Map();
     /**
@@ -1160,6 +1173,7 @@ export class Controller extends EventEmitter {
         label: null,
         local: false,
         error: null,
+        harnessSyncError: null,
         info: null,
         probe: null,
         clientCapabilities: clientCapabilities(),
@@ -1174,6 +1188,7 @@ export class Controller extends EventEmitter {
       local: isLocalProfile(rt?.profile || profile),
       error: rt?.error || null,
       errorInfo: rt?.error ? classifyError(rt.error, rt.errorCode || null) : null,
+      harnessSyncError: rt?.harnessSyncError || null,
       info: rt?.info ? publicHostInfo(rt.info) : null,
       probe: rt?.probe
         ? { nodeVersion: rt.probe.nodeVersion, rsync: Boolean(rt.probe.rsync), tar: Boolean(rt.probe.tar), uname: rt.probe.uname }
@@ -1724,6 +1739,7 @@ export class Controller extends EventEmitter {
       profile: entry,
       generation,
       cancelled: false,
+      harnessSyncError: null,
     };
     this.connections.set(profile.id, rt);
     const isCurrent = () =>
@@ -1791,10 +1807,20 @@ export class Controller extends EventEmitter {
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
+      await this.syncPluginHarnessesToHost(entry.id);
+      if (!isCurrent()) {
+        try {
+          agent.stop();
+        } catch {
+          /* ignore */
+        }
+        if (rt.agent === agent) rt.agent = null;
+        return cancelledResult();
+      }
       this.syncServerConversations(rt);
       this.flush();
       this.emitState();
-      return { ok: true, info: publicHostInfo(info) };
+      return { ok: true, info: publicHostInfo(rt.info) };
     } catch (error) {
       if (!isCurrent()) {
         // The connection was superseded by disconnect(); leave its state alone
@@ -1846,6 +1872,93 @@ export class Controller extends EventEmitter {
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
+  }
+
+  /**
+   * Push the active plugins' Harness descriptors (and adapter files) to every
+   * connected Host that advertises harnessSync. Syncs are serialized per
+   * profile so overlapping plugin reloads cannot interleave full-state pushes.
+   */
+  async syncPluginHarnesses(profileId) {
+    const ids = profileId ? [profileId] : [...this.connections.keys()];
+    await Promise.all(ids.map((id) => this.syncPluginHarnessesToHost(id)));
+  }
+
+  async syncPluginHarnessesToHost(profileId) {
+    const previous = this.harnessSyncChains.get(profileId) || Promise.resolve();
+    const next = previous
+      .catch(() => {})
+      .then(() => this.runHarnessSync(profileId));
+    this.harnessSyncChains.set(profileId, next);
+    try {
+      return await next;
+    } finally {
+      if (this.harnessSyncChains.get(profileId) === next) this.harnessSyncChains.delete(profileId);
+    }
+  }
+
+  async runHarnessSync(profileId) {
+    const rt = this.connections.get(profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: "尚未连接服务器" };
+    }
+    if (rt.info?.capabilities?.harnessSync !== true) {
+      // Legacy Host: plugins still work for local files; adapter sync is skipped.
+      return { ok: true, skipped: true };
+    }
+    const agent = rt.agent;
+    try {
+      const { items, errors } = this.pluginManager.harnessContributions();
+      const harnesses = items.map((item) => ({
+        pluginId: item.pluginId,
+        pluginVersion: item.pluginVersion,
+        harness: item.harness,
+        files: item.files,
+      }));
+      await agent.request("harness.sync", { harnesses }, 60000);
+      if (this.connections.get(profileId) !== rt || rt.status !== "online" || rt.agent !== agent) {
+        return { ok: false, error: "连接已变化" };
+      }
+      const listed = await agent.request("harness.list", {}, 20000);
+      if (this.connections.get(profileId) !== rt || rt.status !== "online" || rt.agent !== agent) {
+        return { ok: false, error: "连接已变化" };
+      }
+      rt.info = { ...rt.info, harnesses: listed.harnesses || [], warnings: listed.warnings || [] };
+      rt.harnessSyncError = errors.length ? errors.join("; ") : null;
+      this.syncServerConversations(rt);
+      this.emitState();
+      return { ok: true };
+    } catch (error) {
+      if (this.connections.get(profileId) === rt) {
+        rt.harnessSyncError = errorMessage(error);
+        this.emitState();
+      }
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  /**
+   * Resolve the plugin secret mapping of a Harness into per-session env values.
+   * Values travel to the Host only in session.create; they are never persisted
+   * in Host harness descriptors or state files.
+   */
+  async harnessEnvForConversation(rt, harnessId) {
+    const harness = (rt?.info?.harnesses || []).find((item) => item && item.id === harnessId);
+    if (
+      !harness ||
+      typeof harness.pluginId !== "string" ||
+      !harness.pluginId ||
+      !harness.secrets ||
+      typeof harness.secrets !== "object" ||
+      Array.isArray(harness.secrets)
+    ) {
+      return {};
+    }
+    const resolved = this.pluginManager.resolveHarnessEnv(harness.pluginId, harness.secrets);
+    if (resolved?.missing?.length) {
+      throw new Error(`插件 Harness 缺少密钥：${resolved.missing.join(", ")}`);
+    }
+    return resolved?.env || {};
   }
 
   activeConnection() {
@@ -2095,6 +2208,12 @@ export class Controller extends EventEmitter {
       });
       if (mountReason) return { ok: false, error: mountReason };
     }
+    let sessionEnv = {};
+    try {
+      sessionEnv = await this.harnessEnvForConversation(rt, harnessId);
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
     let localDir = "";
     if (local || files === "A") {
       if (typeof localWorkspace !== "string" || !localWorkspace.trim()) {
@@ -2176,7 +2295,11 @@ export class Controller extends EventEmitter {
       conv.statusText = "正在启动 Harness…";
       conv.updatedAt = nowIso();
       this.emitState();
-      const result = await rt.agent.request("session.create", sessionCreateParams(conv), 120000);
+      const result = await rt.agent.request(
+        "session.create",
+        sessionCreateParams(conv, {}, sessionEnv),
+        120000,
+      );
       conv.nativeSessionId = result.nativeSessionId || null;
       setNativeSessionEntry(conv, conv.profileId, {
         nativeSessionId: conv.nativeSessionId,
@@ -2252,6 +2375,7 @@ export class Controller extends EventEmitter {
     conv.statusText = conv.nativeSessionId ? "正在恢复会话…" : "正在启动 Harness…";
     this.emitState();
     try {
+      const sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
       if (usesWorkspaceMount(conv)) await this.ensureWorkspaceMount(rt, conv);
       let result;
       let resumed = false;
@@ -2259,7 +2383,7 @@ export class Controller extends EventEmitter {
         try {
           result = await rt.agent.request(
             "session.create",
-            sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }),
+            sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }, sessionEnv),
             SESSION_CREATE_TIMEOUT_MS,
           );
           resumed = true;
@@ -2270,7 +2394,7 @@ export class Controller extends EventEmitter {
       if (!result) {
         result = await rt.agent.request(
           "session.create",
-          sessionCreateParams(conv),
+          sessionCreateParams(conv, {}, sessionEnv),
           SESSION_CREATE_TIMEOUT_MS,
         );
         if (conv.nativeSessionId) {
@@ -3056,12 +3180,14 @@ export class Controller extends EventEmitter {
 
   async setPluginEnabled(pluginId, enabled) {
     const result = await this.pluginManager.setEnabled(pluginId, enabled);
+    await this.syncPluginHarnesses();
     this.emitState();
     return result;
   }
 
   async reloadPlugins() {
     const result = await this.pluginManager.reload();
+    await this.syncPluginHarnesses();
     this.emitState();
     return result;
   }
@@ -3088,12 +3214,14 @@ export class Controller extends EventEmitter {
 
   async installPluginFromMarket(pluginId) {
     const result = await this.pluginManager.installMarketPlugin(pluginId);
+    await this.syncPluginHarnesses();
     this.emitState();
     return result;
   }
 
   async updatePluginFromMarket(pluginId) {
     const result = await this.pluginManager.updateMarketPlugin(pluginId);
+    await this.syncPluginHarnesses();
     this.emitState();
     return result;
   }
@@ -3181,6 +3309,7 @@ function publicHostInfo(info) {
       kind: h.kind,
       name: h.name,
       source: h.source,
+      pluginId: h.pluginId || null,
       command: h.command,
       args: h.args,
       available: h.available,

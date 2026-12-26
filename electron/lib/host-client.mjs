@@ -109,6 +109,7 @@ export function normalizeHostCapabilities(info) {
       clientBridge: raw.clientBridge === true,
       processTreeKill: raw.processTreeKill === true,
       mount: raw.mount === true,
+      harnessSync: raw.harnessSync === true,
     },
   };
 }

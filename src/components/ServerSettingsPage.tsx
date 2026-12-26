@@ -96,6 +96,7 @@ export function ServerSettingsPage({
                           : status === "error" && conn?.error
                             ? ` · 连接失败：${conn.error}`
                             : " · 未连接"}
+                      {conn?.harnessSyncError ? ` · Harness 同步失败：${conn.harnessSyncError}` : ""}
                     </div>
                   </div>
                   {online ? <Wifi size={13} style={{ color: "var(--ok)", flex: "none" }} /> : null}

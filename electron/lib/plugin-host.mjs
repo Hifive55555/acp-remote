@@ -5,7 +5,10 @@
 
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { PLUGIN_EVENTS } from "./plugin-protocol.mjs";
+import {
+  HARNESS_ID_RE,
+  PLUGIN_EVENTS,
+} from "./plugin-protocol.mjs";
 
 const protocolWrite = process.stdout.write.bind(process.stdout);
 
@@ -30,6 +33,142 @@ function formatArg(value) {
 function emitLog(pluginId, level, args) {
   const message = args.map(formatArg).join(" ").slice(0, 4000);
   send({ op: "log", pluginId: pluginId || null, level, message });
+}
+
+function isPlainObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function assignOwn(target, key, value) {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/**
+ * Copy a value into a JSON-transferable shape without validating it. Invalid
+ * field shapes are preserved as best as possible so the plugin manager
+ * (electron/lib/plugins.mjs) can report them per harness in
+ * plugin.harnessErrors (the plugin stays active).
+ */
+function cloneTransferable(value, depth = 0) {
+  if (value === null || value === undefined) return value;
+  const type = typeof value;
+  if (type === "string" || type === "number" || type === "boolean") return value;
+  if (type === "bigint" || type === "function" || type === "symbol") return null;
+  if (depth > 16) return null;
+  if (Array.isArray(value)) return value.map((item) => cloneTransferable(item, depth + 1));
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      assignOwn(out, key, cloneTransferable(entry, depth + 1));
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * Validate and normalize a harness contribution registered through
+ * ctx.harnesses.register. Only structural problems throw synchronously so the
+ * plugin author gets an actionable error: plain object, id/kind shape, required
+ * name, duplicate id, adapter-vs-command exclusivity, and supportsOnlyA needing
+ * a non-empty onlyA strategy. Field-level validation (limits, env/args/secrets
+ * shapes, adapter path/realpath/size checks) and conflict checks happen in the
+ * plugin manager so a bad single harness does not take the whole plugin down.
+ */
+function normalizeHarnessContribution(contribution) {
+  if (!isPlainObject(contribution)) {
+    throw new Error("ctx.harnesses.register 需要一个普通对象");
+  }
+  const id = contribution.id;
+  if (typeof id !== "string" || !HARNESS_ID_RE.test(id)) {
+    throw new Error(`Harness id 无效：${JSON.stringify(id)}（需匹配 ${HARNESS_ID_RE}）`);
+  }
+  const kind = contribution.kind;
+  if (typeof kind !== "string" || !HARNESS_ID_RE.test(kind)) {
+    throw new Error(`Harness "${id}" 的 kind 无效：${JSON.stringify(kind)}（需匹配 ${HARNESS_ID_RE}）`);
+  }
+  if (typeof contribution.name !== "string" || !contribution.name.trim()) {
+    throw new Error(`Harness "${id}" 必须提供非空 name`);
+  }
+  const hasAdapter = contribution.adapter !== undefined && contribution.adapter !== null;
+  let command;
+  if (hasAdapter) {
+    if (contribution.command !== undefined && contribution.command !== null) {
+      throw new Error(`Harness "${id}" 使用 adapter 时不能同时提供 command`);
+    }
+  } else if (typeof contribution.command !== "string" || !contribution.command.trim()) {
+    throw new Error(`Harness "${id}" 必须提供 adapter 或非空 command`);
+  } else {
+    command = contribution.command;
+  }
+  if (contribution.supportsOnlyA === true) {
+    const onlyA = contribution.onlyA;
+    const hasStrategy =
+      isPlainObject(onlyA) &&
+      ((Array.isArray(onlyA.args) && onlyA.args.length > 0) ||
+        (isPlainObject(onlyA.env) && Object.keys(onlyA.env).length > 0));
+    if (!hasStrategy) {
+      throw new Error(
+        `Harness "${id}" 声明 supportsOnlyA 为 true 时必须提供非空的 onlyA.args 或 onlyA.env`,
+      );
+    }
+  }
+  const normalized = { id, kind, name: contribution.name.trim() };
+  if (contribution.description !== undefined && contribution.description !== null) {
+    normalized.description = cloneTransferable(contribution.description);
+  }
+  if (command !== undefined) normalized.command = command;
+  normalized.args =
+    contribution.args === undefined || contribution.args === null
+      ? []
+      : cloneTransferable(contribution.args);
+  if (contribution.versionArgs !== undefined && contribution.versionArgs !== null) {
+    normalized.versionArgs = cloneTransferable(contribution.versionArgs);
+  }
+  if (contribution.version !== undefined && contribution.version !== null) {
+    normalized.version = cloneTransferable(contribution.version);
+  }
+  if (contribution.env !== undefined && contribution.env !== null) {
+    normalized.env = cloneTransferable(contribution.env);
+  }
+  normalized.supportsOnlyA =
+    contribution.supportsOnlyA === undefined || contribution.supportsOnlyA === null
+      ? false
+      : cloneTransferable(contribution.supportsOnlyA);
+  if (contribution.onlyA !== undefined && contribution.onlyA !== null) {
+    normalized.onlyA = cloneTransferable(contribution.onlyA);
+  }
+  if (contribution.secrets !== undefined && contribution.secrets !== null) {
+    normalized.secrets = cloneTransferable(contribution.secrets);
+  }
+  if (hasAdapter) {
+    const adapter = cloneTransferable(contribution.adapter);
+    if (isPlainObject(adapter) && typeof adapter.entry === "string" && adapter.entry) {
+      if (adapter.files === undefined || adapter.files === null) {
+        adapter.files = [adapter.entry];
+      } else if (Array.isArray(adapter.files)) {
+        if (!adapter.files.includes(adapter.entry)) adapter.files.push(adapter.entry);
+      }
+      // A non-array files value is preserved as-is so the manager rejects it.
+    }
+    normalized.adapter = adapter;
+  }
+  return normalized;
+}
+
+function registerHarness(state, contribution) {
+  const normalized = normalizeHarnessContribution(contribution);
+  if (state.harnesses.has(normalized.id)) {
+    throw new Error(`Harness id 重复：${normalized.id}`);
+  }
+  state.harnesses.set(normalized.id, normalized);
+  return () => {
+    if (state.harnesses.get(normalized.id) === normalized) {
+      state.harnesses.delete(normalized.id);
+    }
+  };
 }
 
 // Plugins commonly call console.log(); route whatever they write to stdout
@@ -169,6 +308,9 @@ function makeContext(state) {
       set: (key, value) => callCore(id, "secrets.set", { key, value }),
       delete: (key) => callCore(id, "secrets.delete", { key }),
     }),
+    harnesses: Object.freeze({
+      register: (contribution) => registerHarness(state, contribution),
+    }),
   });
 }
 
@@ -184,6 +326,7 @@ async function disposeState(state) {
   state.handlers.clear();
   state.panels.clear();
   state.sidebar.clear();
+  state.harnesses.clear();
   state.active = false;
 }
 
@@ -200,6 +343,7 @@ async function loadPlugin(entry) {
     handlers: new Map(),
     panels: new Map(),
     sidebar: new Map(),
+    harnesses: new Map(),
     cleanups: [],
     active: false,
   };
@@ -245,6 +389,7 @@ async function handleInit(msg) {
         ok: true,
         panels: loaded ? summarize(loaded.panels) : [],
         sidebar: loaded ? summarize(loaded.sidebar) : [],
+        harnesses: loaded ? [...loaded.harnesses.values()] : [],
       });
     } catch (error) {
       results.push({
