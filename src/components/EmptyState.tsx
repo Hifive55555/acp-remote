@@ -9,7 +9,7 @@ import {
   Terminal,
 } from "lucide-react";
 import type { AppSnapshot, HarnessInstance } from "../lib/types";
-import { harnessInitial, harnessTone } from "../lib/format";
+import { harnessTone } from "../lib/format";
 import { BrandMark, Spinner } from "./ui";
 
 export function EmptyState({
@@ -213,7 +213,7 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
       onClick={onPick}
       title={harness.available ? `使用 ${harness.name} 新建对话` : harness.error || "不可用"}
     >
-      <span className={`harness-icon ${harnessTone(harness.kind)}`}>{harnessInitial(harness.kind)}</span>
+      <span className={`harness-bar ${harnessTone(harness.kind)}`} />
       <span className="harness-info">
         <span className="harness-name">
           {harness.name}

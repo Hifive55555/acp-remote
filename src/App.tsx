@@ -5,8 +5,10 @@ import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfil
 import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
+import { AppSettingsModal } from "./components/AppSettingsModal";
 import { NewConversationModal } from "./components/NewConversationModal";
 import { PeersModal } from "./components/PeersModal";
+import { RenameConversationModal, type RenameTarget } from "./components/RenameConversationModal";
 import { ServerModal } from "./components/ServerModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -49,6 +51,8 @@ export default function App() {
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
   const [peersOpen, setPeersOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -218,6 +222,28 @@ export default function App() {
     else showToast(result.error || "刷新失败", true);
   }, [api, withBusy, showToast]);
 
+  const requestRename = useCallback((id: string) => {
+    const conv = snapshot.conversations.find((c) => c.id === id);
+    if (!conv) {
+      showToast("共享会话由对方电脑管理，不能在本地重命名", true);
+      return;
+    }
+    setRenameTarget({ id: conv.id, title: conv.title });
+  }, [snapshot.conversations, showToast]);
+
+  const renameConversation = useCallback(
+    async (id: string, title: string): Promise<boolean> => {
+      const result = await api.renameConversation(id, title);
+      if (!result.ok) {
+        showToast(result.error || "重命名失败", true);
+        return false;
+      }
+      showToast("已重命名会话");
+      return true;
+    },
+    [api, showToast],
+  );
+
   const reconnect = useCallback((profileId: string) => {
     const profile = snapshot.profiles.find((p) => p.id === profileId);
     if (profile) void connectProfile(profile);
@@ -260,7 +286,9 @@ export default function App() {
         onNew={() => openNewConversation(null, null)}
         onOpenServer={() => setServerOpen(true)}
         onOpenPeers={() => setPeersOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
         onDelete={(id) => void deleteConversation(id)}
+        onRename={requestRename}
         onReconnect={(profileId) => void reconnect(profileId)}
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
@@ -280,6 +308,7 @@ export default function App() {
             onCancel={() => api.cancelTurn(selected.id)}
             onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
             onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
+            onRename={() => requestRename(selected.id)}
             onToast={showToast}
             onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
           />
@@ -308,6 +337,27 @@ export default function App() {
         api={api}
         onClose={() => setPeersOpen(false)}
         onCreated={selectConversation}
+      />
+      <AppSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        onSetTheme={setTheme}
+        profileCount={snapshot.profiles.length}
+        peerCount={snapshot.peers.length}
+        onOpenServer={() => {
+          setSettingsOpen(false);
+          setServerOpen(true);
+        }}
+        onOpenPeers={() => {
+          setSettingsOpen(false);
+          setPeersOpen(true);
+        }}
+      />
+      <RenameConversationModal
+        target={renameTarget}
+        onClose={() => setRenameTarget(null)}
+        onSubmit={renameConversation}
       />
       <NewConversationModal
         open={newConvOpen}

@@ -5,6 +5,7 @@ import {
   Laptop,
   MessageSquare,
   Moon,
+  Pencil,
   Plus,
   RefreshCw,
   Server,
@@ -38,7 +39,9 @@ export function Sidebar({
   onNew,
   onOpenServer,
   onOpenPeers,
+  onOpenSettings,
   onDelete,
+  onRename,
   onReconnect,
   onDisconnect,
   onRefresh,
@@ -52,7 +55,9 @@ export function Sidebar({
   onNew: () => void;
   onOpenServer: () => void;
   onOpenPeers: () => void;
+  onOpenSettings: () => void;
   onDelete: (id: string) => void;
+  onRename: (id: string) => void;
   onReconnect: (profileId: string) => void;
   onDisconnect: (profileId: string) => void;
   onRefresh: (profileId: string) => void;
@@ -60,8 +65,7 @@ export function Sidebar({
   onToggleTheme: () => void;
   busy: boolean;
 }) {
-  const { connections, conversations, profiles, sharedConversations, peers, pendingPeerPairings, peerSettings } =
-    snapshot;
+  const { connections, conversations, profiles, sharedConversations, peers } = snapshot;
   const onlineConnections = connections.filter((item) => item.status === "online");
   const [connectionMenu, setConnectionMenu] = useState<string | null>(null);
   const connectionBarRef = useRef<HTMLDivElement>(null);
@@ -92,7 +96,6 @@ export function Sidebar({
   const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const onlinePeers = peers.filter((peer) => peer.online).length;
-  const incomingPairings = pendingPeerPairings.filter((pairing) => pairing.direction === "incoming").length;
 
   const renderSharedItem = (conv: SharedConversation) => {
     const active = conv.id === selectedId;
@@ -133,9 +136,6 @@ export function Sidebar({
             <div className="brand-sub">远程 Harness 工作台</div>
           </div>
         </div>
-        <button className="icon-btn" onClick={onToggleTheme} title={theme === "dark" ? "切换浅色" : "切换深色"}>
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
       </div>
 
       <div className="sidebar-section">
@@ -267,34 +267,6 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className={`peer-entry ${onlinePeers > 0 ? "online" : ""}`}>
-        <div className="peer-entry-main">
-          <span className="peer-entry-icon">
-            <Laptop size={14} />
-          </span>
-          <span className="peer-entry-info">
-            <span className="peer-entry-title">
-              附近电脑
-              {onlinePeers > 0 ? <span className="peer-count-badge">{onlinePeers}</span> : null}
-              {incomingPairings > 0 ? <span className="peer-count-badge warn">{incomingPairings}</span> : null}
-            </span>
-            <span className="peer-entry-sub">
-              {peers.length > 0
-                ? onlinePeers > 0
-                  ? `${onlinePeers}/${peers.length} 台已连接`
-                  : `${peers.length} 台已配对 · 均离线`
-                : peerSettings.enabled
-                  ? `共享中${peerSettings.discoverable ? " · 可被发现" : ""} · 端口 ${peerSettings.port}`
-                  : "未开启共享"}
-              {incomingPairings > 0 ? ` · ${incomingPairings} 个配对请求` : ""}
-            </span>
-          </span>
-          <button className="btn sm" onClick={onOpenPeers}>
-            管理
-          </button>
-        </div>
-      </div>
-
       <div className="sidebar-label">
         <span>我的工作区</span>
         <span>{conversations.length}</span>
@@ -354,8 +326,20 @@ export function Sidebar({
                             <span className="chat-item-title-text">{conv.title}</span>
                           </span>
                           <button
-                            className="chat-delete"
+                            className="chat-action chat-rename"
+                            title="重命名会话"
+                            aria-label="重命名会话"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onRename(conv.id);
+                            }}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button
+                            className="chat-action chat-delete"
                             title="删除对话"
+                            aria-label="删除对话"
                             onClick={(event) => {
                               event.stopPropagation();
                               onDelete(conv.id);
@@ -407,6 +391,39 @@ export function Sidebar({
         ) : null}
       </div>
 
+      <div className="sidebar-peer">
+        <button
+          type="button"
+          className={`peer-icon-btn ${onlinePeers > 0 ? "online" : ""}`}
+          onClick={onOpenPeers}
+          title={`附近电脑 · ${peers.length} 台已配对${peers.length > 0 ? ` · ${onlinePeers} 台在线` : ""}`}
+          aria-label={`附近电脑，已配对 ${peers.length} 台`}
+        >
+          <Laptop size={17} />
+          <span className="peer-icon-count">{peers.length}</span>
+        </button>
+      </div>
+
+      <div className="sidebar-foot">
+        <button
+          type="button"
+          className="sidebar-settings-btn"
+          onClick={onOpenSettings}
+          title="ACP Remote 设置"
+        >
+          <Settings size={14} />
+          ACP Remote 设置
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onToggleTheme}
+          title={theme === "dark" ? "切换浅色" : "切换深色"}
+          aria-label={theme === "dark" ? "切换浅色" : "切换深色"}
+        >
+          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
+      </div>
     </aside>
   );
 }

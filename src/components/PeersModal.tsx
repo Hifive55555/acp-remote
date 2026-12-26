@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createDemoBridge, type AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, PeerInfo, PeerSettings } from "../lib/types";
 import { Modal, Spinner } from "./ui";
+import { Dropdown } from "./Dropdown";
 
 function platformLabel(platform: string): string {
   switch ((platform || "").toLowerCase()) {
@@ -947,20 +948,20 @@ export function PeersModal({
                               : "重新连接后加载工作区"}
                           </div>
                         ) : (
-                          <select
+                          <Dropdown
                             id={`ws-${peer.id}`}
                             className="select"
                             value={createWorkspace}
-                            onChange={(event) => setCreateWorkspace(event.target.value)}
+                            onChange={setCreateWorkspace}
                             disabled={busyKey !== null}
-                          >
-                            {workspaces.map((workspace) => (
-                              <option key={workspace.id} value={workspace.id}>
-                                {workspace.name} · {workspace.path}
-                                {workspace.conversationCount ? `（${workspace.conversationCount} 个会话）` : ""}
-                              </option>
-                            ))}
-                          </select>
+                            ariaLabel="共享工作区"
+                            options={workspaces.map((workspace) => ({
+                              value: workspace.id,
+                              label: `${workspace.name} · ${workspace.path}${
+                                workspace.conversationCount ? `（${workspace.conversationCount} 个会话）` : ""
+                              }`,
+                            }))}
+                          />
                         )}
                       </div>
                       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
@@ -975,19 +976,18 @@ export function PeersModal({
                                 : "重新连接后加载 Harness"}
                             </div>
                           ) : (
-                            <select
+                            <Dropdown
                               id={`harness-${peer.id}`}
                               className="select"
                               value={createHarness}
-                              onChange={(event) => setCreateHarness(event.target.value)}
+                              onChange={setCreateHarness}
                               disabled={busyKey !== null}
-                            >
-                              {availableHarnesses.map((harness) => (
-                                <option key={harness.id} value={harness.id}>
-                                  {harness.name}（{harness.kind}）
-                                </option>
-                              ))}
-                            </select>
+                              ariaLabel="对方电脑上的 Harness"
+                              options={availableHarnesses.map((harness) => ({
+                                value: harness.id,
+                                label: `${harness.name}（${harness.kind}）`,
+                              }))}
+                            />
                           )}
                         </div>
                         <div className="field">

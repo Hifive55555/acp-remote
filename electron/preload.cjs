@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setOption: (conversationId, configId, value) =>
     ipcRenderer.invoke("conversation:setOption", { conversationId, configId, value }),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
+  renameConversation: (conversationId, title) =>
+    ipcRenderer.invoke("conversation:rename", { conversationId, title }),
   scanPeers: () => ipcRenderer.invoke("peer:scan"),
   beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
   confirmPeerPair: (input) => ipcRenderer.invoke("peer:confirmPair", input),

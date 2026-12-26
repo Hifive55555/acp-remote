@@ -1,57 +1,94 @@
 import {
   AlertTriangle,
+  Brain,
   Check,
   Circle,
-  ChevronDown,
   ChevronRight,
   Loader2,
   TerminalSquare,
-  X,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Block, ToolBlock } from "../lib/types";
-import { toolStatusLabel } from "../lib/format";
 import { MarkdownBlock } from "./MarkdownBlock";
 
-function ToolCard({ block }: { block: ToolBlock }) {
+function Disclosure({
+  icon,
+  title,
+  trailing,
+  hasBody = true,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  trailing?: ReactNode;
+  hasBody?: boolean;
+  children?: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
-  const hasDetails = Boolean(block.summary || block.rawInput);
-  const statusIcon =
-    block.status === "completed" ? (
-      <Check size={12} />
-    ) : block.status === "failed" ? (
-      <X size={12} />
-    ) : block.status === "in_progress" ? (
-      <Loader2 size={12} className="spin" />
-    ) : (
-      <Circle size={9} />
-    );
   return (
-    <div className="tool-card">
-      <div
-        className="tool-head"
-        onClick={() => hasDetails && setOpen((v) => !v)}
-        style={{ cursor: hasDetails ? "pointer" : "default" }}
+    <div className="disclosure">
+      <button
+        type="button"
+        className="disclosure-head"
+        onClick={() => hasBody && setOpen((value) => !value)}
+        aria-expanded={hasBody ? open : undefined}
+        style={{ cursor: hasBody ? "pointer" : "default" }}
       >
-        <span className="tool-icon">
-          <TerminalSquare size={13} />
+        <span className="disclosure-icon">{icon}</span>
+        <span className="disclosure-title" title={title}>
+          {title}
         </span>
-        <span className="tool-title">{block.title}</span>
-        <span className={`tool-status ${block.status}`}>
-          {block.status === "in_progress" ? <Loader2 size={11} className="spin" /> : statusIcon}
-          {toolStatusLabel(block.status)}
-        </span>
-        {hasDetails ? (
-          <span style={{ color: "var(--muted-foreground)", display: "grid", placeItems: "center" }}>
-            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </span>
+        {trailing ? <span className="disclosure-trailing">{trailing}</span> : null}
+        {hasBody ? (
+          <ChevronRight size={13} className={`disclosure-chevron ${open ? "open" : ""}`} />
         ) : null}
-      </div>
-      {open && block.rawInput ? (
-        <div className="tool-input">{block.rawInput}</div>
-      ) : null}
-      {open && block.summary ? <div className="tool-summary">{block.summary}</div> : null}
+      </button>
+      {open && hasBody ? <div className="disclosure-body">{children}</div> : null}
     </div>
+  );
+}
+
+function ToolStatus({ status }: { status: ToolBlock["status"] }) {
+  if (status === "completed") {
+    return (
+      <span className="tool-status completed" title="完成" aria-label="完成">
+        ✅
+      </span>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <span className="tool-status failed" title="失败" aria-label="失败">
+        ❌
+      </span>
+    );
+  }
+  if (status === "in_progress") {
+    return (
+      <span className="tool-status in_progress" title="执行中" aria-label="执行中">
+        <Loader2 size={11} className="spin" />
+      </span>
+    );
+  }
+  return (
+    <span className="tool-status pending" title="等待中" aria-label="等待中">
+      <Circle size={8} />
+    </span>
+  );
+}
+
+function ToolCard({ block }: { block: ToolBlock }) {
+  const hasDetails = Boolean(block.summary || block.rawInput);
+  return (
+    <Disclosure
+      icon={<TerminalSquare size={13} />}
+      title={block.title}
+      trailing={<ToolStatus status={block.status} />}
+      hasBody={hasDetails}
+    >
+      {block.rawInput ? <div className="tool-input">{block.rawInput}</div> : null}
+      {block.summary ? <div className="tool-summary">{block.summary}</div> : null}
+    </Disclosure>
   );
 }
 
@@ -81,13 +118,9 @@ export function BlockView({ block }: { block: Block }) {
   if (block.type === "text") return <MarkdownBlock text={block.text} />;
   if (block.type === "thought") {
     return (
-      <details className="thought">
-        <summary>
-          <ChevronRight size={12} className="thought-chevron" />
-          思考过程
-        </summary>
+      <Disclosure icon={<Brain size={14} />} title="思考过程">
         <div className="thought-body">{block.text}</div>
-      </details>
+      </Disclosure>
     );
   }
   if (block.type === "tool") return <ToolCard block={block} />;
