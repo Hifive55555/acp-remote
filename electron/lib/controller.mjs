@@ -1918,6 +1918,18 @@ export class Controller extends EventEmitter {
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
+      // Plugins may still be starting when the Host comes online; wait for the
+      // extension host so the first harness.sync carries their contributions.
+      await this.pluginManager.waitReady();
+      if (!isCurrent()) {
+        try {
+          agent.stop();
+        } catch {
+          /* ignore */
+        }
+        if (rt.agent === agent) rt.agent = null;
+        return cancelledResult();
+      }
       await this.syncPluginHarnessesToHost(entry.id);
       if (!isCurrent()) {
         try {
@@ -1987,8 +1999,8 @@ export class Controller extends EventEmitter {
 
   /**
    * Push the active plugins' Harness descriptors (and adapter files) to every
-   * connected Host that advertises harnessSync. Syncs are serialized per
-   * profile so overlapping plugin reloads cannot interleave full-state pushes.
+   * connected Host. Syncs are serialized per profile so overlapping plugin
+   * reloads cannot interleave full-state pushes.
    */
   async syncPluginHarnesses(profileId) {
     const ids = profileId ? [profileId] : [...this.connections.keys()];
@@ -2012,10 +2024,6 @@ export class Controller extends EventEmitter {
     const rt = this.connections.get(profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: "尚未连接服务器" };
-    }
-    if (rt.info?.capabilities?.harnessSync !== true) {
-      // Legacy Host: plugins still work for local files; adapter sync is skipped.
-      return { ok: true, skipped: true };
     }
     const agent = rt.agent;
     try {

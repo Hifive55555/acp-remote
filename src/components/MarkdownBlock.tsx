@@ -1,23 +1,38 @@
-import { memo, type ReactElement } from "react";
+import { createContext, memo, useContext, type ReactElement, type ReactNode } from "react";
 import Markdown, { type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-// Kept at module scope: react-markdown rebuilds its processor when these
-// references change, so inline arrays/objects would defeat any memoization.
-const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
-const COMPONENTS: Components = {
-  a: ({ href, children }) => (
+/** Handler for relative Markdown links; provided by the surrounding view. */
+export const MarkdownFileLinkContext = createContext<((href: string) => void) | null>(null);
+
+const PROTOCOL_LINK = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+
+function MarkdownAnchor({ href, children }: { href?: string; children?: ReactNode }) {
+  const openFile = useContext(MarkdownFileLinkContext);
+  return (
     <a
       href={href}
       onClick={(event) => {
         event.preventDefault();
-        if (href && /^https?:\/\//i.test(href)) void window.acpRemote?.openExternal(href);
+        if (!href) return;
+        if (/^https?:\/\//i.test(href)) {
+          void window.acpRemote?.openExternal(href);
+          return;
+        }
+        if (href.startsWith("#")) return;
+        if (PROTOCOL_LINK.test(href)) return;
+        openFile?.(href);
       }}
     >
       {children}
     </a>
-  ),
-};
+  );
+}
+
+// Kept at module scope: react-markdown rebuilds its processor when these
+// references change, so inline arrays/objects would defeat any memoization.
+const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
+const COMPONENTS: Components = { a: MarkdownAnchor };
 
 /**
  * Small content-addressed cache of rendered Markdown trees. Finished messages
@@ -55,29 +70,6 @@ function renderMarkdown(text: string): ReactElement {
   return element;
 }
 
-function renderMarkdownWithLinks(text: string, onOpenFile: (href: string) => void): ReactElement {
-  const components: Components = {
-    a: ({ href, children }) => (
-      <a
-        href={href}
-        onClick={(event) => {
-          event.preventDefault();
-          if (!href) return;
-          if (/^https?:\/\//i.test(href)) {
-            void window.acpRemote?.openExternal(href);
-            return;
-          }
-          if (href.startsWith("#")) return;
-          if (!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) onOpenFile(href);
-        }}
-      >
-        {children}
-      </a>
-    ),
-  };
-  return Markdown({ children: text, remarkPlugins: REMARK_PLUGINS, components });
-}
-
 /**
  * Render Markdown (or, while a turn is still streaming, the same text as
  * plain pre-wrapped text). Plain streaming keeps per-token cost O(n) string
@@ -98,10 +90,12 @@ export const MarkdownBlock = memo(
     if (streaming) {
       return <div className="markdown markdown-streaming">{text}</div>;
     }
+    const content = <div className="markdown">{renderMarkdown(text)}</div>;
+    if (!onOpenFile) return content;
     return (
-      <div className="markdown">
-        {onOpenFile ? renderMarkdownWithLinks(text, onOpenFile) : renderMarkdown(text)}
-      </div>
+      <MarkdownFileLinkContext.Provider value={onOpenFile}>
+        {content}
+      </MarkdownFileLinkContext.Provider>
     );
   },
   (previous, next) =>

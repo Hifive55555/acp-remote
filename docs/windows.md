@@ -45,14 +45,15 @@ pnpm dev
 - 应用状态（`state.json`、`conversations/`）默认在 Electron 的 userData 目录，Windows 上通常是 `%APPDATA%\ACP Remote`；可用环境变量 `ACP_REMOTE_STATE_DIR` 覆盖。
 - Host 自身的配置目录在 `%USERPROFILE%\.acp-remote\`（即 `C:\Users\<用户名>\.acp-remote\`）：
   - `env`：可选，`KEY=VALUE` 每行一个，例如 `DEEPSEEK_API_KEY=sk-...`；支持 `#` 注释和引号；只有进程环境里没有该变量时才生效；Host 启动时读取一次。
-  - `harnesses.json`：可选，注册自定义 Harness（JSON 里的 Windows 路径反斜杠要写双份 `\\`，或直接用 `/`）。
+  - `plugin-harnesses/`、`plugin-harnesses.json`：由 `harness.sync` 独占管理，部署插件贡献的 Harness 与适配器文件；不是用户配置入口（Host 不再读取 `harnesses.json`，也没有内置 Harness）。
   - `patches/only-a.yml`、`workspaces/`：由 Host 在用到时自动创建。
 
 ### 2.3 本机模式要装什么
 
-1. 在 Windows 上安装要用的 Harness，并确认它在 PowerShell 里能直接运行（例如 `dsh --profile acp`）。
+1. 在 Windows 上安装要用的 Harness 命令，并确认它在 PowerShell 里能直接运行（例如 `dsh --profile acp`）。
+   - Harness 条目全部由插件市场提供，Host 不再内置任何 Harness：需在应用内「设置 → 插件 → 插件市场」安装并启用对应官方 Harness 插件（`official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`），并确认对应命令可运行；只安装命令不会出现 Harness 条目。
    - 通过 npm 全局安装的命令在 Windows 上是 `.cmd` 包装（例如 `%APPDATA%\npm\dsh.cmd`）。Host 会按 `PATH`（分号分隔）和 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到它，并通过 `cmd.exe /d /s /c` 启动，不需要手工处理。注意 npm 同时在同目录生成一个**无扩展名的 sh 脚本** `dsh` 和 Windows 包装 `dsh.cmd`；解析命令时**先按 `PATHEXT` 找 `.cmd`/`.exe`，再回退到同名无扩展名文件**（与 cmd.exe 的行为一致），否则会选中无法被 `CreateProcess` 启动的 sh 脚本。
-   - 如果 Harness 的目录不在 `PATH` 里，把目录加进用户 `PATH` 后重启应用，或在 `%USERPROFILE%\.acp-remote\harnesses.json` 里写绝对路径。
+   - 如果 Harness 的目录不在 `PATH` 里，把目录加进用户 `PATH` 后重启应用（Host 继承应用启动时的环境变量）；Host 不再读取 `harnesses.json`，无法用配置文件覆盖命令路径。
 2. 如果 Harness 需要 API 密钥，放进 `%USERPROFILE%\.acp-remote\env`（见 2.2），或在启动应用前的终端里设置环境变量。
 3. 不需要在 Windows 上安装 OpenSSH 服务端、不需要 `authorized_keys`、不需要 `~/.ssh`。
 
@@ -80,7 +81,7 @@ pnpm dev
 
 - Linux，已配置好密钥登录的 SSH（建议给 `~/.ssh/config` 起个别名）。
 - Node.js >= 18，`command -v node` 能找到。
-- 要用的 Harness 已安装并可直接运行（DSH：`dsh --profile acp`；Codex：`codex-acp`；等）。
+- 要用的 Harness 命令已安装并可直接运行（DSH：`dsh --profile acp`；Codex：`codex-acp`；Claude：`claude-agent-acp`；Antigravity：`agy acp --app-data-dir appdata --disable-telemetry`）；Harness 条目全部由客户端插件市场的官方 Harness 插件提供（Host 不再内置任何 Harness）。
 - 如需“文件在 A + A+B 共享”，还需要 B 上有 `sshfs` 和 `/dev/fuse`——但**这只对 Linux 客户端可用**；Windows 客户端不会走到这一步（见第四节）。
 - 客户端会自动把 `host/host.mjs` 上传到 B 的 `~/.acp-remote/host.mjs` 并运行；不要手动修改服务器上的旧副本。
 
@@ -91,7 +92,7 @@ pnpm dev
 | Windows 本机模式 | ✅ 支持（代码层面） | 客户端自带 Host，发现/启动 Windows 上的 Harness，工作区就是本机目录；无需 SSH |
 | Windows 客户端连接 Linux 服务器 B | ✅ 支持 | 通过系统 OpenSSH 连接；发现 Harness、创建会话、流式回复、工具审批、取消、切换模型 |
 | 文件在 B · 仅 B 环境 | ✅ 支持 | 工作区在 B（默认 `~/.acp-remote/workspaces/<会话 id>`），Harness 只用 B 的原生工具 |
-| 文件在 A（Windows）· 仅 A 环境 | ✅ 支持（Harness 支持 `supportsOnlyA` 时，目前仅 DSH） | 文件在 Windows，命令通过桥接工具在 Windows 上跑；`a_shell` 用 PowerShell，文件工具走 win32 路径校验 |
+| 文件在 A（Windows）· 仅 A 环境 | ✅ 支持（Harness 支持 `supportsOnlyA` 时，如 `official.harness-dsh` 提供的 DSH） | 文件在 Windows，命令通过桥接工具在 Windows 上跑；`a_shell` 用 PowerShell，文件工具走 win32 路径校验 |
 | 文件在 A（Windows）· A+B 共享环境 | ❌ 本分支禁用 | 界面置灰并解释原因，控制器也会明确拒绝；见第四节 |
 | 服务器 B 是 Windows | ❌ 本期不做 | 服务器 B 仍需是 Linux |
 | Android / Web 客户端 | ❌ 本期不做 | 只保留了传输层/协议接口与文档（见 [protocol.md](protocol.md)） |
@@ -100,7 +101,7 @@ pnpm dev
 
 补充说明：
 
-- **“仅 A 环境”** 依赖 Harness 能隐藏自己的原生工具：内置 Harness 里只有 DSH 支持（`supportsOnlyA: true`）；Codex 等会明确报错，不会悄悄退化成共享环境。自定义 Harness 可在 `harnesses.json` 里声明 `"supportsOnlyA": true`。
+- **“仅 A 环境”** 依赖 Harness 能隐藏自己的原生工具：DSH（需安装并启用 `official.harness-dsh` 插件，`supportsOnlyA: true`）支持；官方 Codex/Claude/Antigravity 插件（`supportsOnlyA: false`）会明确报错，不会悄悄退化成共享环境。只有声明并实现 `onlyA` 策略的插件 Harness 才支持仅 A；Host 不再有 `harnesses.json` 自定义入口。
 - 桥接文件工具（`a_read_file` / `a_write_file` / `a_list_dir`）只处理 UTF-8 文本；单次读取上限 2 MB，`a_shell` 输出超过 60,000 字符会截断。二进制文件、超大文件请用 Harness 在 B 上或另行处理。
 - 本机模式不启用桥接（`clientBridge: false`），Harness 直接使用同一台机器上的原生工具，因此没有 `a_*` 工具，也没有共享挂载选项。
 
@@ -125,7 +126,7 @@ pnpm dev
 
 **现在可以怎么用：**
 
-- 选 **“仅 A 环境”**（Harness 为 DSH）：文件留在 Windows，命令和文件读写都由桥接工具在 Windows 上执行。
+- 选 **“仅 A 环境”**（Harness 为安装 `official.harness-dsh` 后的 DSH）：文件留在 Windows，命令和文件读写都由桥接工具在 Windows 上执行。
 - 或把工作区放到 **服务器 B**（“文件在 B · 仅 B 环境”）：文件只在 B 上，Harness 用原生工具操作。
 
 **说明：**
@@ -210,35 +211,20 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
 
 ### 2. 本机模式列表里看不到 Harness / 显示“未找到命令 dsh”
 
-原因通常是 Windows 的 `PATH`/`PATHEXT` 或 `.cmd` 包装没被找到：
+先排除插件因素：Host 不再内置任何 Harness，DSH 需在「设置 → 插件 → 插件市场」安装并启用 `official.harness-dsh`（其他 Harness 对应 `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`）；若插件未安装/未启用，列表里根本不会有对应条目（与 `PATH` 无关）。若 DSH 条目显示 `未找到命令 dsh`，原因通常是 Windows 的 `PATH`/`PATHEXT` 或 `.cmd` 包装没被找到：
 
 1. 在**同一个终端**里验证命令本身：`Get-Command dsh`、`where.exe dsh`、`dsh --version`。
 2. 检查 npm 全局目录是否在 `PATH` 里：npm 全局命令一般在 `%APPDATA%\npm`（例如 `C:\Users\<用户名>\AppData\Roaming\npm\dsh.cmd`）。运行 `$env:PATH -split ';'` 查看；把该目录加入用户 `PATH` 后重启应用（应用继承启动时的环境变量）。
 3. `.cmd`/`.bat` 是正常形式：Host 会自动按 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到并交给 `cmd.exe` 启动；不需要自己改成 `.exe`。
    - 如果新建会话报 `无法启动 C:\Users\<用户>\AppData\Roaming\npm\dsh: spawn ... ENOENT`：旧版本解析命令时先命中了 npm 同目录下的无扩展名 sh 脚本 `dsh`，Windows 无法直接启动它。更新到包含“PATHEXT 优先”修复的版本后，会解析到 `dsh.cmd`（Host 侧 `host/host.mjs` 与客户端侧 `electron/lib/platform.mjs` 都已修复）。
-4. 找不到但实际装在别处：在 `%USERPROFILE%\.acp-remote\harnesses.json` 里写绝对路径，例如：
-
-   ```json
-   [
-     {
-       "id": "dsh",
-       "kind": "dsh",
-       "name": "DeepSeek Harness",
-       "command": "C:\\Users\\me\\AppData\\Roaming\\npm\\dsh.cmd",
-       "args": ["--profile", "acp"],
-       "versionArgs": ["--version"],
-       "supportsOnlyA": true
-     }
-   ]
-   ```
-
+4. 找不到但实际装在别处：把该命令所在目录加入用户 `PATH` 后重启应用；Host 不再读取 `%USERPROFILE%\.acp-remote\harnesses.json`，不能再用配置文件写绝对路径。如确需自定义命令路径，请以本地插件的方式贡献 Harness（见 [docs/plugins.md](plugins.md) §4.9）。
 5. 本机模式的 `env` 变量放在 `%USERPROFILE%\.acp-remote\env`；已经存在于应用进程环境的同名变量优先，不会被覆盖。修改后需重启应用（Host 只在启动时加载一次）。
 
 ### 3. Harness 可用但启动失败
 
 - 现象：会话创建报 `无法启动 <命令>: ...`，或 Harness 启动后立刻退出。
 - 先在 PowerShell / `cmd.exe` 里直接跑同样的命令与参数，确认它本身能启动。
-- 若命令是 `.ps1`（而不是 `.cmd`/`.exe`）：Node 不能直接执行 `.ps1`；请用 npm 生成的 `.cmd` 包装，或在自定义 Harness 里把 `command` 指向 `powershell.exe`、`args` 写成 `["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\path\\agent.ps1", ...]`。
+- 若命令是 `.ps1`（而不是 `.cmd`/`.exe`）：Node 不能直接执行 `.ps1`；请用 npm 生成的 `.cmd` 包装，或在 Harness 插件描述符里把 `command` 指向 `powershell.exe`、`args` 写成 `["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:\\path\\agent.ps1", ...]`。
 - 启动参数由 Host 转交：`.cmd`/`.bat` 走 `cmd.exe /d /s /c`（`%ComSpec%` 或 `cmd.exe`），带空格/特殊字符的参数会被引号包住；特殊情况下若 `ComSpec` 被改坏，恢复系统默认的 `cmd.exe`。
 - 若条目可用但版本号显示为空：`--version` 已通过 `cmd.exe /d /s /c` 执行；版本为空说明该命令没有 `--version` 输出、输出格式特殊（例如报错行被过滤），或需要走 `packageVersionNear` 的 package.json 探测。不影响启动；真机验证时请确认具体 Harness。
 
@@ -255,7 +241,7 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
 ### 5. 共享挂载相关提示
 
 - 看到“当前环境不支持把电脑 A 的工作区共享给服务器…”或“Windows 客户端暂不支持把电脑 A 的工作区共享给服务器 B…”：这是本分支的预期行为（Windows 客户端不提供共享挂载）。改成：
-  - “仅 A 环境”（Harness 选 DSH），或
+  - “仅 A 环境”（Harness 选安装 `official.harness-dsh` 后的 DSH），或
   - “文件在 B · 仅 B 环境”。
 - 看到“服务器没有可用的工作区挂载能力（需要 Linux 服务器并安装 sshfs）…”：在 Linux 服务器 B 上安装 `sshfs`（如 `apt-get install sshfs`）并确认 `/dev/fuse` 可用，然后重新连接；或用“仅 A 环境 / 文件在 B”。
 - 看到“服务器 B 上没有安装 sshfs，请先安装（例如 apt-get install sshfs）”或“尚未安装 SFTP 私钥”：这是旧版 Host（0.2.0 及更早）在 Linux 客户端上的原有提示；按提示在 B 安装 `sshfs`、重新连接即可。

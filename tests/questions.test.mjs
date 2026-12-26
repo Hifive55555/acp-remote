@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarness, writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { normalizeElicitationContent, supportsFormElicitation } from "../host/host.mjs";
 
@@ -46,9 +46,9 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 50 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-/** Isolated HOME so the mock harness config and local host state stay temporary. */
-function isolateHome(t, scenario, extraArgs = []) {
-  const home = mkdtempSync(join(tmpdir(), "acp-remote-question-home-"));
+/** Isolated HOME so the local host state stays temporary. */
+function isolateHome(t, prefix = "acp-remote-question-home-") {
+  const home = mkdtempSync(join(tmpdir(), prefix));
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
@@ -59,15 +59,15 @@ function isolateHome(t, scenario, extraArgs = []) {
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  writeMockHarness(home, { scenario, extraArgs });
   return home;
 }
 
-function makeController(t) {
+function makeController(t, officialPluginsDir) {
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-question-state-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: hostScript,
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -87,8 +87,8 @@ function assistantText(conv) {
 }
 
 test("questions: form question is forwarded, validated, and answered", { timeout: 120000 }, async (t) => {
-  isolateHome(t, "question");
-  const controller = makeController(t);
+  isolateHome(t, "acp-remote-question-home-");
+  const controller = makeController(t, writeMockHarnessPlugin({ scenario: "question" }));
   await connectLocal(controller);
 
   const workspace = mkdtempSync(join(tmpdir(), "acp-remote-question-ws-"));
@@ -187,8 +187,11 @@ test("questions: form question is forwarded, validated, and answered", { timeout
 });
 
 test("questions: agent withdrawal with $/cancel_request clears the card", { timeout: 120000 }, async (t) => {
-  isolateHome(t, "question-cancel", ["--question-cancel-ms", "600"]);
-  const controller = makeController(t);
+  isolateHome(t, "acp-remote-question-home-");
+  const controller = makeController(
+    t,
+    writeMockHarnessPlugin({ scenario: "question-cancel", extraArgs: ["--question-cancel-ms", "600"] }),
+  );
   await connectLocal(controller);
 
   const workspace = mkdtempSync(join(tmpdir(), "acp-remote-question-ws-"));
@@ -217,7 +220,8 @@ test("questions: agent withdrawal with $/cancel_request clears the card", { time
 });
 
 test("questions: host does not advertise form elicitation to a client without the capability", { timeout: 60000 }, async (t) => {
-  const home = isolateHome(t, "question");
+  const home = isolateHome(t, "acp-remote-question-home-");
+  writeMockHarness(home, { scenario: "question" });
   const workspace = mkdtempSync(join(tmpdir(), "acp-remote-question-ws-"));
   const proc = spawn(process.execPath, [hostScript], {
     env: { ...process.env, HOME: home, USERPROFILE: home },

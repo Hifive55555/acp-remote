@@ -1,7 +1,18 @@
-import { AlertTriangle, ArrowLeft, Download, Puzzle, RefreshCw, Settings } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowUpCircle,
+  Download,
+  Puzzle,
+  RefreshCw,
+  Search,
+  Settings,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
+import { availablePluginUpdates } from "../lib/plugin-market";
 import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
 
@@ -26,11 +37,13 @@ export function PluginSettingsPage({
   api,
   selectedPluginId,
   onSelectPluginId,
+  onPluginUpdateCountChange,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   selectedPluginId: string | null;
   onSelectPluginId: (pluginId: string | null) => void;
+  onPluginUpdateCountChange: (count: number) => void;
 }) {
   const plugins = snapshot.plugins ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -43,6 +56,7 @@ export function PluginSettingsPage({
   const [marketError, setMarketError] = useState<string | null>(null);
   const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
   const [marketMessage, setMarketMessage] = useState<string | null>(null);
+  const [marketQuery, setMarketQuery] = useState("");
   const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
 
   const toggle = async (plugin: PluginInfo) => {
@@ -83,6 +97,7 @@ export function PluginSettingsPage({
         setMarketPlugins(result.plugins);
         setMarketUrl(result.marketUrl || "");
         setMarketWarnings(result.warnings || []);
+        onPluginUpdateCountChange(availablePluginUpdates(result.plugins).length);
       } else {
         setMarketError(result.error || "获取插件市场失败");
       }
@@ -91,7 +106,7 @@ export function PluginSettingsPage({
     } finally {
       setMarketLoading(false);
     }
-  }, [api, marketLoading]);
+  }, [api, marketLoading, onPluginUpdateCountChange]);
 
   useEffect(() => {
     void refreshMarket();
@@ -136,6 +151,18 @@ export function PluginSettingsPage({
     ? (plugins.find((plugin) => plugin.id === selectedPluginId) ?? null)
     : null;
   const selectedSettings = selectedPlugin?.settings ?? [];
+  const availableUpdates = availablePluginUpdates(marketPlugins);
+  const availableUpdateIds = new Set(availableUpdates.map((entry) => entry.id));
+  const filteredMarketPlugins = useMemo(() => {
+    const query = marketQuery.trim().toLowerCase();
+    if (!query) return marketPlugins;
+    return marketPlugins.filter((entry) =>
+      [entry.name, entry.id, entry.description, entry.publisher?.name ?? ""]
+        .join(" ")
+        .toLowerCase()
+        .includes(query),
+    );
+  }, [marketPlugins, marketQuery]);
   const activeSetting =
     selectedSettings.find((setting) => setting.id === selectedSettingId) ??
     selectedSettings[0] ??
@@ -267,6 +294,9 @@ export function PluginSettingsPage({
                       <span>{plugin.name}</span>
                       <span className="plugin-version">v{plugin.version}</span>
                       <span className="plugin-source">{sourceLabel(plugin.source)}</span>
+                      {availableUpdateIds.has(plugin.id) ? (
+                        <span className="plugin-update-badge">可更新</span>
+                      ) : null}
                     </div>
                     <div className="plugin-id">{plugin.id}</div>
                     {plugin.description ? <div className="plugin-desc">{plugin.description}</div> : null}
@@ -349,6 +379,36 @@ export function PluginSettingsPage({
             刷新
           </button>
         </div>
+        <div className="plugin-market-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            className="input"
+            type="search"
+            value={marketQuery}
+            placeholder="搜索插件名称、ID 或描述"
+            aria-label="搜索插件市场"
+            onChange={(event) => setMarketQuery(event.target.value)}
+          />
+          {marketQuery ? (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setMarketQuery("")}
+              aria-label="清空搜索"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </div>
+        {availableUpdates.length > 0 ? (
+          <div className="banner info" role="status">
+            <ArrowUpCircle size={14} />
+            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
+              有 {availableUpdates.length} 个插件可更新：
+              {availableUpdates.map((entry) => entry.name).join("、")}。
+            </div>
+          </div>
+        ) : null}
         {marketError ? (
           <div className="banner error" role="alert">
             <AlertTriangle size={14} />
@@ -368,10 +428,12 @@ export function PluginSettingsPage({
         {!marketLoading && !marketError && marketPlugins.length === 0 ? (
           <div className="field-hint">插件市场暂时没有可用插件。</div>
         ) : null}
-        {marketPlugins.length ? (
+        {!marketError && marketPlugins.length > 0 && filteredMarketPlugins.length === 0 ? (
+          <div className="field-hint">没有找到匹配的插件。</div>
+        ) : null}
+        {filteredMarketPlugins.length ? (
           <div className="plugin-list">
-            {marketPlugins.map((entry) => {
-              const actionLabel = entry.installed ? "更新" : "安装";
+            {filteredMarketPlugins.map((entry) => {
               const showAction = !entry.installed || entry.updateAvailable;
               const busy = marketBusyId === entry.id;
               return (
@@ -411,12 +473,18 @@ export function PluginSettingsPage({
                       {showAction ? (
                         <button
                           type="button"
-                          className="btn sm primary"
+                          className={`btn sm ${entry.installed ? "update" : "primary"}`}
                           disabled={!entry.compatible || busy}
                           onClick={() => void runMarketAction(entry)}
                         >
-                          {busy ? <Spinner size={12} /> : null}
-                          {actionLabel}
+                          {busy ? (
+                            <Spinner size={12} />
+                          ) : entry.installed ? (
+                            <ArrowUpCircle size={12} />
+                          ) : (
+                            <Download size={12} />
+                          )}
+                          {entry.installed ? `更新到 v${entry.version}` : "安装"}
                         </button>
                       ) : (
                         <span className="plugin-status active">已是最新</span>

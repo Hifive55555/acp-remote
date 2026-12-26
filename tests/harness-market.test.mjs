@@ -1,0 +1,805 @@
+// End-to-end tests for the official Harness plugins in the built
+// acp-remote-extensions market: all four official.harness-* plugins install,
+// surface as source:"plugin" harnesses on a Host, are PATH-discovered with
+// their declared arguments, and official.harness-dsh's only-A strategy is
+// exercised against a real dsh command over a loopback sshd Host.
+//
+// The market lives in an independent repository, so each test skips cleanly
+// when no built market containing all four entries is available (same pattern
+// as tests/smartrouter.test.mjs).
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Controller } from "../electron/lib/controller.mjs";
+import { closeSshControlMaster } from "../electron/lib/ssh.mjs";
+import { resolveCommandOnPath } from "../host/host.mjs";
+import { findSshd, startSshd } from "./helpers.mjs";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const hostScriptPath = join(repoRoot, "host/host.mjs");
+const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
+
+const OFFICIAL_HARNESS_PLUGINS = [
+  {
+    id: "official.harness-codex",
+    version: "0.1.0",
+    harness: {
+      id: "codex",
+      kind: "codex",
+      name: "Codex ACP",
+      description: "Codex ACP 官方 ACP 适配（codex-acp）",
+      command: "codex-acp",
+      args: [],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-claude",
+    version: "0.1.0",
+    harness: {
+      id: "claude",
+      kind: "claude",
+      name: "Claude Agent ACP",
+      description: "Claude Agent ACP 官方 ACP 适配（claude-agent-acp）",
+      command: "claude-agent-acp",
+      args: [],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-antigravity",
+    version: "0.1.0",
+    harness: {
+      id: "antigravity",
+      kind: "antigravity",
+      name: "Antigravity CLI",
+      description: "Antigravity CLI 官方 ACP 适配（agy acp）",
+      command: "agy",
+      args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-dsh",
+    version: "0.2.0",
+    harness: {
+      id: "dsh",
+      kind: "dsh",
+      name: "DeepSeek Harness",
+      description: "DeepSeek Harness 官方 ACP 适配（dsh --profile acp）",
+      command: "dsh",
+      args: ["--profile", "acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: true,
+      onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
+    },
+  },
+];
+const HARNESS_PLUGIN_IDS = OFFICIAL_HARNESS_PLUGINS.map((plugin) => plugin.id);
+const EXPECTED_BY_ID = new Map(OFFICIAL_HARNESS_PLUGINS.map((plugin) => [plugin.id, plugin]));
+const DSH_PLUGIN = EXPECTED_BY_ID.get("official.harness-dsh");
+
+/**
+ * Resolve a built market whose index contains all four official.harness-*
+ * entries. Candidate order: explicit env overrides, then the sibling
+ * acp-remote-extensions checkout.
+ */
+function resolveMarketDir() {
+  const candidates = [
+    process.env.ACP_REMOTE_EXTENSIONS_MARKET_DIR,
+    process.env.ACP_REMOTE_DSH_MARKET_DIR,
+    join(repoRoot, "..", "acp-remote-extensions", "public"),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    const dir = resolve(candidate);
+    const indexFile = join(dir, "index.json");
+    if (!existsSync(indexFile)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(indexFile, "utf8"));
+      const plugins = Array.isArray(parsed) ? parsed : parsed?.plugins;
+      if (
+        Array.isArray(plugins) &&
+        HARNESS_PLUGIN_IDS.every((id) => plugins.some((entry) => entry?.id === id))
+      ) {
+        return dir;
+      }
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return null;
+}
+
+async function startMarketServer(marketDir, t) {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const target = join(marketDir, decodeURIComponent(url.pathname).replace(/^\/+/, ""));
+    if (!target.startsWith(marketDir) || !existsSync(target) || !statSync(target).isFile()) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": target.endsWith(".json") ? "application/json" : "application/octet-stream",
+    });
+    res.end(readFileSync(target));
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => new Promise((resolveClose) => server.close(resolveClose)));
+  const address = server.address();
+  return `http://127.0.0.1:${address.port}/index.json`;
+}
+
+/**
+ * Isolate HOME (and optionally PATH) for one test, restoring both afterwards.
+ * Nothing in these tests may read or write the developer's real ~/.acp-remote.
+ */
+function isolateEnv(t, { home, path } = {}) {
+  const isolatedHome = home || mkdtempSync(join(tmpdir(), "acp-remote-harness-market-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousPath = process.env.PATH;
+  process.env.HOME = isolatedHome;
+  process.env.USERPROFILE = isolatedHome;
+  if (path !== undefined) process.env.PATH = path;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
+  return isolatedHome;
+}
+
+function createController({ stateDir, marketUrl, appVersion }) {
+  return new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    pluginMarketUrl: marketUrl,
+    appVersion,
+  });
+}
+
+function resolveOnPath(command, envPath) {
+  return resolveCommandOnPath(command, {
+    envPath,
+    platform: process.platform,
+    env: process.env,
+    cwd: process.cwd(),
+  });
+}
+
+async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await fn();
+    if (value) return value;
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, intervalMs));
+  }
+  throw new Error("waitFor timed out");
+}
+
+function assistantText(conv) {
+  return (conv?.messages || [])
+    .filter((message) => message.role === "assistant")
+    .flatMap((message) =>
+      (message.blocks || []).filter((block) => block.type === "text").map((block) => block.text),
+    )
+    .join("");
+}
+
+// A deterministic ACP adapter stub. It answers --version and reports the argv
+// it was started with as assistant text, so tests can assert the exact startup
+// arguments without depending on real codex/claude/antigravity installations.
+function echoStubSource(version) {
+  return [
+    `#!${process.execPath}`,
+    'import { createInterface } from "node:readline";',
+    `const VERSION = ${JSON.stringify(version)};`,
+    "const argv = process.argv.slice(2);",
+    'if (argv.includes("--version")) {',
+    '  process.stdout.write(VERSION + "\\n");',
+    "  process.exit(0);",
+    "}",
+    "const report = JSON.stringify({ argv });",
+    'const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");',
+    "const rl = createInterface({ input: process.stdin });",
+    'rl.on("line", (line) => {',
+    "  if (!line.trim()) return;",
+    "  let msg;",
+    "  try { msg = JSON.parse(line); } catch { return; }",
+    "  const id = msg.id;",
+    "  const method = msg.method;",
+    '  if (method === "initialize") {',
+    '    send({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentInfo: { name: "stub-adapter", version: VERSION }, agentCapabilities: { sessionCapabilities: { resume: {}, loadSession: true } }, authMethods: [] } });',
+    "    return;",
+    "  }",
+    '  if (method === "session/new") {',
+    '    send({ jsonrpc: "2.0", id, result: { sessionId: "stub-session-1", configOptions: [] } });',
+    "    return;",
+    "  }",
+    '  if (method === "session/resume" || method === "session/load") {',
+    '    send({ jsonrpc: "2.0", id, result: { configOptions: [] } });',
+    "    return;",
+    "  }",
+    '  if (method === "session/close") {',
+    '    send({ jsonrpc: "2.0", id, result: {} });',
+    "    return;",
+    "  }",
+    '  if (method === "session/cancel") return;',
+    '  if (method === "session/prompt") {',
+    '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "stub-session-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: report } } } });',
+    '    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });',
+    "    return;",
+    "  }",
+    '  if (id !== undefined) send({ jsonrpc: "2.0", id, error: { code: -32601, message: "unsupported: " + String(method) } });',
+    "});",
+    'rl.on("close", () => process.exit(0));',
+    "",
+  ].join("\n");
+}
+
+/** Write an executable command stub into binDir and return the command path. */
+function writeCommandStub(binDir, name, version) {
+  if (process.platform === "win32") {
+    const script = join(binDir, `${name}.stub.mjs`);
+    writeFileSync(script, echoStubSource(version));
+    const wrapper = join(binDir, `${name}.cmd`);
+    writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+    return wrapper;
+  }
+  const file = join(binDir, name);
+  writeFileSync(file, echoStubSource(version));
+  chmodSync(file, 0o755);
+  return file;
+}
+
+function pluginHarnessMetadata(harness) {
+  return {
+    id: harness.id,
+    kind: harness.kind,
+    name: harness.name,
+    supportsOnlyA: Boolean(harness.supportsOnlyA),
+    adapter: Boolean(harness.adapter),
+  };
+}
+
+/** Return [{ pid, argv }] for processes whose command line contains needle. */
+function findProcessArgvContaining(needle) {
+  if (process.platform !== "linux") return null;
+  let entries;
+  try {
+    entries = readdirSync("/proc");
+  } catch {
+    return null;
+  }
+  const matches = [];
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+    let raw;
+    try {
+      raw = readFileSync(`/proc/${entry}/cmdline`, "utf8");
+    } catch {
+      continue;
+    }
+    if (!raw.includes(needle)) continue;
+    matches.push({
+      pid: Number(entry),
+      argv: raw.split("\0").filter((part) => part.length > 0),
+    });
+  }
+  return matches;
+}
+
+async function installAllHarnessPlugins(controller, t) {
+  for (const pluginId of HARNESS_PLUGIN_IDS) {
+    const installed = await controller.installPluginFromMarket(pluginId);
+    assert.equal(installed.ok, true, `${pluginId}: ${installed.error}`);
+    assert.equal(installed.installed, true, pluginId);
+    assert.equal(installed.version, EXPECTED_BY_ID.get(pluginId).version, pluginId);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Market install -> contributions -> local Host listing
+// ---------------------------------------------------------------------------
+
+test("all four official harness plugins install from the built market and appear as plugin harnesses on the local Host", {
+  timeout: 180000,
+}, async (t) => {
+  const marketDir = resolveMarketDir();
+  if (!marketDir) {
+    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+  }
+
+  const realPath = process.env.PATH || "";
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-market-home-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const stubVersions = {
+    "codex-acp": "codex-acp 1.2.3",
+    "claude-agent-acp": "claude-agent-acp 4.5.6",
+    agy: "agy 7.8.9",
+  };
+  for (const [name, version] of Object.entries(stubVersions)) {
+    writeCommandStub(binDir, name, version);
+  }
+  const isolatedPath = [binDir, realPath].filter(Boolean).join(delimiter);
+  isolateEnv(t, { home, path: isolatedPath });
+
+  const marketUrl = await startMarketServer(marketDir, t);
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-market-state-"));
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.2" });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const listed = await controller.listPluginMarket();
+  assert.equal(listed.ok, true, listed.error);
+  const marketById = new Map(listed.plugins.map((entry) => [entry.id, entry]));
+  for (const plugin of OFFICIAL_HARNESS_PLUGINS) {
+    const entry = marketById.get(plugin.id);
+    assert.ok(entry, `market index includes ${plugin.id}`);
+    assert.equal(entry.version, plugin.version, plugin.id);
+    assert.equal(entry.installed, false, plugin.id);
+    assert.equal(entry.compatible, true, `${plugin.id}: ${entry.incompatibleReason || ""}`);
+    assert.equal(entry.incompatibleReason, null, plugin.id);
+  }
+
+  await installAllHarnessPlugins(controller, t);
+
+  // Plugin metadata and contribution descriptors match the market packages.
+  const plugins = new Map(controller.getSnapshot().plugins.map((plugin) => [plugin.id, plugin]));
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const plugin = plugins.get(expected.id);
+    assert.ok(plugin, `${expected.id} is listed after install`);
+    assert.equal(plugin.status, "active", `${expected.id}: ${plugin.error || ""}`);
+    assert.equal(plugin.enabled, true, expected.id);
+    assert.deepEqual(plugin.harnessErrors, [], expected.id);
+    assert.deepEqual(plugin.harnesses, [pluginHarnessMetadata(expected.harness)], expected.id);
+  }
+
+  const contributions = controller.pluginManager.harnessContributions();
+  assert.deepEqual(contributions.errors, []);
+  assert.equal(contributions.items.length, 4);
+  const contributionByHarness = new Map(
+    contributions.items.map((item) => [item.harness.id, item]),
+  );
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const item = contributionByHarness.get(expected.harness.id);
+    assert.ok(item, `${expected.id} contributes harness ${expected.harness.id}`);
+    assert.equal(item.pluginId, expected.id);
+    assert.equal(item.pluginVersion, expected.version);
+    assert.deepEqual(item.harness, expected.harness, `${expected.id} descriptor`);
+    assert.deepEqual(item.files, [], `${expected.id} ships no adapter files`);
+  }
+
+  const afterInstall = await controller.listPluginMarket();
+  assert.equal(afterInstall.ok, true, afterInstall.error);
+  const installedById = new Map(afterInstall.plugins.map((entry) => [entry.id, entry]));
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const entry = installedById.get(expected.id);
+    assert.equal(entry.installed, true, expected.id);
+    assert.equal(entry.enabled, true, expected.id);
+    assert.equal(entry.installedVersion, expected.version, expected.id);
+    assert.equal(entry.updateAvailable, false, expected.id);
+  }
+
+  // Connect the local Host: harness.sync pushes all four descriptors.
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.equal(snapshot.connection.harnessSyncError, null);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(snapshot.connection.info.capabilities, "harnessSync"),
+    false,
+    "Host no longer advertises the removed harnessSync capability",
+  );
+
+  const publicById = new Map(
+    snapshot.connection.info.harnesses.map((harness) => [harness.id, harness]),
+  );
+  assert.deepEqual(
+    [...publicById.keys()].sort(),
+    ["antigravity", "claude", "codex", "dsh"],
+    "local Host lists exactly the four plugin-contributed harnesses",
+  );
+  const realDshPath = resolveOnPath("dsh", realPath);
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const harness = expected.harness;
+    const found = publicById.get(harness.id);
+    assert.equal(found.source, "plugin", harness.id);
+    assert.equal(found.pluginId, expected.id, harness.id);
+    assert.equal(found.kind, harness.kind, harness.id);
+    assert.equal(found.name, harness.name, harness.id);
+    assert.equal(found.supportsOnlyA, Boolean(harness.supportsOnlyA), harness.id);
+    assert.deepEqual(found.args, harness.args, harness.id);
+    assert.equal(found.onlyA, undefined, `${harness.id}: public snapshot hides the onlyA strategy`);
+    assert.equal(found.env, undefined, `${harness.id}: public snapshot hides harness env`);
+    if (harness.id === "dsh") {
+      // DSH keeps real command detection.
+      if (realDshPath) {
+        assert.equal(found.available, true, "real dsh command is found on PATH");
+        assert.equal(found.command, realDshPath);
+        assert.equal(typeof found.version, "string", "real dsh --version is probed");
+        assert.ok(found.version.length > 0);
+      } else if (!found.available) {
+        assert.match(found.error || "", /未找到命令 dsh/);
+      }
+    } else {
+      assert.equal(found.available, true, `${harness.id}: stub on PATH is discovered`);
+      assert.equal(found.command, resolveOnPath(harness.command, isolatedPath), harness.id);
+      assert.equal(found.version, stubVersions[harness.command], harness.id);
+    }
+  }
+
+  // Raw Host info still carries versionArgs/onlyA for the Controller.
+  const profileId = snapshot.activeProfileId;
+  const rawById = new Map(
+    (controller.connectionFor(profileId).info.harnesses || []).map((harness) => [
+      harness.id,
+      harness,
+    ]),
+  );
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    assert.deepEqual(
+      rawById.get(expected.harness.id).versionArgs,
+      expected.harness.versionArgs,
+      `${expected.harness.id} versionArgs`,
+    );
+  }
+  assert.deepEqual(
+    rawById.get("dsh").onlyA.args,
+    ["--patch", "$HOME/.acp-remote/patches/only-a.yml"],
+    "the Host keeps $HOME placeholders until session.create",
+  );
+
+  // The Host registry is the only Harness registry; no harnesses.json is used.
+  const registryPath = join(home, ".acp-remote", "plugin-harnesses.json");
+  const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+  assert.equal(registry.version, 1);
+  assert.equal(registry.harnesses.length, 4);
+  const registryById = new Map(
+    registry.harnesses.map((entry) => [entry.harness.id, entry]),
+  );
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const entry = registryById.get(expected.harness.id);
+    assert.ok(entry, `${expected.id} is registered on the Host`);
+    assert.equal(entry.pluginId, expected.id, expected.harness.id);
+    assert.equal(entry.pluginVersion, expected.version, expected.harness.id);
+    assert.deepEqual(entry.harness, expected.harness, `${expected.id} registry descriptor`);
+  }
+  assert.equal(
+    existsSync(join(home, ".acp-remote", "harnesses.json")),
+    false,
+    "plugin harnesses are never written to the removed custom registry",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 2. PATH discovery and declared startup arguments (codex/claude/antigravity)
+// ---------------------------------------------------------------------------
+
+test("codex, claude and antigravity use PATH discovery and start with their declared arguments", {
+  timeout: 180000,
+}, async (t) => {
+  const marketDir = resolveMarketDir();
+  if (!marketDir) {
+    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+  }
+
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-home-"));
+  const emptyBin = join(home, "empty-bin");
+  const binDir = join(home, "bin");
+  mkdirSync(emptyBin, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const stubVersions = {
+    "codex-acp": "codex-acp 1.2.3",
+    "claude-agent-acp": "claude-agent-acp 4.5.6",
+    agy: "agy 7.8.9",
+  };
+  for (const [name, version] of Object.entries(stubVersions)) {
+    writeCommandStub(binDir, name, version);
+  }
+  isolateEnv(t, { home, path: emptyBin });
+
+  const marketUrl = await startMarketServer(marketDir, t);
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-state-"));
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.2" });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  await installAllHarnessPlugins(controller, t);
+
+  // 1) A PATH without the commands reports all four harnesses unavailable.
+  let connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  let snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.equal(snapshot.connection.harnessSyncError, null);
+  let byId = new Map(
+    snapshot.connection.info.harnesses.map((harness) => [harness.id, harness]),
+  );
+  assert.deepEqual([...byId.keys()].sort(), ["antigravity", "claude", "codex", "dsh"]);
+  const missingCommands = {
+    codex: "codex-acp",
+    claude: "claude-agent-acp",
+    antigravity: "agy",
+    dsh: "dsh",
+  };
+  for (const [harnessId, command] of Object.entries(missingCommands)) {
+    const harness = byId.get(harnessId);
+    assert.equal(harness.available, false, `${harnessId} is unavailable when ${command} is not on PATH`);
+    assert.match(harness.error || "", new RegExp(`未找到命令 ${command}`), harnessId);
+  }
+
+  // 2) Reconnect with only the stub directory on PATH: the three stub
+  // harnesses become available while real dsh stays unavailable.
+  const disconnected = await controller.disconnect();
+  assert.equal(disconnected.ok, true, disconnected.error);
+  process.env.PATH = binDir;
+  connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.equal(snapshot.connection.harnessSyncError, null);
+  byId = new Map(snapshot.connection.info.harnesses.map((harness) => [harness.id, harness]));
+
+  const expectedStartupArgs = {
+    codex: [],
+    claude: [],
+    antigravity: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
+  };
+  for (const [harnessId, expectedArgs] of Object.entries(expectedStartupArgs)) {
+    const expected = OFFICIAL_HARNESS_PLUGINS.find((plugin) => plugin.harness.id === harnessId);
+    const harness = byId.get(harnessId);
+    assert.equal(harness.available, true, `${harnessId} stub is discovered on PATH`);
+    assert.equal(harness.source, "plugin", harnessId);
+    assert.equal(harness.pluginId, expected.id, harnessId);
+    assert.equal(harness.command, resolveOnPath(expected.harness.command, binDir), harnessId);
+    assert.equal(harness.version, stubVersions[expected.harness.command], harnessId);
+    assert.deepEqual(harness.args, expectedArgs, harnessId);
+  }
+  const unavailableDsh = byId.get("dsh");
+  assert.equal(unavailableDsh.available, false);
+  assert.match(unavailableDsh.error || "", /未找到命令 dsh/);
+
+  // 3) Run each stub adapter through a session: the startup argv observed by
+  // the stub must be exactly the harness's declared args.
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-ws-"));
+  writeFileSync(join(workspace, "hello.txt"), "workspace\n");
+  for (const [harnessId, expectedArgs] of Object.entries(expectedStartupArgs)) {
+    const created = await controller.createConversation({
+      harnessId,
+      localWorkspace: workspace,
+      title: `stub ${harnessId}`,
+    });
+    assert.equal(created.ok, true, `${harnessId}: ${created.error}`);
+    const sent = await controller.sendPrompt(created.id, "report argv");
+    assert.equal(sent.ok, true, `${harnessId}: ${sent.error}`);
+    await waitFor(() => {
+      const conv = controller.findConversation(created.id);
+      return conv && conv.status === "idle" && assistantText(conv) ? conv : null;
+    });
+    const report = JSON.parse(assistantText(controller.findConversation(created.id)));
+    assert.deepEqual(report.argv, expectedArgs, `${harnessId} startup argv`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3. official.harness-dsh only-A on a real remote Host
+// ---------------------------------------------------------------------------
+
+test("official.harness-dsh only-A on a remote Host expands $HOME, writes the patch and passes --patch once", {
+  timeout: 180000,
+  skip: process.platform === "win32" || !findSshd(),
+}, async (t) => {
+  const marketDir = resolveMarketDir();
+  if (!marketDir) {
+    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+  }
+
+  // DSH intentionally uses real command detection, so PATH is captured and
+  // restored unchanged while HOME is swapped for an isolated directory.
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-dsh-home-"));
+  isolateEnv(t, { home, path: process.env.PATH });
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  t.after(() => closeSshControlMaster(sshd.profile).catch(() => false));
+
+  const marketUrl = await startMarketServer(marketDir, t);
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-dsh-state-"));
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.2" });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const installed = await controller.installPluginFromMarket("official.harness-dsh");
+  assert.equal(installed.ok, true, installed.error);
+  assert.equal(installed.version, DSH_PLUGIN.version);
+  const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.harness-dsh");
+  assert.ok(plugin, "official.harness-dsh is installed");
+  assert.equal(plugin.status, "active", plugin.error || "");
+  assert.deepEqual(plugin.harnesses, [pluginHarnessMetadata(DSH_PLUGIN.harness)]);
+  const contribution = controller.pluginManager.harnessContributions();
+  assert.deepEqual(contribution.errors, []);
+  assert.equal(contribution.items.length, 1);
+  assert.equal(contribution.items[0].pluginId, "official.harness-dsh");
+  assert.deepEqual(contribution.items[0].harness, DSH_PLUGIN.harness);
+
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback official dsh host" });
+  assert.equal(connected.ok, true, connected.error);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.equal(snapshot.connection.harnessSyncError, null);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(snapshot.connection.info.capabilities, "harnessSync"),
+    false,
+    "Host no longer advertises the removed harnessSync capability",
+  );
+  const listedDsh = snapshot.connection.info.harnesses.find((harness) => harness.id === "dsh");
+  assert.ok(listedDsh, "the plugin-contributed dsh harness is listed on the remote Host");
+  assert.equal(listedDsh.source, "plugin");
+  assert.equal(listedDsh.pluginId, "official.harness-dsh");
+  assert.equal(listedDsh.kind, "dsh");
+  assert.equal(listedDsh.name, "DeepSeek Harness");
+  assert.equal(listedDsh.supportsOnlyA, true);
+  assert.deepEqual(listedDsh.args, ["--profile", "acp"]);
+  assert.equal(listedDsh.onlyA, undefined, "public snapshot hides the onlyA strategy");
+
+  if (!listedDsh.available) {
+    // dsh is a real external command; environments without it assert the
+    // reported cause instead of faking a session.
+    assert.match(listedDsh.error || "", /未找到命令 dsh/);
+    t.diagnostic("dsh is not available on PATH; skipping only-A session assertions");
+    return;
+  }
+  assert.equal(typeof listedDsh.version, "string", "real dsh --version is probed");
+
+  // The Host registry keeps placeholders; expansion happens at session.create.
+  const registryPath = join(sshd.home, ".acp-remote", "plugin-harnesses.json");
+  const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+  assert.equal(registry.harnesses.length, 1);
+  assert.equal(registry.harnesses[0].pluginId, "official.harness-dsh");
+  assert.deepEqual(registry.harnesses[0].harness.onlyA.args, [
+    "--patch",
+    "$HOME/.acp-remote/patches/only-a.yml",
+  ]);
+  assert.equal(
+    existsSync(join(sshd.home, ".acp-remote", "harnesses.json")),
+    false,
+    "official.harness-dsh is not written to the removed custom registry",
+  );
+
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-harness-dsh-ws-"));
+  writeFileSync(join(workspace, "only-a.txt"), "stays on A\n");
+  const created = await controller.createConversation({
+    harnessId: "dsh",
+    localWorkspace: workspace,
+    filesSide: "A",
+    envAllow: "A",
+    title: "official dsh onlyA",
+  });
+  assert.equal(created.ok, true, created.error);
+  const conv = controller.findConversation(created.id);
+  assert.equal(conv.status, "idle", conv.error || conv.statusText);
+  assert.equal(conv.envAllow, "A");
+
+  const patchPath = join(sshd.home, ".acp-remote", "patches", "only-a.yml");
+  assert.ok(existsSync(patchPath), "the Host writes the only-a patch for the only-A DSH session");
+  const patchText = readFileSync(patchPath, "utf8");
+  assert.match(patchText, /Generated by acp-remote/);
+  assert.match(patchText, /- id: tool-bash/);
+  assert.match(patchText, /- id: tool-fs/);
+
+  // Inspect the real dsh process argv where the OS exposes it: the Host must
+  // have expanded $HOME and appended the plugin-declared --patch exactly once.
+  const matches = findProcessArgvContaining(patchPath);
+  if (matches) {
+    assert.ok(
+      matches.length >= 1,
+      "the real dsh process is running with the expanded only-A patch path",
+    );
+    for (const match of matches) {
+      assert.equal(
+        match.argv.filter((arg) => arg === "--patch").length,
+        1,
+        `pid ${match.pid}: exactly one --patch is passed`,
+      );
+      assert.equal(
+        match.argv.filter((arg) => arg === patchPath).length,
+        1,
+        `pid ${match.pid}: the only-a patch path is passed once`,
+      );
+      assert.equal(
+        match.argv.some((arg) => arg.includes("$HOME") || arg.includes("${HOME}")),
+        false,
+        `pid ${match.pid}: all $HOME placeholders are expanded before dsh starts`,
+      );
+    }
+    const dshProcess = matches.find(
+      (match) => match.argv.includes("--profile") && match.argv.includes("acp"),
+    );
+    assert.ok(dshProcess, "dsh was started with its declared --profile acp arguments");
+  } else {
+    t.diagnostic(`process argv inspection is not supported on ${process.platform}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 4. Compatibility gate: engines.acpRemote >= 0.1.0-beta.2
+// ---------------------------------------------------------------------------
+
+test("the four official harness plugins are incompatible with ACP Remote 0.1.0-beta.1", {
+  timeout: 120000,
+}, async (t) => {
+  const marketDir = resolveMarketDir();
+  if (!marketDir) {
+    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+  }
+
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-old-home-"));
+  const emptyBin = join(home, "empty-bin");
+  mkdirSync(emptyBin, { recursive: true });
+  isolateEnv(t, { home, path: emptyBin });
+
+  const marketUrl = await startMarketServer(marketDir, t);
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-old-state-"));
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.1" });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const listed = await controller.listPluginMarket();
+  assert.equal(listed.ok, true, listed.error);
+  const marketById = new Map(listed.plugins.map((entry) => [entry.id, entry]));
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const entry = marketById.get(expected.id);
+    assert.ok(entry, `market index includes ${expected.id}`);
+    assert.equal(entry.compatible, false, `${expected.id} must reject 0.1.0-beta.1`);
+    assert.match(entry.incompatibleReason || "", />=\s*0\.1\.0-beta\.2/, expected.id);
+    assert.match(entry.incompatibleReason || "", /0\.1\.0-beta\.1/, expected.id);
+    assert.equal(entry.installed, false, expected.id);
+
+    const installed = await controller.installPluginFromMarket(expected.id);
+    assert.equal(installed.ok, false, `${expected.id} must not install on 0.1.0-beta.1`);
+    assert.match(
+      installed.error || "",
+      /需要 ACP Remote >=0\.1\.0-beta\.2|0\.1\.0-beta\.1/,
+      expected.id,
+    );
+    assert.equal(
+      controller.getSnapshot().plugins.some((plugin) => plugin.id === expected.id),
+      false,
+      `${expected.id}: an incompatible plugin is not installed`,
+    );
+  }
+  const after = await controller.listPluginMarket();
+  assert.equal(after.ok, true, after.error);
+  const afterById = new Map(after.plugins.map((entry) => [entry.id, entry]));
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    assert.equal(afterById.get(expected.id).installed, false, expected.id);
+  }
+});

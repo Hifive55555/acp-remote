@@ -5,6 +5,9 @@ import { mkdirSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
+import { DraftStore } from "./lib/drafts.mjs";
+import { zoomActionForInput, zoomLevelForAction } from "./lib/zoom-shortcuts.mjs";
+import { listSystemFonts } from "./lib/system-fonts.mjs";
 import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
@@ -34,6 +37,7 @@ import {
   validateConversationHistoryOptions,
   validateWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateDraftPayload,
 } from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -46,6 +50,7 @@ app.setName("ACP Remote");
 let controller = null;
 let mainWindow = null;
 let updateManager = null;
+let draftStore = null;
 
 function stateDir() {
   if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
@@ -89,7 +94,10 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 880,
-    minWidth: 1000,
+    // The sidebars auto-collapse on narrow windows (the left becomes a 48px
+    // rail and the preview hides), so the window only needs to keep the 560px
+    // center column plus that rail, with a little room for the window frame.
+    minWidth: 640,
     minHeight: 640,
     show: false,
     title: "ACP Remote",
@@ -103,6 +111,14 @@ function createWindow() {
     },
   });
   guardNavigation(mainWindow.webContents);
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    const action = zoomActionForInput(input);
+    if (!action) return;
+    event.preventDefault();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const contents = mainWindow.webContents;
+    contents.setZoomLevel(zoomLevelForAction(contents.getZoomLevel(), action));
+  });
   mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isHttpUrl(url)) void shell.openExternal(url);
@@ -141,6 +157,16 @@ function registerIpc() {
   };
 
   handle("app:state", () => controller.getRendererSnapshot());
+  handle("drafts:get", () => {
+    if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
+    return { ok: true, drafts: draftStore.snapshot() };
+  });
+  handle("app:fonts", () => listSystemFonts());
+  handle("drafts:set", (payload) => {
+    const draft = validateDraftPayload(payload);
+    if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
+    return draftStore.set(draft.conversationId, draft.shared, draft.text);
+  });
   handle("conversation:getMessages", (conversationId, options) =>
     controller.getConversationMessages(
       validateId(conversationId, "会话 ID"),
@@ -383,6 +409,7 @@ if (!hasSingleInstanceLock) {
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
     });
+    draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     controller.on("state", (snapshot) => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       mainWindow.webContents.send("state", snapshot);

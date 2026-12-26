@@ -588,6 +588,19 @@ test("SmartRouter supports multiple saved servers with one active connection and
 test("SmartRouter is installable from the built acp-remote-extensions market", { timeout: 120000 }, async (t) => {
   const marketDir = resolveMarketDir();
   if (!marketDir) return t.skip("acp-remote-extensions market output not found");
+  // Isolate HOME so plugin activation/state never touches the developer's
+  // real ~/.acp-remote or the plugin secrets/state directories.
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-market-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
   const server = createServer((req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
     const target = join(marketDir, decodeURIComponent(url.pathname).replace(/^\/+/, ""));

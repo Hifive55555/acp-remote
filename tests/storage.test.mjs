@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller, readConversationLog } from "../electron/lib/controller.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
@@ -105,13 +105,14 @@ test("storage: messages are appended to JSONL, not rewritten into state.json", {
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  writeMockHarness(home, { scenario: "basic" });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-jsonl-"));
   const statePath = join(stateDir, "state.json");
   const controller = new Controller({
     statePath,
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());

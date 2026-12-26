@@ -4,7 +4,7 @@
 
 一个极简的桌面原型：**工作区留在你的电脑上，Harness（如 DSH）在你自己的服务器上运行。**
 
-个人电脑 A 打开桌面客户端，通过 SSH 连接到服务器 B；在 B 上发现可用的 Harness 实例（DSH、Codex 等内置/自定义 Harness，以及插件贡献的 Harness），新建会话时选择工作区文件放在哪台机器、以及 Harness 的命令允许在哪台机器上执行，然后像平常一样和它对话。
+个人电脑 A 打开桌面客户端，通过 SSH 连接到服务器 B；在 B 上发现可用的 Harness 实例（**所有 Harness 都由插件市场提供**：官方插件 `official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity` 分别贡献 DSH、Codex、Claude、Antigravity；Host 不再内置任何 Harness，也不再读取 `harnesses.json`），新建会话时选择工作区文件放在哪台机器、以及 Harness 的命令允许在哪台机器上执行，然后像平常一样和它对话。
 
 Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执行；同时每个会话都会自动附加一组 `acp_remote_a` 工具，让 B 上的 Harness 能在你的电脑 A 上执行命令和读写工作区文件：
 
@@ -28,10 +28,10 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 | --- | --- | --- | --- |
 | 文件 A · 仅 B 环境 | A 的目录 | 仅 B 的原生工具（不挂载 A 桥接） | B 用 SSHFS 挂载 A 的目录（经反向隧道） |
 | 文件 B · 仅 B 环境 | B 上的目录（默认 `~/.acp-remote/workspaces/<id>`，也可填已有绝对路径） | 仅 B 的原生工具（不挂载 A 桥接） | 文件只保存在 B |
-| 文件 A · 仅 A 环境 | A 的目录，不复制到 B | 仅 A 的桥接工具；B 原生工具被隐藏（DSH 内置；插件 Harness 需提供 `onlyA` 策略；自定义 Harness 可声明 `supportsOnlyA`/`onlyA`） | 文件只在 A，命令也只在 A |
+| 文件 A · 仅 A 环境 | A 的目录，不复制到 B | 仅 A 的桥接工具；B 原生工具被隐藏（Harness 需由插件声明 `onlyA` 策略，DSH 由 `official.harness-dsh` 提供） | 文件只在 A，命令也只在 A |
 | 文件 A · A+B 共享环境 | A 的目录 | B 原生工具 + A 桥接工具 | B 用 SSHFS 挂载 A 的目录（经反向隧道） |
 
-“仅 A 环境”的实现：Host 给 DSH 的启动参数追加 `--patch ~/.acp-remote/patches/only-a.yml`，该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。自定义 Harness 可在 `~/.acp-remote/harnesses.json` 里声明 `"supportsOnlyA": true`；插件贡献的 Harness 若声明 `supportsOnlyA: true`，必须同时提供非空的 `onlyA.args` 或 `onlyA.env` 策略（Host 在仅 A 时追加这些参数/合并环境变量），否则不会被接受，详见 [docs/plugins.md](docs/plugins.md) §4.9。
+“仅 A 环境”的实现：Host 在启动仅 A 会话时确保 `~/.acp-remote/patches/only-a.yml` 存在；官方插件 `official.harness-dsh` 通过 `onlyA.args` 显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`，Host 在 `session.create` 时把 `harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 展开为服务器用户主目录（只替换这两个变量，不经过 shell），再追加 `onlyA.args` 并合并 `onlyA.env`。Host 不再对 `kind: "dsh"` 做特判，也不会自动追加 `--patch`。该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。插件贡献的 Harness 若声明 `supportsOnlyA: true`，必须同时提供非空的 `onlyA.args` 或 `onlyA.env` 策略（Host 在仅 A 时展开并追加这些参数、合并环境变量），否则不会被接受，详见 [docs/plugins.md](docs/plugins.md) §4.9。
 
 “文件 B · 仅 B 环境”时 `cwd` 是 B 上的目录，Host 会在不存在时创建它（`mkdir -p` 语义）；`workspaceLocal` 为空。
 
@@ -60,7 +60,7 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 - **Linux x64**：`acp-remote-<版本>-linux-x86_64.AppImage`（`chmod +x` 后直接运行）或 `acp-remote-<版本>-linux-amd64.deb`（`sudo apt install ./acp-remote-<版本>-linux-amd64.deb`）。
 - 下载服务器按通道提供目录：`https://api.hi55555.cn/dl/acp-remote/stable/`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/beta/`（预发布版）。
 
-安装包不包含 Harness 或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness（例如 `dsh`）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。下载目录同时提供 `SHA256SUMS.txt` 校验文件。
+安装包不包含 Harness、插件或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness 命令（例如 `dsh`），并在应用内「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。下载目录同时提供 `SHA256SUMS.txt` 校验文件。
 
 ### 从源码运行
 
@@ -88,22 +88,24 @@ pnpm dev
 Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下载上面的 Windows 安装包，也可以从源码运行：
 
 - 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm 12；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
-- **本机模式**：在 Windows 上安装要用的 Harness（如 `dsh`，npm 安装后是 `.cmd` 包装，Host 会自动找到并经 `cmd.exe` 启动），打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
+- **本机模式**：在 Windows 上安装要用的 Harness 命令（如 `dsh`，npm 安装后是 `.cmd` 包装，Host 会自动找到并经 `cmd.exe` 启动），并在「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity；Harness 条目全部由插件提供）；打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
 - **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会给出中文提示。服务器 B 仍需是 Linux（Node.js >= 18）。
 - **桥接工具**：`a_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
-- **共享挂载（文件在 A + A+B 共享）在 Windows 客户端上暂不支持**；请选“仅 A 环境”（DSH 或声明了 `onlyA` 策略的 Harness）或“文件在 B · 仅 B 环境”。Linux 客户端保持原有行为。
+- **共享挂载（文件在 A + A+B 共享）在 Windows 客户端上暂不支持**；请选“仅 A 环境”（安装并启用 `official.harness-dsh` 后的 DSH，或声明了 `onlyA` 策略的插件 Harness）或“文件在 B · 仅 B 环境”。Linux 客户端保持原有行为。
 
 完整步骤、PowerShell 差异、排错与验证清单见 **[docs/windows.md](docs/windows.md)**；协议与能力协商见 [docs/protocol.md](docs/protocol.md)。
 
-默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。本机需要已安装要用的内置/自定义 Harness（例如 `dsh --profile acp` 在终端可运行）；插件贡献的 Harness 无需手动安装，由客户端同步到本机 Host 的 `~/.acp-remote/plugin-harnesses/`，用应用自带的 Node 运行。如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
+默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。本机需要已安装要用的 Harness 命令（例如 `dsh --profile acp` 在终端可运行），并在「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity）；插件贡献的 Harness 无需手动部署适配器，由客户端在 `hello` 后同步到本机 Host 的 `~/.acp-remote/plugin-harnesses/`，用应用自带的 Node 运行。如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
 
 也可以通过「服务器设置」添加 SSH 服务器。可以**同时连接多个 Host**（本机 localhost 以及多台 SSH 服务器），各 Host 的 SSH/Host 进程与会话互不影响；左侧以一行连接图标展示每个 Host（颜色、本机/服务器图标与右下角状态点区分各连接及在线/连接中/离线/错误状态），点击图标会打开其右侧菜单，可单独刷新 Harness 或断开连接；这一行最右侧的齿轮图标打开「服务器设置」。启动时会自动重连上次仍保持连接的 Host（`connectedProfileIds` 保存在应用状态里）。添加或连接一台服务器的步骤：
 
 1. 选择 **SSH 配置别名**（读取 `~/.ssh/config`，例如 `Host buildbox`），或切换到 **手动连接**，填写服务器地址、端口、用户名和私钥文件。
 2. 点击「保存并连接」。应用会通过 SSH 检查服务器、上传 `host/host.mjs` 到服务器 `~/.acp-remote/host.mjs` 并启动它。
-3. 连接成功后，主页会按 Host 分组列出各服务器上可用的 Harness 实例。点击某个 Harness（如 DeepSeek Harness / DSH），或在「新对话」里通过 Host 下拉框选择要创建 Agent 的服务器。
+3. 连接成功后，主页会按 Host 分组列出各服务器上可用的 Harness 实例。点击某个 Harness（安装对应 Harness 插件后可见 DeepSeek Harness / Codex / Claude / Antigravity），或在「新对话」里通过 Host 下拉框选择要创建 Agent 的服务器。
 4. 选择本地工作区目录，点击「开始对话」。这个对话从此固定在该 Host 上。
 5. 在输入框里发送消息。需要审批的工具调用会出现在消息流里，直接点「允许/拒绝」。
+
+每个会话的输入框草稿独立缓存：每次输入都会立即写入本机应用数据目录的 `drafts.json`，切换会话或客户端被意外关闭/退出后，重新打开该会话会自动恢复未发送的文字；消息发送成功后清空对应草稿，删除会话时也会一并清理。
 
 每个对话记录它所在的服务器（`profileId`）、Harness 和“存储模型”（工作区文件在 A 还是某台服务器上、环境是仅 A / 仅 B / 共享），并为每台服务器分别保存原生会话 id 和“水位线”（该服务器的原生会话已经知道多少条对话日志里的消息）。**对话不会自动换服务器**：连接或断开其他 Host、在侧边栏切换对话，都不会迁移对话或改写对话记录。
 
@@ -144,11 +146,12 @@ Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下
 - Node.js **>= 18**（服务器上 `command -v node` 能找到）。
 - `sshfs` 与 `/dev/fuse`，用于把电脑 A 的工作区挂载到 B（仅“文件 A + 允许 B 环境”的会话需要；**仅 Linux 客户端可用**，Windows 客户端不支持共享挂载）。
 - **服务器 B 本身要求是 Linux**；本版本不支持 Windows 服务器。
-- 要使用的 Harness 已安装在服务器上并可直接运行：
-  - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）
-  - Codex：`codex-acp`（`npm i -g @zed-industries/codex-acp`，或解包后把 `codex-acp` 链接到 PATH）
-  - 可选的内置探测：`claude-agent-acp`、`agy acp ...`
-  - 插件贡献的 Harness：无需在服务器上单独安装；适配器文件由客户端通过 Host 同步并部署到服务器的 `~/.acp-remote/plugin-harnesses/<pluginId>/`，由服务器上的 Node 运行（Host 不会执行 `npm install`）。
+- 要使用的 Harness 命令已安装在服务器上并可直接运行；**Harness 条目全部由插件市场提供**（Host 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses.json`）。在客户端的「设置 → 插件 → 插件市场」安装并启用对应官方插件后，条目才会出现；只安装命令不会自动出现 Harness：
+  - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）← 插件 `official.harness-dsh`
+  - Codex：`codex-acp`（`npm i -g @zed-industries/codex-acp`，或解包后把 `codex-acp` 链接到 PATH）← 插件 `official.harness-codex`
+  - Claude：`claude-agent-acp` ← 插件 `official.harness-claude`
+  - Antigravity：`agy acp --app-data-dir appdata --disable-telemetry` ← 插件 `official.harness-antigravity`
+  - 适配器型插件 Harness：无需在服务器上单独安装，适配器文件由客户端在 `hello` 后通过 `harness.sync` 部署到服务器的 `~/.acp-remote/plugin-harnesses/<pluginId>/`，由服务器上的 Node 运行（Host 不会执行 `npm install`）；命令型插件 Harness（如上述四个）仍需服务器上能运行其 `command`。
 - **DSH 的 API 密钥**：Harness 进程继承远程 SSH 会话的环境。如果 `dsh` 在你的服务器上需要 `DEEPSEEK_API_KEY`，把它放到服务器的 `~/.acp-remote/env`（每行 `KEY=VALUE`，支持 `#` 注释和引号），例如：
 
   ```sh
@@ -157,28 +160,9 @@ Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下
 
   该文件权限应为 `600`，Host 只在启动时加载。
 
-### 自定义 Harness 实例
+### Harness 全部由插件提供
 
-除了内置的 dsh / codex-acp / claude-agent-acp / agy，服务器可以在 `~/.acp-remote/harnesses.json` 中注册其它 ACP 实例：
-
-```json
-[
-  {
-    "id": "my-agent",
-    "kind": "my-agent",
-    "name": "My ACP Agent",
-    "command": "/usr/local/bin/my-agent",
-    "args": ["--acp"],
-    "versionArgs": ["--version"]
-  }
-]
-```
-
-`versionArgs` 是传给 `command` 的参数（默认 `["--version"]`），用来在列表中显示版本。`env` 可选，用于给这个 Harness 附加环境变量。`version` 可选，声明后优先于版本探测；`onlyA` 可选（`{ args?: string[], env?: object }`），仅当 `envAllow === "A"` 时由 Host 追加参数/合并环境变量。
-
-### 插件贡献的 Harness 与适配器
-
-已启用的插件也可以贡献 Harness 和随插件打包的 Node ACP 适配器文件。插件在 `activate` 中调用 `ctx.harnesses.register(...)`；控制器把当前所有已启用插件的 Harness 贡献全量同步到每个已连接且支持 `capabilities.harnessSync` 的 Host（本机或 SSH）。Host 0.4.0 起通过 `harness.sync` 接收，把适配器文件部署到该 Host 用户的 `~/.acp-remote/plugin-harnesses/<pluginId>/`，注册表写到 `~/.acp-remote/plugin-harnesses.json`（只存描述符，不存文件内容和密钥值）。这些 Harness 以 `source: "plugin"` 出现在 `hello` / `harness.list` 中，自动进入现有 Harness 列表与新建会话流程。
+Host 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses.json`；`hello` / `harness.list` 里的条目全部来自已启用插件的贡献（`source: "plugin"`）。插件在 `activate` 中调用 `ctx.harnesses.register(...)` 声明 Harness 描述符（命令型，或随插件打包的 Node ACP 适配器文件）；控制器在 `hello` 成功后总是调用 `harness.sync`，把当前所有已启用插件的贡献全量同步到每个已连接的 Host（本机或 SSH），不再按旧 Host 的能力位跳过。Host 把适配器文件部署到该 Host 用户的 `~/.acp-remote/plugin-harnesses/<pluginId>/`，注册表写到 `~/.acp-remote/plugin-harnesses.json`（只存描述符，不存文件内容和密钥值）。这些 Harness 以 `source: "plugin"` 出现在 `hello` / `harness.list` 中，自动进入现有 Harness 列表与新建会话流程。
 
 ```js
 export default async function activate(ctx) {
@@ -198,17 +182,18 @@ export default async function activate(ctx) {
 
 - 带 `adapter` 时不能再写 `command`（两者互斥）；Host 用 Host 自己的 Node 启动适配器，参数为 `[适配器入口绝对路径, ...args]`。所有依赖文件都要列进 `adapter.files`，Host 不执行 `npm install`。
 - 密钥不落 Host：`secrets` 只保存“环境变量 ← 插件密钥 key”的映射；创建/恢复会话前客户端按映射从插件密钥存储取值，随 `session.create` 的 `env` 发送。缺少密钥会阻止创建并提示 `插件 Harness 缺少密钥：<ENV>`。会话环境优先级：Host 环境 < `harness.env` < `onlyA.env`（仅 A 环境）< 会话 `env`。
-- 仅 A 环境：插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空的 `onlyA.args` 或 `onlyA.env`；`envAllow: "A"` 时 Host 追加 `onlyA.args` 并合并 `onlyA.env`，`dsh` 仍追加 `only-a.yml` overlay。手工 `harnesses.json` 保持旧行为（允许只声明 `supportsOnlyA: true`，由用户自行保证能隐藏原生工具）。
-- 限制：所有已启用插件合计最多 16 个 Harness；每个 Harness 最多 16 个文件、单文件 ≤1 MiB、合计 ≤8 MiB；`id`/`kind` 不能与内置（`dsh`、`codex`、`claude`、`antigravity`）或 `harnesses.json` 冲突。
-- 旧 Host（`hello` 没有 `capabilities.harnessSync`，包括 0.3.0 及更早）：客户端静默跳过同步，不报错也不阻塞连接；旧 Host 上看不到插件 Harness，内置与手工 `harnesses.json` 照旧可用。
-- 已知限制：适配器只能用 Host 的 Node 运行；插件是可信代码，其 Harness/适配器会被同步到所有已连接且支持 `harnessSync` 的 Host，目前没有按插件选择 Host 的授权/白名单，也没有签名或沙箱；只贡献 Harness，不提供任意 UI；Host 只执行 `onlyA` 策略，无法验证适配器是否真的隐藏了原生工具。
+- 仅 A 环境：插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空的 `onlyA.args` 或 `onlyA.env`；`envAllow: "A"` 时 Host 先展开 `harness.args` 与 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`，同时在启动前确保 `~/.acp-remote/patches/only-a.yml` 存在。Host 不再按 `kind: "dsh"` 特判或自动追加 `--patch`；官方 `official.harness-dsh` 已在 `onlyA.args` 中显式引用 `--patch $HOME/.acp-remote/patches/only-a.yml`。
+- 限制：所有已启用插件合计最多 16 个 Harness；每个 Harness 最多 16 个文件、单文件 ≤1 MiB、合计 ≤8 MiB；`id`/`kind` 只需在本次 `harness.sync` 内唯一（不再有内置或 `harnesses.json` 的保留冲突；跨插件冲突仍由控制器校验）。
+- 旧 Host（`0.5.0` 之前）不再是 Harness 同步的兼容目标：控制器在 `hello` 成功后总是调用 `harness.sync`，旧 Host 上该调用会失败并记录到该连接的 `harnessSyncError`（连接本身不中断，但不会出现插件 Harness）。客户端重连时会按现有 Host 上传逻辑把 `~/.acp-remote/host.mjs` 更新到当前版本。
+- 已知限制：适配器只能用 Host 的 Node 运行；插件是可信代码，其 Harness/适配器会被同步到所有已连接的 Host，目前没有按插件选择 Host 的授权/白名单，也没有签名或沙箱；只贡献 Harness，不提供任意 UI；Host 只执行 `onlyA` 策略，无法验证适配器是否真的隐藏了原生工具。
 
 完整描述符字段、同步生命周期、`harness.sync` 协议与限制见 [docs/plugins.md](docs/plugins.md) §4.9 和 [docs/protocol.md](docs/protocol.md)。
 
 ## 工作区
 
-- 对话右上角的“文件预览”按钮会打开右侧栏：列出当前会话工作区的文件树，点击文件即可预览代码、Markdown（可切换预览/源码）与 PDF（翻页、缩放）。文件在 A 时直接读取本机；文件在 B 时通过 Host 读取；共享会话则向对方只读请求。预览不会修改文件，也不会复制文件。
-- 侧栏宽度会为中间对话栏保留最小 560px：窗口不够宽时自动收起侧栏（左侧收成图标栏，右侧预览隐藏），优先收起最近没有操作的一侧；窗口变宽后自动恢复，手动收起/展开的偏好也会记住。
+- 对话右上角的“文件预览”按钮会打开右侧栏：列出当前会话工作区的文件树，点击文件即可预览代码、Markdown（可切换预览/源码）与 PDF（翻页、缩放）。对话或预览中的 Markdown 相对文件链接可以直接点击，点击后会在右侧栏打开对应的工作区文件。文件在 A 时直接读取本机；文件在 B 时通过 Host 读取；共享会话则向对方只读请求。预览不会修改文件，也不会复制文件。
+- 窗口最小宽度为 640px。侧栏宽度会为中间对话栏保留最小 560px：窗口不够宽时自动收起侧栏（左侧收成图标栏，右侧预览隐藏），优先收起最近没有操作的一侧；窗口变宽后自动恢复，手动收起/展开的偏好也会记住。
+- 侧栏展开和收起带宽度与淡入淡出过渡。右下角「设置」→「外观」可以切换界面字体（默认 Inter，也可搜索系统已安装字体）与字号（12–18 px）；快捷键 `Ctrl+=` 放大、`Ctrl+-` 缩小、`Ctrl+0` 重置缩放（Ctrl+Shift+= 也可以放大）。
 - 文件在 A、环境含 B：B 通过 SSHFS 挂载 A 的目录，只有一份文件，没有副本、没有同步；挂载依赖上面的反向隧道，SSH 连接断开后挂载点自动卸载。
 - 文件在 B：文件只在 B 上（默认 `~/.acp-remote/workspaces/<conversation-id>`），没有本地副本。
 - 文件在 A、仅 A 环境：文件只在 A 上，不复制到 B；B 上的 Harness 通过 `acp_remote_a` 桥接工具读写。
@@ -247,7 +232,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 - **Codex ACP**（`@agentclientprotocol/codex-acp` ≥ 2.17）：把 app-server 的 `request_user_input` 映射为 ACP form elicitation（`oneOf` 选项 + 备注字段），客户端声明 `clientCapabilities.elicitation.form` 后才会提问。
 - **Claude Agent ACP**（`@agentclientprotocol/claude-agent-acp` ≥ 0.119）：把 `AskUserQuestion`、MCP 表单 elicitation 与拒绝回退确认映射为 ACP form elicitation；未声明 form 能力时会禁用 `AskUserQuestion`。
 - **DSH**（`dsh --profile acp`，0.3.0-rc.4）：该配置目前不发送 ACP elicitation，也不把 `ask_user_question` 暴露给模型（只有 `session/request_permission` 审批），所以暂时看不到 DSH 的选择题卡片；需要等 DSH ACP 侧支持 elicitation 或在 DSH 组合里挂载相应的答题插件。
-- **其它自定义 Harness**：只要在 `initialize` 中按 ACP schema 发 form elicitation，且客户端声明了 `elicitation.form`，就会显示卡片。`url` 模式的 elicitation 暂不支持，Host 会回 `-32602` 让 Harness 降级。
+- **其它插件 Harness**：只要在 `initialize` 中按 ACP schema 发 form elicitation，且客户端声明了 `elicitation.form`，就会显示卡片。`url` 模式的 elicitation 暂不支持，Host 会回 `-32602` 让 Harness 降级。
 
 能力协商：客户端的 `hello` 带 `clientCapabilities.elicitation.form: true`；Host 仅在此声明时向 Harness 的 `initialize` 传递 `elicitation: { form: {} }`。旧客户端不会收到 `session.question`，Harness 自行降级（Codex/Claude 返回空答案或跳过提问）。回合结束、失败、取消或 Harness 退出时，Host 会取消该回合残留的审批/提问并通知客户端收起卡片；Harness 用 `$/cancel_request` 收回请求时同样通过 `session.interactionClosed` 收起卡片。局域网共享会话里，提问卡片与审批卡片一样显示给访问方，回答权限受被访问方那台电脑的「对方可审批工具」设置控制。
 
@@ -279,14 +264,14 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 协议只有一条明确主线：
 
 1. 客户端通过 `ssh <host> 'node ~/.acp-remote/host.mjs'` 启动 Host，Host 的标准输入/输出是换行分隔的 JSON-RPC。
-2. `hello` / `harness.list` 让服务器返回它能启动的 Harness 实例（内置 + 自定义 + 插件贡献）。
-3. 插件贡献的 Harness/适配器由客户端通过 `harness.sync` 同步到支持 `harnessSync` 的 Host；`session.create` 可带会话级 `env`（插件密钥映射结果），`envAllow: "A"` 时应用 `onlyA` 策略。
+2. `hello` / `harness.list` 让服务器返回它发现的 Harness 实例（全部来自已启用插件贡献；Host 不再有内置 Harness，也不再读取 `harnesses.json`）。
+3. 插件贡献的 Harness/适配器由客户端在 `hello` 后通过 `harness.sync` 同步到每个已连接的 Host（Host `0.5.0` 起，不再按能力位跳过）；`session.create` 可带会话级 `env`（插件密钥映射结果），`envAllow: "A"` 时应用 `onlyA` 策略。
 4. `session.create` 启动 Harness（如 `dsh --profile acp`），并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/update`、`session/request_permission`、`elicitation/create`（form）、`session/cancel`，以及 `$/cancel_request`。
 5. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
-> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`）；Host `0.4.0` 起 `capabilities` 增加 `harnessSync` 并新增 `harness.sync` 方法（用于插件 Harness/适配器同步）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
+> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
 
-上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统：可信本地插件、独立扩展宿主、声明式插件设置页、插件面板与左侧栏插件位、插件密钥存储、插件贡献 Harness 与 ACP 适配器包（同步到已连接且支持 `harnessSync` 的 Host），以及从 `extension.hi55555.cn` 获取和更新插件的静态插件市场（已发布会话自动标题、额度公社与 SmartRouter 接入插件）；应用本体不打包插件，插件源码与市场条目在独立仓库 `acp-remote-extensions` 维护。详见 [docs/plugins.md](docs/plugins.md) 与 [docs/smartrouter.md](docs/smartrouter.md)；连接方式插件化尚未实现。
+上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统：可信本地插件、独立扩展宿主、声明式插件设置页、插件面板与左侧栏插件位、插件密钥存储、插件贡献 Harness 与 ACP 适配器包（`hello` 后同步到所有已连接的 Host），以及从 `extension.hi55555.cn` 获取和更新插件的静态插件市场（已发布会话自动标题、额度公社、SmartRouter 接入，以及 DSH / Codex / Claude / Antigravity 官方 Harness 插件）；应用本体不打包插件，Host 不再内置任何 Harness，插件源码与市场条目在独立仓库 `acp-remote-extensions` 维护。详见 [docs/plugins.md](docs/plugins.md) 与 [docs/smartrouter.md](docs/smartrouter.md)；连接方式插件化尚未实现。
 
 ## 文件
 
@@ -303,7 +288,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
-| `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.4.0）：分帧、消息、方法、能力协商、插件 Harness 同步与兼容规则 |
+| `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.5.0）：分帧、消息、方法、能力协商、插件 Harness 同步与兼容规则 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
@@ -324,7 +309,9 @@ pnpm test
 - `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
 - `tests/platform.test.mjs`、`tests/bridge-windows.test.mjs`、`tests/host-platform.test.mjs`、`tests/transport.test.mjs`：Windows 平台语义（命令查找、`cmd.exe` 启动 `.cmd`/`.bat`、PowerShell 桥接、win32 路径边界、进程树终止、协议 v2 握手与共享挂载拦截）。在 Linux 上通过注入平台语义运行；真实 Windows 机器的人工验证清单见 [docs/windows.md](docs/windows.md)。
 - `tests/peer.test.mjs`：局域网对等协同端到端（回环 TCP/UDP，两个真实 `Controller` + 本地 Host + mock Harness）——单侧监听形态下的发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对；双方都监听时配对后两个方向自动连接并自动同步、镜像与本地历史一致；以及两方向独立性（只读只影响单方向、审批按方向生效、按方向断开/重连、手动暂停被尊重、任一侧取消配对双向清理）。`tests/peer-unit.test.mjs` 覆盖对等协议的加解密/签名/配对 proof、发现帧/目标选择/回环应答，以及 `PeerStore` 的监听即共享、`listen` 校验与旧 `role` 记录迁移。详见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10。
-- `tests/harness-plugins.test.mjs`：插件贡献 Harness 端到端——插件 API 校验、本机与回环 sshd 远端同步/使用/停用移除、onlyA 策略、密钥映射为会话环境变量，以及旧 Host（无 `harnessSync`）跳过同步。
+- `tests/harness-plugins.test.mjs`：插件贡献 Harness 端到端——插件运行时与 API 校验、适配器路径/大小/SHA-256 校验、跨插件 `id`/`kind` 冲突与全局上限、本机与回环 sshd 远端 `harness.sync` 部署/使用/停用清理、onlyA 策略与 `$HOME` 展开、插件密钥映射为会话环境变量。
+- `tests/harness-market.test.mjs`：四个官方 Harness 插件（`official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。
+- `tests/smartrouter.test.mjs`：SmartRouter 0.3.1 插件端到端——连接栏/多 Key 切换、会话镜像与新建、模型/思考强度等会话选项、额度面板与刷新，以及从构建市场安装；SmartRouter Harness 由插件贡献，不再写 `~/.acp-remote/harnesses.json`。
 
 对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟两台对称的电脑，覆盖双工自动连接/同步、按方向只读与审批、按方向断开/重连与取消配对）：
 
@@ -332,11 +319,11 @@ pnpm test
 node scripts/peer-demo.mjs
 ```
 
-手动冒烟（可选，需要本地能跑 `dsh`）：
+真实 DSH 冒烟（可选，需要本地能跑 `dsh`，并且已构建扩展市场；构建缺失时该测试自动跳过）：
 
 ```sh
-# 用本机回环 sshd（独立 HOME）连接并使用真实 DSH 握手
-node --test tests/vertical.test.mjs
+# 隔离 HOME：市场安装 DSH 插件 → 本机 Host → 真实 DSH 会话与仅 A 参数
+node --test tests/harness-market.test.mjs
 ```
 
 ## 发布版本
@@ -356,7 +343,7 @@ node --test tests/vertical.test.mjs
 
 ## 已知边界
 
-- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”默认仅 DSH 支持（声明了 `onlyA` 策略的自定义/插件 Harness 也可）。已有 Windows 安装包（未做代码签名，但支持应用内自动更新），并已在真实 Windows 机器上做过人工验收（清单见 [docs/windows.md](docs/windows.md)）。
+- **Windows 客户端**：本版本共享挂载（文件在 A + A+B 共享环境）不可用；“仅 A 环境”目前由 DSH（需安装并启用 `official.harness-dsh` 插件）或声明了 `onlyA` 策略的插件 Harness 支持。已有 Windows 安装包（未做代码签名，但支持应用内自动更新），并已在真实 Windows 机器上做过人工验收（清单见 [docs/windows.md](docs/windows.md)）。
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接（局域网对等协同的每个方向连接都独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
 - **局域网对等协同（MVP，对称双工）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步/按工作区授权；哪一侧切服务器、退出或断网，该侧被访问的共享就断，另一方向不受影响；审批与回答提问默认由被访问本机确认；双方都监听才双工，且两台都要放行入站端口；手动“断开”仅暂停该方向自动回连、不是撤销；真机记录见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4——旧单向时期的 Windows 同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机共享，以及双工版本 Linux↔Windows 真机双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连与旧记录迁移；两台物理 Windows 机器之间的完整流程、真实 DSH 下的工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用待实测。
@@ -364,8 +351,8 @@ node --test tests/vertical.test.mjs
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。
-- “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote_a` 工具的相对路径定位到 A 的工作区）；DSH 内置支持该受限模式，声明并实现 `onlyA` 策略的自定义/插件 Harness 也可支持，Codex 会明确拒绝。
-- **插件 Harness**：适配器必须用 Host 的 Node 运行（Host 不安装依赖）；启用带 Harness 的插件后，其描述符/适配器会同步到所有已连接且支持 `harnessSync` 的 Host，目前没有按插件选择 Host 的授权/白名单，也没有适配器签名或沙箱；只提供 Harness 列表集成，不提供 Harness 专属 UI；仅 A 的隐藏效果由插件的 `onlyA` 策略负责，Host 无法验证。旧 Host（无 `harnessSync`）会跳过同步。
+- “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote_a` 工具的相对路径定位到 A 的工作区）；DSH（`official.harness-dsh` 插件）支持该受限模式，声明并实现 `onlyA` 策略的插件 Harness 也可支持，Codex 会明确拒绝。升级到 Harness 全面插件化的版本后，已有对话需要先安装并启用对应的 Harness 插件（DSH 为 `official.harness-dsh`）才能继续。
+- **插件 Harness**：适配器必须用 Host 的 Node 运行（Host 不安装依赖）；启用带 Harness 的插件后，其描述符/适配器会同步到所有已连接的 Host，目前没有按插件选择 Host 的授权/白名单，也没有适配器签名或沙箱；只提供 Harness 列表集成，不提供 Harness 专属 UI；仅 A 的隐藏效果由插件的 `onlyA` 策略负责，Host 无法验证。旧 Host（`0.5.0` 之前）不是 Harness 同步的兼容目标，同步失败会记录到 `harnessSyncError`。
 - 对话标题、工作区列表等保持最小化；没有文件浏览器、diff 视图和独立终端面板（需要终端时可让 Harness 调用 `a_shell`）。
 - 远程 Harness 进程在 SSH 断开时会由 Host 结束；重新连接后发送消息会尝试用 `session/resume`（或 `session/load`）恢复该服务器上的原生会话，失败则自动新建；原生会话落后于对话日志时，发送时会按上面的规则补发缺失的历史。
 - 取消对话只清理本机记录，不删除服务器上的工作区目录。

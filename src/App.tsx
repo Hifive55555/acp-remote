@@ -13,14 +13,26 @@ import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
+import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import { availablePluginUpdates } from "./lib/plugin-market";
 import {
   PREVIEW_DEFAULT_WIDTH,
   computeSidebarLayout,
   type SidebarFocus,
 } from "./lib/layout";
+import { resolveWorkspaceLink } from "./lib/preview";
+import { configureDraftPersistence, hydrateDrafts, removeDraft } from "./lib/drafts";
+import {
+  FONT_FAMILY_STORAGE_KEY,
+  FONT_SIZE_STORAGE_KEY,
+  fontFamilyStack,
+  fontSizeScale,
+  normalizeFontFamily,
+  normalizeFontSize,
+} from "./lib/appearance";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -121,16 +133,36 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const messageRevisionsRef = useRef<Record<string, number>>({});
   const loadingOlderRef = useRef<Record<string, boolean>>({});
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [fontFamily, setFontFamily] = useState(() =>
+    normalizeFontFamily(localStorage.getItem(FONT_FAMILY_STORAGE_KEY)),
+  );
+  const [fontSize, setFontSize] = useState(() =>
+    normalizeFontSize(localStorage.getItem(FONT_SIZE_STORAGE_KEY)),
+  );
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
+  const [preselectWorkspace, setPreselectWorkspace] = useState<{
+    path: string;
+    filesSide?: "A" | "B";
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
+  const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
+  // Keep the preview mounted after its first open so closing it can animate
+  // its width down to zero instead of disappearing in one frame.
+  const [previewMountedId, setPreviewMountedId] = useState<string | null>(null);
+  const [previewFileRequest, setPreviewFileRequest] = useState<{
+    conversationId: string;
+    path: string;
+    token: number;
+  } | null>(null);
+  const previewRequestSeq = useRef(0);
   const [leftOpen, setLeftOpen] = useState(
     () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
   );
@@ -315,6 +347,14 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   }, [theme]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--font-sans", fontFamilyStack(fontFamily));
+    root.style.setProperty("--ui-font-scale", String(fontSizeScale(fontSize)));
+    localStorage.setItem(FONT_FAMILY_STORAGE_KEY, fontFamily);
+    localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
+  }, [fontFamily, fontSize]);
+
+  useEffect(() => {
     localStorage.setItem("acp-remote-preview-open", previewOpen ? "1" : "0");
   }, [previewOpen]);
 
@@ -338,19 +378,27 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
 
   useEffect(() => {
     let alive = true;
+    configureDraftPersistence((conversationId, shared, text) => {
+      void api.saveDraft(conversationId, shared, text).catch(() => {});
+    });
     const offState = api.onState((state) => {
       if (alive) setSnapshot(normalizeSnapshot(state));
     });
     const offMessages = api.onConversationMessage((event) => {
       if (alive) applyMessageEvent(event);
     });
-    void api.getState().then((state) => {
+    void Promise.all([
+      api.getState(),
+      api.getDrafts().catch(() => null),
+    ]).then(([state, drafts]) => {
       if (!alive) return;
+      if (drafts?.ok && drafts.drafts) hydrateDrafts(drafts.drafts);
       setSnapshot(normalizeSnapshot(state));
       setLoaded(true);
     });
     return () => {
       alive = false;
+      configureDraftPersistence(null);
       offState();
       offMessages();
     };
@@ -364,6 +412,35 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       setSettingsOpen(true);
     }
   }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo]);
+
+  // Check the plugin market once after startup and remind the user when
+  // installed plugins have updates. Failures stay silent; the settings page
+  // offers a manual refresh with an error message.
+  const hasInstalledPlugins = (snapshot.plugins?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!loaded || !hasInstalledPlugins) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void api
+        .listPluginMarket()
+        .then((result) => {
+          if (!alive || !result.ok || !result.plugins) return;
+          const updates = availablePluginUpdates(result.plugins);
+          setPluginUpdateCount(updates.length);
+          if (updates.length > 0) {
+            const names = updates.map((entry) => entry.name).join("、");
+            showToast(`发现 ${updates.length} 个插件可更新：${names}。可在「设置 → 插件」中更新。`);
+          }
+        })
+        .catch(() => {
+          /* startup update check is best-effort */
+        });
+    }, 3000);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [api, hasInstalledPlugins, loaded, showToast]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -389,6 +466,16 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  useEffect(() => {
+    if (previewOpen && effectiveSelectedId) setPreviewMountedId(effectiveSelectedId);
+  }, [previewOpen, effectiveSelectedId]);
+
+  useEffect(() => {
+    if (!previewOpen && previewMountedId && previewMountedId !== effectiveSelectedId) {
+      setPreviewMountedId(null);
+    }
+  }, [effectiveSelectedId, previewOpen, previewMountedId]);
+
   const selectedMessages = effectiveSelectedId
     ? messageCache.messages[effectiveSelectedId]
     : undefined;
@@ -397,6 +484,13 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [selectedMeta, selectedMessages],
   );
   const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
+
+  // A file request belongs to the conversation that produced it.
+  useEffect(() => {
+    setPreviewFileRequest((current) =>
+      current && current.conversationId !== effectiveSelectedId ? null : current,
+    );
+  }, [effectiveSelectedId]);
 
   useEffect(() => {
     if (!effectiveSelectedId) return;
@@ -523,11 +617,19 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [snapshot.profiles, connectProfile],
   );
 
-  const openNewConversation = useCallback((harnessId?: string | null, profileId?: string | null) => {
-    setPreselectProfile(profileId ?? null);
-    setPreselectHarness(harnessId ?? null);
-    setNewConvOpen(true);
-  }, []);
+  const openNewConversation = useCallback(
+    (
+      harnessId?: string | null,
+      profileId?: string | null,
+      workspace?: { path: string; filesSide?: "A" | "B" } | null,
+    ) => {
+      setPreselectProfile(profileId ?? null);
+      setPreselectHarness(harnessId ?? null);
+      setPreselectWorkspace(workspace ?? null);
+      setNewConvOpen(true);
+    },
+    [],
+  );
 
   const createConversation = useCallback(
     async (opts: CreateConversationOptions): Promise<ActionResult> => {
@@ -555,6 +657,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         showToast(result.error || "删除失败", true);
         return;
       }
+      removeDraft(id);
       if (selectedId === id) {
         const next =
           snapshot.conversations.find((c) => c.id !== id) ??
@@ -659,6 +762,35 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     setPreviewOpen(false);
   }, []);
 
+  const clearPreviewFileRequest = useCallback(() => {
+    setPreviewFileRequest(null);
+  }, []);
+
+  const openWorkspaceLink = useCallback(
+    (href: string) => {
+      const target = resolveWorkspaceLink("", href);
+      if (!target) {
+        showToast("无法打开该链接：仅支持工作区内文件的相对路径", true);
+        return;
+      }
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      if (!layout.rightAvailable) {
+        showToast("窗口宽度不足，无法打开文件预览", true);
+        return;
+      }
+      previewRequestSeq.current += 1;
+      setPreviewFileRequest({
+        conversationId,
+        path: target,
+        token: previewRequestSeq.current,
+      });
+      setSidebarFocus("right");
+      setPreviewOpen(true);
+    },
+    [effectiveSelectedId, layout.rightAvailable, showToast],
+  );
+
   const openSettings = useCallback(
     (tab: SettingsTab = "appearance", pluginId: string | null = null) => {
       setSettingsPluginId(pluginId);
@@ -677,15 +809,24 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   }
 
   return (
-    <div className="app-shell">
-      <a className="skip-link" href="#main-content">
+    <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
+      <div className="app-shell">
+        <a className="skip-link" href="#main-content">
         跳到主要内容
       </a>
       <Sidebar
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
         onSelect={selectConversation}
-        onNew={() => openNewConversation(null, null)}
+        onNew={(target) =>
+          openNewConversation(
+            null,
+            target?.profileId ?? null,
+            target?.workspacePath
+              ? { path: target.workspacePath, filesSide: target.filesSide }
+              : null,
+          )
+        }
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
@@ -702,13 +843,14 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
         onToggle={toggleLeftSidebar}
+        pluginUpdateCount={pluginUpdateCount}
       />
 
       <main className="main" id="main-content" tabIndex={-1}>
         {selected ? (
           selectedMessagesLoaded ? (
             <ConversationView
-              key={selected.id}
+              key={`${"shared" in selected ? "shared" : "local"}:${selected.id}`}
               conversation={selected}
               connection={selectedConnection}
               connections={snapshot.connections}
@@ -751,18 +893,31 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         )}
       </main>
 
-      {previewOpen && selected && layout.rightVisible ? (
-        <Suspense fallback={null}>
-          <PreviewSidebar
-            key={selected.id}
-            conversation={selected}
-            api={api}
-            width={layout.rightWidth}
-            maxWidth={layout.rightMaxWidth}
-            onWidthChange={setRightWidth}
-            onClose={collapsePreview}
-          />
-        </Suspense>
+      {selected && (previewOpen || previewMountedId === selected.id) ? (
+        <div
+          className={`preview-shell ${layout.rightVisible ? "open" : "collapsed"}`}
+          style={{ width: layout.rightVisible ? layout.rightWidth : 0 }}
+          aria-hidden={!layout.rightVisible}
+          inert={!layout.rightVisible}
+        >
+          <Suspense fallback={null}>
+            <PreviewSidebar
+              key={selected.id}
+              conversation={selected}
+              api={api}
+              width={layout.rightWidth}
+              maxWidth={layout.rightMaxWidth}
+              onWidthChange={setRightWidth}
+              onClose={collapsePreview}
+              openFileRequest={
+                previewFileRequest && previewFileRequest.conversationId === selected.id
+                  ? { path: previewFileRequest.path, token: previewFileRequest.token }
+                  : null
+              }
+              onOpenFileRequestHandled={clearPreviewFileRequest}
+            />
+          </Suspense>
+        </div>
       ) : null}
 
       {settingsOpen ? (
@@ -779,9 +934,15 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             onPluginIdChange={setSettingsPluginId}
             theme={theme}
             onSetTheme={setTheme}
+            fontFamily={fontFamily}
+            onSetFontFamily={setFontFamily}
+            fontSize={fontSize}
+            onSetFontSize={setFontSize}
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
+            pluginUpdateCount={pluginUpdateCount}
+            onPluginUpdateCountChange={setPluginUpdateCount}
           />
         </Suspense>
       ) : null}
@@ -802,6 +963,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             activeProfileId={snapshot.activeProfileId}
             preselectProfileId={preselectProfile}
             preselectHarnessId={preselectHarness}
+            preselectWorkspace={preselectWorkspace}
             onClose={() => setNewConvOpen(false)}
             onCreate={createConversation}
             onPickDirectory={() => api.pickDirectory()}
@@ -839,6 +1001,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
           </button>
         </div>
       ) : null}
-    </div>
+      </div>
+    </MarkdownFileLinkContext.Provider>
   );
 }

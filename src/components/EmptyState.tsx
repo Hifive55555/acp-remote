@@ -178,7 +178,9 @@ export function EmptyState({
                 <div className="banner warn">
                   <AlertTriangle size={14} />
                   <div style={{ flex: 1 }}>
-                    该 Host 上没有发现任何 Harness 实例。请安装 dsh 或 Codex/Claude ACP，然后点击刷新。
+                    该 Host 上没有发现任何 Harness 实例。请先到「设置 → 插件 → 插件市场」安装 Harness
+                    插件（DSH / Codex / Claude / Antigravity），并确认该 Host 上已安装可运行的对应命令（例如
+                    dsh、codex-acp），然后点击刷新。
                   </div>
                 </div>
               ) : (
@@ -217,9 +219,6 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
       <span className="harness-info">
         <span className="harness-name">
           {harness.name}
-          {harness.source === "custom" ? (
-            <span style={{ fontSize: 10.5, fontWeight: 500, color: "var(--muted-foreground)" }}>自定义</span>
-          ) : null}
         </span>
         <span className="harness-desc">
           {harness.available ? harness.version || "已安装" : harness.error || "不可用"}

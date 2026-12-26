@@ -35,7 +35,6 @@ export type HostInfo = {
     clientBridge?: boolean;
     processTreeKill?: boolean;
     mount?: boolean;
-    harnessSync?: boolean;
   } | null;
 };
 
@@ -477,11 +476,30 @@ export type PluginConnectionView = {
   items: PluginConnectionItem[];
 };
 
+export type PluginVisualTone = "neutral" | "ok" | "warn" | "danger" | "info" | "violet";
+
+/** A ratio shown as a ring gauge. Plugins decide what the highlighted ratio means. */
+export type PluginGaugeItem = {
+  label: string;
+  ratio: number | null;
+  caption?: string;
+  tone?: PluginVisualTone;
+};
+
+/** One slice of a composition chart. Values are raw non-negative numbers. */
+export type PluginDonutItem = {
+  label: string;
+  value: number;
+  display?: string;
+  tone?: PluginVisualTone;
+};
+
 export type PluginSidebarView = {
   title?: string;
   subtitle?: string;
   accent?: string;
   metrics?: { label: string; value: string }[];
+  gauges?: PluginGaugeItem[];
   bars?: { label: string; ratio: number | null; caption?: string }[];
   notice?: { tone?: "info" | "warn" | "error"; text: string };
   action?: { id: string; label: string; openPanel?: string; openSettings?: boolean };
@@ -529,6 +547,14 @@ export type PluginPanelSection =
   | { type: "metrics"; title?: string; items: { label: string; value: string; hint?: string }[] }
   | { type: "rows"; title?: string; items: { label: string; value: string; hint?: string }[] }
   | { type: "bars"; title?: string; items: { label: string; ratio: number | null; caption?: string }[] }
+  | { type: "gauges"; title?: string; hint?: string; items: PluginGaugeItem[] }
+  | {
+      type: "donut";
+      title?: string;
+      hint?: string;
+      items: PluginDonutItem[];
+      center?: { value: string; label?: string };
+    }
   | {
       type: "table";
       title?: string;
@@ -573,6 +599,12 @@ export type ActionResult = {
   id?: string;
   conversationId?: string;
 };
+
+/** Per-conversation composer drafts loaded from the main process. */
+export type DraftsResult = ActionResult & { drafts?: Record<string, string> };
+
+/** Installed system font families for the appearance settings. */
+export type SystemFontsResult = ActionResult & { fonts?: string[] };
 
 export type WorkspaceEntry = {
   name: string;

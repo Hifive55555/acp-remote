@@ -32,7 +32,17 @@ function makeHome(t, agentArgs = []) {
     args: [agentScript, "--log-file", logFile, ...buildArgs(root)],
     versionArgs: [agentScript, "--version"],
   };
-  writeFileSync(join(home, ".acp-remote", "harnesses.json"), JSON.stringify([harness], null, 2));
+  writeFileSync(
+    join(home, ".acp-remote", "plugin-harnesses.json"),
+    JSON.stringify(
+      {
+        version: 1,
+        harnesses: [{ pluginId: "test.host-stability", pluginVersion: "1.0.0", harness }],
+      },
+      null,
+      2,
+    ),
+  );
   return { root, home, workspace, logFile };
 }
 
@@ -312,17 +322,19 @@ test("permissions pending at session.close are answered as cancelled", { timeout
 
 test("harness discovery caches hello results and refreshes on harness.list", { timeout: 30000 }, async (t) => {
   const { home, workspace, root } = makeHome(t, []);
-  const harnessFile = join(home, ".acp-remote", "harnesses.json");
-  const rename = (name) => {
-    const list = JSON.parse(readFileSync(harnessFile, "utf8"));
-    list[0].name = name;
-    writeFileSync(harnessFile, JSON.stringify(list, null, 2));
+  const harnessFile = join(home, ".acp-remote", "plugin-harnesses.json");
+  const updateHarness = (mutate) => {
+    const parsed = JSON.parse(readFileSync(harnessFile, "utf8"));
+    mutate(parsed.harnesses[0].harness);
+    writeFileSync(harnessFile, JSON.stringify(parsed, null, 2));
   };
   const host = startHost(t, { home });
   const first = await host.request("hello", {});
   assert.equal(first.harnesses.find((h) => h.id === "hs").name, "Host Stability Agent");
 
-  rename("Renamed Harness");
+  updateHarness((harness) => {
+    harness.name = "Renamed Harness";
+  });
   // hello reuses the cached discovery (within the TTL)...
   const cached = await host.request("hello", {});
   assert.equal(cached.harnesses.find((h) => h.id === "hs").name, "Host Stability Agent");
@@ -331,30 +343,37 @@ test("harness discovery caches hello results and refreshes on harness.list", { t
   const refreshed = await host.request("harness.list", {});
   assert.equal(refreshed.harnesses.find((h) => h.id === "hs").name, "Renamed Harness");
 
-  // Custom harness env values are stringified before reaching the harness.
-  const list = JSON.parse(readFileSync(harnessFile, "utf8"));
-  list[0].env = { HS_TEST_ENV: 12345 };
-  writeFileSync(harnessFile, JSON.stringify(list, null, 2));
+  // Plugin harness env values are stringified before reaching the harness.
+  updateHarness((harness) => {
+    harness.env = { HS_TEST_ENV: 12345 };
+  });
   await host.request("harness.list", {});
   const logFile = join(root, "agent.log");
   await createSession(host, workspace, { clientBridge: false });
   await host.waitFor(() => /env-test 12345/.test(readLog(logFile)), 5000, "stringified env");
 });
 
-test("custom harness count is capped with a warning", { timeout: 30000 }, async (t) => {
+test("plugin harness registry count is capped with a warning", { timeout: 30000 }, async (t) => {
   const { home } = makeHome(t, []);
-  const harnessFile = join(home, ".acp-remote", "harnesses.json");
+  const harnessFile = join(home, ".acp-remote", "plugin-harnesses.json");
   const many = Array.from({ length: 40 }, (_, i) => ({
-    id: `c${i}`,
-    kind: `c${i}`,
-    command: "/nonexistent/harness",
+    pluginId: "test.many",
+    pluginVersion: "1.0.0",
+    harness: {
+      id: `c${i}`,
+      kind: `c${i}`,
+      name: `Plugin Harness ${i}`,
+      command: "/nonexistent/harness",
+      args: [],
+      supportsOnlyA: false,
+    },
   }));
-  writeFileSync(harnessFile, JSON.stringify(many, null, 2));
+  writeFileSync(harnessFile, JSON.stringify({ version: 1, harnesses: many }, null, 2));
   const host = startHost(t, { home });
   const listed = await host.request("harness.list", {});
-  const custom = listed.harnesses.filter((h) => h.source === "custom");
-  assert.ok(custom.length <= 32);
-  assert.ok(listed.warnings.some((warning) => /自定义 Harness 数量超过/.test(warning)));
+  const pluginHarnesses = listed.harnesses.filter((h) => h.source === "plugin");
+  assert.ok(pluginHarnesses.length <= 16);
+  assert.ok(listed.warnings.some((warning) => /插件 Harness 注册表超过 16/.test(warning)));
 });
 
 test("mount.remove validates the path, tolerates not-mounted dirs, and does not mkdir", { timeout: 30000, skip: process.platform === "win32" }, async (t) => {

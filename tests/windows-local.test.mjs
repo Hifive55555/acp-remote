@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
@@ -28,24 +29,21 @@ test(
     const workspace = mkdtempSync(join(tmpdir(), "acp-win-ws-"));
     const bin = join(home, "bin");
     mkdirSync(bin, { recursive: true });
-    mkdirSync(join(home, ".acp-remote"), { recursive: true });
     const agent = fileURLToPath(new URL("./mock-acp-agent.mjs", import.meta.url));
     const cmd = join(bin, "mock-acp.cmd");
     // Same shape as the shims `npm install -g` generates on Windows.
     writeFileSync(cmd, `@echo off\r\n"${process.execPath}" "${agent}" %*\r\n`);
-    writeFileSync(
-      join(home, ".acp-remote", "harnesses.json"),
-      JSON.stringify([
-        {
-          id: "mock-cmd",
-          kind: "mock",
-          name: "Mock cmd harness",
-          command: cmd,
-          args: ["--scenario", "basic"],
-          versionArgs: ["--version"],
-        },
-      ]),
-    );
+    // The mock plugin contributes a command Harness pointing at the .cmd shim;
+    // the controller syncs it to the local Host, whose discovery still probes
+    // the shim through cmd.exe.
+    const officialPluginsDir = writeMockHarnessPlugin({
+      id: "mock-cmd",
+      kind: "mock",
+      name: "Mock cmd harness",
+      command: cmd,
+      args: ["--scenario", "basic"],
+      versionArgs: ["--version"],
+    });
 
     const previousHome = process.env.HOME;
     const previousUserProfile = process.env.USERPROFILE;
@@ -61,6 +59,7 @@ test(
     const controller = new Controller({
       statePath: join(home, "state.json"),
       hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+      officialPluginsDir,
     });
     controller.load();
     t.after(() => controller.dispose());

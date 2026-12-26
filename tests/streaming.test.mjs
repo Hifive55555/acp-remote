@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { listSshAliases } from "../electron/lib/ssh.mjs";
 
@@ -33,12 +33,13 @@ test("renderer snapshot omits message bodies while getSnapshot keeps them", asyn
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  writeMockHarness(home, { scenario: "basic" });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-stream-state-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());

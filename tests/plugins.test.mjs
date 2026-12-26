@@ -371,8 +371,8 @@ test("session-title plugin renames default conversations but never user-renamed 
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  const { writeMockHarness } = await import("./helpers.mjs");
-  writeMockHarness(home, { scenario: "basic" });
+  const { writeMockHarnessPlugin } = await import("./helpers.mjs");
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-controller-"));
   writePlugin(
@@ -400,6 +400,7 @@ test("session-title plugin renames default conversations but never user-renamed 
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
+    officialPluginsDir,
     appVersion: "0.1.0",
   });
   controller.load();

@@ -11,7 +11,7 @@ import { mkdtempSync } from "node:fs";
 import { basename, join } from "node:path";
 import { hostname as osHostname, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { freePort, freeUdpPort, writeMockHarness } from "./helpers.mjs";
+import { freePort, freeUdpPort, writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 const hostScriptPath = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
@@ -36,7 +36,10 @@ async function distinctFreePorts() {
   return [first, second];
 }
 
-/** Isolate HOME for the mock harness config and register teardown. */
+/**
+ * Isolate HOME for the local Host state and return the official mock-plugin
+ * root shared by every peer's Controller in this test.
+ */
 function isolateHome(t, scenario) {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-peer-home-"));
   const previousHome = process.env.HOME;
@@ -49,16 +52,16 @@ function isolateHome(t, scenario) {
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  writeMockHarness(home, { scenario });
-  return home;
+  return writeMockHarnessPlugin({ scenario });
 }
 
 /** One Controller with its own statePath (never shared between peers). */
-function makeController(name, t) {
+function makeController(name, t, officialPluginsDir) {
   const dir = mkdtempSync(join(tmpdir(), `acp-remote-peer-${name}-`));
   const controller = new Controller({
     statePath: join(dir, "state.json"),
     hostScriptPath,
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -257,9 +260,9 @@ function messageTranscript(messages) {
 }
 
 test("peer: pairing shares a read-only workspace and history without mutating either side's local conversations", { timeout: 60000 }, async (t) => {
-  isolateHome(t, "basic");
-  const { controller: c } = makeController("c", t);
-  const { controller: a } = makeController("a", t);
+  const officialPluginsDir = isolateHome(t, "basic");
+  const { controller: c } = makeController("c", t, officialPluginsDir);
+  const { controller: a } = makeController("a", t, officialPluginsDir);
   await connectLocal(c);
   await connectLocal(a);
 
@@ -375,9 +378,9 @@ test("peer: pairing shares a read-only workspace and history without mutating ei
 });
 
 test("peer: continue mode forwards prompts and permission replies after the owner delegates approval", { timeout: 60000 }, async (t) => {
-  isolateHome(t, "permission");
-  const { controller: c } = makeController("c", t);
-  const { controller: a } = makeController("a", t);
+  const officialPluginsDir = isolateHome(t, "permission");
+  const { controller: c } = makeController("c", t, officialPluginsDir);
+  const { controller: a } = makeController("a", t, officialPluginsDir);
   await connectLocal(c);
   await connectLocal(a);
 
@@ -503,9 +506,9 @@ test("peer: continue mode forwards prompts and permission replies after the owne
 });
 
 test("peer: question cards reach the guest and delegated answers reach the owner", { timeout: 60000 }, async (t) => {
-  isolateHome(t, "question");
-  const { controller: c } = makeController("c", t);
-  const { controller: a } = makeController("a", t);
+  const officialPluginsDir = isolateHome(t, "question");
+  const { controller: c } = makeController("c", t, officialPluginsDir);
+  const { controller: a } = makeController("a", t, officialPluginsDir);
   await connectLocal(c);
   await connectLocal(a);
 
@@ -587,9 +590,9 @@ test("peer: question cards reach the guest and delegated answers reach the owner
 });
 
 test("peer: disconnecting keeps cached history offline and unpairing clears both sides", { timeout: 60000 }, async (t) => {
-  isolateHome(t, "basic");
-  const { controller: c } = makeController("c", t);
-  const { controller: a } = makeController("a", t);
+  const officialPluginsDir = isolateHome(t, "basic");
+  const { controller: c } = makeController("c", t, officialPluginsDir);
+  const { controller: a } = makeController("a", t, officialPluginsDir);
   await connectLocal(c);
   await connectLocal(a);
 
@@ -674,9 +677,9 @@ test("peer: disconnecting keeps cached history offline and unpairing clears both
 });
 
 test("peer: duplex pairing auto-connects both directions and mirrors each side's workspace and history", { timeout: 60000 }, async (t) => {
-  isolateHome(t, "basic");
-  const { controller: a } = makeController("a", t);
-  const { controller: b } = makeController("b", t);
+  const officialPluginsDir = isolateHome(t, "basic");
+  const { controller: a } = makeController("a", t, officialPluginsDir);
+  const { controller: b } = makeController("b", t, officialPluginsDir);
   await connectLocal(a);
   await connectLocal(b);
 
@@ -835,9 +838,9 @@ test("peer: duplex pairing auto-connects both directions and mirrors each side's
 });
 
 test("peer: a side that starts listening after pairing announces its endpoint and gets connected back", { timeout: 60000 }, async (t) => {
-  isolateHome(t, "basic");
-  const { controller: a } = makeController("a", t);
-  const { controller: b } = makeController("b", t);
+  const officialPluginsDir = isolateHome(t, "basic");
+  const { controller: a } = makeController("a", t, officialPluginsDir);
+  const { controller: b } = makeController("b", t, officialPluginsDir);
   await connectLocal(a);
   await connectLocal(b);
 
@@ -933,9 +936,9 @@ test("peer: a side that starts listening after pairing announces its endpoint an
 });
 
 test("peer: inbound and outgoing directions are independent (share mode, approval, disconnect, reconnect, unpair)", { timeout: 90000 }, async (t) => {
-  isolateHome(t, "permission");
-  const { controller: a } = makeController("a", t);
-  const { controller: b } = makeController("b", t);
+  const officialPluginsDir = isolateHome(t, "permission");
+  const { controller: a } = makeController("a", t, officialPluginsDir);
+  const { controller: b } = makeController("b", t, officialPluginsDir);
   await connectLocal(a);
   await connectLocal(b);
 

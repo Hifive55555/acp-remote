@@ -13,6 +13,7 @@ const MAX_PATH = 4096;
 const MAX_NAME = 200;
 const MAX_TITLE = 500;
 const MAX_PROMPT_CHARS = 2_000_000;
+const MAX_DRAFT_CHARS = 2_000_000;
 const MAX_PEER_CODE = 64;
 
 function isPlainObject(value) {
@@ -180,6 +181,20 @@ export function validatePromptPayload(payload) {
     multiline: true,
   });
   return { conversationId: validateId(source.conversationId, "会话 ID"), text };
+}
+
+/** Payload for drafts:set (one conversation's composer draft). */
+export function validateDraftPayload(payload) {
+  const source = requireObject(payload, "草稿参数");
+  return {
+    conversationId: validateId(source.conversationId, "会话 ID"),
+    shared: source.shared === true,
+    text: requireString(source.text, "草稿内容", {
+      maxLength: MAX_DRAFT_CHARS,
+      allowEmpty: true,
+      multiline: true,
+    }),
+  };
 }
 
 export function validatePermissionPayload(payload) {

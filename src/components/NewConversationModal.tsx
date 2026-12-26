@@ -47,6 +47,7 @@ export function NewConversationModal({
   activeProfileId,
   preselectProfileId,
   preselectHarnessId,
+  preselectWorkspace,
   onClose,
   onCreate,
   onPickDirectory,
@@ -57,6 +58,7 @@ export function NewConversationModal({
   activeProfileId?: string | null;
   preselectProfileId?: string | null;
   preselectHarnessId?: string | null;
+  preselectWorkspace?: { path: string; filesSide?: "A" | "B" } | null;
   onClose: () => void;
   onCreate: (opts: CreateConversationOptions) => Promise<ActionResult>;
   onPickDirectory: () => Promise<string | null>;
@@ -101,12 +103,20 @@ export function NewConversationModal({
     const nextHarnessId = firstHarnessId(target, preselectHarnessId);
     setHarnessId(nextHarnessId);
     const model = initialModel(target, nextHarnessId);
-    setFilesSide(model.filesSide);
-    setEnvAllow(model.envAllow);
+    const presetPath = preselectWorkspace?.path.trim() || "";
+    const presetRemote = Boolean(
+      presetPath &&
+        preselectWorkspace?.filesSide === "B" &&
+        target &&
+        !target.local,
+    );
+    setFilesSide(presetRemote ? "B" : model.filesSide);
+    setEnvAllow(presetRemote ? "B" : model.envAllow);
     const saved = localStorage.getItem("acp-remote-last-workspace") || "";
-    setWorkspace(saved);
+    setWorkspace(presetPath && !presetRemote ? presetPath : saved);
+    setRemoteWorkspace(presetRemote ? presetPath : "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preselectProfileId, preselectHarnessId]);
+  }, [open, preselectProfileId, preselectHarnessId, preselectWorkspace]);
 
   if (!open) return null;
 

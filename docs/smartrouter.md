@@ -86,7 +86,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **同一时间连接一个 SmartRouter 网关**：与 SmartRouter 桌面客户端一致（可保存多把 Key，但只连接当前一把）；切换连接时不会迁移已有会话，已有会话仍使用创建它的连接对应的 Harness。
 - **工作区绑定来源**：SmartRouter 的 Linux 绑定保存在本机 SmartRouter 客户端数据目录；如果 ACP Remote 与 SmartRouter 客户端不在同一台电脑（或项目绑定的是另一台电脑的 Windows 路径），无法读取时使用回退工作区。当前没有在 ACP Remote 里新建/改绑 SmartRouter 项目的界面；新建会话复用该连接最近使用的项目。
 - **工作区与执行目录不同**：ACP Remote 工作区取 SmartRouter 项目绑定的本机文件夹，但 SmartRouter 服务端 Agent 的默认工作目录仍是 VPS 项目目录；本机文件访问依赖 SmartRouter 桌面端自己的本机远程控制。
-- **只支持本机 Host**：插件运行在 ACP Remote 的扩展宿主进程里；通过 `ctx.harnesses.register` 贡献的适配器会随 `harness.sync` 同步到已连接且支持该能力的 Host，但关联会话目前只在本机 Host 上创建。
+- **只支持本机 Host**：插件运行在 ACP Remote 的扩展宿主进程里；通过 `ctx.harnesses.register` 贡献的适配器会随 `harness.sync` 同步到所有已连接的 Host，但关联会话目前只在本机 Host 上创建。
 - **历史与同步**：首次同步/打开会话或刷新侧栏卡片时，插件会导入/刷新 SmartRouter 历史；正在运行的会话不会被历史替换。外部新消息按侧栏刷新/连接切换同步。
 - **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。
 - **不支持 `supportsOnlyA`**：适配器无法隐藏 SmartRouter 服务端原生工具，`supportsOnlyA: false`。
