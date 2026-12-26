@@ -227,12 +227,14 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 ## 4. 方法清单
 
-`host/host.mjs` 的 `handleRequest` 共实现 12 个方法：
+`host/host.mjs` 的 `handleRequest` 共实现 14 个方法：
 
 | 方法 | 作用 | 常用客户端超时 |
 | --- | --- | --- |
 | `hello` | 握手，返回环境、协议/能力、Harness 列表 | 30 s |
 | `harness.list` | 重新发现 Harness | 20 s |
+| `workspace.list` | 只读列出工作区目录（右侧栏文件预览用） | 30 s |
+| `workspace.read` | 只读读取工作区文件（文本 / PDF / 二进制元数据） | 30 s |
 | `sftp.installKey` | 把受限 SFTP 私钥写到 B 的 `~/.acp-remote/sftp_key`，并探测 sshfs/fusermount | 15 s |
 | `mount.create` | 在 B 上用 sshfs 挂载 A 的目录（经反向隧道） | 70 s |
 | `mount.remove` | 卸载 B 上的挂载点 | 15 s |
@@ -268,6 +270,10 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `version` | 版本字符串，可能为 `null`。 |
 | `env` | 仅自定义 Harness 可能带：附加环境变量。 |
 | `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）；内置的 DSH 为 `true`，其余默认 `false`，自定义可声明。 |
+
+`workspace.list` 的 params 为 `{root, path?}`，result 为 `{path, entries:[{name, path, type}]}`；
+`workspace.read` 的 params 为 `{root, path}`，result 为 `{file}`（`kind` 为 `text`/`pdf`/`binary`）。
+两个方法都只允许 `root` 内的路径（含符号链接检查），拒绝目录穿越与越界路径；文本上限 4 MB，PDF 上限 25 MB。
 
 ### 4.3 `sftp.installKey`
 

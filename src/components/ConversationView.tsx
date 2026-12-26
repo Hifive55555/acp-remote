@@ -4,6 +4,7 @@ import {
   FolderOpen,
   Laptop,
   Loader2,
+  PanelRight,
   Pencil,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -100,6 +101,8 @@ export function ConversationView({
   onRename,
   onToast,
   onSwitchHost,
+  previewOpen,
+  onTogglePreview,
 }: {
   conversation: Conversation | SharedConversation;
   connection: Connection;
@@ -111,6 +114,8 @@ export function ConversationView({
   onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
+  previewOpen: boolean;
+  onTogglePreview: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [switchTarget, setSwitchTarget] = useState("");
@@ -253,6 +258,16 @@ export function ConversationView({
           </div>
         </div>
         <div className="header-right">
+          <button
+            type="button"
+            className={`icon-btn preview-toggle-btn ${previewOpen ? "active" : ""}`}
+            title={previewOpen ? "关闭文件预览" : "打开文件预览"}
+            aria-label={previewOpen ? "关闭文件预览" : "打开文件预览"}
+            aria-pressed={previewOpen}
+            onClick={onTogglePreview}
+          >
+            <PanelRight size={16} />
+          </button>
           {shared ? (
             <span className="pill shared-pill">
               <Laptop size={11} />

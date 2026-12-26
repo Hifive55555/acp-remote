@@ -95,6 +95,12 @@ function registerIpc() {
   handle("conversation:rename", ({ conversationId, title }) =>
     controller.renameConversation(conversationId, title),
   );
+  handle("workspace:list", ({ conversationId, path }) =>
+    controller.listWorkspaceFiles(conversationId, path),
+  );
+  handle("workspace:read", ({ conversationId, path }) =>
+    controller.readWorkspaceFile(conversationId, path),
+  );
   handle("plugin:setEnabled", ({ pluginId, enabled }) =>
     controller.setPluginEnabled(pluginId, enabled),
   );

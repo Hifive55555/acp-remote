@@ -35,6 +35,7 @@ import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
 import { PluginManager } from "./plugins.mjs";
+import { listWorkspaceDirectory, readWorkspaceEntry } from "./workspace-files.mjs";
 
 const STATUS_LABELS = {
   idle: "就绪",
@@ -2015,6 +2016,84 @@ export class Controller extends EventEmitter {
       titleSource: conv.titleSource,
     });
     return { ok: true };
+  }
+
+  /** Where a conversation's workspace files can be read from right now. */
+  workspaceReadContext(conv) {
+    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv.local && normalizeFilesSide(conv.filesSide) === "B") {
+      const rt = this.connectionFor(conv.profileId);
+      if (!rt || rt.status !== "online" || !rt.agent) {
+        return {
+          ok: false,
+          error: `此会话的工作区在服务器「${this.conversationOriginName(conv)}」上，服务器当前未连接；请重新连接后再查看文件`,
+        };
+      }
+      return { ok: true, remote: true, agent: rt.agent, root: conv.workspaceRemote };
+    }
+    const root = conv.workspaceLocal || (conv.local ? conv.workspaceRemote : "");
+    if (typeof root !== "string" || !root) {
+      return { ok: false, error: "此会话没有可读取的工作区目录" };
+    }
+    return { ok: true, remote: false, root };
+  }
+
+  async listWorkspaceFiles(conversationId, relativePath = "") {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: "缺少会话" };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return this.listSharedWorkspaceFiles(conversationId, relativePath);
+    }
+    const ctx = this.workspaceReadContext(this.findConversation(conversationId));
+    if (!ctx.ok) return ctx;
+    try {
+      const requested = typeof relativePath === "string" ? relativePath : "";
+      if (ctx.remote) {
+        const result = await ctx.agent.request(
+          "workspace.list",
+          { root: ctx.root, path: requested },
+          30000,
+        );
+        return {
+          ok: true,
+          path: result?.path ?? "",
+          entries: Array.isArray(result?.entries) ? result.entries : [],
+        };
+      }
+      const result = await listWorkspaceDirectory(ctx.root, requested);
+      return { ok: true, path: result.path, entries: result.entries };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async readWorkspaceFile(conversationId, relativePath) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: "缺少会话" };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return this.readSharedWorkspaceFile(conversationId, relativePath);
+    }
+    if (typeof relativePath !== "string" || !relativePath.trim()) {
+      return { ok: false, error: "缺少文件路径" };
+    }
+    const ctx = this.workspaceReadContext(this.findConversation(conversationId));
+    if (!ctx.ok) return ctx;
+    try {
+      if (ctx.remote) {
+        const file = await ctx.agent.request(
+          "workspace.read",
+          { root: ctx.root, path: relativePath },
+          30000,
+        );
+        return { ok: true, file };
+      }
+      const file = await readWorkspaceEntry(ctx.root, relativePath);
+      return { ok: true, file };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
   }
 
   pluginConversationSnapshot(conv) {

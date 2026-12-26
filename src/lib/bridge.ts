@@ -8,6 +8,9 @@ import type {
   PluginSidebarView,
   ServerProfile,
   UpdateState,
+  WorkspaceEntry,
+  WorkspaceListResult,
+  WorkspaceReadResult,
 } from "./types";
 import { EMPTY_PEER_SETTINGS } from "./types";
 
@@ -31,6 +34,8 @@ export type AcpRemoteBridge = {
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
+  listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
+  readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
   reloadPlugins(): Promise<ActionResult>;
   renderPluginPanel(
@@ -404,6 +409,138 @@ export function createDemoBridge(): AcpRemoteBridge {
     ],
   };
   snapshot = { ...base, connections: [base.connection] };
+  type DemoWorkspaceFile =
+    | { kind: "text"; text: string }
+    | { kind: "pdf"; base64: string }
+    | { kind: "binary"; size: number };
+  const demoWorkspaceFiles: Record<string, DemoWorkspaceFile> = {
+    "README.md": {
+      kind: "text",
+      text: [
+        "# ACP Remote 预览示例",
+        "",
+        "这是右侧栏的 **Markdown 预览** 示例，支持 GFM 表格、任务列表、引用和代码块。",
+        "",
+        "- [x] 文件树",
+        "- [x] 代码预览",
+        "- [x] PDF 预览",
+        "",
+        "| 类型 | 支持 |",
+        "| --- | --- |",
+        "| Markdown | ✅ |",
+        "| 代码 | ✅ |",
+        "| PDF | ✅ |",
+        "",
+        "> 点击上方文件树里的文件即可切换预览内容。",
+        "",
+        "```ts",
+        "const answer = 42;",
+        "```",
+        "",
+      ].join("\n"),
+    },
+    "package.json": {
+      kind: "text",
+      text: JSON.stringify(
+        {
+          name: "acp-remote",
+          version: "0.1.0-beta.1",
+          description: "Run ACP harnesses on a remote server over SSH.",
+          scripts: { dev: "node scripts/dev.mjs", build: "vite build", test: "node --test" },
+        },
+        null,
+        2,
+      ),
+    },
+    "src/App.tsx": {
+      kind: "text",
+      text: [
+        "import { useState } from \"react\";",
+        "",
+        "type PreviewKind = \"code\" | \"markdown\" | \"pdf\";",
+        "",
+        "export function App() {",
+        "  const [open, setOpen] = useState(true);",
+        "  const [kind, setKind] = useState<PreviewKind>(\"code\");",
+        "",
+        "  return (",
+        "    <main className=\"app-shell\">",
+        "      <button type=\"button\" onClick={() => setOpen((value) => !value)}>",
+        "        {open ? \"关闭预览\" : \"打开预览\"}",
+        "      </button>",
+        "      {open ? <PreviewSidebar kind={kind} onKindChange={setKind} /> : null}",
+        "    </main>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+    },
+    "src/components/PreviewSidebar.tsx": {
+      kind: "text",
+      text: [
+        "// 右侧栏支持代码、Markdown 与 PDF 预览",
+        "export function PreviewSidebar({ kind, onKindChange }) {",
+        "  const kinds = [\"code\", \"markdown\", \"pdf\"];",
+        "  const title = `当前预览：${kind}`;",
+        "",
+        "  return (",
+        "    <aside className=\"preview-sidebar\" aria-label=\"文件预览\">",
+        "      <h2>{title}</h2>",
+        "      {kinds.map((item) => (",
+        "        <button key={item} onClick={() => onKindChange(item)}>",
+        "          {item.toUpperCase()}",
+        "        </button>",
+        "      ))}",
+        "    </aside>",
+        "  );",
+        "}",
+        "",
+      ].join("\n"),
+    },
+    "docs/guide.md": {
+      kind: "text",
+      text: [
+        "# 使用说明",
+        "",
+        "右侧栏会把当前会话工作区中的文件列出来，并按扩展名选择预览方式。",
+        "",
+        "1. 点击文件夹展开目录",
+        "2. 点击文件打开预览",
+        "3. 点击刷新重新读取当前目录",
+        "",
+        "返回项目首页：[README](../README.md)",
+        "",
+      ].join("\n"),
+    },
+    "docs/preview-demo.pdf": {
+      kind: "pdf",
+      base64:
+        "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFs1IDAgUiA3IDAgUl0gL0NvdW50IDIgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago0IDAgb2JqCjw8IC9MZW5ndGggMTI1ID4+CnN0cmVhbQpCVCAvRjEgMjQgVGYgNzIgNzIwIFRkIChBQ1AgUmVtb3RlIFByZXZpZXcgRGVtbykgVGogRVQKQlQgL0YxIDEyIFRmIDcyIDY4MCBUZCAoR2VuZXJhdGVkIGZvciBBQ1AgUmVtb3RlIHByZXZpZXcgZGVtby4pIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDMgMCBSID4+ID4+IC9Db250ZW50cyA0IDAgUiA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDEzMCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDcyIDcyMCBUZCAoUGFnZSBUd28gLSBNYXJrZG93biBBbmQgQ29kZSkgVGogRVQKQlQgL0YxIDEyIFRmIDcyIDY4MCBUZCAoR2VuZXJhdGVkIGZvciBBQ1AgUmVtb3RlIHByZXZpZXcgZGVtby4pIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNyAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDMgMCBSID4+ID4+IC9Db250ZW50cyA2IDAgUiA+PgplbmRvYmoKeHJlZgowIDgKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDEyMSAwMDAwMCBuIAowMDAwMDAwMTkxIDAwMDAwIG4gCjAwMDAwMDAzNjYgMDAwMDAgbiAKMDAwMDAwMDQ5MiAwMDAwMCBuIAowMDAwMDAwNjcyIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgOCAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNzk4CiUlRU9GCg==",
+    },
+    "assets/logo.bin": { kind: "binary", size: 4096 },
+  };
+  const demoWorkspaceEntries = (path: string): WorkspaceEntry[] => {
+    const prefix = path ? `${path}/` : "";
+    const names = new Set<string>();
+    const entries: WorkspaceEntry[] = [];
+    for (const filePath of Object.keys(demoWorkspaceFiles)) {
+      if (!filePath.startsWith(prefix)) continue;
+      const rest = filePath.slice(prefix.length);
+      const segments = rest.split("/");
+      const name = segments[0];
+      if (!name || names.has(name)) continue;
+      names.add(name);
+      entries.push({
+        name,
+        path: `${prefix}${name}`,
+        type: segments.length > 1 ? "directory" : "file",
+      });
+    }
+    return entries.sort((a, b) => {
+      if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+  };
   let latestDemoVersion = "0.1.0-beta.2";
   let updateState: UpdateState = {
     currentVersion: "0.1.0-beta.1",
@@ -522,6 +659,44 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
       emit();
       return { ok: true };
+    },
+    listWorkspaceFiles: async (_conversationId, path = "") => {
+      const normalized = String(path || "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+|\/+$/g, "");
+      return { ok: true, path: normalized, entries: demoWorkspaceEntries(normalized) };
+    },
+    readWorkspaceFile: async (_conversationId, path) => {
+      const normalized = String(path || "").replace(/\\/g, "/");
+      const file = demoWorkspaceFiles[normalized];
+      if (!file) return { ok: false, error: "文件不存在" };
+      const name = normalized.split("/").pop() || normalized;
+      if (file.kind === "text") {
+        return {
+          ok: true,
+          file: {
+            kind: "text",
+            name,
+            path: normalized,
+            size: new TextEncoder().encode(file.text).length,
+            text: file.text,
+          },
+        };
+      }
+      if (file.kind === "pdf") {
+        return {
+          ok: true,
+          file: {
+            kind: "pdf",
+            name,
+            path: normalized,
+            size: Math.floor((file.base64.length * 3) / 4),
+            mimeType: "application/pdf",
+            base64: file.base64,
+          },
+        };
+      }
+      return { ok: true, file: { kind: "binary", name, path: normalized, size: file.size } };
     },
     scanPeers: async () => {
       emit();

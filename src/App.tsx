@@ -7,6 +7,7 @@ import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import { AppSettingsModal, type SettingsTab } from "./components/AppSettingsModal";
 import { NewConversationModal } from "./components/NewConversationModal";
+import { PreviewSidebar } from "./components/PreviewSidebar";
 import { RenameConversationModal, type RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -50,6 +51,9 @@ export default function App() {
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [previewOpen, setPreviewOpen] = useState(
+    () => localStorage.getItem("acp-remote-preview-open") === "1",
+  );
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -66,6 +70,10 @@ export default function App() {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("acp-remote-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-preview-open", previewOpen ? "1" : "0");
+  }, [previewOpen]);
 
   useEffect(() => {
     let alive = true;
@@ -321,6 +329,8 @@ export default function App() {
             onRename={() => requestRename(selected.id)}
             onToast={showToast}
             onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
+            previewOpen={previewOpen}
+            onTogglePreview={() => setPreviewOpen((open) => !open)}
           />
         ) : (
           <EmptyState
@@ -333,6 +343,15 @@ export default function App() {
           />
         )}
       </main>
+
+      {previewOpen && selected ? (
+        <PreviewSidebar
+          key={selected.id}
+          conversation={selected}
+          api={api}
+          onClose={() => setPreviewOpen(false)}
+        />
+      ) : null}
 
       <AppSettingsModal
         open={settingsOpen}
