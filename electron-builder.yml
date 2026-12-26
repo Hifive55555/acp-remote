@@ -2,9 +2,12 @@ appId: com.acpremote.desktop
 productName: ACP Remote
 copyright: Copyright © 2026 ACP Remote contributors
 publish:
-  provider: github
-  owner: Hifive55555
-  repo: acp-remote
+  provider: generic
+  url: https://api.hi55555.cn/dl/acp-remote
+  useMultipleRangeRequest: false
+# Channel selection is done at runtime by the updater (stable/ or beta/ path),
+# so always emit the standard latest*.yml manifests.
+detectUpdateChannel: false
 directories:
   output: release
 files:

@@ -98,6 +98,8 @@ jobs:
             release/*.blockmap
             release/latest.yml
             release/latest-linux.yml
+            release/beta*.yml
+            release/alpha*.yml
           if-no-files-found: error
 
   publish:

@@ -1,0 +1,17 @@
+[Unit]
+Description=ACP Remote download mirror (GitHub Releases -> api.hi55555.cn/dl/acp-remote/)
+Wants=network-online.target
+After=network-online.target mihomo.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/acp-remote-downloads
+ExecStart=/usr/local/bin/node /opt/acp-remote-downloads/sync.mjs
+Environment=ACP_REMOTE_DOWNLOAD_PROXY=http://127.0.0.1:7891
+TimeoutStartSec=40min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/acp-remote-releases /var/www/acp-remote-dl /var/lib/acp-remote-downloads
+MemoryMax=512M

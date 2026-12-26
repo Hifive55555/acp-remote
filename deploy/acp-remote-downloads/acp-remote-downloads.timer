@@ -1,0 +1,13 @@
+[Unit]
+Description=Periodically mirror ACP Remote releases
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=5min
+AccuracySec=30s
+RandomizedDelaySec=15s
+Persistent=true
+Unit=acp-remote-downloads.service
+
+[Install]
+WantedBy=timers.target
