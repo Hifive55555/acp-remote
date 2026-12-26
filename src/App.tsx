@@ -127,6 +127,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
+  const [preselectWorkspace, setPreselectWorkspace] = useState<{
+    path: string;
+    filesSide?: "A" | "B";
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [previewOpen, setPreviewOpen] = useState(
@@ -537,11 +541,19 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [snapshot.profiles, connectProfile],
   );
 
-  const openNewConversation = useCallback((harnessId?: string | null, profileId?: string | null) => {
-    setPreselectProfile(profileId ?? null);
-    setPreselectHarness(harnessId ?? null);
-    setNewConvOpen(true);
-  }, []);
+  const openNewConversation = useCallback(
+    (
+      harnessId?: string | null,
+      profileId?: string | null,
+      workspace?: { path: string; filesSide?: "A" | "B" } | null,
+    ) => {
+      setPreselectProfile(profileId ?? null);
+      setPreselectHarness(harnessId ?? null);
+      setPreselectWorkspace(workspace ?? null);
+      setNewConvOpen(true);
+    },
+    [],
+  );
 
   const createConversation = useCallback(
     async (opts: CreateConversationOptions): Promise<ActionResult> => {
@@ -725,7 +737,15 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
         onSelect={selectConversation}
-        onNew={() => openNewConversation(null, null)}
+        onNew={(target) =>
+          openNewConversation(
+            null,
+            target?.profileId ?? null,
+            target?.workspacePath
+              ? { path: target.workspacePath, filesSide: target.filesSide }
+              : null,
+          )
+        }
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
@@ -843,6 +863,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             activeProfileId={snapshot.activeProfileId}
             preselectProfileId={preselectProfile}
             preselectHarnessId={preselectHarness}
+            preselectWorkspace={preselectWorkspace}
             onClose={() => setNewConvOpen(false)}
             onCreate={createConversation}
             onPickDirectory={() => api.pickDirectory()}

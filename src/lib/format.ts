@@ -99,6 +99,10 @@ type WorkspaceConversationGroup = {
   /** `local|<workspaceLocal>` for localhost chats, `<profileId>|<filesPath>` otherwise. */
   key: string;
   workspacePath: string;
+  /** Host that owns this workspace, so a new conversation can preselect it. */
+  profileId: string | null;
+  /** Which machine holds the workspace files for this group. */
+  filesSide: "A" | "B";
   /** Group title: basename of the workspace path. */
   name: string;
   /** Machine label: "本机" for localhost chats, otherwise profile name / host name / "服务器". */
@@ -108,6 +112,39 @@ type WorkspaceConversationGroup = {
   updatedAt: string;
   conversations: Conversation[];
 };
+
+/** Sessions shown in one workspace before the user expands it, mirroring DSH. */
+export const WORKSPACE_SESSION_PAGE_SIZE = 5;
+/** Cap for automatically revealing active sessions before the user expands a group. */
+export const WORKSPACE_SESSION_AUTO_MAX = 50;
+
+/**
+ * Number of conversations to show in a workspace by default. The selected,
+ * running, and attention-bearing conversations are revealed automatically
+ * (up to the automatic cap); the rest stay behind "展开其余 N 个会话".
+ */
+export function workspaceSessionWatermark(
+  conversations: ReadonlyArray<
+    Pick<Conversation, "id" | "status" | "pendingPermission" | "pendingQuestions">
+  >,
+  selectedId: string | null,
+): number {
+  let watermark = WORKSPACE_SESSION_PAGE_SIZE;
+  conversations.forEach((conv, index) => {
+    if (conv.id === selectedId) {
+      watermark = Math.max(watermark, index + 1);
+      return;
+    }
+    if (index >= WORKSPACE_SESSION_AUTO_MAX) return;
+    const needsAttention =
+      conv.status === "running" ||
+      conv.status === "starting" ||
+      Boolean(conv.pendingPermission) ||
+      (conv.pendingQuestions?.length ?? 0) > 0;
+    if (needsAttention) watermark = Math.max(watermark, index + 1);
+  });
+  return watermark;
+}
 
 type SharedWorkspaceGroup = {
   /** `<peerId>|<workspaceId>`. */
@@ -156,6 +193,8 @@ export function groupConversationsByWorkspace(
       group = {
         key,
         workspacePath,
+        profileId: conv.profileId || null,
+        filesSide: local ? "A" : conv.filesSide === "B" ? "B" : "A",
         name: baseName(workspacePath) || "未命名工作区",
         machine: local ? "本机" : profile?.name || conv.hostName || "服务器",
         local,

@@ -604,6 +604,27 @@ textarea {
   text-transform: uppercase;
 }
 
+.sidebar-label-add {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.sidebar-label-add:hover:not(:disabled) {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+.sidebar-label-add:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .chat-list {
   flex: 1;
   overflow-y: auto;
@@ -824,8 +845,8 @@ textarea {
 .ws-group-head {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
+  gap: 4px;
+  padding: 0 4px 0 0;
   border: none;
   background: transparent;
   border-radius: 7px;
@@ -841,7 +862,21 @@ textarea {
   background: var(--sidebar-accent);
   color: var(--foreground);
 }
-.ws-group-head svg {
+.ws-group-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 4px 5px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-group-toggle svg {
   flex: none;
   opacity: 0.65;
 }
@@ -864,14 +899,44 @@ textarea {
   max-width: 104px;
   flex: 0 1 auto;
 }
-.ws-group-count {
+.ws-group-add {
   flex: none;
-  min-width: 14px;
-  text-align: right;
-  font-size: 11px;
-  font-weight: 600;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
   color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ws-group-add:hover:not(:disabled) {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+.ws-group-add:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.ws-group-more {
+  align-self: flex-start;
+  margin: 0 8px 1px 24px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ws-group-more:hover {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
 }
 .ws-group-badges {
   display: flex;

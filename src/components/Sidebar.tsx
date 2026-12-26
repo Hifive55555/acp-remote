@@ -27,7 +27,13 @@ import type {
   PeerInfo,
   ServerProfile,
 } from "../lib/types";
-import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
+import {
+  WORKSPACE_SESSION_PAGE_SIZE,
+  groupConversationsByWorkspace,
+  harnessTone,
+  statusLabel,
+  workspaceSessionWatermark,
+} from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
@@ -57,9 +63,18 @@ function peerStatusText(peer: PeerInfo): string {
 
 type MenuKind = "server" | "peer";
 
+export type NewConversationTarget = {
+  /** Host that owns the workspace; the new-conversation dialog preselects it. */
+  profileId?: string | null;
+  /** Workspace directory to preselect in the dialog. */
+  workspacePath?: string;
+  /** Which machine holds the workspace files. */
+  filesSide?: "A" | "B";
+};
+
 type SidebarActions = {
   select: (id: string) => void;
-  newConversation: () => void;
+  newConversation: (target?: NewConversationTarget) => void;
   openSettings: (tab?: SettingsTab) => void;
   deleteConversation: (id: string) => void;
   renameConversation: (id: string) => void;
@@ -344,7 +359,7 @@ export function Sidebar({
   snapshot: AppSnapshot;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onNew: (target?: NewConversationTarget) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onDelete: (id: string) => void;
   onRename: (id: string) => void;
@@ -399,7 +414,7 @@ export function Sidebar({
   const actions = useMemo<SidebarActions>(
     () => ({
       select: (id) => latestHandlers.current.onSelect(id),
-      newConversation: () => latestHandlers.current.onNew(),
+      newConversation: (target) => latestHandlers.current.onNew(target),
       openSettings: (tab) => latestHandlers.current.onOpenSettings(tab),
       deleteConversation: (id) => latestHandlers.current.onDelete(id),
       renameConversation: (id) => latestHandlers.current.onRename(id),
@@ -453,6 +468,9 @@ export function Sidebar({
     [connections],
   );
   const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>({});
+  // User-raised visible-session counts per workspace. An absent key means the
+  // default page; the selected/active conversations are revealed on top of it.
+  const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>({});
   const toggle = useCallback(
     (key: string) => setGroupCollapsed((prev) => ({ ...prev, [key]: !prev[key] })),
     [],
@@ -516,7 +534,11 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-section">
-        <button className="new-chat-btn" onClick={actions.newConversation} disabled={onlineCount === 0 || busy}>
+        <button
+          className="new-chat-btn"
+          onClick={() => actions.newConversation()}
+          disabled={onlineCount === 0 || busy}
+        >
           <Plus size={15} />
           新对话
         </button>
@@ -587,7 +609,16 @@ export function Sidebar({
 
       <div className="sidebar-label">
         <span>我的工作区</span>
-        <span>{conversations.length}</span>
+        <button
+          type="button"
+          className="sidebar-label-add"
+          title="新建对话"
+          aria-label="新建对话"
+          disabled={onlineCount === 0 || busy}
+          onClick={() => actions.newConversation()}
+        >
+          <Plus size={13} />
+        </button>
       </div>
 
       <div className="chat-list">
@@ -601,22 +632,54 @@ export function Sidebar({
           localGroups.map((group) => {
             const key = `local:${group.key}`;
             const isCollapsed = Boolean(groupCollapsed[key]);
+            const baseline = workspaceSessionWatermark(group.conversations, selectedId);
+            const watermark = Math.max(baseline, sessionWatermarks[group.key] ?? 0);
+            const visibleConversations = group.conversations.slice(0, watermark);
+            const hiddenCount = group.conversations.length - visibleConversations.length;
+            const canCollapse = group.conversations.length > baseline;
+            const targetOnline = group.profileId
+              ? connections.some(
+                  (item) => item.profileId === group.profileId && item.status === "online",
+                )
+              : onlineCount > 0;
+            const addDisabled = !targetOnline || busy;
             return (
               <div key={group.key} className="ws-group">
-                <button
-                  className="ws-group-head"
-                  onClick={() => toggle(key)}
-                  title={group.workspacePath}
-                  aria-expanded={!isCollapsed}
-                >
-                  {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                  <span className="ws-group-name">{group.name}</span>
-                  <span className="ws-group-meta">{group.machine}</span>
-                  <span className="ws-group-count">{group.conversations.length}</span>
-                </button>
+                <div className="ws-group-head" title={group.workspacePath}>
+                  <button
+                    type="button"
+                    className="ws-group-toggle"
+                    onClick={() => toggle(key)}
+                    aria-expanded={!isCollapsed}
+                  >
+                    {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                    <span className="ws-group-name">{group.name}</span>
+                    <span className="ws-group-meta">{group.machine}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-group-add"
+                    title={
+                      targetOnline
+                        ? `在「${group.name}」中新建对话`
+                        : `${group.machine} 未连接，无法新建对话`
+                    }
+                    aria-label={`在「${group.name}」中新建对话`}
+                    disabled={addDisabled}
+                    onClick={() =>
+                      actions.newConversation({
+                        profileId: group.profileId,
+                        workspacePath: group.workspacePath,
+                        filesSide: group.filesSide,
+                      })
+                    }
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
                 {isCollapsed
                   ? null
-                  : group.conversations.map((conv) => (
+                  : visibleConversations.map((conv) => (
                       <ConversationRow
                         key={conv.id}
                         id={conv.id}
@@ -628,6 +691,32 @@ export function Sidebar({
                         actions={actions}
                       />
                     ))}
+                {isCollapsed ? null : canCollapse ? (
+                  <button
+                    type="button"
+                    className="ws-group-more"
+                    aria-expanded={hiddenCount === 0}
+                    onClick={() => {
+                      if (hiddenCount === 0) {
+                        setSessionWatermarks((prev) => {
+                          const next = { ...prev };
+                          delete next[group.key];
+                          return next;
+                        });
+                        return;
+                      }
+                      setSessionWatermarks((prev) => ({
+                        ...prev,
+                        [group.key]:
+                          hiddenCount <= WORKSPACE_SESSION_PAGE_SIZE
+                            ? Number.POSITIVE_INFINITY
+                            : watermark + WORKSPACE_SESSION_PAGE_SIZE,
+                      }));
+                    }}
+                  >
+                    {hiddenCount === 0 ? "收起" : `展开其余 ${hiddenCount} 个会话`}
+                  </button>
+                ) : null}
               </div>
             );
           })
