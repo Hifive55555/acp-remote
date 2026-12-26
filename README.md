@@ -234,7 +234,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 > 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`），客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
 
-上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库、没有插件系统。
+上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统（可信本地插件、独立扩展宿主、声明式插件面板与插件密钥存储，含会话自动标题和额度公社查看两个官方插件），见 [docs/plugins.md](docs/plugins.md)；插件市场与连接方式插件化尚未实现。
 
 ## 文件
 
@@ -247,6 +247,8 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限、挂载的状态机 |
+| `electron/lib/plugins.mjs` / `plugin-host.mjs` / `plugin-protocol.mjs` | 最小插件系统：插件发现、启停、扩展宿主进程、面板与密钥调用 |
+| `plugins/` | 官方插件：`official-session-title`（会话自动标题）、`official-quota-commons`（额度公社额度查看） |
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
@@ -254,6 +256,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
+| `docs/plugins.md` | 插件系统设计、插件市场草案与统一供应商管理调研 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
 

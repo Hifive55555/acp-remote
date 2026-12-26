@@ -1,0 +1,331 @@
+import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import type { AcpRemoteBridge } from "../lib/bridge";
+import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
+import { Spinner } from "./ui";
+
+type FormSection = Extract<PluginPanelSection, { type: "form" }>;
+
+function PanelForm({
+  section,
+  onSubmit,
+}: {
+  section: FormSection;
+  onSubmit: (values: Record<string, string>) => Promise<string | null>;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(section.fields.map((field) => [field.name, field.value ?? ""])),
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const message = await onSubmit(values);
+      if (message) setError(message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form className="plugin-form" onSubmit={(event) => void submit(event)}>
+      {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+      {section.hint ? <div className="field-hint">{section.hint}</div> : null}
+      {section.fields.map((field) => {
+        const id = `plugin-${section.id}-${field.name}`;
+        return (
+          <div className="field" key={field.name}>
+            <label className="field-label" htmlFor={id}>
+              {field.label}
+            </label>
+            <input
+              id={id}
+              className="input"
+              type={field.type === "password" ? "password" : "text"}
+              value={values[field.name] ?? ""}
+              placeholder={field.placeholder}
+              required={field.required}
+              disabled={submitting}
+              autoComplete={field.type === "password" ? "off" : "on"}
+              onChange={(event) =>
+                setValues((current) => ({ ...current, [field.name]: event.target.value }))
+              }
+            />
+            {field.hint ? <div className="field-hint">{field.hint}</div> : null}
+          </div>
+        );
+      })}
+      {error ? (
+        <div className="plugin-notice error" role="alert">
+          <AlertTriangle size={13} />
+          <span>{error}</span>
+        </div>
+      ) : null}
+      <div>
+        <button type="submit" className="btn primary sm" disabled={submitting}>
+          {submitting ? <Spinner size={12} /> : null}
+          {section.submitLabel || "提交"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function PluginPanelView({
+  pluginId,
+  panelId,
+  title,
+  api,
+  onBack,
+}: {
+  pluginId: string;
+  panelId: string;
+  title: string;
+  api: AcpRemoteBridge;
+  onBack: () => void;
+}) {
+  const [input, setInput] = useState<Record<string, unknown>>({});
+  const [view, setView] = useState<PluginPanelViewModel | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [formResetKey, setFormResetKey] = useState(0);
+
+  const load = useCallback(
+    async (nextInput: Record<string, unknown>) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const result = await api.renderPluginPanel(pluginId, panelId, nextInput);
+        if (result.ok && result.view) {
+          setView(result.view);
+          const controls = result.view.controls || [];
+          if (controls.length) {
+            setInput((current) => {
+              const next = { ...current };
+              for (const control of controls) {
+                if (next[control.id] === undefined) next[control.id] = control.value;
+              }
+              return next;
+            });
+          }
+        } else {
+          setError(result.error || "加载插件页面失败");
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [api, pluginId, panelId],
+  );
+
+  useEffect(() => {
+    void load({});
+    // Only load once per opened panel; input changes trigger their own reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pluginId, panelId]);
+
+  const submitForm = useCallback(
+    async (section: FormSection, values: Record<string, string>): Promise<string | null> => {
+      try {
+        const result = await api.pluginPanelAction(
+          pluginId,
+          panelId,
+          { type: "submit", id: section.id, values },
+          input,
+        );
+        if (!result.ok) return result.error || "保存失败";
+        setFormResetKey((key) => key + 1);
+        await load(input);
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    },
+    [api, pluginId, panelId, input, load],
+  );
+
+  const renderSection = (section: PluginPanelSection, index: number) => {
+    switch (section.type) {
+      case "metrics":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            <div className="plugin-metrics">
+              {section.items.map((item, itemIndex) => (
+                <div className="plugin-metric" key={`${item.label}-${itemIndex}`}>
+                  <div className="plugin-metric-label">{item.label}</div>
+                  <div className="plugin-metric-value">{item.value}</div>
+                  {item.hint ? <div className="plugin-metric-hint">{item.hint}</div> : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      case "rows":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            <div className="plugin-rows">
+              {section.items.map((item, itemIndex) => (
+                <div className="plugin-row" key={`${item.label}-${itemIndex}`}>
+                  <div className="plugin-row-main">
+                    <div className="plugin-row-label">{item.label}</div>
+                    {item.hint ? <div className="plugin-row-hint">{item.hint}</div> : null}
+                  </div>
+                  <div className="plugin-row-value">{item.value}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      case "bars":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            <div className="plugin-bars">
+              {section.items.map((item, itemIndex) => {
+                const ratio =
+                  typeof item.ratio === "number" && Number.isFinite(item.ratio)
+                    ? Math.max(0, Math.min(1, item.ratio))
+                    : null;
+                return (
+                  <div className="plugin-bar" key={`${item.label}-${itemIndex}`}>
+                    <div className="plugin-bar-head">
+                      <span className="plugin-bar-label">{item.label}</span>
+                      <span className="plugin-bar-value">
+                        {ratio == null ? "—" : `${Math.round(ratio * 100)}%`}
+                      </span>
+                    </div>
+                    <div className="plugin-bar-track" aria-hidden="true">
+                      <div className="plugin-bar-fill" style={{ width: `${(ratio ?? 0) * 100}%` }} />
+                    </div>
+                    {item.caption ? <div className="plugin-bar-caption">{item.caption}</div> : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      case "table":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            <div className="plugin-table-wrap">
+              <table className="plugin-table">
+                <thead>
+                  <tr>
+                    {section.columns.map((column) => (
+                      <th key={column.key}>{column.label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {section.rows.map((row, rowIndex) => (
+                    <tr key={rowIndex}>
+                      {section.columns.map((column) => (
+                        <td key={column.key}>{row[column.key] ?? "—"}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      case "notice":
+        return (
+          <div className={`plugin-notice ${section.tone || "info"}`} key={index}>
+            {section.tone === "error" || section.tone === "warn" ? <AlertTriangle size={13} /> : null}
+            <span>{section.text}</span>
+          </div>
+        );
+      case "form":
+        return (
+          <PanelForm
+            key={`${section.id}:${formResetKey}`}
+            section={section}
+            onSubmit={(values) => submitForm(section, values)}
+          />
+        );
+      default:
+        return null;
+    }
+  };
+
+  const sections = view?.sections ?? [];
+
+  return (
+    <div className="plugin-panel">
+      <div className="plugin-panel-head">
+        <button type="button" className="btn ghost sm" onClick={onBack}>
+          <ArrowLeft size={13} />
+          返回插件
+        </button>
+        <div className="plugin-panel-title">{view?.title || title}</div>
+        <button
+          type="button"
+          className="btn sm"
+          onClick={() => void load(input)}
+          disabled={loading}
+        >
+          {loading ? <Spinner size={12} /> : <RefreshCw size={12} />}
+          刷新
+        </button>
+      </div>
+      {view?.description ? <div className="field-hint">{view.description}</div> : null}
+      {view?.controls?.length ? (
+        <div className="plugin-panel-controls">
+          {view.controls.map((control) => (
+            <div
+              className="segmented"
+              key={control.id}
+              style={{ gridTemplateColumns: `repeat(${control.options.length || 1}, 1fr)` }}
+              role="group"
+              aria-label={control.id}
+            >
+              {control.options.map((option) => (
+                <button
+                  type="button"
+                  key={option.value}
+                  className={
+                    (input[control.id] ?? control.value) === option.value ? "active" : ""
+                  }
+                  disabled={loading}
+                  onClick={() => {
+                    const next = { ...input, [control.id]: option.value };
+                    setInput(next);
+                    void load(next);
+                  }}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {error ? (
+        <div className="plugin-notice error" role="alert">
+          <AlertTriangle size={13} />
+          <span>{error}</span>
+        </div>
+      ) : null}
+      {loading && !view ? (
+        <div className="settings-loading">
+          <Spinner size={16} />
+          正在加载插件页面…
+        </div>
+      ) : null}
+      <div className="plugin-panel-body">{sections.map(renderSection)}</div>
+    </div>
+  );
+}

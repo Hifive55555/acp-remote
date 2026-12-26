@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
 import updater from "electron-updater";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +99,12 @@ function registerIpc() {
     controller.setPluginEnabled(pluginId, enabled),
   );
   handle("plugin:reload", () => controller.reloadPlugins());
+  handle("plugin:panel", ({ pluginId, panelId, input }) =>
+    controller.renderPluginPanel(pluginId, panelId, input),
+  );
+  handle("plugin:panelAction", ({ pluginId, panelId, action, input }) =>
+    controller.pluginPanelAction(pluginId, panelId, action, input),
+  );
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
   handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
@@ -132,6 +138,17 @@ function registerIpc() {
 
 app.whenReady().then(async () => {
   mkdirSync(stateDir(), { recursive: true });
+  let pluginSecretCodec = null;
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      pluginSecretCodec = {
+        encrypt: (text) => safeStorage.encryptString(text).toString("base64"),
+        decrypt: (text) => safeStorage.decryptString(Buffer.from(text, "base64")),
+      };
+    }
+  } catch {
+    /* fall back to the 0600 file store when the OS keyring is unavailable */
+  }
   // In a packaged app the host script is shipped as an extra resource so it
   // can be executed as a real file (and uploaded over SSH); in development it
   // lives in the project's host/ directory.
@@ -146,6 +163,7 @@ app.whenReady().then(async () => {
     pluginHostScriptPath: app.isPackaged
       ? join(process.resourcesPath, "plugin-host", "plugin-host.mjs")
       : join(__dirname, "lib", "plugin-host.mjs"),
+    pluginSecretCodec,
   });
   controller.on("state", (snapshot) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;

@@ -2,6 +2,7 @@ import { AlertTriangle, Puzzle, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo } from "../lib/types";
+import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
 
 const STATUS_LABELS: Record<PluginInfo["status"], string> = {
@@ -27,6 +28,11 @@ export function PluginSettingsPage({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [openPanel, setOpenPanel] = useState<{
+    pluginId: string;
+    panelId: string;
+    title: string;
+  } | null>(null);
 
   const toggle = async (plugin: PluginInfo) => {
     if (busyId) return;
@@ -55,6 +61,18 @@ export function PluginSettingsPage({
       setReloading(false);
     }
   };
+
+  if (openPanel) {
+    return (
+      <PluginPanelView
+        pluginId={openPanel.pluginId}
+        panelId={openPanel.panelId}
+        title={openPanel.title}
+        api={api}
+        onBack={() => setOpenPanel(null)}
+      />
+    );
+  }
 
   return (
     <>
@@ -108,6 +126,24 @@ export function PluginSettingsPage({
                 </div>
                 <div className="plugin-actions">
                   <span className={`plugin-status ${plugin.status}`}>{STATUS_LABELS[plugin.status]}</span>
+                  {plugin.status === "active"
+                    ? (plugin.panels || []).map((panel) => (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          key={panel.id}
+                          onClick={() =>
+                            setOpenPanel({
+                              pluginId: plugin.id,
+                              panelId: panel.id,
+                              title: panel.title || plugin.name,
+                            })
+                          }
+                        >
+                          {panel.title || "打开"}
+                        </button>
+                      ))
+                    : null}
                   <button
                     type="button"
                     className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
