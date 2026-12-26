@@ -23,12 +23,12 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | `acp-remote-extensions/plugins/official-smartrouter/index.mjs` | 插件入口：设置页、连接栏/侧栏/面板、连接与密钥管理、Harness 贡献、会话同步 |
 | `acp-remote-extensions/plugins/official-smartrouter/client.mjs` | 网关客户端：`cf2.` Key 解析、REST、WebSocket 重连与订阅补发 |
 | `acp-remote-extensions/plugins/official-smartrouter/adapter.mjs` | ACP 适配器：stdio JSON-RPC 与 SmartRouter REST/WS 的双向翻译 |
-| `acp-remote-extensions/public/packages/official.smartrouter-0.3.3.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
-| `~/.config/SmartRouter Client/linux-folders.json` | SmartRouter Linux 客户端保存的“项目 → 本机文件夹”绑定（只读；旧目录 `SmartRouter客户端`、`claudefans 客户端` 也会检查） |
+| `acp-remote-extensions/public/packages/official.smartrouter-0.3.4.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
+| `~/.config/SmartRouter Client/linux-folders.json` | SmartRouter Linux 客户端保存的“项目 → 本机文件夹”绑定（只读；可用 `ACP_SMARTROUTER_CLIENT_DIR` 指定数据目录） |
 | `~/.acp-remote/workspaces/SmartRouter/<服务器名>/<项目名>/` | 项目未绑定可用本机文件夹时的回退关联会话工作区（由插件通过 `ctx.conversations.sync` 指定） |
 | Host 的 `~/.acp-remote/plugin-harnesses/` | 插件通过 `ctx.harnesses.register` 贡献的适配器文件（由 ACP Remote 内核同步） |
 
-插件不再手写 `~/.acp-remote/harnesses.json`，也不把 Key 明文写入适配器配置文件；每个连接贡献一个独立 Harness，Key 通过 `ctx.secrets` + `secrets` 映射注入适配器环境变量 `ACP_SMARTROUTER_TICKET`。
+插件不再手写 `~/.acp-remote/harnesses.json`；适配器只从环境变量 `ACP_SMARTROUTER_TICKET` 读取 Key（由 `ctx.secrets` + `secrets` 映射注入），旧的 `~/.acp-remote/smartrouter/config.json`、`ACP_SMARTROUTER_CONFIG` 与 `attachSessionId` 机制已在 0.3.4 移除。每个连接贡献一个独立 Harness。
 
 ## 协议映射
 
@@ -108,11 +108,11 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 node --test --test-concurrency=1 tests/smartrouter.test.mjs
 ```
 
-覆盖：`cf2.` Key 解析、ACP 会话与流式/工具/权限/取消、插件只凭 Key 保存配置（设置页）、会话同步与历史导入、按 SmartRouter 项目绑定解析本机工作区（网关 `localFolder` + Linux `linux-folders.json` + 回退路径）、从「新对话」创建的会话被收编并保留工作区/标题、旧重复镜像清理、删除关联会话后归档 SmartRouter 会话且同步不会重新导入、会话模型/思考强度/权限模式选项在 `chat.send` 中生效、多个 SmartRouter 连接保存与连接栏切换（同一时间一个 active）、面板只显示额度与香蕉黄主题、从已构建插件市场安装。测试从 `ACP_REMOTE_SMARTROUTER_PLUGIN_DIR` 或同级 `acp-remote-extensions-smartrouter` 目录解析插件源码；找不到时相关用例跳过。
+覆盖：`cf2.` Key 解析、ACP 会话与流式/工具/权限/取消、插件只凭 Key 保存配置（设置页）、会话同步与历史导入、按 SmartRouter 项目绑定解析本机工作区（网关 `localFolder` + Linux `linux-folders.json` + 回退路径）、从「新对话」创建的会话被收编并保留工作区/标题、旧重复镜像清理、删除关联会话后归档 SmartRouter 会话且同步不会重新导入、会话模型/思考强度/权限模式选项在 `chat.send` 中生效、多个 SmartRouter 连接保存与连接栏切换（同一时间一个 active）、面板只显示额度与香蕉黄主题、从已构建插件市场安装。测试从 `ACP_REMOTE_SMARTROUTER_PLUGIN_DIR` 或同级 `acp-remote-extensions-smartrouter` 目录解析插件源码；找不到时相关用例跳过。插件 0.3.4 起不再包含旧版 ACP Remote 内核的兼容逻辑（旧内核下不会收编「新对话」会话，删除事件也不带会话快照），需搭配本仓库分支的新内核运行。
 
 真实 SmartRouter 验收建议：
 
-1. 安装 SmartRouter 0.3.3，在「设置 → 插件 → SmartRouter → 设置」（或侧栏「配置」）粘贴 Key 保存；观察连接栏出现香蕉黄 SmartRouter 图标，侧栏工作区出现该服务器的会话与工作区目录。
+1. 安装 SmartRouter 0.3.4，在「设置 → 插件 → SmartRouter → 设置」（或侧栏「配置」）粘贴 Key 保存；观察连接栏出现香蕉黄 SmartRouter 图标，侧栏工作区出现该服务器的会话与工作区目录。
 2. 如果 SmartRouter 项目已绑定本机文件夹（例如 SmartRouter 客户端项目列表里已选过文件夹），确认侧栏工作区目录就是该本机文件夹路径；如果项目未绑定，确认落在 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`。
 3. 点击连接栏图标切换到另一把 Key（如果保存了多个），确认工作区、侧栏额度和额度面板切换到对应服务器。
 4. 打开一个会话，确认模型、思考强度、权限模式选项可用；切换后发送消息，确认 SmartRouter 侧收到对应选项。

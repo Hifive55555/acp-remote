@@ -61,12 +61,6 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-function writeAdapterConfig(dir, config) {
-  const file = join(dir, "config.json");
-  writeFileSync(file, JSON.stringify(config, null, 2));
-  return file;
-}
-
 test("SmartRouter cf2 ticket parsing and ACP config options", (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const secret = "A".repeat(43);
@@ -100,9 +94,9 @@ test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls 
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
-  const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-adapter-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket });
-  const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
   t.after(() => client.close());
 
   const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
@@ -173,9 +167,9 @@ test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
-  const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-perm-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket });
-  const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
   t.after(() => client.close());
   let answer = "allow";
   client.onServerRequest = (msg) => {
@@ -206,7 +200,7 @@ test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 
   assert.ok(client.notifications.some((p) => p.update.content?.text === "已拒绝"));
 });
 
-test("SmartRouter ACP adapter resumes, loads history, and attaches an existing session", { timeout: 60000 }, async (t) => {
+test("SmartRouter ACP adapter resumes and loads history of an existing session", { timeout: 60000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
@@ -217,17 +211,11 @@ test("SmartRouter ACP adapter resumes, loads history, and attaches an existing s
     { id: "m2", kind: "tool_use", toolId: "t-old", toolName: "Bash", toolInput: { command: "pwd" }, toolResult: { content: "/srv/projects/demo", isError: false } },
     { id: "m3", kind: "text", role: "assistant", content: "旧回答" },
   ]);
-  const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-resume-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket, projectId: "", attachSessionId: "sess-existing-1" });
-  const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
   t.after(() => client.close());
   await client.request("initialize", { protocolVersion: 1 });
-
-  const attached = await client.request("session/new", { cwd: "/tmp/other-workspace", mcpServers: [] });
-  assert.equal(attached.sessionId, "sess-existing-1");
-  const configAfter = JSON.parse(readFileSync(configPath, "utf8"));
-  assert.equal(configAfter.attachSessionId, undefined, "attachSessionId is one-shot");
-  assert.equal(gateway.requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions").length, 0, "attaching does not create a new session");
 
   const before = client.notifications.length;
   const loaded = await client.request("session/load", { sessionId: "sess-existing-1", cwd: "/tmp/other-workspace", mcpServers: [] });
@@ -635,7 +623,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: false,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.3.3",
+    harnessLabel: "SmartRouter · 0.3.4",
     filesSide: "A",
     envAllow: "AB",
     workspaceLocal: workspaceB,
