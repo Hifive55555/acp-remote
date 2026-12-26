@@ -285,6 +285,9 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        跳到主要内容
+      </a>
       <Sidebar
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
@@ -303,7 +306,7 @@ export default function App() {
         onToast={showToast}
       />
 
-      <main className="main">
+      <main className="main" id="main-content" tabIndex={-1}>
         {selected ? (
           <ConversationView
             key={selected.id}
@@ -359,7 +362,7 @@ export default function App() {
       />
 
       {toast ? (
-        <div className={`toast ${toast.error ? "error" : ""}`} role="status">
+        <div className={`toast ${toast.error ? "error" : ""}`} role={toast.error ? "alert" : "status"}>
           {toast.error ? <AlertTriangle size={14} /> : null}
           <div style={{ flex: 1, minWidth: 0 }}>
             {toast.info &&
@@ -376,7 +379,13 @@ export default function App() {
               <div style={{ wordBreak: "break-word" }}>{toast.text}</div>
             )}
           </div>
-          <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setToast(null)} aria-label="关闭">
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 24, height: 24 }}
+            onClick={() => setToast(null)}
+            aria-label="关闭通知"
+          >
             <X size={13} />
           </button>
         </div>

@@ -204,7 +204,9 @@ export function ConversationView({
         <div className="header-left">
           <div style={{ minWidth: 0 }}>
             <div className="header-title-row">
-              <div className="header-title">{conversation.title}</div>
+              <h1 className="header-title" title={conversation.title}>
+                {conversation.title}
+              </h1>
               {!shared && onRename ? (
                 <button
                   type="button"

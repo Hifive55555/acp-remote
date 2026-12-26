@@ -229,13 +229,13 @@ export function PeerSettingsPage({
   return (
     <>
       {error ? (
-        <div className="banner error">
+        <div className="banner error" role="alert">
           <AlertTriangle size={14} />
           <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{error}</div>
         </div>
       ) : null}
       {notice ? (
-        <div className="banner info">
+        <div className="banner info" role="status">
           <Check size={14} />
           <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{notice}</div>
         </div>

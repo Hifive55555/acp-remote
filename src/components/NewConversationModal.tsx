@@ -439,6 +439,7 @@ export function NewConversationModal({
           <>
             <input
               className="input mono"
+              aria-label="服务器 B 上的工作区路径"
               value={remoteWorkspace}
               onChange={(event) => setRemoteWorkspace(event.target.value)}
               placeholder={`留空则自动创建 ${connection.info?.home || "~"}/.acp-remote/workspaces/…`}

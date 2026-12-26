@@ -26,12 +26,13 @@
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-accent: oklch(0.945 0 0);
-  --ring: oklch(0.708 0 0);
-  --destructive: oklch(0.58 0.22 27);
-  --ok: oklch(0.62 0.16 152);
-  --warn: oklch(0.68 0.15 70);
-  --info: oklch(0.58 0.14 250);
-  --violet: oklch(0.58 0.17 295);
+  --ring: oklch(0.5 0 0);
+  /* Semantic text colors are dark enough for 4.5:1 on the light surfaces. */
+  --destructive: oklch(0.55 0.22 27);
+  --ok: oklch(0.5 0.16 152);
+  --warn: oklch(0.53 0.15 70);
+  --info: oklch(0.52 0.14 250);
+  --violet: oklch(0.54 0.17 295);
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 5%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 9%), 0 1px 3px oklch(0 0 0 / 6%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 18%), 0 4px 12px oklch(0 0 0 / 8%);
@@ -327,6 +328,8 @@ textarea {
 }
 .conn-status-dot.error {
   background: var(--destructive);
+  border-radius: 2px;
+  transform: rotate(45deg);
 }
 .conn-settings-btn {
   flex: none;
@@ -367,7 +370,7 @@ textarea {
 }
 .conn-menu-meta {
   margin-top: 1px;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -402,7 +405,7 @@ textarea {
   align-items: center;
   gap: 6px;
   padding: 6px 7px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
 }
 
@@ -457,7 +460,7 @@ textarea {
 }
 .peer-menu-note {
   padding: 3px 7px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--muted-foreground);
 }
@@ -508,7 +511,7 @@ textarea {
   color: var(--muted-foreground);
 }
 .peer-dir-sub {
-  font-size: 11px;
+  font-size: 11.5px;
   line-height: 1.4;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -561,14 +564,29 @@ textarea {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 8px;
+  gap: 2px;
+  padding: 0 8px 0 0;
   border-radius: 9px;
   border: none;
   background: transparent;
   text-align: left;
   width: 100%;
   transition: background 0.12s ease;
+}
+.chat-item-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 0 5px 8px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
 }
 .chat-item:hover {
   background: var(--sidebar-accent);
@@ -649,8 +667,8 @@ textarea {
 
 .chat-action {
   opacity: 0;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border: none;
   background: transparent;
   color: var(--muted-foreground);
@@ -663,6 +681,11 @@ textarea {
 .chat-item:hover .chat-action,
 .chat-item:focus-within .chat-action {
   opacity: 1;
+}
+@media (hover: none) {
+  .chat-action {
+    opacity: 0.65;
+  }
 }
 .chat-rename:hover {
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
@@ -792,9 +815,10 @@ textarea {
   flex: none;
   min-width: 14px;
   text-align: right;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
 }
 .ws-group-badges {
   display: flex;
@@ -904,6 +928,7 @@ textarea {
   opacity: 1;
 }
 .header-title {
+  margin: 0;
   font-weight: 650;
   font-size: 14.5px;
   line-height: 1.35;
@@ -1174,7 +1199,7 @@ textarea {
   gap: 6px;
 }
 .harness-desc {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1415,12 +1440,21 @@ textarea {
   gap: 4px;
   flex: none;
 }
+.tool-status.completed {
+  color: var(--ok);
+}
+.tool-status.failed {
+  color: var(--destructive);
+}
+.tool-status.in_progress {
+  color: var(--info);
+}
 .tool-summary {
   border-top: 1px solid var(--border);
   margin-top: 2px;
   padding: 7px 2px 2px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1432,7 +1466,7 @@ textarea {
   margin-top: 2px;
   padding: 6px 2px 2px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1440,20 +1474,13 @@ textarea {
   overflow-y: auto;
 }
 
-.plan-card {
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--card);
-  padding: 10px 12px;
-  box-shadow: var(--shadow-sm);
+.plan-list {
+  display: flex;
+  flex-direction: column;
 }
-.plan-title {
+.plan-count {
   font-size: 11.5px;
-  font-weight: 600;
-  color: var(--muted-foreground);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin-bottom: 6px;
+  font-variant-numeric: tabular-nums;
 }
 .plan-row {
   display: flex;
@@ -1768,8 +1795,8 @@ textarea {
   overflow: hidden;
 }
 .composer:focus-within {
-  border-color: var(--border-strong);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 13%, transparent), var(--shadow-sm);
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent), var(--shadow-sm);
 }
 .composer textarea {
   display: block;
@@ -1820,7 +1847,7 @@ textarea {
 .composer-select:focus {
   background: var(--muted);
   color: var(--foreground);
-  border-color: var(--border);
+  border-color: var(--ring);
 }
 .composer-send {
   width: 32px;
@@ -1988,6 +2015,7 @@ textarea {
   padding: 15px 18px 0;
 }
 .modal-title {
+  margin: 0;
   font-size: 15px;
   font-weight: 650;
   letter-spacing: -0.01em;
@@ -2022,7 +2050,7 @@ textarea {
   color: var(--foreground);
 }
 .field-hint {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
 }
 .input,
@@ -2157,7 +2185,10 @@ textarea {
 .dropdown-option:hover:not(:disabled),
 .dropdown-option:focus-visible {
   background: var(--sidebar-accent);
-  outline: none;
+}
+.dropdown-option:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 .dropdown-option.selected {
   background: var(--accent);
@@ -2222,7 +2253,7 @@ textarea {
   white-space: nowrap;
 }
 .profile-item-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   overflow: hidden;
@@ -2352,7 +2383,7 @@ textarea {
   font-weight: 550;
 }
 .toggle-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
   margin-top: 1px;
   line-height: 1.4;
@@ -2483,7 +2514,7 @@ textarea {
   margin-left: auto;
 }
 .peer-direction-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -2495,7 +2526,7 @@ textarea {
   display: flex;
   align-items: flex-start;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -2570,7 +2601,7 @@ textarea {
 .toast-hint {
   margin-top: 4px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   word-break: break-word;
 }
@@ -2583,6 +2614,67 @@ textarea {
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 300;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12.5px;
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+
+button:disabled,
+input:disabled,
+textarea:disabled,
+select:disabled,
+.dropdown-trigger:disabled,
+.composer-select:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.chat-item-main:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .spin {
+    animation-duration: 1.2s !important;
+    animation-iteration-count: infinite !important;
+  }
 }
 
 @media (max-width: 960px) {

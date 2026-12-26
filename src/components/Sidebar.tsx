@@ -19,7 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PeerInfo } from "../lib/types";
-import { groupConversationsByWorkspace, harnessTone } from "../lib/format";
+import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
 import { PeerConnectionMenu } from "./PeerConnectionMenu";
 import { BrandMark, Spinner } from "./ui";
@@ -84,11 +84,15 @@ export function Sidebar({
   useEffect(() => {
     if (!openMenu) return;
     const onPointerDown = (event: MouseEvent) => {
-      if (connectionBarRef.current?.contains(event.target as Node)) return;
+      const target = event.target as Element | null;
+      if (connectionBarRef.current?.contains(target)) return;
+      // Dropdown menus are portaled to <body>, but choosing one still belongs
+      // to the connection menu that opened it.
+      if (target?.closest?.(".dropdown-menu")) return;
       setOpenMenu(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenu(null);
+      if (event.key === "Escape" && !document.querySelector(".dropdown-menu")) setOpenMenu(null);
     };
     document.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -322,25 +326,35 @@ export function Sidebar({
                   : group.conversations.map((conv) => {
                       const active = conv.id === selectedId;
                       return (
-                        <div
-                          key={conv.id}
-                          role="button"
-                          tabIndex={0}
-                          className={`chat-item ${active ? "active" : ""}`}
-                          onClick={() => onSelect(conv.id)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") onSelect(conv.id);
-                          }}
-                        >
-                          <span
-                            className={`chat-harness-bar ${harnessTone(conv.harnessKind)}`}
-                            title={conv.harnessLabel.split(" · ")[0]}
-                          />
-                          <span className="chat-item-title">
-                            {conv.status !== "idle" ? <span className={`mini-dot ${conv.status}`} /> : null}
-                            <span className="chat-item-title-text">{conv.title}</span>
-                          </span>
+                        <div key={conv.id} className={`chat-item ${active ? "active" : ""}`}>
                           <button
+                            type="button"
+                            className="chat-item-main"
+                            aria-current={active ? "true" : undefined}
+                            onClick={() => onSelect(conv.id)}
+                          >
+                            <span
+                              className={`chat-harness-bar ${harnessTone(conv.harnessKind)}`}
+                              role="img"
+                              aria-label={conv.harnessLabel.split(" · ")[0]}
+                              title={conv.harnessLabel.split(" · ")[0]}
+                            />
+                            <span className="chat-item-title">
+                              {conv.status !== "idle" ? (
+                                <span
+                                  className={`mini-dot ${conv.status}`}
+                                  role="img"
+                                  aria-label={statusLabel(conv.status)}
+                                  title={statusLabel(conv.status)}
+                                />
+                              ) : null}
+                              <span className="chat-item-title-text" title={conv.title}>
+                                {conv.title}
+                              </span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
                             className="chat-action chat-rename"
                             title="重命名会话"
                             aria-label="重命名会话"
@@ -352,6 +366,7 @@ export function Sidebar({
                             <Pencil size={12} />
                           </button>
                           <button
+                            type="button"
                             className="chat-action chat-delete"
                             title="删除对话"
                             aria-label="删除对话"
