@@ -6,6 +6,8 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   RefreshCw,
@@ -60,6 +62,11 @@ export function Sidebar({
   busy,
   api,
   onToast,
+  width,
+  collapsed,
+  autoCollapsed,
+  expandable,
+  onToggle,
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
@@ -76,6 +83,15 @@ export function Sidebar({
   busy: boolean;
   api: AcpRemoteBridge;
   onToast: (text: string, error?: boolean) => void;
+  /** Current width of the left sidebar (expanded or collapsed rail). */
+  width: number;
+  /** Whether the left sidebar is collapsed (manually or to preserve the center). */
+  collapsed: boolean;
+  /** Collapsed automatically because the window does not fit both sidebars. */
+  autoCollapsed: boolean;
+  /** Whether expanding the sidebar can still preserve the center width. */
+  expandable: boolean;
+  onToggle: () => void;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
   const onlineConnections = connections.filter((item) => item.status === "online");
@@ -107,8 +123,9 @@ export function Sidebar({
     () => groupConversationsByWorkspace(conversations, profiles),
     [conversations, profiles],
   );
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const toggle = (key: string) => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>({});
+  const toggle = (key: string) =>
+    setGroupCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const toggleMenu = (kind: "server" | "peer", id: string) => {
     setOpenMenu((current) =>
@@ -116,8 +133,41 @@ export function Sidebar({
     );
   };
 
+  if (collapsed) {
+    return (
+      <aside
+        className="sidebar collapsed"
+        style={{ width, minWidth: width }}
+        aria-label="左侧栏已收起"
+      >
+        <div className="sidebar-rail">
+          <button
+            type="button"
+            className="icon-btn sidebar-expand-btn"
+            title={
+              !expandable
+                ? "窗口宽度不足，无法展开左侧栏"
+                : autoCollapsed
+                  ? "展开左侧栏（将自动收起右侧预览）"
+                  : "展开左侧栏"
+            }
+            aria-label="展开左侧栏"
+            aria-expanded={false}
+            disabled={!expandable}
+            onClick={onToggle}
+          >
+            <PanelLeftOpen size={16} />
+          </button>
+          <div className="sidebar-rail-mark" aria-hidden="true">
+            <BrandMark size={17} />
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" style={{ width, minWidth: width }}>
       <div className="sidebar-head">
         <div className="brand">
           <div className="brand-mark">
@@ -128,6 +178,16 @@ export function Sidebar({
             <div className="brand-sub">远程 Harness 工作台</div>
           </div>
         </div>
+        <button
+          type="button"
+          className="icon-btn sidebar-collapse-btn"
+          title="收起左侧栏"
+          aria-label="收起左侧栏"
+          aria-expanded={true}
+          onClick={onToggle}
+        >
+          <PanelLeftClose size={15} />
+        </button>
       </div>
 
       <div className="sidebar-section">
@@ -308,7 +368,7 @@ export function Sidebar({
         ) : (
           localGroups.map((group) => {
             const key = `local:${group.key}`;
-            const isCollapsed = Boolean(collapsed[key]);
+            const isCollapsed = Boolean(groupCollapsed[key]);
             return (
               <div key={group.key} className="ws-group">
                 <button

@@ -102,6 +102,7 @@ export function ConversationView({
   onToast,
   onSwitchHost,
   previewOpen,
+  previewAvailable,
   onTogglePreview,
 }: {
   conversation: Conversation | SharedConversation;
@@ -115,6 +116,7 @@ export function ConversationView({
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
   previewOpen: boolean;
+  previewAvailable: boolean;
   onTogglePreview: () => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -269,9 +271,10 @@ export function ConversationView({
             <button
               type="button"
               className="icon-btn preview-toggle-btn"
-              title="打开文件预览"
+              title={previewAvailable ? "打开文件预览" : "窗口宽度不足，无法打开文件预览"}
               aria-label="打开文件预览"
               aria-expanded={false}
+              disabled={!previewAvailable}
               onClick={onTogglePreview}
             >
               <PanelRight size={16} />

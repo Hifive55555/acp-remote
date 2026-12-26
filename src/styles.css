@@ -160,6 +160,37 @@ textarea {
   padding: 14px 14px 10px 16px;
   gap: 8px;
 }
+.sidebar-collapse-btn {
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+.sidebar.collapsed {
+  align-items: center;
+  overflow: hidden;
+}
+.sidebar-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 0;
+}
+.sidebar-expand-btn {
+  width: 32px;
+  height: 32px;
+}
+.sidebar-rail-mark {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  opacity: 0.9;
+}
 
 .brand {
   display: flex;

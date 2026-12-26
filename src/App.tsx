@@ -11,6 +11,11 @@ import { PreviewSidebar } from "./components/PreviewSidebar";
 import { RenameConversationModal, type RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import {
+  PREVIEW_DEFAULT_WIDTH,
+  computeSidebarLayout,
+  type SidebarFocus,
+} from "./lib/layout";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -54,6 +59,17 @@ export default function App() {
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
+  const [leftOpen, setLeftOpen] = useState(
+    () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
+  );
+  const [sidebarFocus, setSidebarFocus] = useState<SidebarFocus>(() =>
+    localStorage.getItem("acp-remote-sidebar-focus") === "right" ? "right" : "left",
+  );
+  const [rightWidth, setRightWidth] = useState(() => {
+    const saved = Number(localStorage.getItem("acp-remote-preview-width"));
+    return Number.isFinite(saved) && saved > 0 ? saved : PREVIEW_DEFAULT_WIDTH;
+  });
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -74,6 +90,24 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("acp-remote-preview-open", previewOpen ? "1" : "0");
   }, [previewOpen]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-left-sidebar-open", leftOpen ? "1" : "0");
+  }, [leftOpen]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-sidebar-focus", sidebarFocus);
+  }, [sidebarFocus]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-preview-width", String(rightWidth));
+  }, [rightWidth]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -279,6 +313,40 @@ export default function App() {
     [api, showToast],
   );
 
+  const layout = useMemo(
+    () =>
+      computeSidebarLayout({
+        viewportWidth,
+        leftOpen,
+        rightOpen: previewOpen && Boolean(selected),
+        rightWidth,
+        focused: sidebarFocus,
+      }),
+    [viewportWidth, leftOpen, previewOpen, selected, rightWidth, sidebarFocus],
+  );
+
+  const toggleLeftSidebar = useCallback(() => {
+    if (layout.leftCollapsed) {
+      setSidebarFocus("left");
+      setLeftOpen(true);
+    } else {
+      setLeftOpen(false);
+    }
+  }, [layout.leftCollapsed]);
+
+  const togglePreview = useCallback(() => {
+    if (layout.rightVisible) {
+      setPreviewOpen(false);
+    } else {
+      setSidebarFocus("right");
+      setPreviewOpen(true);
+    }
+  }, [layout.rightVisible]);
+
+  const collapsePreview = useCallback(() => {
+    setPreviewOpen(false);
+  }, []);
+
   const openSettings = useCallback((tab: SettingsTab = "appearance") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -313,6 +381,11 @@ export default function App() {
         busy={busy}
         api={api}
         onToast={showToast}
+        width={layout.leftWidth}
+        collapsed={layout.leftCollapsed}
+        autoCollapsed={layout.leftAutoCollapsed}
+        expandable={layout.leftExpandable}
+        onToggle={toggleLeftSidebar}
       />
 
       <main className="main" id="main-content" tabIndex={-1}>
@@ -329,8 +402,9 @@ export default function App() {
             onRename={() => requestRename(selected.id)}
             onToast={showToast}
             onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
-            previewOpen={previewOpen}
-            onTogglePreview={() => setPreviewOpen((open) => !open)}
+            previewOpen={layout.rightVisible}
+            previewAvailable={layout.rightAvailable}
+            onTogglePreview={togglePreview}
           />
         ) : (
           <EmptyState
@@ -344,12 +418,15 @@ export default function App() {
         )}
       </main>
 
-      {previewOpen && selected ? (
+      {previewOpen && selected && layout.rightVisible ? (
         <PreviewSidebar
           key={selected.id}
           conversation={selected}
           api={api}
-          onClose={() => setPreviewOpen(false)}
+          width={layout.rightWidth}
+          maxWidth={layout.rightMaxWidth}
+          onWidthChange={setRightWidth}
+          onClose={collapsePreview}
         />
       ) : null}
 

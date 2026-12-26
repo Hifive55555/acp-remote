@@ -30,11 +30,8 @@ import {
 } from "../lib/preview";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { Spinner } from "./ui";
+import { PREVIEW_MIN_WIDTH } from "../lib/layout";
 
-const MIN_WIDTH = 300;
-const MAX_WIDTH = 760;
-const DEFAULT_WIDTH = 460;
-const WIDTH_STORAGE_KEY = "acp-remote-preview-width";
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
 const TREE_ROW_REMAINDER = 120;
@@ -107,10 +104,18 @@ async function copyToClipboard(text: string): Promise<boolean> {
 export function PreviewSidebar({
   conversation,
   api,
+  width,
+  maxWidth,
+  onWidthChange,
   onClose,
 }: {
   conversation: Conversation | SharedConversation;
   api: AcpRemoteBridge;
+  /** Effective width chosen by the layout (clamped for the center column). */
+  width: number;
+  /** Largest width the layout allows right now. */
+  maxWidth: number;
+  onWidthChange: (width: number) => void;
   onClose: () => void;
 }) {
   const shared = "shared" in conversation ? conversation.shared : null;
@@ -121,18 +126,12 @@ export function PreviewSidebar({
       ? `服务器 ${conversation.hostName || ""}`.trim()
       : "本机";
 
-  const [width, setWidth] = useState(() => readStoredWidth(WIDTH_STORAGE_KEY, DEFAULT_WIDTH));
   const [treeWidth, setTreeWidth] = useState(() =>
     readStoredWidth(TREE_WIDTH_STORAGE_KEY, TREE_DEFAULT_WIDTH),
   );
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [rowWidth, setRowWidth] = useState(0);
-  const leftSidebarWidth = windowWidth <= 960 ? 236 : 272;
-  const maxAllowedWidth = Math.max(
-    MIN_WIDTH,
-    Math.min(MAX_WIDTH, windowWidth - leftSidebarWidth - 420),
-  );
-  const effectiveWidth = Math.max(MIN_WIDTH, Math.min(width, maxAllowedWidth));
+  const effectiveWidth = Math.max(PREVIEW_MIN_WIDTH, Math.min(width, maxWidth));
 
   const [dirs, setDirs] = useState<Record<string, WorkspaceEntry[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -177,14 +176,6 @@ export function PreviewSidebar({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(WIDTH_STORAGE_KEY, String(width));
-    } catch {
-      /* localStorage can be unavailable in restricted preview contexts */
-    }
-  }, [width]);
 
   useEffect(() => {
     try {
@@ -340,7 +331,7 @@ export function PreviewSidebar({
     const startWidth = effectiveWidth;
     const onMove = (moveEvent: PointerEvent) => {
       const next = startWidth + (startX - moveEvent.clientX);
-      setWidth(Math.max(MIN_WIDTH, Math.min(maxAllowedWidth, next)));
+      onWidthChange(Math.max(PREVIEW_MIN_WIDTH, Math.min(maxWidth, next)));
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
@@ -356,7 +347,9 @@ export function PreviewSidebar({
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const delta = event.key === "ArrowLeft" ? 24 : -24;
-    setWidth((value) => Math.max(MIN_WIDTH, Math.min(maxAllowedWidth, effectiveWidth + delta)));
+    onWidthChange(
+      Math.max(PREVIEW_MIN_WIDTH, Math.min(maxWidth, effectiveWidth + delta)),
+    );
   };
 
   const startTreeResize = (event: React.PointerEvent<HTMLDivElement>) => {
