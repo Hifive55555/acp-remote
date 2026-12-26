@@ -7,6 +7,7 @@
 export const FONT_FAMILY_STORAGE_KEY = "acp-remote-font-family";
 export const FONT_SIZE_STORAGE_KEY = "acp-remote-font-size";
 export const DEFAULT_FONT_FAMILY = "inter";
+export const SYSTEM_FONT_PREFIX = "font:";
 export const DEFAULT_FONT_SIZE = 14;
 export const MIN_FONT_SIZE = 12;
 export const MAX_FONT_SIZE = 18;
@@ -51,15 +52,45 @@ export const FONT_FAMILY_OPTIONS: FontFamilyOption[] = [
   },
 ];
 
+const FALLBACK_FONT_STACK =
+  'system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+const MAX_FONT_FAMILY_LENGTH = 120;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+/** Stored value for a system-installed font family chosen in the settings. */
+export function systemFontValue(family: string): string {
+  return `${SYSTEM_FONT_PREFIX}${family.trim()}`;
+}
+
 export function normalizeFontFamily(value: unknown): string {
-  return FONT_FAMILY_OPTIONS.some((option) => option.value === value)
-    ? String(value)
-    : DEFAULT_FONT_FAMILY;
+  if (typeof value !== "string") return DEFAULT_FONT_FAMILY;
+  if (FONT_FAMILY_OPTIONS.some((option) => option.value === value)) return value;
+  if (!value.startsWith(SYSTEM_FONT_PREFIX)) return DEFAULT_FONT_FAMILY;
+  const family = value.slice(SYSTEM_FONT_PREFIX.length).trim();
+  if (
+    !family ||
+    family.length > MAX_FONT_FAMILY_LENGTH ||
+    CONTROL_CHARACTERS.test(family)
+  ) {
+    return DEFAULT_FONT_FAMILY;
+  }
+  return systemFontValue(family);
 }
 
 export function fontFamilyStack(value: unknown): string {
   const normalized = normalizeFontFamily(value);
-  return FONT_FAMILY_OPTIONS.find((option) => option.value === normalized)!.stack;
+  const preset = FONT_FAMILY_OPTIONS.find((option) => option.value === normalized);
+  if (preset) return preset.stack;
+  const family = normalized.slice(SYSTEM_FONT_PREFIX.length);
+  const quoted = `"${family.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return `${quoted}, ${FALLBACK_FONT_STACK}`;
+}
+
+export function fontFamilyLabel(value: unknown): string {
+  const normalized = normalizeFontFamily(value);
+  const preset = FONT_FAMILY_OPTIONS.find((option) => option.value === normalized);
+  if (preset) return preset.label;
+  return normalized.slice(SYSTEM_FONT_PREFIX.length);
 }
 
 export function normalizeFontSize(value: unknown): number {

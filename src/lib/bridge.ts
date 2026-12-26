@@ -12,6 +12,7 @@ import type {
   PluginPanelView,
   PluginSidebarView,
   ServerProfile,
+  SystemFontsResult,
   UpdateState,
   WorkspaceEntry,
   WorkspaceListResult,
@@ -24,6 +25,7 @@ export type AcpRemoteBridge = {
   getState(): Promise<AppSnapshot>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
+  getSystemFonts(): Promise<SystemFontsResult>;
   getConversationMessages(
     conversationId: string,
     options?: ConversationMessagesOptions,
@@ -607,6 +609,19 @@ export function createDemoBridge(): AcpRemoteBridge {
       }
     },
     saveDraft: reply,
+    getSystemFonts: async () => ({
+      ok: true,
+      fonts: [
+        "Arial",
+        "DejaVu Sans",
+        "Georgia",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+        "Noto Serif CJK SC",
+        "PingFang SC",
+        "Source Han Sans SC",
+      ],
+    }),
     getConversationMessages: async (conversationId, options) => {
       const conv =
         snapshot.conversations.find((item) => item.id === conversationId) ||

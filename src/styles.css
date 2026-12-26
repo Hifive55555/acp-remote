@@ -2748,6 +2748,64 @@ textarea {
   flex: none;
 }
 
+/* Searchable font picker ---------------------------------------------------- */
+.font-picker-menu {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.font-picker-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.font-picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  outline: none;
+}
+.font-picker-search input:focus {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+.font-picker-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+}
+.font-picker-group {
+  flex: none;
+  padding: 5px 8px 3px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.font-picker-state {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--muted-foreground);
+}
+
 .settings-row {
   display: flex;
   align-items: center;

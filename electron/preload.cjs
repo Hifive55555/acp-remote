@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   getDrafts: () => ipcRenderer.invoke("drafts:get"),
   saveDraft: (conversationId, shared, text) =>
     ipcRenderer.invoke("drafts:set", { conversationId, shared, text }),
+  getSystemFonts: () => ipcRenderer.invoke("app:fonts"),
   getConversationMessages: (conversationId, options) =>
     ipcRenderer.invoke("conversation:getMessages", conversationId, options),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),

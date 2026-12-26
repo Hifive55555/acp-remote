@@ -4,10 +4,12 @@ import {
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_SIZE,
   FONT_FAMILY_OPTIONS,
+  fontFamilyLabel,
   fontFamilyStack,
   fontSizeScale,
   normalizeFontFamily,
   normalizeFontSize,
+  systemFontValue,
 } from "../src/lib/appearance.ts";
 
 test("appearance: font family falls back to the default option", () => {
@@ -16,6 +18,20 @@ test("appearance: font family falls back to the default option", () => {
   assert.equal(normalizeFontFamily(null), DEFAULT_FONT_FAMILY);
   assert.equal(fontFamilyStack("serif"), FONT_FAMILY_OPTIONS.find((option) => option.value === "serif").stack);
   assert.equal(fontFamilyStack("unknown-font"), fontFamilyStack(DEFAULT_FONT_FAMILY));
+});
+
+test("appearance: system font families can be selected and are safely quoted", () => {
+  assert.equal(normalizeFontFamily(systemFontValue("Noto Sans CJK SC")), "font:Noto Sans CJK SC");
+  assert.equal(fontFamilyLabel("font:Noto Sans CJK SC"), "Noto Sans CJK SC");
+  assert.equal(fontFamilyLabel("inter"), "Inter（默认）");
+  assert.equal(normalizeFontFamily("font:"), DEFAULT_FONT_FAMILY);
+  assert.equal(normalizeFontFamily("font:   "), DEFAULT_FONT_FAMILY);
+  assert.equal(normalizeFontFamily(`font:${"x".repeat(121)}`), DEFAULT_FONT_FAMILY);
+  assert.equal(normalizeFontFamily("font:bad\u0000name"), DEFAULT_FONT_FAMILY);
+
+  const stack = fontFamilyStack('font:My "Odd" \\ Font');
+  assert.ok(stack.startsWith('"My \\"Odd\\" \\\\ Font", system-ui'));
+  assert.ok(!stack.includes(";"));
 });
 
 test("appearance: font size is clamped and converted into a uniform scale", () => {

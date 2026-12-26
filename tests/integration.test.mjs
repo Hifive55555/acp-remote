@@ -319,6 +319,7 @@ test(
     assert.ok(state.handlers.has(channel), `preload invoke channel ${channel} has a main handler`);
   }
   assert.ok(invokeChannels.includes("conversation:getMessages"), "preload exposes the on-demand messages IPC");
+  assert.ok(invokeChannels.includes("app:fonts"), "preload exposes the system fonts IPC");
   assert.ok(preload.includes("conversation-message"), "preload listens for message events");
   const listenChannels = [...preload.matchAll(/ipcRenderer\.on\("([^"]+)"/g)].map((m) => m[1]);
   const mainSource = readFileSync(

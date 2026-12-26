@@ -7,6 +7,7 @@ import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
 import { DraftStore } from "./lib/drafts.mjs";
 import { zoomActionForInput, zoomLevelForAction } from "./lib/zoom-shortcuts.mjs";
+import { listSystemFonts } from "./lib/system-fonts.mjs";
 import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
@@ -160,6 +161,7 @@ function registerIpc() {
     if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     return { ok: true, drafts: draftStore.snapshot() };
   });
+  handle("app:fonts", () => listSystemFonts());
   handle("drafts:set", (payload) => {
     const draft = validateDraftPayload(payload);
     if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));

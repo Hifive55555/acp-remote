@@ -1,9 +1,11 @@
 import { Info, Laptop, Palette, Puzzle, Server } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal } from "./ui";
 import { Dropdown } from "./Dropdown";
-import { FONT_FAMILY_OPTIONS, FONT_SIZE_OPTIONS } from "../lib/appearance";
+import { FontPicker } from "./FontPicker";
+import { FONT_SIZE_OPTIONS } from "../lib/appearance";
 import { PeerSettingsPage } from "./PeerSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
@@ -48,6 +50,34 @@ export function AppSettingsModal({
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
 }) {
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const [fontsLoading, setFontsLoading] = useState(true);
+  const [fontsError, setFontsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setFontsLoading(true);
+    setFontsError(null);
+    api.getSystemFonts().then(
+      (result) => {
+        if (!alive) return;
+        setSystemFonts(Array.isArray(result.fonts) ? result.fonts : []);
+        setFontsError(result.ok ? null : result.error || "读取系统字体失败");
+        setFontsLoading(false);
+      },
+      (error) => {
+        if (!alive) return;
+        setSystemFonts([]);
+        setFontsError(error instanceof Error ? error.message : String(error));
+        setFontsLoading(false);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api, open]);
+
   if (!open) return null;
   return (
     <Modal
@@ -137,17 +167,16 @@ export function AppSettingsModal({
                 </div>
                 <div className="field">
                   <div className="field-label">字体</div>
-                  <Dropdown
-                    className="select"
+                  <FontPicker
                     value={fontFamily}
+                    fonts={systemFonts}
+                    loading={fontsLoading}
+                    error={fontsError}
                     onChange={onSetFontFamily}
-                    ariaLabel="界面字体"
-                    options={FONT_FAMILY_OPTIONS.map((option) => ({
-                      value: option.value,
-                      label: option.label,
-                    }))}
                   />
-                  <div className="field-hint">修改整个界面的文字字体；代码和日志仍使用等宽字体。</div>
+                  <div className="field-hint">
+                    从系统已安装的字体中搜索选择，也可使用预设项；代码和日志仍使用等宽字体。
+                  </div>
                 </div>
                 <div className="field">
                   <div className="field-label">字号</div>
