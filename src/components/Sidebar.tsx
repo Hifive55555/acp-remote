@@ -27,7 +27,13 @@ import type {
   PeerInfo,
   ServerProfile,
 } from "../lib/types";
-import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
+import {
+  WORKSPACE_SESSION_PAGE_SIZE,
+  groupConversationsByWorkspace,
+  harnessTone,
+  statusLabel,
+  workspaceSessionWatermark,
+} from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
 import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
@@ -58,9 +64,18 @@ function peerStatusText(peer: PeerInfo): string {
 
 type MenuKind = "server" | "peer";
 
+export type NewConversationTarget = {
+  /** Host that owns the workspace; the new-conversation dialog preselects it. */
+  profileId?: string | null;
+  /** Workspace directory to preselect in the dialog. */
+  workspacePath?: string;
+  /** Which machine holds the workspace files. */
+  filesSide?: "A" | "B";
+};
+
 type SidebarActions = {
   select: (id: string) => void;
-  newConversation: () => void;
+  newConversation: (target?: NewConversationTarget) => void;
   openSettings: (tab?: SettingsTab, pluginId?: string) => void;
   deleteConversation: (id: string) => void;
   renameConversation: (id: string) => void;
@@ -346,7 +361,7 @@ export function Sidebar({
   snapshot: AppSnapshot;
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onNew: (target?: NewConversationTarget) => void;
   onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string) => void;
@@ -404,7 +419,7 @@ export function Sidebar({
   const actions = useMemo<SidebarActions>(
     () => ({
       select: (id) => latestHandlers.current.onSelect(id),
-      newConversation: () => latestHandlers.current.onNew(),
+      newConversation: (target) => latestHandlers.current.onNew(target),
       openSettings: (tab, pluginId) => latestHandlers.current.onOpenSettings(tab, pluginId),
       deleteConversation: (id) => latestHandlers.current.onDelete(id),
       renameConversation: (id) => latestHandlers.current.onRename(id),
@@ -472,248 +487,307 @@ export function Sidebar({
     [connections],
   );
   const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>({});
+  // User-raised visible-session counts per workspace. An absent key means the
+  // default page; the selected/active conversations are revealed on top of it.
+  const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>({});
   const toggle = useCallback(
     (key: string) => setGroupCollapsed((prev) => ({ ...prev, [key]: !prev[key] })),
     [],
   );
 
-  if (collapsed) {
-    return (
-      <aside
-        className="sidebar collapsed"
-        style={{ width, minWidth: width }}
-        aria-label="左侧栏已收起"
-      >
-        <div className="sidebar-rail">
-          <button
-            type="button"
-            className="icon-btn sidebar-expand-btn"
-            title={
-              !expandable
-                ? "窗口宽度不足，无法展开左侧栏"
-                : autoCollapsed
-                  ? "展开左侧栏（将自动收起右侧预览）"
-                  : "展开左侧栏"
-            }
-            aria-label="展开左侧栏"
-            aria-expanded={false}
-            disabled={!expandable}
-            onClick={onToggle}
-          >
-            <PanelLeftOpen size={16} />
-          </button>
-          <div className="sidebar-rail-mark" aria-hidden="true">
-            <BrandMark size={17} />
-          </div>
-        </div>
-      </aside>
-    );
-  }
-
   return (
-    <aside className="sidebar" style={{ width, minWidth: width }}>
-      <div className="sidebar-head">
-        <div className="brand">
-          <div className="brand-mark">
-            <BrandMark size={17} />
-          </div>
-          <div className="brand-text">
-            <div className="brand-name">ACP Remote</div>
-            <div className="brand-sub">远程 Harness 工作台</div>
-          </div>
-        </div>
+    <aside
+      className={`sidebar ${collapsed ? "collapsed" : "expanded"}`}
+      style={{ width, minWidth: width }}
+      aria-label={collapsed ? "左侧栏已收起" : "左侧栏"}
+    >
+      <div className="sidebar-rail" aria-hidden={!collapsed} inert={!collapsed}>
         <button
           type="button"
-          className="icon-btn sidebar-collapse-btn"
-          title="收起左侧栏"
-          aria-label="收起左侧栏"
-          aria-expanded={true}
+          className="icon-btn sidebar-expand-btn"
+          title={
+            !expandable
+              ? "窗口宽度不足，无法展开左侧栏"
+              : autoCollapsed
+                ? "展开左侧栏（将自动收起右侧预览）"
+                : "展开左侧栏"
+          }
+          aria-label="展开左侧栏"
+          aria-expanded={false}
+          disabled={!expandable}
           onClick={onToggle}
         >
-          <PanelLeftClose size={15} />
+          <PanelLeftOpen size={16} />
         </button>
-      </div>
-
-      <div className="sidebar-section">
-        <button className="new-chat-btn" onClick={actions.newConversation} disabled={onlineCount === 0 || busy}>
-          <Plus size={15} />
-          新对话
-        </button>
-      </div>
-
-      <div className="conn-bar" ref={connectionBarRef}>
-        <div className="conn-bar-icons">
-          {connections.map((connection) => {
-            const profileId = connection.profileId;
-            if (!profileId) return null;
-            return (
-              <ConnectionButton
-                key={profileId}
-                {...connectionButtonView(connection, profilesById.get(profileId))}
-                menuOpen={openMenu?.kind === "server" && openMenu.id === profileId}
-                busy={busy}
-                actions={actions}
-              />
-            );
-          })}
-
-          <PluginConnectionEntries
-            snapshot={snapshot}
-            api={api}
-            scope={pluginScope}
-            onSelectScope={(next) => {
-              setPluginScope(next);
-              setSidebarRefreshToken((token) => token + 1);
-            }}
-            onRefreshSidebar={() => setSidebarRefreshToken((token) => token + 1)}
-            onToast={actions.toast}
-            refreshToken={sidebarRefreshToken}
-          />
-
-          {peers.map((peer) => {
-            const menuOpen = openMenu?.kind === "peer" && openMenu.id === peer.id;
-            const statusText = peerStatusText(peer);
-            return (
-              <div className="conn-icon-wrap" key={`peer-${peer.id}`}>
-                <button
-                  type="button"
-                  className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
-                  data-tone={connectionTone(peer.id)}
-                  title={`${peer.name} · ${statusText}`}
-                  aria-label={`${peer.name} · ${statusText}`}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  onClick={() => actions.toggleMenu("peer", peer.id)}
-                >
-                  <Monitor size={15} />
-                  <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
-                </button>
-                {menuOpen ? (
-                  <Suspense fallback={null}>
-                    <PeerConnectionMenu
-                      peer={peer}
-                      peerSettings={peerSettings}
-                      sharedConversations={sharedConversations}
-                      api={api}
-                      onClose={actions.closeMenu}
-                      onSelect={actions.select}
-                      onToast={actions.toast}
-                      onOpenSharingSettings={actions.openPeerSharing}
-                    />
-                  </Suspense>
-                ) : null}
-              </div>
-            );
-          })}
+        <div className="sidebar-rail-mark" aria-hidden="true">
+          <BrandMark size={17} />
         </div>
-        <button
-          className="icon-btn conn-settings-btn"
-          onClick={() => actions.openSettings("servers")}
-          disabled={busy}
-          title="服务器设置"
-          aria-label="服务器设置"
-        >
-          <Settings size={16} />
-        </button>
       </div>
-
-      <div className="sidebar-label">
-        <span>{pluginScope ? pluginScope.label : "我的工作区"}</span>
-        <span>{scopedConversations.length}</span>
-        {pluginScope ? (
+      <div className="sidebar-panel" aria-hidden={collapsed} inert={collapsed}>
+        <div className="sidebar-head">
+          <div className="brand">
+            <div className="brand-mark">
+              <BrandMark size={17} />
+            </div>
+            <div className="brand-text">
+              <div className="brand-name">ACP Remote</div>
+              <div className="brand-sub">远程 Harness 工作台</div>
+            </div>
+          </div>
           <button
             type="button"
-            className="sidebar-label-clear"
-            title="显示全部工作区"
-            onClick={() => {
-              setPluginScope(null);
-              setSidebarRefreshToken((token) => token + 1);
-            }}
+            className="icon-btn sidebar-collapse-btn"
+            title="收起左侧栏"
+            aria-label="收起左侧栏"
+            aria-expanded={true}
+            onClick={onToggle}
           >
-            全部
+            <PanelLeftClose size={15} />
           </button>
-        ) : null}
-      </div>
+        </div>
 
-      <div className="chat-list">
-        {localGroups.length === 0 ? (
-          <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: 12 }}>
-            <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
-            <div>还没有对话</div>
-            <div style={{ marginTop: 2 }}>连接本机或服务器后点击「新对话」</div>
-          </div>
-        ) : (
-          localGroups.map((group) => {
-            const key = `local:${group.key}`;
-            const isCollapsed = Boolean(groupCollapsed[key]);
-            return (
-              <div key={group.key} className="ws-group">
-                <button
-                  className="ws-group-head"
-                  onClick={() => toggle(key)}
-                  title={group.workspacePath}
-                  aria-expanded={!isCollapsed}
-                >
-                  {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                  <span className="ws-group-name">{group.name}</span>
-                  <span className="ws-group-meta">{group.machine}</span>
-                  <span className="ws-group-count">{group.conversations.length}</span>
-                </button>
-                {isCollapsed
-                  ? null
-                  : group.conversations.map((conv) => (
-                      <ConversationRow
-                        key={conv.id}
-                        id={conv.id}
-                        title={conv.title}
-                        status={conv.status}
-                        active={conv.id === selectedId}
-                        harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
-                        harnessKind={conv.harnessKind}
-                        actions={actions}
+        <div className="sidebar-section">
+          <button
+            className="new-chat-btn"
+            onClick={() => actions.newConversation()}
+            disabled={onlineCount === 0 || busy}
+          >
+            <Plus size={15} />
+            新对话
+          </button>
+        </div>
+
+        <div className="conn-bar" ref={connectionBarRef}>
+          <div className="conn-bar-icons">
+            {connections.map((connection) => {
+              const profileId = connection.profileId;
+              if (!profileId) return null;
+              return (
+                <ConnectionButton
+                  key={profileId}
+                  {...connectionButtonView(connection, profilesById.get(profileId))}
+                  menuOpen={openMenu?.kind === "server" && openMenu.id === profileId}
+                  busy={busy}
+                  actions={actions}
+                />
+              );
+            })}
+
+            <PluginConnectionEntries
+              snapshot={snapshot}
+              api={api}
+              scope={pluginScope}
+              onSelectScope={(next) => {
+                setPluginScope(next);
+                setSidebarRefreshToken((token) => token + 1);
+              }}
+              onRefreshSidebar={() => setSidebarRefreshToken((token) => token + 1)}
+              onToast={actions.toast}
+              refreshToken={sidebarRefreshToken}
+            />
+
+            {peers.map((peer) => {
+              const menuOpen = openMenu?.kind === "peer" && openMenu.id === peer.id;
+              const statusText = peerStatusText(peer);
+              return (
+                <div className="conn-icon-wrap" key={`peer-${peer.id}`}>
+                  <button
+                    type="button"
+                    className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
+                    data-tone={connectionTone(peer.id)}
+                    title={`${peer.name} · ${statusText}`}
+                    aria-label={`${peer.name} · ${statusText}`}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={() => actions.toggleMenu("peer", peer.id)}
+                  >
+                    <Monitor size={15} />
+                    <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
+                  </button>
+                  {menuOpen ? (
+                    <Suspense fallback={null}>
+                      <PeerConnectionMenu
+                        peer={peer}
+                        peerSettings={peerSettings}
+                        sharedConversations={sharedConversations}
+                        api={api}
+                        onClose={actions.closeMenu}
+                        onSelect={actions.select}
+                        onToast={actions.toast}
+                        onOpenSharingSettings={actions.openPeerSharing}
                       />
-                    ))}
-              </div>
-            );
-          })
-        )}
-      </div>
+                    </Suspense>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+          <button
+            className="icon-btn conn-settings-btn"
+            onClick={() => actions.openSettings("servers")}
+            disabled={busy}
+            title="服务器设置"
+            aria-label="服务器设置"
+          >
+            <Settings size={16} />
+          </button>
+        </div>
 
-      <SidebarPluginWidgets
-        snapshot={snapshot}
-        api={api}
-        onSelect={onSelect}
-        refreshToken={sidebarRefreshToken}
-        onDataChanged={() => setSidebarRefreshToken((token) => token + 25)}
-        onOpenPluginSettings={(pluginId) => actions.openSettings("plugins", pluginId)}
-      />
-
-      <div className="sidebar-foot">
-        <button
-          type="button"
-          className="sidebar-settings-btn"
-          onClick={() => actions.openSettings()}
-          title={
-            pluginUpdateCount > 0
-              ? `ACP Remote 设置（${pluginUpdateCount} 个插件可更新）`
-              : "ACP Remote 设置"
-          }
-        >
-          <Settings size={14} />
-          ACP Remote 设置
-          {pluginUpdateCount > 0 ? (
-            <span className="sidebar-settings-badge">{pluginUpdateCount}</span>
+        <div className="sidebar-label">
+          <span>{pluginScope ? pluginScope.label : "我的工作区"}</span>
+          {pluginScope ? (
+            <button
+              type="button"
+              className="sidebar-label-clear"
+              title="显示全部工作区"
+              onClick={() => {
+                setPluginScope(null);
+                setSidebarRefreshToken((token) => token + 1);
+              }}
+            >
+              全部
+            </button>
           ) : null}
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={actions.toggleTheme}
-          title={theme === "dark" ? "切换浅色" : "切换深色"}
-          aria-label={theme === "dark" ? "切换浅色" : "切换深色"}
-        >
-          {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
+        </div>
+
+        <div className="chat-list">
+          {localGroups.length === 0 ? (
+            <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
+              <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+              <div>还没有对话</div>
+              <div style={{ marginTop: 2 }}>连接本机或服务器后点击「新对话」</div>
+            </div>
+          ) : (
+            localGroups.map((group) => {
+              const key = `local:${group.key}`;
+              const isCollapsed = Boolean(groupCollapsed[key]);
+              const baseline = workspaceSessionWatermark(group.conversations, selectedId);
+              const watermark = Math.max(baseline, sessionWatermarks[group.key] ?? 0);
+              const visibleConversations = group.conversations.slice(0, watermark);
+              const hiddenCount = group.conversations.length - visibleConversations.length;
+              const canCollapse = group.conversations.length > baseline;
+              const targetOnline = group.profileId
+                ? connections.some(
+                    (item) => item.profileId === group.profileId && item.status === "online",
+                  )
+                : onlineCount > 0;
+              const addDisabled = !targetOnline || busy;
+              return (
+                <div key={group.key} className="ws-group">
+                  <div className="ws-group-head" title={group.workspacePath}>
+                    <button
+                      type="button"
+                      className="ws-group-toggle"
+                      onClick={() => toggle(key)}
+                      aria-expanded={!isCollapsed}
+                    >
+                      {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      <span className="ws-group-name">{group.name}</span>
+                      <span className="ws-group-meta">{group.machine}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ws-group-add"
+                      title={
+                        targetOnline
+                          ? `在「${group.name}」中新建对话`
+                          : `${group.machine} 未连接，无法新建对话`
+                      }
+                      aria-label={`在「${group.name}」中新建对话`}
+                      disabled={addDisabled}
+                      onClick={() =>
+                        actions.newConversation({
+                          profileId: group.profileId,
+                          workspacePath: group.workspacePath,
+                          filesSide: group.filesSide,
+                        })
+                      }
+                    >
+                      <Plus size={13} />
+                    </button>
+                  </div>
+                  {isCollapsed
+                    ? null
+                    : visibleConversations.map((conv) => (
+                        <ConversationRow
+                          key={conv.id}
+                          id={conv.id}
+                          title={conv.title}
+                          status={conv.status}
+                          active={conv.id === selectedId}
+                          harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
+                          harnessKind={conv.harnessKind}
+                          actions={actions}
+                        />
+                      ))}
+                  {isCollapsed ? null : canCollapse ? (
+                    <button
+                      type="button"
+                      className="ws-group-more"
+                      aria-expanded={hiddenCount === 0}
+                      onClick={() => {
+                        if (hiddenCount === 0) {
+                          setSessionWatermarks((prev) => {
+                            const next = { ...prev };
+                            delete next[group.key];
+                            return next;
+                          });
+                          return;
+                        }
+                        setSessionWatermarks((prev) => ({
+                          ...prev,
+                          [group.key]:
+                            hiddenCount <= WORKSPACE_SESSION_PAGE_SIZE
+                              ? Number.POSITIVE_INFINITY
+                              : watermark + WORKSPACE_SESSION_PAGE_SIZE,
+                        }));
+                      }}
+                    >
+                      {hiddenCount === 0 ? "收起" : `展开其余 ${hiddenCount} 个会话`}
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <SidebarPluginWidgets
+          snapshot={snapshot}
+          api={api}
+          onSelect={onSelect}
+          refreshToken={sidebarRefreshToken}
+          onDataChanged={() => setSidebarRefreshToken((token) => token + 25)}
+          onOpenPluginSettings={(pluginId) => actions.openSettings("plugins", pluginId)}
+        />
+
+        <div className="sidebar-foot">
+          <button
+            type="button"
+            className="sidebar-settings-btn"
+            onClick={() => actions.openSettings()}
+            title={
+              pluginUpdateCount > 0
+                ? `设置（${pluginUpdateCount} 个插件可更新）`
+                : "设置"
+            }
+          >
+            <Settings size={14} />
+            设置
+            {pluginUpdateCount > 0 ? (
+              <span className="sidebar-settings-badge">{pluginUpdateCount}</span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={actions.toggleTheme}
+            title={theme === "dark" ? "切换浅色" : "切换深色"}
+            aria-label={theme === "dark" ? "切换浅色" : "切换深色"}
+          >
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+        </div>
       </div>
     </aside>
   );

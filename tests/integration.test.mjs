@@ -292,6 +292,11 @@ test(
   assert.equal(state.windowOptions.webPreferences.sandbox, true, "renderer sandbox stays enabled");
   assert.equal(state.windowOptions.webPreferences.contextIsolation, true);
   assert.equal(state.windowOptions.webPreferences.nodeIntegration, false);
+  assert.equal(
+    state.windowOptions.minWidth,
+    640,
+    "narrow windows are allowed because the sidebars auto-collapse",
+  );
   assert.equal(typeof state.onHeaders, "function", "CSP response hook is installed");
   let cspResponse = null;
   state.onHeaders(
@@ -315,6 +320,7 @@ test(
     assert.ok(state.handlers.has(channel), `preload invoke channel ${channel} has a main handler`);
   }
   assert.ok(invokeChannels.includes("conversation:getMessages"), "preload exposes the on-demand messages IPC");
+  assert.ok(invokeChannels.includes("app:fonts"), "preload exposes the system fonts IPC");
   assert.ok(preload.includes("conversation-message"), "preload listens for message events");
   const listenChannels = [...preload.matchAll(/ipcRenderer\.on\("([^"]+)"/g)].map((m) => m[1]);
   const mainSource = readFileSync(

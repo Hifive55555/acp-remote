@@ -108,6 +108,8 @@ export function PreviewSidebar({
   maxWidth,
   onWidthChange,
   onClose,
+  openFileRequest,
+  onOpenFileRequestHandled,
 }: {
   conversation: Conversation | SharedConversation;
   api: AcpRemoteBridge;
@@ -117,6 +119,9 @@ export function PreviewSidebar({
   maxWidth: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
+  /** A file requested by a link in the transcript; opened once per request. */
+  openFileRequest?: { path: string; token: number } | null;
+  onOpenFileRequestHandled?: () => void;
 }) {
   const shared = "shared" in conversation ? conversation.shared : null;
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
@@ -276,6 +281,19 @@ export function PreviewSidebar({
     },
     [api, conversation.id, navigatorMode],
   );
+
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
+  useEffect(() => {
+    if (!openFileRequest) return;
+    void openFileRef.current(openFileRequest.path);
+    onOpenFileRequestHandled?.();
+    // Only a new request token should trigger a file open; changing layout
+    // modes or callback identities must not reopen the file. StrictMode runs
+    // this effect twice on mount, which is safe: the reset effect cancels the
+    // first read and the second one loads the file.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFileRequest?.token]);
 
   const loadDirectory = useCallback(
     async (dirPath: string) => {

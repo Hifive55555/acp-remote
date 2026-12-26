@@ -18,6 +18,7 @@ import type {
   SharedConversation,
 } from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
+import { loadDraft, saveDraft } from "../lib/drafts";
 import { BlockList, blocksEqual } from "./Blocks";
 import { Composer } from "./Composer";
 import { Dropdown } from "./Dropdown";
@@ -200,7 +201,10 @@ export function ConversationView({
   /** Load and prepend the next older page (when hasOlderMessages is true). */
   onLoadOlder?: () => Promise<void> | void;
 }) {
-  const [draft, setDraft] = useState("");
+  const shared = "shared" in conversation ? conversation.shared : null;
+  const conversationId = conversation.id;
+  const sharedDraft = Boolean(shared);
+  const [draft, setDraft] = useState(() => loadDraft(conversationId, sharedDraft));
   const [switchTarget, setSwitchTarget] = useState("");
   const [switching, setSwitching] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -225,7 +229,6 @@ export function ConversationView({
   // latest props through this ref instead.
   const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast });
   latestCallbacks.current = { onSend, onCancel, onSetOption, onToast };
-  const shared = "shared" in conversation ? conversation.shared : null;
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -388,6 +391,14 @@ export function ConversationView({
     return true;
   }, []);
 
+  const handleDraftChange = useCallback(
+    (value: string) => {
+      setDraft(value);
+      saveDraft(conversationId, value, sharedDraft);
+    },
+    [conversationId, sharedDraft],
+  );
+
   const handleCancel = useCallback(() => {
     void latestCallbacks.current.onCancel().then((result) => {
       if (!result.ok) latestCallbacks.current.onToast(result.error || "停止失败", true);
@@ -523,10 +534,10 @@ export function ConversationView({
           ) : null}
           {conversation.messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "44px 0 20px" }}>
-              <div style={{ fontSize: 15, fontWeight: 620, marginBottom: 4 }}>
+              <div style={{ fontSize: "calc(15px * var(--ui-font-scale, 1))", fontWeight: 620, marginBottom: 4 }}>
                 和 {harnessName} 开始对话
               </div>
-              <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginBottom: 16 }}>
+              <div style={{ fontSize: "calc(12.5px * var(--ui-font-scale, 1))", color: "var(--muted-foreground)", marginBottom: 16 }}>
                 本次会话的工作区：<span style={{ fontFamily: "var(--font-mono)" }}>{shortenPath(workspacePath, 48)}</span>
               </div>
               <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
@@ -646,7 +657,7 @@ export function ConversationView({
                       </button>
                     </div>
                   ) : (
-                    <div style={{ marginTop: 6, fontSize: 12.5 }}>
+                    <div style={{ marginTop: 6, fontSize: "calc(12.5px * var(--ui-font-scale, 1))" }}>
                       当前没有其他在线的 Host。请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」中连接一个服务器。
                     </div>
                   )
@@ -688,7 +699,7 @@ export function ConversationView({
         disabled={!connected || blocked}
         blockedReason={blockedReason}
         draft={draft}
-        onDraftChange={setDraft}
+        onDraftChange={handleDraftChange}
         onSend={handleSend}
         onCancel={handleCancel}
         onSetOption={handleSetOption}

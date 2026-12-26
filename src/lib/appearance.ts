@@ -1,0 +1,105 @@
+/**
+ * Interface font preferences shared by the settings dialog and the app shell.
+ * The chosen family overrides the UI font stack; the chosen size scales every
+ * CSS font size through the --ui-font-scale custom property.
+ */
+
+export const FONT_FAMILY_STORAGE_KEY = "acp-remote-font-family";
+export const FONT_SIZE_STORAGE_KEY = "acp-remote-font-size";
+export const DEFAULT_FONT_FAMILY = "inter";
+export const SYSTEM_FONT_PREFIX = "font:";
+export const DEFAULT_FONT_SIZE = 14;
+export const MIN_FONT_SIZE = 12;
+export const MAX_FONT_SIZE = 18;
+export const FONT_SIZE_OPTIONS = [12, 13, 14, 15, 16, 17, 18] as const;
+
+export type FontFamilyOption = {
+  value: string;
+  label: string;
+  stack: string;
+};
+
+export const FONT_FAMILY_OPTIONS: FontFamilyOption[] = [
+  {
+    value: "inter",
+    label: "Inter（默认）",
+    stack:
+      '"Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+  },
+  {
+    value: "system",
+    label: "系统字体",
+    stack:
+      'system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+  },
+  {
+    value: "sans-cjk",
+    label: "思源黑体 / 黑体",
+    stack:
+      '"Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
+  },
+  {
+    value: "serif",
+    label: "衬线字体",
+    stack:
+      'Georgia, "Noto Serif CJK SC", "Songti SC", "SimSun", "Times New Roman", serif',
+  },
+  {
+    value: "mono",
+    label: "等宽字体",
+    stack:
+      '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace',
+  },
+];
+
+const FALLBACK_FONT_STACK =
+  'system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+const MAX_FONT_FAMILY_LENGTH = 120;
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
+
+/** Stored value for a system-installed font family chosen in the settings. */
+export function systemFontValue(family: string): string {
+  return `${SYSTEM_FONT_PREFIX}${family.trim()}`;
+}
+
+export function normalizeFontFamily(value: unknown): string {
+  if (typeof value !== "string") return DEFAULT_FONT_FAMILY;
+  if (FONT_FAMILY_OPTIONS.some((option) => option.value === value)) return value;
+  if (!value.startsWith(SYSTEM_FONT_PREFIX)) return DEFAULT_FONT_FAMILY;
+  const family = value.slice(SYSTEM_FONT_PREFIX.length).trim();
+  if (
+    !family ||
+    family.length > MAX_FONT_FAMILY_LENGTH ||
+    CONTROL_CHARACTERS.test(family)
+  ) {
+    return DEFAULT_FONT_FAMILY;
+  }
+  return systemFontValue(family);
+}
+
+export function fontFamilyStack(value: unknown): string {
+  const normalized = normalizeFontFamily(value);
+  const preset = FONT_FAMILY_OPTIONS.find((option) => option.value === normalized);
+  if (preset) return preset.stack;
+  const family = normalized.slice(SYSTEM_FONT_PREFIX.length);
+  const quoted = `"${family.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return `${quoted}, ${FALLBACK_FONT_STACK}`;
+}
+
+export function fontFamilyLabel(value: unknown): string {
+  const normalized = normalizeFontFamily(value);
+  const preset = FONT_FAMILY_OPTIONS.find((option) => option.value === normalized);
+  if (preset) return preset.label;
+  return normalized.slice(SYSTEM_FONT_PREFIX.length);
+}
+
+export function normalizeFontSize(value: unknown): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return DEFAULT_FONT_SIZE;
+  return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(parsed)));
+}
+
+/** CSS custom property multiplier for scaling every font size from the 14px base. */
+export function fontSizeScale(value: unknown): number {
+  return normalizeFontSize(value) / DEFAULT_FONT_SIZE;
+}

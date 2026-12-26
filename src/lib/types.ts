@@ -600,6 +600,12 @@ export type ActionResult = {
   conversationId?: string;
 };
 
+/** Per-conversation composer drafts loaded from the main process. */
+export type DraftsResult = ActionResult & { drafts?: Record<string, string> };
+
+/** Installed system font families for the appearance settings. */
+export type SystemFontsResult = ActionResult & { fonts?: string[] };
+
 export type WorkspaceEntry = {
   name: string;
   path: string;
