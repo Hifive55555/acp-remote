@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
+import { PluginDonutChart, PluginGaugeCard } from "./PluginVisuals";
 import { Spinner } from "./ui";
 
 type FormSection = Extract<PluginPanelSection, { type: "form" }>;
@@ -256,6 +257,26 @@ export function PluginPanelView({
                 );
               })}
             </div>
+          </div>
+        );
+      case "gauges":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            {section.hint ? <div className="field-hint">{section.hint}</div> : null}
+            <div className="plugin-gauges">
+              {(section.items ?? []).map((item, itemIndex) => (
+                <PluginGaugeCard key={`${item.label}-${itemIndex}`} item={item} />
+              ))}
+            </div>
+          </div>
+        );
+      case "donut":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            {section.hint ? <div className="field-hint">{section.hint}</div> : null}
+            <PluginDonutChart items={section.items ?? []} center={section.center} />
           </div>
         );
       case "table":

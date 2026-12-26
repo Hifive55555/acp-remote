@@ -116,7 +116,7 @@ export default async function activate(ctx) {
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题与导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.settings.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件设置页；在「设置 → 插件」中点击插件卡片的「设置」进入，`render` 返回与面板相同的声明式视图模型，`action` 处理表单提交 |
-| `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、进度条、提示、按钮） |
+| `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、环形仪表、进度条、提示、按钮） |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
 
@@ -175,9 +175,10 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 面板、侧栏与密钥相关协议：
 - 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action", payload: { pluginId, panelId? / sidebarId? / settingsId?, input?, action? } }`。
-- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form`、`list`（可带点击动作的条目）七种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
+- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`gauges`、`donut`、`table`、`notice`、`form`、`list`（可带点击动作的条目）九种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
+- 可视化分区：`gauges` 的每个条目是 `{ label, ratio, caption?, tone? }`，以圆环和中央百分比展示 0..1 的比例（常用于剩余额度）；`donut` 是 `{ items: [{ label, value, display?, tone? }], center? }`，按 `value` 计算并绘制占比环图与图例。`tone` 可选 `neutral | ok | warn | danger | info | violet`，缺省时使用中性色或调色板；无效比例会显示为 `—`。
 - 设置页 `render` 返回与面板相同的声明式视图模型，由「设置 → 插件 → 点击插件的设置」打开；插件配置表单应放在设置页中，面板只放展示内容。
-- 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页。
+- 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, gauges?, bars?, notice?, action? }`，其中 `gauges` 使用与面板相同的 `{ label, ratio, caption?, tone? }` 结构并以紧凑圆环展示；`action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页。
 
 ### 4.5 设置页
 
@@ -197,7 +198,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
   - 视图模型字段全部是可序列化 JSON，渲染层不认识插件内部逻辑；未来要限制 UI 插件权限或换到沙箱页面时，插件侧接口不用重写。
   - 面板输入（例如时间范围 tabs）由渲染层保存在 `input` 对象中并在重新渲染时原样传回。
 - **设置页**：插件在 `activate` 中调用 `ctx.settings.register(...)`，用于放置登录凭据、密钥等配置表单；主进程通过扩展宿主请求 `settings.render(input)`，由「设置 → 插件」中点击插件卡片的「设置」进入，视图模型和面板相同，提交走 `settings.action`。每个已安装插件的卡片都提供「设置」入口；没有设置贡献的插件会显示空状态提示。
-- **左侧栏插件位**：插件在 `activate` 中调用 `ctx.sidebar.register(...)`。渲染进程的 `SidebarPluginWidgets` 把已启用插件的侧栏组件渲染在左侧栏底部（设置按钮上方），支持指标、进度条、提示和操作按钮；`action.openPanel` 会打开对应面板弹窗，`action.openSettings: true` 会直接打开该插件的设置页。侧栏视图通常只展示摘要，不调用复杂表单。
+- **左侧栏插件位**：插件在 `activate` 中调用 `ctx.sidebar.register(...)`。渲染进程的 `SidebarPluginWidgets` 把已启用插件的侧栏组件渲染在左侧栏底部（设置按钮上方），支持指标、环形仪表、进度条、提示和操作按钮；`action.openPanel` 会打开对应面板弹窗，`action.openSettings: true` 会直接打开该插件的设置页。侧栏视图通常只展示摘要，不调用复杂表单。
 - **密钥**：`ctx.secrets` 按插件 id 隔离，存于 `<stateDir>/plugin-secrets.json`。主进程可用时用 Electron `safeStorage` 加密；不可用时以 0600 权限明文保存并在文档中说明。密钥只传回所属插件，不进入 `state.json`、会话日志、事件 payload 或状态快照。
 
 ### 4.8 插件市场上的额度公社插件：`official.quota-commons`
@@ -207,14 +208,15 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 左侧栏（摘要，位于左侧栏底部）：
 
 - 未登录时显示「请登录」按钮，点击直接打开「设置 → 插件 → 额度公社」的设置页；
-- 登录后显示今日「我的费用」「请求数」等指标、最多两条个人限额进度条，以及「详情」按钮。
+- 登录后显示今日「我的费用」「请求数」等指标；用圆环展示最紧张的个人限额（或订阅额度）的剩余比例，再用圆环展示我的费用/额度占比，以及「详情」按钮。
 
 详情面板：
 
 - 全局费用、请求数、总 Tokens、活跃成员；
-- 我的费用、请求数、Tokens、额度当量及费用占比；
-- 各渠道的个人限额进度（上限/已用/剩余/释放时间）、API 余额与订阅额度窗口；
-- 各渠道模型用量表。
+- 我的费用、请求数、Tokens、额度当量及费用/额度占比；
+- 用占比环图展示我占全站的费用或额度当量比例；
+- 各渠道的个人限额与订阅额度以圆环展示剩余比例，说明文字给出已用/剩余/上限与释放时间；低于 30% 显示警告色，低于 10% 显示危险色；
+- 各渠道用量占比进度条、API 余额、模型费用分布环图与模型用量表。
 
 实现要点：
 

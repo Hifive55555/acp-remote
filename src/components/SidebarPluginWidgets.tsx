@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
 import { PluginPanelView } from "./PluginPanelView";
+import { PluginGaugeCard, formatRatioPercent } from "./PluginVisuals";
 import { Modal, Spinner } from "./ui";
 
 type SidebarEntry = {
@@ -217,6 +218,13 @@ export function SidebarPluginWidgets({
                   ))}
                 </div>
               ) : null}
+              {view?.gauges?.length ? (
+                <div className="sidebar-plugin-gauges">
+                  {view.gauges.map((item, index) => (
+                    <PluginGaugeCard key={`${item.label}-${index}`} item={item} compact />
+                  ))}
+                </div>
+              ) : null}
               {view?.bars?.length ? (
                 <div className="sidebar-plugin-bars">
                   {view.bars.map((bar, index) => {
@@ -231,7 +239,7 @@ export function SidebarPluginWidgets({
                             {bar.label}
                           </span>
                           <span className="sidebar-plugin-bar-value">
-                            {ratio == null ? "—" : `${Math.round(ratio * 100)}%`}
+                            {formatRatioPercent(ratio)}
                           </span>
                         </div>
                         <div className="sidebar-plugin-bar-track" aria-hidden="true">
