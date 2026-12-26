@@ -408,7 +408,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - `bridge` 在 `clientBridge: false` 或 MCP 端点启动失败时为 `null`；MCP 端点启动失败不会留下无效 URL，下次 `session.create` 会重试监听。
 - `configOptions` 已由 Host 归一化：`id/name/type/currentValue/choices[{value,name,description}]`，分组选项会展平成 `组名 · 项名`。
-- `availableCommands` 是新建或恢复会话时收到的最后一份命令列表，未收到时为空数组。Host 最多按 4 个原生会话 id 暂存命令，只返回与当前会话匹配的列表。每份列表最多 256 条，按名称去重。名称不可为空或含空白、控制字符，最多 128 字符。描述和可选的 `input.hint` 分别截取前 512 和 256 字符。
+- `availableCommands` 是新建或恢复会话时收到的最后一份命令列表。若尚无通知，使用建会响应中的同名字段。两者都没有时省略该字段，显式空数组表示清空命令。Host 最多按 4 个原生会话 id 暂存命令，只返回与当前会话匹配的列表。每份列表最多 256 条，按名称去重。名称不可为空或含空白、控制字符，最多 128 字符。描述和可选的 `input.hint` 分别截取前 512 和 256 字符。
 - 会话建立后，Host 通过 `session.event` 转发 `{sessionUpdate:"available_commands_update", availableCommands, availableCommandsVersion}`。版本号从创建结果的 0 开始，每次更新加 1，仅在同一 Host 会话内比较。即使 `turnId` 为 `null`，也应按新版本替换整个列表，空列表即清空。
 - **环境变量合并**（低 → 高）：Host 进程环境（含启动时加载的 `~/.acp-remote/env`） < Harness 的 `env` < `onlyA.env`（仅 `envAllow === "A"`） < 本次请求的 `env`。Harness 进程启动后环境不可变；Host 不把这些值写入日志或落盘。
 - **only-A patch 副作用**：每次 `envAllow === "A"` 的会话启动前，Host 都会创建/刷新 `~/.acp-remote/patches/only-a.yml`（禁用 DSH 原生工具插件的 profile overlay）；该文件由 Host 维护，不随插件同步，也不写入插件目录。Host 不按 Harness `kind` 判断，也不会自动向 Harness 参数追加 `--patch`；需要该 overlay 的 Harness 应在 `onlyA.args` 中用 `$HOME` 引用它（官方 `official.harness-dsh` 即如此）。

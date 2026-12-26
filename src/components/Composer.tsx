@@ -1,5 +1,5 @@
 import { Cpu, Paperclip, Send, Square, X } from "lucide-react";
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { addAttachments, attachmentIssue, type SelectedFile } from "../lib/composer";
 import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
@@ -63,12 +63,10 @@ export const Composer = memo(function Composer({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const modelId = useId();
   const [files, setFiles] = useState<SelectedFile[]>([]);
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const [help, setHelp] = useState(false);
   const caps = conversation.promptCapabilities;
   const unavailable = "shared" in conversation ? "共享会话暂不支持附件"
     : caps?.attachments === false ? "当前 Host 不支持附件，请先升级" : null;
@@ -81,13 +79,6 @@ export const Composer = memo(function Composer({
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
     api, conversation, textarea: textareaRef, draft, onDraftChange,
-    allowAttachments: !locked && !unavailable,
-    allowModel: !locked && !busy && !running && conversation.configOptions.some((option) => option.id === "model"),
-    onAction: (name) => {
-      if (name === "help") setHelp(true);
-      if (name === "attach") inputRef.current?.click();
-      if (name === "model") document.getElementById(modelId)?.click();
-    },
   });
 
   useEffect(() => {
@@ -112,7 +103,7 @@ export const Composer = memo(function Composer({
   };
 
   const submit = async () => {
-    if (!canSend || suggestions.runLocal(draft.trim())) return;
+    if (!canSend) return;
     setSending(true);
     setError("");
     try {
@@ -120,7 +111,6 @@ export const Composer = memo(function Composer({
       if (await onSend(draft.trim(), attachments.length ? attachments : undefined)) {
         onDraftChange("");
         setFiles([]);
-        setHelp(false);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "发送失败");
@@ -142,12 +132,6 @@ export const Composer = memo(function Composer({
             event.preventDefault();
             void attach(event.dataTransfer.files);
           }}>
-          {help && (
-            <div className="composer-hint">
-              / 选择命令，@ 引用工作区路径。↑↓ 选择，Tab 或 Enter 补全，Esc 关闭，Shift+Enter 换行。
-              <button type="button" className="icon-btn" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={13} /></button>
-            </div>
-          )}
           {files.length > 0 && (
             <>
               <div className="composer-files">
@@ -230,7 +214,6 @@ export const Composer = memo(function Composer({
                     <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
                   ) : null}
                   <Dropdown
-                    id={option.id === "model" ? modelId : undefined}
                     className="composer-select"
                     value={option.currentValue ?? ""}
                     disabled={running || busy || sending || blocked}
@@ -287,6 +270,9 @@ export const Composer = memo(function Composer({
   previous.conversation.cancelling === next.conversation.cancelling &&
   previous.conversation.harnessLabel === next.conversation.harnessLabel &&
   previous.conversation.harnessKind === next.conversation.harnessKind &&
+  previous.conversation.hostSessionActive === next.conversation.hostSessionActive &&
+  previous.conversation.agentInfo?.name === next.conversation.agentInfo?.name &&
+  previous.conversation.agentInfo?.version === next.conversation.agentInfo?.version &&
   previous.conversation.hostName === next.conversation.hostName &&
   ("shared" in previous.conversation) === ("shared" in next.conversation) &&
   JSON.stringify(previous.conversation.promptCapabilities) === JSON.stringify(next.conversation.promptCapabilities) &&

@@ -5,6 +5,7 @@ import {
   attachmentIssue,
   commandSuggestions,
   completionAt,
+  nativeCommands,
   pathSuggestions,
 } from "../src/lib/composer.ts";
 
@@ -16,16 +17,31 @@ test("composer: slash completion preserves agent names, hints and native precede
     { name: "$repo:review", description: "Review", input: { hint: "[path]" } },
   ];
   assert.deepEqual(atEnd(" /$repo:"), { kind: "command", start: 1, query: "$repo:" });
-  assert.deepEqual(commandSuggestions(commands, "$rep", true, true), [
+  assert.deepEqual(commandSuggestions(commands, "$rep"), [
     { kind: "harness", name: "$repo:review", detail: "[path] · Review" },
   ]);
-  assert.deepEqual(commandSuggestions(commands, "help", false, false).map((item) => item.kind),
-    ["harness", "local"]);
-  assert.deepEqual(commandSuggestions([], "", false, false).map((item) => item.name), ["help"]);
-  assert.deepEqual(commandSuggestions([], "", true, true).map((item) => item.name), ["help", "attach", "model"]);
-  assert.deepEqual(commandSuggestions(commands, "tmp/test", true, true), []);
+  assert.deepEqual(commandSuggestions(commands, "help").map((item) => item.kind), ["harness"]);
+  assert.deepEqual(commandSuggestions([], ""), []);
+  assert.deepEqual(commandSuggestions(commands, "tmp/test"), []);
   assert.equal(atEnd("text /review"), null);
   assert.equal(atEnd("/review arg"), null);
+});
+
+test("native commands follow the connected adapter and explicit updates always replace hints", () => {
+  const codex = { hostSessionActive: true, agentInfo: { name: "@agentclientprotocol/codex-acp", version: "2.17.0" } };
+  const claude = { hostSessionActive: true, agentInfo: { name: "@agentclientprotocol/claude-agent-acp", version: "0.119.2" } };
+  for (const agent of [claude, codex]) {
+    const names = nativeCommands(agent).map(({ name }) => name);
+    assert.ok(names.includes("compact") && names.includes("goal"));
+    assert.deepEqual(nativeCommands({ ...agent, hostSessionActive: false }), []);
+    assert.deepEqual(nativeCommands({ ...agent, availableCommands: [] }), []);
+    const live = [{ name: "project:command", description: "From session" }];
+    assert.deepEqual(nativeCommands({ ...agent, availableCommands: live }), live);
+  }
+  assert.equal(commandSuggestions(nativeCommands(codex), "review").length, 3);
+  assert.equal(commandSuggestions(nativeCommands(claude), "review").length, 0);
+  assert.deepEqual(nativeCommands({ ...codex, agentInfo: { ...codex.agentInfo, version: "unknown" } }), []);
+  assert.deepEqual(nativeCommands({ hostSessionActive: true, agentInfo: { name: "deepseek-harness-acp" } }), []);
 });
 
 test("composer: path completions use the current mention and quote paths with spaces", () => {

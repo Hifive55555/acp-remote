@@ -24,30 +24,50 @@ export function completionAt(text: string, caret: number): Completion | null {
 }
 
 export type Suggestion = {
-  kind: "harness" | "local" | "file" | "directory";
+  kind: "harness" | "file" | "directory";
   name: string;
   detail?: string;
   insert?: string;
 };
 
-export function commandSuggestions(
-  commands: Conversation["availableCommands"],
-  query: string,
-  allowAttachments: boolean,
-  allowModel: boolean,
-): Suggestion[] {
-  const items: Suggestion[] = [
-    { kind: "local", name: "help", detail: "查看输入快捷键和用法" },
-  ];
-  if (allowAttachments) items.push({ kind: "local", name: "attach", detail: "选择本机文件作为附件" });
-  if (allowModel) items.push({ kind: "local", name: "model", detail: "切换当前模型" });
-  for (const { name, description, input } of commands ?? []) {
-    items.push({ kind: "harness", name, detail: [input?.hint, description].filter(Boolean).join(" · ") });
-  }
-  // An exact native match wins over an identically named client action.
-  const rank = (item: Suggestion) => item.name !== query ? 2 : item.kind === "harness" ? 0 : 1;
-  return items.filter((item) => item.name.toLowerCase().startsWith(query.toLowerCase()))
-    .sort((a, b) => rank(a) - rank(b));
+// Verified against the adapters' ACP handlers, not their interactive CLI menus.
+// These hints are only used until a live session advertises its own list.
+type Commands = NonNullable<Conversation["availableCommands"]>;
+const codexCommands: Commands = [
+  { name: "compact", description: "压缩当前会话上下文" },
+  { name: "goal", description: "查看或设置目标", input: { hint: "[目标 | clear | pause | resume]" } },
+  { name: "plan", description: "切换计划模式" },
+  { name: "status", description: "查看会话配置与用量" },
+  { name: "mcp", description: "查看或重连 MCP 服务" },
+  { name: "skills", description: "列出可用技能" },
+  { name: "review", description: "审查改动", input: { hint: "[审查要求]" } },
+  { name: "review-branch", description: "对比分支审查", input: { hint: "<分支>" } },
+  { name: "review-commit", description: "审查提交", input: { hint: "<提交 SHA>" } },
+  { name: "rename", description: "重命名会话", input: { hint: "<名称>" } },
+  { name: "logout", description: "退出 Codex 登录" },
+];
+const claudeCommands: Commands = [
+  { name: "compact", description: "压缩会话上下文", input: { hint: "[保留重点]" } },
+  { name: "goal", description: "设置或清除目标", input: { hint: "<目标 | clear>" } },
+];
+
+export function nativeCommands(session: Pick<Conversation, "availableCommands" | "agentInfo" | "hostSessionActive">): Commands {
+  if (session.hostSessionActive === false) return [];
+  if (session.availableCommands) return session.availableCommands;
+  if (!session.hostSessionActive) return [];
+  const agent = session.agentInfo;
+  if (agent?.name === "@agentclientprotocol/codex-acp" && agent.version === "2.17.0") return codexCommands;
+  if (agent?.name === "@agentclientprotocol/claude-agent-acp" && agent.version === "0.119.2") return claudeCommands;
+  return [];
+}
+
+export function commandSuggestions(commands: Commands, query: string): Suggestion[] {
+  const prefix = query.toLowerCase();
+  return commands.filter(({ name }) => name.toLowerCase().startsWith(prefix))
+    .map(({ name, description, input }) => ({
+      kind: "harness" as const, name, detail: [input?.hint, description].filter(Boolean).join(" · "),
+    }))
+    .sort((a, b) => Number(b.name === query) - Number(a.name === query));
 }
 
 export function pathSuggestions(entries: WorkspaceEntry[], query: string): Suggestion[] {

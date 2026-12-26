@@ -3048,14 +3048,16 @@ async function handleRequest(msg) {
           const init = await session.initialize();
           let created;
           if (resumeNativeId) {
-            await session.resumeSession(resumeNativeId);
-            created = { sessionId: resumeNativeId };
+            created = await session.resumeSession(resumeNativeId);
           } else {
             created = await session.newSession();
           }
           sessions.set(sessionId, session);
           session.registered = true;
-          const availableCommands = session.initialCommands.get(session.acpSessionId) || [];
+          // An explicit empty update clears commands, even if the adapter
+          // provided a list in its new/resume response.
+          const availableCommands = session.initialCommands.get(session.acpSessionId)
+            ?? (Array.isArray(created.availableCommands) ? normalizeAvailableCommands(created.availableCommands) : undefined);
           session.initialCommands.clear();
           send({
             id,

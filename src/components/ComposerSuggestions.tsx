@@ -1,7 +1,7 @@
 import { FileText, Folder, Slash } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import { commandSuggestions, completionAt, pathSuggestions, type Suggestion } from "../lib/composer";
+import { commandSuggestions, completionAt, nativeCommands, pathSuggestions, type Suggestion } from "../lib/composer";
 import type { Conversation, WorkspaceListResult } from "../lib/types";
 
 function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
@@ -25,16 +25,13 @@ function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
 }
 
 export function useComposerSuggestions({
-  api, conversation, textarea, draft, onDraftChange, allowAttachments, allowModel, onAction,
+  api, conversation, textarea, draft, onDraftChange,
 }: {
   api: AcpRemoteBridge;
   conversation: Conversation;
   textarea: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   onDraftChange: (text: string) => void;
-  allowAttachments: boolean;
-  allowModel: boolean;
-  onAction: (name: string) => void;
 }) {
   const id = useId();
   const nextCaret = useRef<number | null>(null);
@@ -42,11 +39,29 @@ export function useComposerSuggestions({
   const [index, setIndex] = useState(0);
   const completion = caret == null ? null : completionAt(draft, caret);
   const listing = useDirectory(api, conversation.id, completion?.kind === "path" ? completion.directory : undefined);
-  const commands = conversation.availableCommands;
+  const commands = nativeCommands(conversation);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState("");
+  const lazy = conversation.hostSessionActive === false && !("shared" in conversation);
+  const loading = connecting || conversation.status === "starting";
+  const connect = async () => {
+    if (loading) return;
+    setConnecting(true);
+    setConnectError("");
+    try {
+      const result = await api.connectSession(conversation.id);
+      if (!result.ok) setConnectError(result.error || "恢复会话失败");
+    } catch {
+      setConnectError("无法连接 Harness");
+    } finally {
+      setConnecting(false);
+    }
+  };
   const items = completion?.kind === "command"
-    ? commandSuggestions(commands, completion.query, allowAttachments, allowModel)
+    ? commandSuggestions(commands, completion.query)
     : completion?.kind === "path" ? pathSuggestions(listing?.entries ?? [], completion.query) : [];
-  const open = items.length > 0 || completion?.kind === "path";
+  const open = completion?.kind === "path" || (completion?.kind === "command" &&
+    (items.length > 0 || !completion.query || (lazy && !completion.query.includes("/"))));
   const active = index < items.length ? index : 0;
   const selectedId = items.length ? `${id}-${active}` : undefined;
 
@@ -70,12 +85,6 @@ export function useComposerSuggestions({
     const before = draft.slice(0, completion.start);
     const after = draft.slice(caret);
     setIndex(0);
-    if (item.kind === "local") {
-      setCaret(null);
-      onDraftChange(before + after.trimStart());
-      onAction(item.name);
-      return;
-    }
     const value = before + (item.insert ?? `/${item.name}`);
     const dir = item.kind === "directory";
     const suffix = !dir && !after ? " " : "";
@@ -89,25 +98,17 @@ export function useComposerSuggestions({
     const { key } = event;
     if (key === "Escape") {
       setCaret(null);
+    } else if (completion?.kind === "command" && lazy && (key === "Tab" || key === "Enter")) {
+      void connect();
     } else if (items.length && (key === "ArrowDown" || key === "ArrowUp")) {
       setIndex((active + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
     } else if (items.length && (key === "Tab" || key === "Enter")) {
       choose(items[active]);
-    } else if (!(key === "Enter" && !listing && completion?.kind === "path")) {
+    } else if (!(key === "Enter" && !items.length &&
+      (completion?.kind === "command" || (!listing && completion?.kind === "path")))) {
       return false;
     }
     event.preventDefault();
-    return true;
-  };
-
-  // Typed local commands also work via the send button or after closing the menu.
-  const runLocal = (text: string) => {
-    if (!/^\/\S+$/.test(text)) return false;
-    const [match] = commandSuggestions(commands, text.slice(1), allowAttachments, allowModel);
-    if (match?.kind !== "local" || text !== `/${match.name}`) return false;
-    setCaret(null);
-    onDraftChange("");
-    onAction(match.name);
     return true;
   };
 
@@ -115,11 +116,21 @@ export function useComposerSuggestions({
     <div id={id} className="composer-suggestions" role="listbox"
       aria-label={completion?.kind === "path" ? "工作区文件" : "命令"}
       onMouseDown={(event) => event.preventDefault()}>
-      {!items.length && <div className="composer-hint" role="status">
+      {completion?.kind === "command" && !items.length && (
+        lazy ? <button type="button" role="option" aria-selected disabled={loading} onClick={() => void connect()}>
+          {loading ? "正在加载 Harness 命令…" : "连接会话并加载原生命令"}
+          {connectError && <span>{connectError}</span>}
+        </button> : <div className="composer-hint" role="status">
+          {conversation.agentInfo?.name === "deepseek-harness-acp"
+            ? "当前 DSH 会话未提供原生斜杠命令"
+            : "当前会话尚未发布原生斜杠命令"}
+        </div>
+      )}
+      {completion?.kind === "path" && !items.length && <div className="composer-hint" role="status">
         {!listing ? "正在读取目录…" : listing.error || "没有匹配的文件"}
       </div>}
       {items.map((item, i) => {
-        const isCommand = item.kind === "local" || item.kind === "harness";
+        const isCommand = item.kind === "harness";
         const Icon = isCommand ? Slash : item.kind === "directory" ? Folder : FileText;
         return (
           <button type="button" key={`${item.kind}:${item.name}`} id={`${id}-${i}`}
@@ -128,14 +139,14 @@ export function useComposerSuggestions({
             <Icon size={13} />
             <span>{isCommand ? "/" : ""}{item.name}</span>
             <span>{item.detail}</span>
-            {isCommand && <small>{item.kind === "local" ? "ACP Remote" : conversation.harnessKind}</small>}
+            {isCommand && <small>{conversation.harnessKind}</small>}
           </button>
         );
       })}
     </div>
   );
   return {
-    popup, intercept, track, runLocal,
+    popup, intercept, track,
     textareaProps: {
       "aria-controls": open ? id : undefined,
       "aria-activedescendant": selectedId,
