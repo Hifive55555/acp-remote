@@ -428,7 +428,10 @@ export function createDemoBridge(): AcpRemoteBridge {
         apiVersion: 1,
         permissions: ["network"],
         enabled: true,
-        panels: [{ id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" }],
+        panels: [
+          { id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" },
+          { id: "api-keys", title: "API 密钥", description: "管理当前账号的 API 密钥" },
+        ],
         sidebar: [{ id: "quota", title: "额度公社", description: "今日用量与个人限额" }],
         settings: [{ id: "credentials", title: "登录凭据", description: "配置额度公社登录凭据" }],
         valid: true,
@@ -798,7 +801,56 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
-    renderPluginPanel: async (_pluginId, _panelId) => {
+    renderPluginPanel: async (_pluginId, panelId) => {
+      if (panelId === "api-keys") {
+        const keysView: PluginPanelView = {
+          title: "API 密钥",
+          description: "演示模式：展示 API 密钥管理页，不会连接真实网关。",
+          sections: [
+            {
+              type: "form",
+              id: "create-key",
+              title: "新建 API 密钥",
+              hint: "密钥留空将自动生成；渠道和模型组 ID 用逗号分隔，留空表示不限。",
+              submitLabel: "创建密钥",
+              fields: [
+                {
+                  name: "api_key",
+                  label: "密钥（可选）",
+                  type: "text",
+                  placeholder: "留空自动生成",
+                },
+                { name: "channels", label: "渠道 ID（可选）", type: "text", placeholder: "例如 1, 2" },
+                {
+                  name: "model_groups",
+                  label: "模型组 ID（可选）",
+                  type: "text",
+                  placeholder: "例如 3, 4",
+                },
+              ],
+            },
+            {
+              type: "list",
+              title: "已有密钥（1）",
+              hint: "演示数据；真实应用中点击密钥可查看、显示、编辑或删除。",
+              items: [
+                {
+                  id: "101",
+                  title: "sk-te…mnop",
+                  subtitle: "#101 · 渠道 1, 2 · 模型组 3 · 创建 12/20 16:00",
+                  meta: "管理",
+                },
+              ],
+            },
+            {
+              type: "notice",
+              tone: "info",
+              text: "演示模式：请在真实应用中登录额度公社后管理 API 密钥。",
+            },
+          ],
+        };
+        return { ok: true, view: keysView };
+      }
       const view: PluginPanelView = {
         title: "额度公社",
         description: "演示模式：展示示例额度数据，不会请求真实网关。",
@@ -1007,7 +1059,10 @@ export function createDemoBridge(): AcpRemoteBridge {
                 tone: "info",
               },
             ],
-            action: { id: "details", label: "详情", openPanel: "quota" },
+            actions: [
+              { id: "details", label: "详情", openPanel: "quota" },
+              { id: "keys", label: "API 密钥", openPanel: "api-keys" },
+            ],
           },
         };
       }
