@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包）。
+> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包，以及把内置 DSH 迁为官方插件 `official.harness-dsh`）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
@@ -19,9 +19,9 @@
   - 插件设置页贡献（在 ACP 设置 → 插件中进入）、插件面板贡献（用于详情等展示页）与左侧栏插件位（`ctx.sidebar`），均为声明式视图模型，由宿主统一渲染；
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
-  - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到在线且支持 `capabilities.harnessSync` 的 Host（本机或 SSH），Host 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）；
+  - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到在线且支持 `capabilities.harnessSync` 的 Host（本机或 SSH），Host 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）；DSH 已从 Host 内置列表迁出，改由官方插件 `official.harness-dsh` 贡献（见 §4.11）；
   - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）、进入每个插件的设置页与插件市场安装/更新；插件面板（展示页）仍通过侧栏或弹窗打开。
-- 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）和 `official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）。
+- 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）、`official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）和 `official.harness-dsh`（官方 DeepSeek Harness 插件，见 §4.11）。
 - 连接方式插件化、主题插件、统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 描述符与 ACP 适配器包已经可以由插件贡献（见 §4.9）。
 
 ## 2. 可以借鉴的成熟做法
@@ -228,6 +228,8 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 插件可以在激活时通过 `ctx.harnesses.register(contribution)` 声明 ACP Harness，并可选地携带一组自包含的 Node ACP 适配器文件。控制器把当前所有已启用插件的贡献**全量同步**给每个在线且支持 `capabilities.harnessSync` 的 Host（本机 localhost 或 SSH 远程），Host 把适配器文件和注册表落盘到自己的 `~/.acp-remote/` 下，并把它们作为 `source: "plugin"` 的 Harness 加入 `hello` / `harness.list`。现有的 Harness 列表、新建会话、切换 Host 等界面与流程不需要改动，插件 Harness 自动出现。
 
+原有的内置 DSH 已迁移为官方插件 `official.harness-dsh`：Host 内置列表只保留 `codex` / `claude` / `antigravity`，`dsh` 的 Harness 描述由插件贡献（迁移细节见 §4.11）。
+
 #### 4.9.1 描述符
 
 ```js
@@ -253,7 +255,7 @@ export default async function activate(ctx) {
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `id` | 是 | 实例唯一 id，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；不能与内置 Harness（`dsh`、`codex`、`claude`、`antigravity`）或 `~/.acp-remote/harnesses.json` 中自定义 Harness 的 id 冲突。 |
+| `id` | 是 | 实例唯一 id，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；不能与内置 Harness（`codex`、`claude`、`antigravity`）或 `~/.acp-remote/harnesses.json` 中自定义 Harness 的 id 冲突。`dsh` 不在内置列表中，插件可以注册 `id: "dsh"`（多个插件都注册仍按跨插件冲突处理）。 |
 | `kind` | 是 | Harness 类型，同样匹配上述 id 规则，也不能与内置/自定义 Harness 的 kind 冲突。 |
 | `name` | 是 | 显示名，非空字符串，最长 120 字符。 |
 | `description` | 否 | 描述文本（当前保存于描述符与 Host 注册表，不放入 `harness.list` 项）。 |
@@ -296,7 +298,7 @@ export default async function activate(ctx) {
 #### 4.9.4 仅 A 环境（onlyA）策略
 
 - 插件 Harness 声明 `supportsOnlyA: true` 时，必须提供非空的 `onlyA.args` 或 `onlyA.env`；否则核心归一化与 Host `harness.sync` 都会拒绝该贡献（Host 注册表中 `supportsOnlyA` 也按“存在 `onlyA.args`/`onlyA.env`”计算）。这防止插件 Harness 在没有隐藏 B 原生工具措施的情况下声称支持仅 A。
-- 当 `envAllow === "A"` 时：Host 先要求 `supportsOnlyA` 为真，否则返回 `EUNSUPPORTED`；若描述符带 `onlyA`，追加 `onlyA.args` 并合并 `onlyA.env`；`kind === "dsh"` 的内置特例仍会追加 `--patch ~/.acp-remote/patches/only-a.yml`。
+- 当 `envAllow === "A"` 时：Host 先要求 `supportsOnlyA` 为真，否则返回 `EUNSUPPORTED`；`harness.args` 与 `onlyA.args` 中的 `$HOME` / `${HOME}` 会先在 Host 侧展开为服务器用户主目录（只替换这两个变量，不经过 shell）；若描述符带 `onlyA`，追加展开后的 `onlyA.args` 并合并 `onlyA.env`；`kind === "dsh"` 时 Host 仍会确保 `~/.acp-remote/patches/only-a.yml` 存在，并且只有当展开后的 `onlyA.args` 不含 `--patch` / `--patch=` 时才自动追加 `--patch <该文件>`。官方 `official.harness-dsh` 的 `onlyA.args` 已显式包含 `--patch $HOME/.acp-remote/patches/only-a.yml`，所以不会重复追加；这只是对旧式/手工 `kind: "dsh"` 的向后兼容。
 - 手工 `~/.acp-remote/harnesses.json` 自定义 Harness 保持旧行为：仍可只声明 `"supportsOnlyA": true` 而不提供 `onlyA`（由用户自行保证能隐藏原生工具）；同时支持可选的 `onlyA` 和 `version` 字段。
 - Host 只能执行描述符声明的参数/环境策略，无法验证适配器是否真的隐藏了原生工具；这是插件作者的责任与信任边界。
 
@@ -322,6 +324,7 @@ export default async function activate(ctx) {
 - **可信代码与 Host 范围**：启用带 Harness 的插件后，其描述符与适配器文件会被同步到所有已连接且支持 `harnessSync` 的 Host；插件代码与适配器代码在这些 Host 上执行。当前**没有按插件选择目标 Host 的授权/白名单**，也没有适配器签名、审核或沙箱；安装/启用插件等同于信任它能在这些 Host 上运行。只给特定 Host 安装插件不受支持。
 - **无任意 UI**：只贡献 Harness 与适配器，不提供 Harness 专属界面/设置表单；插件 Harness 复用现有 Harness 列表与新建会话界面。
 - **onlyA 由插件负责**：Host 只执行 `onlyA` 参数/环境策略，无法验证适配器是否真的隐藏原生工具。
+- **DSH 现在由插件提供**：内置 DSH 已移除，`dsh` 的 Harness 描述、参数与 onlyA 策略来自 `official.harness-dsh`。升级后需在插件市场安装并启用该插件，且本机/服务器仍要能运行 `dsh` 命令；否则不会出现 DSH，或会以 `available: false` 列出（`未找到命令 dsh`）。插件不带可执行文件，也不会自动安装。
 - **密钥与运行中会话**：密钥只映射为环境变量；运行中会话环境不可变，没有自动重启/恢复或统一凭据切换（见 §7）。密钥缺失会导致新会话创建失败。
 - **手工 `plugin-harnesses/` 目录**：由同步独占管理，不是用户配置入口；自定义 Harness 仍应写 `harnesses.json`。
 
@@ -336,6 +339,23 @@ export default async function activate(ctx) {
 - Host 启动 Harness 时运行 `adapter.mjs`（独立 ACP 进程，不是插件宿主内代码），适配器用 `?client=mobile` 连接 SmartRouter 网关，翻译 ACP 的 `session/new`、`session/resume`、`session/load`、`session/prompt`、`session/cancel`、`session/request_permission`、`session/set_config_option` 到网关 REST `/v1/*` 与 WS 帧。
 
 关联会话不会立即启动 Harness，首次发送消息时才按需恢复 SmartRouter 原生会话；插件同步时会导入/刷新历史与标题。限制（仅本机 Host、外部新消息按刷新周期同步、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
+
+### 4.11 官方 Harness 插件：`official.harness-dsh`
+
+`official.harness-dsh` 是插件市场里的官方 DeepSeek Harness（DSH）插件，也是第一个 Harness 插件：源码在独立市场仓库 `acp-remote-extensions/plugins/official-harness-dsh`，版本 `0.1.0`，要求 `engines.acpRemote: ">=0.1.0-beta.2"`。它不携带 ACP 适配器文件（DSH 的 ACP 适配就是 `dsh --profile acp` 本身），只通过 `ctx.harnesses.register` 贡献一个命令型 Harness：
+
+- `id` / `kind` 均为 `dsh`，名称 DeepSeek Harness，`command: "dsh"`，`args: ["--profile", "acp"]`，`versionArgs: ["--version"]`；
+- `supportsOnlyA: true`，`onlyA.args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]`。`$HOME` 由 Host 在 `session.create` 时展开；Host 继续维护 `~/.acp-remote/patches/only-a.yml`，不会把 patch 内容搬进插件（见 §4.9.4）。
+
+迁移前后差异：
+
+- **之前**：Host 的 `KNOWN_HARNESSES` 内置 `kind: "dsh"`；只要 Host 找到 `dsh` 命令就会列出 `source: "builtin"` 的 DSH，`envAllow: "A"` 时由 Host 自动追加 `--patch`。
+- **之后**：内置列表只保留 `codex` / `claude` / `antigravity`；DSH 由插件经 `harness.sync` 注册并以 `source: "plugin"` 出现。插件贡献 `id`/`kind = dsh` 现在被接受（跨插件重复、与内置/自定义冲突仍会被拒绝）。
+- **onlyA 语义**：`harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 由 Host 展开；`kind: "dsh"` 仍确保 patch 文件存在，但仅在展开后的 `onlyA.args` 不含 `--patch` / `--patch=` 时才自动追加 `--patch <path>`。官方插件自带 `--patch`，因此只出现一次；手工 `harnesses.json` 里的旧式 `kind: "dsh"` 仍会自动补 `--patch`。
+- **兼容性**：ACP Remote `0.1.0-beta.1` 及更早版本在插件市场里会看到该条目为“不兼容”并拒绝安装；旧 Host（无 `harnessSync`）看不到插件 DSH，需先升级 Host。
+- **升级注意**：升级到移出内置 DSH 的版本后，已有 DSH 会话会因找不到 Harness 而被阻塞/标记为无法继续；本版**不会自动从市场安装**该插件，需要用户在「设置 → 插件」中安装并启用 `official.harness-dsh`。启用后同 `kind: "dsh"` 的已有会话继续可用。
+
+测试：`tests/harness-dsh-market.test.mjs` 从已构建市场安装该插件，覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 DSH，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖 `kind: "dsh"` 的 `$HOME` 展开、唯一 `--patch`、Host patch 文件写出与旧式自动追加。市场构建缺失时该测试会跳过。
 
 ## 5. 插件类型与内核边界
 
@@ -427,7 +447,7 @@ export default async function activate(ctx) {
 ## 8. 阶段路线
 
 - **Phase 0（前置整理，未做）**：把 `Controller` 对 Host 的调用抽象成会话后端接口；整理统一事件；把连接能力声明从硬编码中抽出。
-- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
+- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、DSH 从内置迁出为官方插件（§4.11）、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
 - **Phase 2**：连接提供者（先 SSH 官方插件）、主题、工具、配置 Schema 表单、声明式 UI 贡献。
 - **Phase 3**：插件市场发布/发布者/签名/审核/权限分级（索引与下载已完成，见 §11）、沙箱 UI 页面、AI 编写插件的模板与校验工具。
 - **独立线**：统一供应商管理（按 §7 确认后立项）。
@@ -489,7 +509,7 @@ export default async function activate(ctx) {
 - **更新提醒**：应用启动后后台检查一次插件市场，若有已安装且兼容的插件可更新，会弹出 toast 提醒，并在左侧栏设置按钮、设置页「插件」分页和已安装插件列表中显示可更新标记；在设置页刷新市场或完成安装/更新后同步刷新提醒状态。
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
-- **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
+- **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。当前官方市场发布 `official.session-title`、`official.quota-commons`、`official.smartrouter` 与 `official.harness-dsh`（要求 ACP Remote `>=0.1.0-beta.2`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 

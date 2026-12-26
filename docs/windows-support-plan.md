@@ -15,7 +15,7 @@
 | 本机模式 | 客户端自己当服务器，Harness 直接跑在这台 Windows 上 | ✅ 完整支持 |
 | 连接远程服务器 B | 通过 SSH 连到 Linux 服务器，发起对话、审批工具、看流式输出 | ✅ 完整支持 |
 | 文件在 B · 仅 B 环境 | 工作区在服务器上，Harness 只用 B 的原生工具 | ✅ |
-| 文件在 A · 仅 A 环境 | 文件在 Windows，命令也只在 Windows 上跑（目前仅 DSH 支持） | ✅ |
+| 文件在 A · 仅 A 环境 | 文件在 Windows，命令也只在 Windows 上跑（目前由安装 `official.harness-dsh` 后的 DSH 支持） | ✅ |
 | 文件在 A · A+B 共享 | 文件在 Windows，B 上的 Harness 通过挂载直接读写它 | ⏳ 放到第三阶段（原因见下） |
 | 服务器 B 是 Windows | 把 B 也换成 Windows 服务器 | ❌ 本期不做 |
 

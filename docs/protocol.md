@@ -182,10 +182,22 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
     },
     "harnesses": [
       {
+        "id": "codex",
+        "kind": "codex",
+        "name": "Codex ACP",
+        "source": "builtin",
+        "command": "/usr/local/bin/codex-acp",
+        "args": [],
+        "available": true,
+        "version": "2.17.0",
+        "supportsOnlyA": false
+      },
+      {
         "id": "dsh",
         "kind": "dsh",
         "name": "DeepSeek Harness",
-        "source": "builtin",
+        "source": "plugin",
+        "pluginId": "official.harness-dsh",
         "command": "/usr/local/bin/dsh",
         "args": ["--profile", "acp"],
         "available": true,
@@ -290,7 +302,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | 字段 | 说明 |
 | --- | --- |
 | `id` | 实例唯一 id（内置取 `kind`；自定义默认取 `kind`，重名时追加 `-2` 等；插件 Harness 使用描述符声明的 `id`）。 |
-| `kind` | Harness 类型（`dsh`、`codex`、`claude`、`antigravity` 或自定义/插件声明的 kind）。 |
+| `kind` | Harness 类型（内置 `codex`、`claude`、`antigravity`；`dsh` 由官方插件 `official.harness-dsh` 贡献；或自定义/插件声明的 kind）。 |
 | `name` | 显示名。 |
 | `source` | `"builtin"`、`"custom"`（来自 `~/.acp-remote/harnesses.json`）或 `"plugin"`（由 `harness.sync` 部署的插件 Harness）。 |
 | `command` | 找到时的可执行路径；找不到时为原始命令名（Windows 上可能是 `dsh.cmd` 的完整路径）。适配器型插件 Harness 为 Host 解析到的 Node 可执行文件；启动命令与参数已解析到 `command`/`args`。 |
@@ -298,8 +310,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `available` | 是否找到可执行文件/适配器入口可用；`false` 时 `error` 给出原因（如 `未找到命令 dsh`）。插件适配器入口缺失时该项在发现阶段被跳过，而不是以 `available: false` 出现。 |
 | `version` | 版本字符串，可能为 `null`。插件 Harness 声明 `version` 时优先使用；适配器型未声明时用 `node <入口> ...versionArgs` 探测（没有 `versionArgs` 则为 `null`）；命令型沿用 `versionArgs`（默认 `["--version"]`）探测。自定义 Harness 也可用 `version` 覆盖探测结果。 |
 | `env` | 自定义与插件 Harness 可能带：附加环境变量。键必须是标识符形式（`[A-Za-z_][A-Za-z0-9_]*`），值只接受字符串/数字/布尔并统一转成字符串；其它条目被忽略，最多 100 项。插件 Harness 写入注册表的 `env` 为明文，不应包含密钥。 |
-| `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）。内置 DSH 为 `true`，其余内置默认 `false`；自定义 Harness 取声明的 `supportsOnlyA`；插件 Harness 取 `onlyA` 策略是否存在（`Boolean(onlyA)`）。 |
-| `onlyA` | 仅自定义/插件 Harness 可能带：`{ args: string[], env?: object }`；仅当 `session.create` 的 `envAllow === "A"` 时由 Host 追加 `args` 并合并 `env`。手工 `harnesses.json` 仍可只声明 `supportsOnlyA: true` 而不提供 `onlyA`；插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`。 |
+| `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）。内置 `codex` / `claude` / `antigravity` 默认 `false`；自定义 Harness 取声明的 `supportsOnlyA`；插件 Harness 取 `onlyA` 策略是否存在（`Boolean(onlyA)`，官方 `official.harness-dsh` 为 `true`）。 |
+| `onlyA` | 仅自定义/插件 Harness 可能带：`{ args: string[], env?: object }`；仅当 `session.create` 的 `envAllow === "A"` 时由 Host **先展开 `args` 中的 `$HOME` / `${HOME}`** 再追加，并合并 `env`。手工 `harnesses.json` 仍可只声明 `supportsOnlyA: true` 而不提供 `onlyA`；插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`。 |
 | `secrets` | 仅插件 Harness 可能带：`{ ENV名: 插件密钥key }` 映射。Host 只保存映射名，不含密钥值；客户端在 `session.create` 前解析为 `env` 发送。旧客户端忽略该字段，不会注入对应环境变量。 |
 | `pluginId` | 仅插件 Harness：贡献该 Harness 的插件 id。 |
 | `versionArgs` | 仅插件 Harness：用于版本探测的参数数组（适配器型为描述符声明的值，可能为空；命令型默认 `["--version"]`）。 |
@@ -320,7 +332,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
     - `command`：不带 `adapter` 时必填的非空字符串；带 `adapter` 时禁止出现（`EINVAL`）。
     - `adapter`：`{ entry, files? }`；`entry` 与 `files` 内的路径必须是安全相对路径（见下）；适配器型 Harness 的 `files` 必须包含 `entry`；若 `adapter.files` 给出，其中的每一项都必须出现在请求的 `files` 中。控制器实际只发送 `{ entry }`。
     - `onlyA`：声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`，否则 `EINVAL`；Host 注册表中记录的 `supportsOnlyA` 实际按 `Boolean(onlyA)` 计算（没有非空策略时即 `false`）。
-    - `id`/`kind` 不能与内置 Harness（`dsh`、`codex`、`claude`、`antigravity`）或 `~/.acp-remote/harnesses.json` 中自定义 Harness 的 id/kind 冲突；本次请求内所有 `id` 与 `kind` 也不能重复。
+    - `id`/`kind` 不能与内置 Harness（`codex`、`claude`、`antigravity`）或 `~/.acp-remote/harnesses.json` 中自定义 Harness 的 id/kind 冲突；本次请求内所有 `id` 与 `kind` 也不能重复。`dsh` 已不在内置列表中，因此插件可以声明 `id`/`kind = dsh`（官方插件 `official.harness-dsh` 即如此）。
   - `files`：适配器文件数组，元素为 `{ path, content, sha256 }`；`path` 是安全相对路径，`content` 是 UTF-8 字符串，`sha256` 是 `content` 的 UTF-8 字节的 SHA-256 十六进制摘要（64 个十六进制字符）。适配器型 Harness 必须提供并包含 `adapter.entry`；非适配器 Harness 可省略（视为空）。
 - **限制**（Host 与控制器一致）：`harnesses` ≤**16** 项；每个 Harness 的 `files` ≤**16** 个；单文件 UTF-8 字节数 ≤**1 MiB**；单个 Harness 的文件合计 ≤**8 MiB**；同一 Harness 内 `path` 不能重复。
 - **安全相对路径**：非空字符串、≤200 字符、只用 `/` 分隔、不含 `\`、NUL/CR/LF、不能是绝对路径或带盘符、不能有 `.`/`..` 段、不能有前导/结尾斜杠或空段。
@@ -373,7 +385,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - `harnessId`（必填）：`hello`/`harness.list` 中的实例 id（内置、自定义或插件贡献的 Harness），必须 `available`。
   - `cwd`（必填）：Harness 的工作目录；不存在时按 `mkdir -p` 创建。
   - `resumeNativeId`（可选）：要恢复的 ACP 原会话 id。Host 根据 Harness 的 ACP 能力选择调用 `session/resume` 或 `session/load`；Harness 不支持恢复时返回 `EACP_UNSUPPORTED`（客户端会退回新建会话并提示用户）。
-  - `envAllow`（可选）：`"A"`、`"B"`、`"AB"`。Host 只在 `"A"` 时强制“仅 A”：要求 `supportsOnlyA` 为真，否则 `EUNSUPPORTED`；若 Harness 带 `onlyA` 策略则追加 `onlyA.args` 并合并 `onlyA.env`（仅在此分支生效）；`kind === "dsh"` 仍追加 `--patch ~/.acp-remote/patches/only-a.yml` 禁用原生工具。其它值不会阻止 Harness 使用 B 的原生工具——是否启用桥接由客户端通过 `clientBridge` 决定。
+  - **`$HOME` 展开**：`harness.args` 与 `harness.onlyA.args` 里每个字符串中的 `$HOME` / `${HOME}` 会在启动前替换为 Host 用户主目录（`os.homedir()`）。只做这两个变量的字面替换，不经过 shell，也不展开其它变量/通配符/命令替换。
+  - `envAllow`（可选）：`"A"`、`"B"`、`"AB"`。Host 只在 `"A"` 时强制“仅 A”：要求 `supportsOnlyA` 为真，否则 `EUNSUPPORTED`；若 Harness 带 `onlyA` 策略，则先展开 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`（仅在此分支生效）。`kind === "dsh"` 时 Host 仍会确保 `~/.acp-remote/patches/only-a.yml` 存在，并且**只有**在展开后的 `onlyA.args` 不含 `--patch`（或 `--patch=`）时才自动追加 `--patch <该文件>`：官方 `official.harness-dsh` 插件自带 `--patch $HOME/.acp-remote/patches/only-a.yml`，因此只出现一次；手工 `harnesses.json` 的旧式 `kind: "dsh"` 若未声明 `--patch` 仍会自动补上。其它值不会阻止 Harness 使用 B 的原生工具——是否启用桥接由客户端通过 `clientBridge` 决定。
   - `env`（可选）：会话级环境变量对象（用于注入插件 `secrets` 解析结果）。非对象返回 `EINVAL`；键必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串，最多 100 项；无效或超额条目被忽略。Host 不记录这些值。
   - `clientBridge`（可选，默认 `true`）：是否为本会话启动 `acp_remote_a` 桥接。传 `false` 时（本机会话）不启动 MCP 端点、不发桥接 RPC。
 - **result**：
@@ -393,6 +406,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - `bridge` 在 `clientBridge: false` 或 MCP 端点启动失败时为 `null`；MCP 端点启动失败不会留下无效 URL，下次 `session.create` 会重试监听。
 - `configOptions` 已由 Host 归一化：`id/name/type/currentValue/choices[{value,name,description}]`，分组选项会展平成 `组名 · 项名`。
 - **环境变量合并**（低 → 高）：Host 进程环境（含启动时加载的 `~/.acp-remote/env`） < Harness 的 `env` < `onlyA.env`（仅 `envAllow === "A"`） < 本次请求的 `env`。Harness 进程启动后环境不可变；Host 不把这些值写入日志或落盘。
+- **only-A patch 副作用**：`envAllow === "A"` 且 Harness `kind === "dsh"` 时，Host 会创建/刷新 `~/.acp-remote/patches/only-a.yml`（禁用 DSH 原生工具插件），并在需要时把其绝对路径作为 `--patch` 值传给 DSH；该文件由 Host 维护，不随插件同步，也不写入插件目录。
 - **错误**：`EINVAL`（缺参数、cwd 无法创建、`env` 非对象）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
 
 ### 4.9 `session.prompt`
