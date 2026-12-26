@@ -425,6 +425,15 @@ export type UpdateState = {
   lastCheckedAt: string | null;
 };
 
+export type PluginCommand = {
+  name: string;
+  description: string;
+  hint?: string;
+  harnessKind?: string;
+  harnessId?: string;
+  prompt?: string;
+};
+
 export type PluginInfo = {
   id: string;
   name: string;
@@ -438,6 +447,7 @@ export type PluginInfo = {
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
   connections?: PluginConnectionMeta[];
+  commands?: PluginCommand[];
   settings?: PluginPanelMeta[];
   harnesses?: {
     id: string;

@@ -1,7 +1,7 @@
 import { FileText, Folder, Slash } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import { commandSuggestions, completionAt, pathSuggestions, type Suggestion } from "../lib/composer";
+import { commandSuggestions, completionAt, expandTemplate, pathSuggestions, type CommandContext, type Suggestion } from "../lib/composer";
 import type { Conversation, WorkspaceListResult } from "../lib/types";
 
 function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
@@ -25,7 +25,7 @@ function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
 }
 
 export function useComposerSuggestions({
-  api, conversation, textarea, draft, onDraftChange, allowAttachments, allowModel, onAction,
+  api, conversation, textarea, draft, onDraftChange, allowAttachments, context, onAction,
 }: {
   api: AcpRemoteBridge;
   conversation: Conversation;
@@ -33,8 +33,8 @@ export function useComposerSuggestions({
   draft: string;
   onDraftChange: (text: string) => void;
   allowAttachments: boolean;
-  allowModel: boolean;
-  onAction: (name: string) => void;
+  context: CommandContext;
+  onAction: (item: Suggestion) => void;
 }) {
   const id = useId();
   const nextCaret = useRef<number | null>(null);
@@ -44,7 +44,7 @@ export function useComposerSuggestions({
   const listing = useDirectory(api, conversation.id, completion?.kind === "path" ? completion.directory : undefined);
   const commands = conversation.availableCommands;
   const items = completion?.kind === "command"
-    ? commandSuggestions(commands, completion.query, allowAttachments, allowModel)
+    ? commandSuggestions(commands, completion.query, allowAttachments, context)
     : completion?.kind === "path" ? pathSuggestions(listing?.entries ?? [], completion.query) : [];
   const open = items.length > 0 || completion?.kind === "path";
   const active = index < items.length ? index : 0;
@@ -65,6 +65,14 @@ export function useComposerSuggestions({
     if (caret !== el.selectionStart || draft !== el.value) setIndex(0);
   };
 
+  const expand = (item: Suggestion, args: string) => {
+    const expanded = expandTemplate(item.insert!, args);
+    nextCaret.current = expanded.caret;
+    setCaret(null);
+    onDraftChange(expanded.text);
+    textarea.current?.focus();
+  };
+
   const choose = (item: Suggestion) => {
     if (!completion || caret == null) return;
     const before = draft.slice(0, completion.start);
@@ -73,9 +81,10 @@ export function useComposerSuggestions({
     if (item.kind === "local") {
       setCaret(null);
       onDraftChange(before + after.trimStart());
-      onAction(item.name);
+      onAction(item);
       return;
     }
+    if (item.kind === "template") return expand(item, after.trimStart());
     const value = before + (item.insert ?? `/${item.name}`);
     const dir = item.kind === "directory";
     const suffix = !dir && !after ? " " : "";
@@ -100,14 +109,20 @@ export function useComposerSuggestions({
     return true;
   };
 
-  // Typed local commands also work via the send button or after closing the menu.
+  // Typed templates expand for review before a second, explicit submit.
   const runLocal = (text: string) => {
-    if (!/^\/\S+$/.test(text)) return false;
-    const [match] = commandSuggestions(commands, text.slice(1), allowAttachments, allowModel);
-    if (match?.kind !== "local" || text !== `/${match.name}`) return false;
+    const name = /^\/(\S+)/.exec(text)?.[1];
+    if (!name) return false;
+    const [match] = commandSuggestions(commands, name, allowAttachments, context);
+    if (match?.name !== name) return false;
+    if (match.kind === "template") {
+      expand(match, text.slice(name.length + 1).trimStart());
+      return true;
+    }
+    if (match.kind !== "local" || text !== `/${match.name}`) return false;
     setCaret(null);
     onDraftChange("");
-    onAction(match.name);
+    onAction(match);
     return true;
   };
 
@@ -119,7 +134,7 @@ export function useComposerSuggestions({
         {!listing ? "正在读取目录…" : listing.error || "没有匹配的文件"}
       </div>}
       {items.map((item, i) => {
-        const isCommand = item.kind === "local" || item.kind === "harness";
+        const isCommand = item.kind === "local" || item.kind === "harness" || item.kind === "template";
         const Icon = isCommand ? Slash : item.kind === "directory" ? Folder : FileText;
         return (
           <button type="button" key={`${item.kind}:${item.name}`} id={`${id}-${i}`}
@@ -128,7 +143,10 @@ export function useComposerSuggestions({
             <Icon size={13} />
             <span>{isCommand ? "/" : ""}{item.name}</span>
             <span>{item.detail}</span>
-            {isCommand && <small>{item.kind === "local" ? "ACP Remote" : conversation.harnessKind}</small>}
+            {isCommand && <small>
+              {item.kind === "template" ? "模板 · " : ""}
+              {item.source || (item.kind === "local" ? "ACP Remote" : conversation.harnessKind)}
+            </small>}
           </button>
         );
       })}

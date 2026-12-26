@@ -19,6 +19,7 @@ import type {
   SharedConversation,
 } from "../lib/types";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import type { ScopedCommand } from "../lib/composer";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { loadDraft, saveDraft } from "../lib/drafts";
 import { BlockList, blocksEqual } from "./Blocks";
@@ -164,6 +165,8 @@ function StatusPill({
 
 export function ConversationView({
   api,
+  pluginCommands,
+  onOpenPlugins,
   conversation,
   connection,
   connections,
@@ -185,6 +188,8 @@ export function ConversationView({
   connection: Connection;
   connections: Connection[];
   api: AcpRemoteBridge;
+  pluginCommands: ScopedCommand[];
+  onOpenPlugins: () => void;
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
@@ -231,8 +236,20 @@ export function ConversationView({
   // The App passes fresh inline callbacks every snapshot. The composer is
   // memoized, so its handlers must stay referentially stable and read the
   // latest props through this ref instead.
-  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast });
-  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast };
+  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast, onRename, onOpenPlugins, onTogglePreview });
+  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast, onRename, onOpenPlugins, onTogglePreview };
+  const handleCommand = useCallback((name: string) => {
+    const actions = latestCallbacks.current;
+    if (name === "plugins") actions.onOpenPlugins();
+    if (name === "rename") actions.onRename?.();
+    if (name === "files") actions.onTogglePreview();
+    if (name === "connect") {
+      void api.connectSession(conversationId).then((result) => {
+        if (!result.ok) actions.onToast(result.error || "恢复会话失败", true);
+        else actions.onToast("会话已连接，输入 / 查看可用命令");
+      }).catch(() => actions.onToast("恢复会话失败", true));
+    }
+  }, [api, conversationId]);
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -701,6 +718,10 @@ export function ConversationView({
       <Composer
         key={conversation.profileId}
         api={api}
+        pluginCommands={pluginCommands}
+        onCommand={handleCommand}
+        canRename={!shared && !!onRename}
+        canPreview={previewAvailable || previewOpen}
         conversation={conversation}
         disabled={!connected || blocked}
         blockedReason={blockedReason}

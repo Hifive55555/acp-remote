@@ -6,6 +6,7 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
+  addPluginCommand,
   HARNESS_ID_RE,
   PLUGIN_EVENTS,
 } from "./plugin-protocol.mjs";
@@ -182,6 +183,28 @@ function notifyHarnesses(state) {
   });
 }
 
+function registerCommand(state, contribution) {
+  const key = addPluginCommand(state.commands, contribution);
+  const command = state.commands.get(key);
+  notifyCommands(state);
+  return () => {
+    if (state.commands.get(key) !== command) return;
+    state.commands.delete(key);
+    notifyCommands(state);
+  };
+}
+
+function notifyCommands(state) {
+  if (!state.active || !readySent || state.commandsPending) return;
+  // Batch synchronous replacements to avoid publishing intermediate lists.
+  state.commandsPending = true;
+  queueMicrotask(() => {
+    state.commandsPending = false;
+    if (!state.active || shuttingDown) return;
+    send({ op: "commands", pluginId: state.entry.id, commands: [...state.commands.values()] });
+  });
+}
+
 const CONTRIBUTION_KINDS = Object.freeze({
   panels: "面板",
   sidebar: "侧栏组件",
@@ -344,6 +367,9 @@ function makeContext(state) {
     harnesses: Object.freeze({
       register: (contribution) => registerHarness(state, contribution),
     }),
+    commands: Object.freeze({
+      register: (contribution) => registerCommand(state, contribution),
+    }),
   });
 }
 
@@ -362,6 +388,7 @@ async function disposeState(state) {
   state.connections.clear();
   state.settings.clear();
   state.harnesses.clear();
+  state.commands.clear();
   state.active = false;
 }
 
@@ -381,6 +408,8 @@ async function loadPlugin(entry) {
     connections: new Map(),
     settings: new Map(),
     harnesses: new Map(),
+    commands: new Map(),
+    commandsPending: false,
     cleanups: [],
     active: false,
   };
@@ -437,6 +466,10 @@ async function handleInit(msg) {
         error: error && error.message ? String(error.message) : String(error),
       });
     }
+  }
+  // An earlier plugin can update its commands while another is activating.
+  for (const result of results) {
+    if (result.ok) result.commands = [...plugins.get(result.id).commands.values()];
   }
   readySent = true;
   send({ op: "ready", results });

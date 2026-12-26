@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包，随后 Host 0.5.0 移除内置/自定义 Harness，Harness 全部由插件市场提供）。
+> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包，随后 Host 0.5.0 移除内置/自定义 Harness，Harness 全部由插件市场提供；插件也可注册输入框命令与提示词模板）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
@@ -20,6 +20,7 @@
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
   - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到所有已连接的 Host（本机或 SSH）——`hello` 后总是调用 `harness.sync`，不再按能力位跳过；Host 0.5.0 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）。Host 不再内置任何 Harness，也不读取 `harnesses.json`；官方 DSH / Codex / Claude / Antigravity 均由官方插件贡献（见 §4.11）；
+  - 插件贡献输入框命令：通过 `ctx.commands.register` 按 Harness 注册命令提示或提示词模板；菜单会标出来源，模板先展开成可编辑文字再发送（见 §4.12）；
   - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）、进入每个插件的设置页与插件市场安装/更新；插件面板（展示页）仍通过侧栏或弹窗打开。
 - 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）、`official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）和四个 Harness 插件 `official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`（见 §4.11）。
 - 连接方式插件化、主题插件、统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 已经全部由插件贡献（见 §4.9、§4.11）。
@@ -120,6 +121,7 @@ export default async function activate(ctx) {
 | `ctx.connections.register({ id, title, description?, render(input), action(action, input) })` | 向左侧服务器连接栏注册组件；`render` 返回 `{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，点击条目触发 `action({ type: "select", id })` |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
+| `ctx.commands.register(contribution)` | 注册一个输入框命令或提示词模板，返回取消注册函数；可按 `harnessId` / `harnessKind` 限定到某个 Harness，见 §4.12 |
 
 API 版本保持 `1`；上述成员均为向后兼容的增量。
 
@@ -167,14 +169,15 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 宿主 → 主进程：
 
-- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, settings?, connections?, harnesses? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9；插件运行中通过 `ctx.harnesses.register` 变更时宿主会再发送 `op: "harnesses"` 更新）
+- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, settings?, connections?, harnesses?, commands? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9；`commands` 为该插件的输入框命令，见 §4.12；插件运行中通过这些接口增删贡献时，宿主会再发送 `op: "harnesses"` / `op: "commands"` 更新）
+- `commands`：`{ pluginId, commands }`，插件在 `ready` 之后注册/取消注册命令时发送全量列表；核心只接受仍处于 active 的插件，并再次做与注册阶段相同的校验
 - `call`：`{ id, pluginId, method, params }`
 - `log`：`{ pluginId, level, message }`
 
 宿主进程会接管 `process.stdout.write`，把插件里的 `console.log` 也变成 `log` 消息，避免污染协议通道；插件抛错或激活失败只影响自己（激活阶段），事件处理器异常由宿主捕获并记录。宿主异常退出时，主进程会有限次自动重启；短时间内连续崩溃会停止并标记失败。事件在宿主启动/重启期间会短暂排队（有上限），启动完成后补发。
 
 - 面板、侧栏与密钥相关协议：
-- 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings`、`connections` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置/连接栏请求结果。
+- 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings`、`connections` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）和 `commands`（命令贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置/连接栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId?, input?, action? } }`。
 - 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, accent?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`gauges`、`donut`、`table`、`notice`、`form`、`list`（可带点击动作的条目）九种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
 - 可视化分区：`gauges` 的每个条目是 `{ label, ratio, caption?, tone? }`，以圆环和中央百分比展示 0..1 的比例（常用于剩余额度）；`donut` 是 `{ items: [{ label, value, display?, tone? }], center? }`，按 `value` 计算并绘制占比环图与图例。`tone` 可选 `neutral | ok | warn | danger | info | violet`，缺省时使用中性色或调色板；无效比例会显示为 `—`。
@@ -374,11 +377,56 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 
 测试：`tests/harness-market.test.mjs`（原名 `harness-dsh-market.test.mjs`）从已构建市场安装四个官方 Harness 插件，覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 Harness，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖插件运行时、跨插件冲突、`$HOME` 展开、Host patch 文件写出、密钥映射、同步与停用清理。市场构建缺失时相关测试会跳过。
 
+### 4.12 插件贡献输入框命令与模板
+
+输入框的 `/` 菜单本来就会按会话显示当前 Harness 通过 ACP 发布的命令（`availableCommands`，随 `available_commands_update` 更新），所以不同 Harness 的原生命令可以各自不同。插件可以在这个基础上再补充两类命令：
+
+- **原生命令提示**：不提供 `prompt`，只声明 `name`、`description`、可选的 `hint`，并且至少要给出 `harnessId` 或 `harnessKind`。选中后只补全为 `/name`，由当前 Harness 自己解释并执行；ACP Remote 只提供补全，不执行命令。
+- **提示词模板**：提供 `prompt`。选中后展开成可编辑的文字，光标停在 `{{args}}` 替换后的位置，不会自动发送；用户确认后才作为正常消息发给 Harness。模板可以限定到某个 Harness，也可以全局生效。
+
+```js
+export default function activate(ctx) {
+  ctx.commands.register({
+    name: "compact",
+    description: "压缩当前对话",
+    hint: "[保留重点]",
+    harnessKind: "my-agent",
+  });
+  ctx.commands.register({
+    name: "review",
+    description: "审查改动",
+    hint: "[路径]",
+    harnessKind: "my-agent",
+    prompt: "请审查 {{args}}，按严重程度列出问题和修复建议。",
+  });
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `name` | 是 | 命令名，不含前导 `/`，匹配 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` |
+| `description` | 是 | 菜单说明；非空单行文本，去除首尾空白后 ≤512 字符 |
+| `hint` | 否 | 用法提示（如 `[路径]`）；单行文本，≤256 字符 |
+| `harnessId` | 否 | 只在该 `harnessId` 的会话中显示；与 `harnessKind` 同时提供时两者都要匹配 |
+| `harnessKind` | 否 | 只在该 `harnessKind` 的会话中显示；适合官方插件按 Harness 类型提供命令 |
+| `prompt` | 否 | 非空提示词模板，≤4096 字符，不能以 `/` 开头；最多包含一个 `{{args}}`，且不能以 `{{args}}` 开头。提供后就是模板；省略时必须有 `harnessId` 或 `harnessKind` |
+
+- 菜单会显示来源（插件的 `name`，而不是 `id`）；本地内置模板的来源显示为 `ACP Remote`。
+- 每个插件最多注册 **128** 条命令；同一插件内，`(name, harnessId, harnessKind)` 完全相同会被拒绝，同名但作用域不同的命令可以共存。跨插件同名同作用域时，菜单按作用域具体程度和启用插件顺序取第一条。
+- 与当前 ACP 原生命令或客户端操作同名的插件命令/模板不会重复插入；客户端操作和 ACP 原生命令优先保留。当前 ACP 原生命令与客户端操作同名时两者都会显示，但完全匹配时原生命令排在前面。
+- `register` 返回取消注册函数。注册时会复制字段，之后再修改传入对象不会影响已发布内容；错误的作用域、描述、模板等会在 `activate` 阶段同步抛错，导致该插件加载失败并显示原因（与 Harness 贡献部分校验后降级不同）。
+- 宿主在 `ready` 中带上已注册命令；运行中增删命令时通过 `op: "commands"` 发布全量列表。插件停用、重载或宿主崩溃后命令会立即从菜单消失，重新启用后恢复。命令只存在于插件宿主内存和客户端菜单，不写入 Host、会话日志或事件 payload。
+- 模板里的 `{{args}}` 会被命令后已经输入的文字替换，光标落在替换处；没有 `{{args}}` 时，如果命令后还有文字，会以换行追加。
+- 菜单里的具体命令是“补全/展开”而不是“执行”：原生命令补全后还需用户发送；模板展开后同样需要用户再按 Enter 或点发送。客户端操作（`/help`、`/attach`、`/connect` 等）才会在选中时立即执行。
+
+输入框中的其余来源由客户端生成，不属于插件 API：`/help`、`/attach`、`/files`、`/rename`、`/plugins`、`/connect`，以及按会话 `configOptions` 生成的快捷入口（`/model`、`/mode`、`/effort`、`/permissions`，其余为 `/config:<id>`）。这些入口只在对应条件满足时出现，例如 `/connect` 只在会话尚未启动时出现，`/files` 只在当前会话有文件预览时出现。
+
 ## 5. 插件类型与内核边界
 
 | 类型 | 例子 | 形态 | 阶段 |
 | --- | --- | --- | --- |
 | 会话/事件插件 | 自动标题、通知、摘要、归档 | 事件订阅 + 核心动作/贡献点 | Phase 1（示例已有） |
+| 输入框命令插件 | 按 Harness 补充原生命令提示、提示词模板 | `ctx.commands.register`，按 `harnessId` / `harnessKind` 限定作用域 | Phase 1（本分支已支持，见 §4.12） |
 | 主题插件 | 配色、字体、圆角 | 声明式 token | 后续 |
 | 工具插件 | A 侧工具通过桥接 MCP 暴露给 Harness | 工具注册 | 后续 |
 | Connection Provider | SSH、本机、其他接入方式 | 配置 Schema + 代码提供者 | Phase 2 |
@@ -476,7 +524,8 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 3. 用 `ctx.on(event, handler)` 观察事件；需要修改会话时调用 `ctx.conversations.rename` 这类显式动作，由核心校验与持久化。
 4. 如果插件要提供配置项：调用 `ctx.settings.register(...)`，把登录凭据、Key 等表单放在返回的视图模型里；面板（`ctx.panels.register`）只放展示内容。
 5. 如果插件要贡献 Harness：调用 `ctx.harnesses.register(...)`，带适配器时把入口和所有需要的文件放进插件目录并在 `adapter.files` 里列出；密钥用 `secrets` 映射，不要写进 `env`（见 §4.9）。启用后核心会把 Harness 同步到所有已连接的 Host（`hello` 后总是调用 `harness.sync`）。
-6. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
+6. 如果插件要补充输入框命令：调用 `ctx.commands.register(...)`，按 `harnessId` / `harnessKind` 限定到对应 Harness；提示词模板只在用户确认后作为消息发送，原生命令由 Harness 自己执行（见 §4.12）。
+7. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
 
 ## 10. 未决问题
 

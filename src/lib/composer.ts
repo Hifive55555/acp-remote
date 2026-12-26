@@ -1,4 +1,4 @@
-import type { Conversation, PromptAttachment, WorkspaceEntry } from "./types";
+import type { ConfigOption, Conversation, PluginCommand, PluginInfo, PromptAttachment, WorkspaceEntry } from "./types";
 
 export type Completion =
   | { kind: "command"; start: number; query: string }
@@ -24,25 +24,96 @@ export function completionAt(text: string, caret: number): Completion | null {
 }
 
 export type Suggestion = {
-  kind: "harness" | "local" | "file" | "directory";
+  kind: "harness" | "local" | "template" | "file" | "directory";
   name: string;
   detail?: string;
   insert?: string;
+  source?: string;
+  configIndex?: number;
+};
+
+export type ScopedCommand = PluginCommand & { source: string };
+
+export function commandsForHarness(plugins: PluginInfo[] = [], session: Pick<Conversation, "harnessId" | "harnessKind">) {
+  const matches: ScopedCommand[] = [];
+  for (const plugin of plugins) {
+    if (!plugin.enabled || plugin.status !== "active") continue;
+    for (const cmd of plugin.commands ?? []) {
+      if (cmd.harnessId && cmd.harnessId !== session.harnessId) continue;
+      if (cmd.harnessKind && cmd.harnessKind !== session.harnessKind) continue;
+      matches.push({ ...cmd, source: plugin.name });
+    }
+  }
+  const specificity = (cmd: ScopedCommand) => Number(!!cmd.harnessId) * 2 + Number(!!cmd.harnessKind);
+  return matches.sort((a, b) => specificity(b) - specificity(a));
+}
+
+const templates: ScopedCommand[] = [
+  { name: "review", description: "审查改动", prompt: "请审查以下改动，按严重程度列出问题、位置和修复建议。{{args}}" },
+  { name: "plan", description: "先制定计划", prompt: "请先分析需求并给出分步实施计划和验证方法，暂不修改文件。{{args}}" },
+  { name: "explain", description: "解释代码", prompt: "请解释以下代码的用途、调用关系和容易出错的边界条件。{{args}}" },
+  { name: "debug", description: "排查错误", prompt: "请根据以下现象定位原因，给出复现步骤和最小修复方案。{{args}}" },
+  { name: "tests", description: "补充测试", prompt: "请为以下功能补充测试，覆盖正常流程、边界和失败情况。{{args}}" },
+  { name: "summary", description: "总结当前会话", prompt: "请总结本次会话的进展、已做决定、未解决的问题和下一步。" },
+].map((item) => ({ ...item, source: "ACP Remote" }));
+
+export function expandTemplate(template: string, args: string) {
+  const marker = "{{args}}";
+  const index = template.indexOf(marker);
+  if (index < 0) {
+    const text = args ? template + "\n" + args : template;
+    return { text, caret: text.length };
+  }
+  return { text: template.replace(marker, () => args), caret: index + args.length };
+}
+
+export type CommandContext = {
+  plugins: ScopedCommand[];
+  options: ConfigOption[];
+  canConnect: boolean;
+  canRename: boolean;
+  canPreview: boolean;
 };
 
 export function commandSuggestions(
   commands: Conversation["availableCommands"],
   query: string,
   allowAttachments: boolean,
-  allowModel: boolean,
+  context?: CommandContext,
 ): Suggestion[] {
   const items: Suggestion[] = [
     { kind: "local", name: "help", detail: "查看输入快捷键和用法" },
   ];
   if (allowAttachments) items.push({ kind: "local", name: "attach", detail: "选择本机文件作为附件" });
-  if (allowModel) items.push({ kind: "local", name: "model", detail: "切换当前模型" });
+  if (context) {
+    if (context.canConnect) items.unshift({ kind: "local", name: "connect", detail: "恢复会话并加载 Harness 命令" });
+    if (context.canPreview) items.push({ kind: "local", name: "files", detail: "展开或收起文件预览" });
+    if (context.canRename) items.push({ kind: "local", name: "rename", detail: "重命名当前会话" });
+    items.push({ kind: "local", name: "plugins", detail: "打开插件设置和市场" });
+    context.options.forEach(({ id, name, choices }, configIndex) => {
+      if (!choices.length) return;
+      const key = id.replaceAll("-", "_").toLowerCase();
+      const alias = ["reasoning_effort", "thought_level", "effort"].includes(key) ? "effort"
+        : key === "permission_mode" ? "permissions"
+        : ["model", "mode"].includes(key) ? key : "config:" + id;
+      if (/\s|\//.test(alias) || items.some((item) => item.name === alias)) return;
+      items.push({ kind: "local", name: alias, detail: "切换 " + name, configIndex });
+    });
+  }
   for (const { name, description, input } of commands ?? []) {
     items.push({ kind: "harness", name, detail: [input?.hint, description].filter(Boolean).join(" · ") });
+  }
+  if (context) {
+    const taken = new Set(items.map((item) => item.name));
+    for (const cmd of [...context.plugins, ...templates]) {
+      if (taken.has(cmd.name)) continue;
+      taken.add(cmd.name);
+      items.push({
+        kind: cmd.prompt ? "template" : "harness",
+        name: cmd.name, source: cmd.source, insert: cmd.prompt,
+        detail: [cmd.hint, cmd.description].filter(Boolean).join(" · "),
+      });
+    }
   }
   // An exact native match wins over an identically named client action.
   const rank = (item: Suggestion) => item.name !== query ? 2 : item.kind === "harness" ? 0 : 1;

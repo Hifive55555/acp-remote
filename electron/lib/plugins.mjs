@@ -21,6 +21,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  addPluginCommand,
   HARNESS_ENV_NAME_RE,
   HARNESS_ID_RE,
   HARNESS_SECRET_KEY_RE,
@@ -30,6 +31,7 @@ import {
   MAX_HARNESS_NAME_CHARS,
   MAX_HARNESS_PATH_CHARS,
   MAX_HARNESS_VERSION_CHARS,
+  MAX_PLUGIN_COMMANDS,
   MAX_PLUGIN_HARNESSES,
   MAX_PLUGIN_HARNESS_FILES,
   MAX_PLUGIN_HARNESS_FILE_BYTES,
@@ -451,6 +453,28 @@ export function clearHarnessState(plugin) {
   plugin.harnessFiles = [];
 }
 
+function clearContributions(plugin) {
+  plugin.panels = [];
+  plugin.sidebar = [];
+  plugin.connections = [];
+  plugin.settings = [];
+  plugin.commands = [];
+  clearHarnessState(plugin);
+}
+
+function normalizePluginCommands(raw) {
+  if (!Array.isArray(raw)) return [];
+  const commands = new Map();
+  for (const item of raw.slice(0, MAX_PLUGIN_COMMANDS)) {
+    try {
+      addPluginCommand(commands, item);
+    } catch {
+      // Ignore malformed host data. The host reports errors at registration.
+    }
+  }
+  return [...commands.values()];
+}
+
 export function parseSemver(value) {
   const match = String(value || "")
     .trim()
@@ -824,6 +848,7 @@ export class PluginManager {
           sidebar: [],
           connections: [],
           settings: [],
+          commands: [],
           harnesses: [],
           harnessErrors: [],
           harnessFiles: [],
@@ -853,6 +878,7 @@ export class PluginManager {
       sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
       connections: (plugin.connections || []).map((item) => ({ ...item })),
       settings: (plugin.settings || []).map((item) => ({ ...item })),
+      commands: plugin.status === "active" ? plugin.commands.map((command) => ({ ...command })) : [],
       harnesses: (plugin.harnesses || []).map((harness) => ({
         id: harness.id,
         kind: harness.kind,
@@ -1596,11 +1622,7 @@ export class PluginManager {
     for (const plugin of active) {
       plugin.status = "failed";
       plugin.error = message;
-      plugin.panels = [];
-      plugin.sidebar = [];
-      plugin.connections = [];
-      plugin.settings = [];
-      clearHarnessState(plugin);
+      clearContributions(plugin);
     }
     this.activeIds = new Set();
     this.pendingEvents = [];
@@ -1621,11 +1643,7 @@ export class PluginManager {
       for (const plugin of active) {
         plugin.status = "failed";
         plugin.error = `插件宿主连续崩溃，已停止自动重启。${detail}`;
-        plugin.panels = [];
-        plugin.sidebar = [];
-        plugin.connections = [];
-        plugin.settings = [];
-        clearHarnessState(plugin);
+        clearContributions(plugin);
       }
       this.activeIds = new Set();
       this.pendingEvents = [];
@@ -1638,11 +1656,7 @@ export class PluginManager {
       plugin.error = `插件宿主异常退出，正在重启。${detail}`;
       // Clear stale contributions without emitting: the pending restart will
       // emit once it settles (or failActive will emit on failure).
-      plugin.panels = [];
-      plugin.sidebar = [];
-      plugin.connections = [];
-      plugin.settings = [];
-      clearHarnessState(plugin);
+      clearContributions(plugin);
     }
     this.emitChange();
     this.clearRestartTimer();
@@ -1678,8 +1692,8 @@ export class PluginManager {
   async restartHost() {
     this.stopChild();
     const token = this.generation;
-    for (const plugin of this.plugins) clearHarnessState(plugin);
     for (const plugin of this.plugins) {
+      clearContributions(plugin);
       if (!plugin.valid) {
         plugin.status = "invalid";
         plugin.enabled = false;
@@ -1691,10 +1705,6 @@ export class PluginManager {
     this.activeIds = new Set(active.map((plugin) => plugin.id));
     for (const plugin of this.plugins) {
       if (!plugin.valid) continue;
-      plugin.panels = [];
-      plugin.sidebar = [];
-      plugin.connections = [];
-      plugin.settings = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -1767,6 +1777,15 @@ export class PluginManager {
         settle({ results: Array.isArray(message.results) ? message.results : [] });
       } else if (message.op === "harnesses") {
         this.updatePluginHarnesses(message.pluginId, message.harnesses);
+      } else if (message.op === "commands") {
+        // If ready and commands arrived in one chunk, apply ready first.
+        queueMicrotask(() => {
+          if (this.child !== child) return;
+          const plugin = this.plugins.find((item) => item.id === message.pluginId);
+          if (plugin?.status !== "active") return;
+          plugin.commands = normalizePluginCommands(message.commands);
+          this.emitChange();
+        });
       } else if (message.op === "call") {
         void this.handleCall(child, message);
       } else if (message.op === "response") {
@@ -1838,6 +1857,7 @@ export class PluginManager {
       if (result && result.ok === true) {
         plugin.status = "active";
         plugin.error = null;
+        plugin.commands = normalizePluginCommands(result.commands);
         plugin.panels = Array.isArray(result.panels)
           ? result.panels
               .filter((panel) => panel && typeof panel.id === "string" && panel.id)
@@ -1877,11 +1897,7 @@ export class PluginManager {
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
-        plugin.panels = [];
-        plugin.sidebar = [];
-        plugin.connections = [];
-        plugin.settings = [];
-        clearHarnessState(plugin);
+        clearContributions(plugin);
       }
     }
     // Normalize and validate contributed harnesses in deterministic plugin
@@ -1942,6 +1958,7 @@ export class PluginManager {
     this.disposed = true;
     this.clearRestartTimer();
     this.stopChild();
+    for (const plugin of this.plugins) clearContributions(plugin);
     this.pendingEvents = [];
     this.changeListeners.clear();
     this.harnessChangeListeners.clear();

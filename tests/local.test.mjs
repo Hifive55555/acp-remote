@@ -133,6 +133,101 @@ test("composer: commands, history and attachments cross the real local Host boun
   assert.equal(snapshot().promptCapabilities, undefined);
 });
 
+test("composer: connect discovers lazy session commands and options without sending a prompt", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "composer");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const { id } = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  const conv = controller.findConversation(id);
+  const snapshot = () => controller.getRendererSnapshot().conversations.find((c) => c.id === id);
+  const expectedOptions = snapshot().configOptions;
+  assert.ok(expectedOptions.length);
+  await controller.disconnect("localhost");
+  assert.match((await controller.connectSession(id)).error, /未连接/);
+  assert.match((await controller.connectSession("peer:other:chat")).error, /共享会话/);
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  assert.equal(snapshot().availableCommands, undefined);
+  conv.configOptions = [];
+  // No saved native session on the target Host, as after switching Hosts.
+  conv.nativeSessions.localhost.nativeSessionId = conv.nativeSessionId = null;
+  const agent = controller.connectionFor("localhost").agent;
+  const request = agent.request.bind(agent);
+  const calls = [];
+  agent.request = (method, ...args) => {
+    if (method.startsWith("session.")) calls.push(method);
+    return request(method, ...args);
+  };
+
+  const pending = controller.connectSession(id);
+  assert.match((await controller.connectSession(id)).error, /正在启动/);
+  assert.match((await controller.sendPrompt(id, "blocked")).error, /正在启动/);
+  assert.match((await controller.setOption(id, "mode", "plan")).error, /正在启动/);
+  const result = await pending;
+  assert.ok(result.ok, result.error);
+  assert.ok((await controller.connectSession(id)).ok, "repeated connect reuses the live session");
+  assert.deepEqual(calls, ["session.create"]);
+  assert.equal(snapshot().availableCommands[0].name, "review");
+  assert.deepEqual(snapshot().configOptions, expectedOptions);
+  assert.equal(snapshot().status, "idle");
+  assert.equal(conv.messages.length, 0);
+  assert.ok((await controller.sendPrompt(id, "/review")).ok);
+  assert.match((await controller.connectSession(id)).error, /仍在运行/);
+  await waitFor(() => conv.status !== "running");
+});
+
+test("composer: deleting a conversation during native resume closes the late session", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "composer");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const { id } = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  const nativeId = controller.findConversation(id).nativeSessionId;
+  controller.runtime.delete(id);
+  const agent = controller.connectionFor("localhost").agent;
+  const calls = [];
+  const resume = Promise.withResolvers();
+  agent.request = async (method, params) => {
+    calls.push([method, params.sessionId || params.resumeNativeId]);
+    if (method === "session.create") return resume.promise;
+    return {};
+  };
+  const pending = controller.connectSession(id);
+  await waitFor(() => calls.length);
+  assert.ok((await controller.deleteConversation(id)).ok);
+  resume.resolve({ sessionId: "late", nativeSessionId: nativeId });
+  assert.match((await pending).error, /已删除/);
+  assert.deepEqual(calls, [["session.create", nativeId], ["session.close", "late"]]);
+  assert.equal(controller.runtime.has(id), false);
+  assert.equal(controller.findConversation(id), null);
+});
+
+test("composer: setting an option lazily connects without starting a turn", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "composer");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const { id } = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  const conv = controller.findConversation(id);
+  const snapshot = () => controller.getRendererSnapshot().conversations.find((c) => c.id === id);
+  assert.ok(snapshot().configOptions.length);
+
+  await controller.disconnect("localhost");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  assert.equal(snapshot().hostSessionActive, false);
+  conv.nativeSessions.localhost.nativeSessionId = conv.nativeSessionId = null;
+  const agent = controller.connectionFor("localhost").agent;
+  const request = agent.request.bind(agent);
+  const calls = [];
+  agent.request = (method, ...args) => {
+    if (method.startsWith("session.")) calls.push(method);
+    return request(method, ...args);
+  };
+
+  const result = await controller.setOption(id, "reasoning_effort", "high");
+  assert.ok(result.ok, result.error);
+  assert.deepEqual(calls, ["session.create", "session.setOption"]);
+  assert.equal(snapshot().hostSessionActive, true);
+  assert.equal(snapshot().availableCommands[0].name, "review");
+  assert.equal(snapshot().configOptions.find((option) => option.id === "reasoning_effort").currentValue, "high");
+  assert.equal(snapshot().status, "idle");
+  assert.equal(conv.messages.length, 0, "connecting for an option change must not add a prompt");
+});
+
 test("composer IPC accepts attachment-only messages and rejects unsafe or oversized data", () => {
   const item = { name: "a.txt", mimeType: "text/plain", data: "YQ==" };
   const validate = (...attachments) => validatePromptPayload({ conversationId: "test", text: "", attachments });

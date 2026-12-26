@@ -1,7 +1,7 @@
 import { Cpu, Paperclip, Send, Square, X } from "lucide-react";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import { addAttachments, attachmentIssue, type SelectedFile } from "../lib/composer";
+import { addAttachments, attachmentIssue, type SelectedFile, type ScopedCommand } from "../lib/composer";
 import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
 import { Dropdown } from "./Dropdown";
@@ -40,6 +40,10 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
  */
 export const Composer = memo(function Composer({
   api,
+  pluginCommands,
+  onCommand,
+  canRename,
+  canPreview,
   conversation,
   disabled,
   draft,
@@ -51,6 +55,10 @@ export const Composer = memo(function Composer({
   blockedReason,
 }: {
   api: AcpRemoteBridge;
+  pluginCommands: ScopedCommand[];
+  onCommand: (name: string) => void;
+  canRename: boolean;
+  canPreview: boolean;
   conversation: Conversation | SharedConversation;
   disabled: boolean;
   draft: string;
@@ -63,7 +71,7 @@ export const Composer = memo(function Composer({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const modelId = useId();
+  const optionPrefix = useId();
   const [files, setFiles] = useState<SelectedFile[]>([]);
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -82,11 +90,17 @@ export const Composer = memo(function Composer({
   const suggestions = useComposerSuggestions({
     api, conversation, textarea: textareaRef, draft, onDraftChange,
     allowAttachments: !locked && !unavailable,
-    allowModel: !locked && !busy && !running && conversation.configOptions.some((option) => option.id === "model"),
-    onAction: (name) => {
-      if (name === "help") setHelp(true);
-      if (name === "attach") inputRef.current?.click();
-      if (name === "model") document.getElementById(modelId)?.click();
+    context: {
+      plugins: pluginCommands,
+      options: locked || busy || running ? [] : conversation.configOptions,
+      canConnect: !locked && !busy && !running && !("shared" in conversation) && conversation.hostSessionActive === false,
+      canRename, canPreview,
+    },
+    onAction: ({ name, configIndex }) => {
+      if (configIndex !== undefined) document.getElementById(optionPrefix + configIndex)?.click();
+      else if (name === "help") setHelp(true);
+      else if (name === "attach") inputRef.current?.click();
+      else onCommand(name);
     },
   });
 
@@ -144,7 +158,7 @@ export const Composer = memo(function Composer({
           }}>
           {help && (
             <div className="composer-hint">
-              / 选择命令，@ 引用工作区路径。↑↓ 选择，Tab 或 Enter 补全，Esc 关闭，Shift+Enter 换行。
+              / 选择命令，@ 引用工作区路径。↑↓ 选择，Tab 或 Enter 补全，Esc 关闭。模板展开后可编辑，再确认发送。
               <button type="button" className="icon-btn" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={13} /></button>
             </div>
           )}
@@ -224,13 +238,13 @@ export const Composer = memo(function Composer({
                 disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
                 <Paperclip size={15} />
               </button>
-              {conversation.configOptions.map((option) => (
+              {conversation.configOptions.map((option, index) => (
                 <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
                   {option.id === "model" ? (
                     <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
                   ) : null}
                   <Dropdown
-                    id={option.id === "model" ? modelId : undefined}
+                    id={optionPrefix + index}
                     className="composer-select"
                     value={option.currentValue ?? ""}
                     disabled={running || busy || sending || blocked}
@@ -275,6 +289,11 @@ export const Composer = memo(function Composer({
   );
 }, (previous, next) =>
   previous.api === next.api &&
+  previous.onCommand === next.onCommand &&
+  previous.canRename === next.canRename &&
+  previous.canPreview === next.canPreview &&
+  previous.conversation.hostSessionActive === next.conversation.hostSessionActive &&
+  JSON.stringify(previous.pluginCommands) === JSON.stringify(next.pluginCommands) &&
   previous.disabled === next.disabled &&
   previous.draft === next.draft &&
   previous.connected === next.connected &&

@@ -49,6 +49,12 @@
 .composer-suggestions span + span {
   flex: 1;
 }
+.composer-suggestions small {
+  max-width: 38%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .composer-suggestions span + span,
 .composer-suggestions small,
 .composer-files small,
