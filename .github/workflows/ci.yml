@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    # Run on every branch (not just master) so feature branches get feedback
+    # before a PR exists. Pull requests from forks are still covered by the
+    # pull_request trigger below.
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -17,6 +20,9 @@ jobs:
   test:
     name: Test and build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # Same-repository PRs are already covered by the push run on the head
+    # branch; only pull_request events from forks need this extra run.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -52,3 +58,11 @@ jobs:
 
       - name: Build renderer
         run: pnpm build
+
+      # Validate the electron-builder config and that the packaged app dir
+      # assembles correctly (no installer is produced, nothing is published).
+      - name: Validate packaging (Linux dir)
+        if: runner.os == 'Linux'
+        run: pnpm exec electron-builder --linux dir --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"

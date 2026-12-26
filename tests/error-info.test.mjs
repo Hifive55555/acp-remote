@@ -5,14 +5,14 @@ import { classifyError, errorBrief } from "../electron/lib/error-info.mjs";
 test("error-info: classifies harness config parse failures with actionable facts", () => {
   const raw =
     "harness 进程已退出 (code=1, signal=null): Error: error loading config: " +
-    "failed to parse model_catalog_json path `/home/hifive/.codex/cc-switch-model-catalog.json` as JSON: " +
+    "failed to parse model_catalog_json path `/home/user/.codex/cc-switch-model-catalog.json` as JSON: " +
     "unknown variant `max`, expected one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` at line 76 column 25";
   const info = classifyError(raw, "EACP_DISCONNECTED");
   assert.equal(info.kind, "harness-config");
   assert.match(info.label, /Harness 配置/);
   assert.match(info.title, /配置文件/);
   assert.ok(info.facts.some((f) => f.includes("model_catalog_json")));
-  assert.ok(info.facts.some((f) => f.includes("/home/hifive/.codex/cc-switch-model-catalog.json")));
+  assert.ok(info.facts.some((f) => f.includes("/home/user/.codex/cc-switch-model-catalog.json")));
   assert.ok(info.facts.includes("不支持的值：max（第 76 行第 25 列）"));
   assert.ok(info.facts.some((f) => f.includes("支持的值") && f.includes("xhigh")));
   assert.match(info.hint || "", /cc-switch-model-catalog\.json/);
