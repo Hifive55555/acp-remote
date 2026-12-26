@@ -4,7 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createUpdateManager } from "../electron/lib/updater.mjs";
+import {
+  UPDATE_DOWNLOAD_BASE,
+  createUpdateManager,
+  updateChannelForVersion,
+  updateFeedUrl,
+} from "../electron/lib/updater.mjs";
 
 class FakeUpdater extends EventEmitter {
   constructor() {
@@ -19,6 +24,7 @@ class FakeUpdater extends EventEmitter {
     this.downloadError = null;
     this.progress = null;
     this.emitDownloaded = true;
+    this.feedUrl = null;
   }
   async checkForUpdates() {
     this.checks += 1;
@@ -48,6 +54,9 @@ class FakeUpdater extends EventEmitter {
   quitAndInstall() {
     this.quits += 1;
   }
+  setFeedURL(feed) {
+    this.feedUrl = feed;
+  }
 }
 
 function makeDialog(responses) {
@@ -69,11 +78,12 @@ function setup({
   isPackaged = true,
   delayMs = 100000,
   updateInfo = null,
+  version = "0.1.0-beta.1",
 } = {}) {
   const updater = new FakeUpdater();
   updater.updateInfo = updateInfo;
   const dialog = makeDialog(responses);
-  const app = { getVersion: () => "0.1.0-beta.1" };
+  const app = { getVersion: () => version };
   const errors = [];
   const log = { error: (...args) => errors.push(args.join(" ")) };
   const manager = createUpdateManager({
@@ -92,6 +102,29 @@ function setup({
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 const UPDATE_INFO = { version: "0.1.0-beta.2", releaseDate: "2026-01-01T00:00:00.000Z" };
+
+test("updates use the server mirror, with separate stable and beta channels", () => {
+  assert.equal(updateChannelForVersion("0.1.0-beta.1"), "beta");
+  assert.equal(updateChannelForVersion("0.1.0"), "stable");
+  assert.equal(updateFeedUrl("0.1.0-beta.1"), `${UPDATE_DOWNLOAD_BASE}/beta`);
+  assert.equal(updateFeedUrl("0.1.0", `${UPDATE_DOWNLOAD_BASE}/`), `${UPDATE_DOWNLOAD_BASE}/stable`);
+
+  const beta = setup({ version: "0.1.0-beta.1" });
+  beta.manager.dispose();
+  assert.deepEqual(beta.updater.feedUrl, {
+    provider: "generic",
+    url: `${UPDATE_DOWNLOAD_BASE}/beta`,
+    useMultipleRangeRequest: false,
+  });
+
+  const stable = setup({ version: "0.1.0" });
+  stable.manager.dispose();
+  assert.equal(stable.updater.feedUrl.url, `${UPDATE_DOWNLOAD_BASE}/stable`);
+
+  const dev = setup({ isPackaged: false });
+  dev.manager.dispose();
+  assert.equal(dev.updater.feedUrl, null);
+});
 
 test("unsupported environments explain why and do not check or configure the updater", async (t) => {
   const dev = setup({ isPackaged: false });
