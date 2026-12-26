@@ -13,6 +13,7 @@ import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
+import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -21,6 +22,7 @@ import {
   computeSidebarLayout,
   type SidebarFocus,
 } from "./lib/layout";
+import { resolveWorkspaceLink } from "./lib/preview";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -130,6 +132,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
+  const [previewFileRequest, setPreviewFileRequest] = useState<{
+    conversationId: string;
+    path: string;
+    token: number;
+  } | null>(null);
+  const previewRequestSeq = useRef(0);
   const [leftOpen, setLeftOpen] = useState(
     () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
   );
@@ -397,6 +405,13 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   );
   const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
 
+  // A file request belongs to the conversation that produced it.
+  useEffect(() => {
+    setPreviewFileRequest((current) =>
+      current && current.conversationId !== effectiveSelectedId ? null : current,
+    );
+  }, [effectiveSelectedId]);
+
   useEffect(() => {
     if (!effectiveSelectedId) return;
     if (!messageCache.loaded[effectiveSelectedId]) void fetchMessages(effectiveSelectedId);
@@ -658,6 +673,35 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     setPreviewOpen(false);
   }, []);
 
+  const clearPreviewFileRequest = useCallback(() => {
+    setPreviewFileRequest(null);
+  }, []);
+
+  const openWorkspaceLink = useCallback(
+    (href: string) => {
+      const target = resolveWorkspaceLink("", href);
+      if (!target) {
+        showToast("无法打开该链接：仅支持工作区内文件的相对路径", true);
+        return;
+      }
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      if (!layout.rightAvailable) {
+        showToast("窗口宽度不足，无法打开文件预览", true);
+        return;
+      }
+      previewRequestSeq.current += 1;
+      setPreviewFileRequest({
+        conversationId,
+        path: target,
+        token: previewRequestSeq.current,
+      });
+      setSidebarFocus("right");
+      setPreviewOpen(true);
+    },
+    [effectiveSelectedId, layout.rightAvailable, showToast],
+  );
+
   const openSettings = useCallback((tab: SettingsTab = "appearance") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -672,8 +716,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   }
 
   return (
-    <div className="app-shell">
-      <a className="skip-link" href="#main-content">
+    <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
+      <div className="app-shell">
+        <a className="skip-link" href="#main-content">
         跳到主要内容
       </a>
       <Sidebar
@@ -756,6 +801,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             maxWidth={layout.rightMaxWidth}
             onWidthChange={setRightWidth}
             onClose={collapsePreview}
+            openFileRequest={
+              previewFileRequest && previewFileRequest.conversationId === selected.id
+                ? { path: previewFileRequest.path, token: previewFileRequest.token }
+                : null
+            }
+            onOpenFileRequestHandled={clearPreviewFileRequest}
           />
         </Suspense>
       ) : null}
@@ -829,6 +880,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
           </button>
         </div>
       ) : null}
-    </div>
+      </div>
+    </MarkdownFileLinkContext.Provider>
   );
 }
