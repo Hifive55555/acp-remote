@@ -128,6 +128,31 @@ function makeContext(state) {
       rename: (conversationId, title) =>
         callCore(id, "conversations.rename", { conversationId, title }),
     }),
+    panels: Object.freeze({
+      register(panel) {
+        if (!panel || typeof panel !== "object") throw new Error("ctx.panels.register 需要一个面板对象");
+        const panelId = typeof panel.id === "string" && panel.id ? panel.id : "default";
+        if (state.panels.has(panelId)) throw new Error(`面板 id 重复：${panelId}`);
+        if (typeof panel.render !== "function") throw new Error("面板必须提供 render 函数");
+        const record = {
+          id: panelId,
+          title: typeof panel.title === "string" && panel.title ? panel.title : panelId,
+          description: typeof panel.description === "string" ? panel.description : "",
+          render: panel.render.bind(panel),
+          action:
+            typeof panel.action === "function" ? panel.action.bind(panel) : null,
+        };
+        state.panels.set(panelId, record);
+        return () => {
+          state.panels.delete(panelId);
+        };
+      },
+    }),
+    secrets: Object.freeze({
+      get: (key) => callCore(id, "secrets.get", { key }),
+      set: (key, value) => callCore(id, "secrets.set", { key, value }),
+      delete: (key) => callCore(id, "secrets.delete", { key }),
+    }),
   });
 }
 
@@ -141,6 +166,7 @@ async function disposeState(state) {
     }
   }
   state.handlers.clear();
+  state.panels.clear();
   state.active = false;
 }
 
@@ -155,6 +181,7 @@ async function loadPlugin(entry) {
   const state = {
     entry,
     handlers: new Map(),
+    panels: new Map(),
     cleanups: [],
     active: false,
   };
@@ -188,7 +215,18 @@ async function handleInit(msg) {
     const id = entry && typeof entry.id === "string" ? entry.id : "";
     try {
       await loadPlugin(entry);
-      results.push({ id, ok: true });
+      const loaded = plugins.get(entry.id);
+      results.push({
+        id,
+        ok: true,
+        panels: loaded
+          ? [...loaded.panels.values()].map((panel) => ({
+              id: panel.id,
+              title: panel.title,
+              description: panel.description,
+            }))
+          : [],
+      });
     } catch (error) {
       results.push({
         id,
@@ -198,6 +236,45 @@ async function handleInit(msg) {
     }
   }
   send({ op: "ready", results });
+}
+
+async function handleRequest(msg) {
+  const id = msg.id;
+  const payload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
+  try {
+    const pluginId = typeof payload.pluginId === "string" ? payload.pluginId : "";
+    const panelId = typeof payload.panelId === "string" && payload.panelId ? payload.panelId : "default";
+    const state = plugins.get(pluginId);
+    if (!state || !state.active) throw new Error(`插件未运行：${pluginId}`);
+    const panel = state.panels.get(panelId);
+    if (!panel) throw new Error(`插件面板不存在：${pluginId}/${panelId}`);
+    let result;
+    if (msg.method === "panel.render") {
+      result = await panel.render(payload.input && typeof payload.input === "object" ? payload.input : {});
+    } else if (msg.method === "panel.action") {
+      if (!panel.action) throw new Error(`面板不支持操作：${pluginId}/${panelId}`);
+      result = await panel.action(
+        payload.action && typeof payload.action === "object" ? payload.action : {},
+        payload.input && typeof payload.input === "object" ? payload.input : {},
+      );
+    } else {
+      throw new Error(`未知的插件请求：${String(msg.method)}`);
+    }
+    const view = result === undefined ? null : result;
+    try {
+      JSON.stringify(view);
+    } catch {
+      throw new Error("插件返回的页面数据无法序列化");
+    }
+    send({ op: "response", id, ok: true, result: view });
+  } catch (error) {
+    send({
+      op: "response",
+      id,
+      ok: false,
+      error: error && error.message ? String(error.message) : String(error),
+    });
+  }
 }
 
 async function dispatchEvent(event, payload) {
@@ -248,6 +325,7 @@ rl.on("line", (line) => {
   if (!msg || typeof msg !== "object") return;
   if (msg.op === "init") enqueue(() => handleInit(msg));
   else if (msg.op === "event") enqueue(() => dispatchEvent(msg.event, msg.payload));
+  else if (msg.op === "request") enqueue(() => handleRequest(msg));
   else if (msg.op === "result") handleResult(msg);
   else if (msg.op === "shutdown") enqueue(() => shutdown(0));
 });

@@ -3,6 +3,7 @@ import type {
   AppSnapshot,
   CreateConversationOptions,
   PeerSettings,
+  PluginPanelView,
   ServerProfile,
   UpdateState,
 } from "./types";
@@ -30,6 +31,17 @@ export type AcpRemoteBridge = {
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
   reloadPlugins(): Promise<ActionResult>;
+  renderPluginPanel(
+    pluginId: string,
+    panelId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginPanelView }>;
+  pluginPanelAction(
+    pluginId: string,
+    panelId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
   // Peer / LAN collaboration -------------------------------------------------
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
@@ -340,6 +352,22 @@ export function createDemoBridge(): AcpRemoteBridge {
         apiVersion: 1,
         permissions: [],
         enabled: true,
+        panels: [],
+        valid: true,
+        status: "active",
+        error: null,
+      },
+      {
+        id: "official.quota-commons",
+        name: "额度公社",
+        version: "0.1.0",
+        description: "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+        source: "official",
+        dir: "/opt/acp-remote/plugins/official-quota-commons",
+        apiVersion: 1,
+        permissions: ["network"],
+        enabled: true,
+        panels: [{ id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" }],
         valid: true,
         status: "active",
         error: null,
@@ -515,6 +543,49 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
+    renderPluginPanel: async (_pluginId, _panelId) => {
+      const view: PluginPanelView = {
+        title: "额度公社",
+        description: "演示模式：展示示例额度数据，不会请求真实网关。",
+        controls: [
+          {
+            id: "range",
+            value: "today",
+            options: [
+              { value: "today", label: "今日" },
+              { value: "7d", label: "近 7 天" },
+              { value: "30d", label: "近 30 天" },
+            ],
+          },
+        ],
+        sections: [
+          {
+            type: "metrics",
+            title: "全局用量（本周期）",
+            items: [
+              { label: "总费用", value: "¥123.45" },
+              { label: "请求数", value: "678" },
+              { label: "总 Tokens", value: "9,000" },
+              { label: "活跃成员", value: "2" },
+            ],
+          },
+          {
+            type: "bars",
+            title: "个人限额",
+            items: [
+              {
+                label: "DeepSeek · 个人限额 · 今日",
+                ratio: 0.25,
+                caption: "上限 ¥10.00 · 已用 ¥2.50 · 剩余 ¥7.50",
+              },
+            ],
+          },
+          { type: "notice", tone: "info", text: "演示模式：请在真实应用中登录额度公社查看实时额度。" },
+        ],
+      };
+      return { ok: true, view };
+    },
+    pluginPanelAction: async () => ({ ok: true }),
     createSharedConversation: async () => ({ ok: false, error: "演示模式：无法创建共享会话" }),
     onState: (callback) => {
       listeners.add(callback);

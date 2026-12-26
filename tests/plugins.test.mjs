@@ -187,3 +187,148 @@ test("session-title plugin renames default conversations but never user-renamed 
   assert.equal(blocked.ok, false);
   assert.equal(controller.findConversation(created.id).title, "我的标题");
 });
+
+test("quota-commons plugin logs in and renders the member quota summary", async (t) => {
+  const { createServer } = await import("node:http");
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-quota-state-"));
+  const requests = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, auth: req.headers.authorization || "" });
+      const json = (status, payload) => {
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "POST" && req.url === "/user/login") {
+        const parsed = JSON.parse(body || "{}");
+        if (parsed.username === "alice" && parsed.password === "pw123") {
+          json(200, {
+            session: {
+              token: "tok-alice",
+              expires_at: new Date(Date.now() + 3600_000).toISOString(),
+              user: { username: "alice" },
+            },
+          });
+        } else {
+          json(401, { error: "invalid_credentials", message: "invalid credentials" });
+        }
+        return;
+      }
+      if (req.method === "GET" && req.url.startsWith("/api/member/summary")) {
+        if (req.headers.authorization !== "Bearer tok-alice") {
+          json(401, { error: "unauthorized" });
+          return;
+        }
+        json(200, {
+          generated_at: new Date().toISOString(),
+          range: { key: "today", label: "今日" },
+          global: {
+            cost: 123.45,
+            requests: 678,
+            tokens: { total: 9000, input: 6000, output: 3000 },
+            active_users: 2,
+          },
+          own: { cost: 1.5, requests: 3, tokens: { total: 100 }, quota: 1.5 },
+          channels: [
+            {
+              key: "deepseek",
+              label: "DeepSeek",
+              own: { cost: 1.5 },
+              global: { cost: 123.45 },
+              limits: {
+                blocked: false,
+                windows: [
+                  {
+                    label: "今日",
+                    limit_cny: 10,
+                    used_cny: 2.5,
+                    remaining_cny: 7.5,
+                    used_ratio: 0.25,
+                    reset_at: "2026-12-27T00:00:00+08:00",
+                  },
+                ],
+              },
+              balances: [{ group: "DeepSeek", currency: "CNY", balance: 50, accounts: 1 }],
+              subscription: [],
+            },
+          ],
+          models: [
+            {
+              provider: "DeepSeek",
+              name: "deepseek-chat",
+              cost: 1.5,
+              requests: 3,
+              tokens: { total: 100 },
+            },
+          ],
+        });
+        return;
+      }
+      json(404, { error: "not_found" });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const codec = {
+    encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
+    decrypt: (text) => Buffer.from(text, "base64").toString("utf8"),
+  };
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    officialPluginsDir: officialDir,
+    pluginHostScriptPath: hostScriptPath,
+    appVersion: "0.1.0-beta.1",
+    pluginSecretCodec: codec,
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.quota-commons");
+  assert.ok(plugin, "quota plugin is discovered");
+  assert.equal(plugin.status, "active");
+  assert.ok(plugin.panels.some((panel) => panel.id === "quota"), "quota panel is registered");
+
+  const initial = await controller.renderPluginPanel("official.quota-commons", "quota", {});
+  assert.equal(initial.ok, true, initial.error);
+  assert.ok(
+    JSON.stringify(initial.view).includes("登录凭据"),
+    "the initial view asks for credentials",
+  );
+
+  const saved = await controller.pluginPanelAction(
+    "official.quota-commons",
+    "quota",
+    {
+      type: "submit",
+      id: "credentials",
+      values: { baseUrl, username: "alice", password: "pw123" },
+    },
+    {},
+  );
+  assert.equal(saved.ok, true, saved.error);
+
+  const rendered = await controller.renderPluginPanel("official.quota-commons", "quota", { range: "7d" });
+  assert.equal(rendered.ok, true, rendered.error);
+  const viewText = JSON.stringify(rendered.view);
+  assert.ok(viewText.includes("¥123.45"), "global cost is rendered");
+  assert.ok(viewText.includes("DeepSeek / deepseek-chat"), "model usage table is rendered");
+  assert.ok(viewText.includes("个人限额"), "personal limit bars are rendered");
+  assert.ok(viewText.includes("剩余 ¥7.50"), "remaining personal limit is rendered");
+  assert.ok(viewText.includes("¥50.00"), "channel balance is rendered");
+  assert.ok(
+    requests.some((item) => item.url.includes("range=7d")),
+    "the selected range is sent to the gateway",
+  );
+  assert.ok(!viewText.includes("pw123"), "the password never appears in the view model");
+
+  const secretsRaw = readFileSync(join(stateDir, "plugin-secrets.json"), "utf8");
+  assert.ok(!secretsRaw.includes("pw123"), "the password is encrypted at rest");
+  assert.ok(!secretsRaw.includes("tok-alice"), "session tokens are not persisted");
+});

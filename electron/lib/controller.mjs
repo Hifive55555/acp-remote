@@ -377,7 +377,14 @@ function prettyToolTitle(title) {
 }
 
 export class Controller extends EventEmitter {
-  constructor({ statePath, hostScriptPath, officialPluginsDir, pluginHostScriptPath, appVersion }) {
+  constructor({
+    statePath,
+    hostScriptPath,
+    officialPluginsDir,
+    pluginHostScriptPath,
+    appVersion,
+    pluginSecretCodec,
+  }) {
     super();
     this.statePath = statePath;
     this.hostScriptPath = hostScriptPath;
@@ -388,6 +395,7 @@ export class Controller extends EventEmitter {
       officialPluginsDir: officialPluginsDir || null,
       hostScriptPath: pluginHostScriptPath || null,
       appVersion: appVersion || undefined,
+      secretCodec: pluginSecretCodec || null,
       onChange: () => this.emitState(),
     });
     this.pluginManager.setCoreCall((pluginId, method, params) =>
@@ -2008,6 +2016,19 @@ export class Controller extends EventEmitter {
       const title = typeof params.title === "string" ? params.title : "";
       return this.renameConversationByPlugin(pluginId, conversationId, title);
     }
+    if (method === "secrets.get") {
+      return this.pluginManager.getSecret(pluginId, params.key);
+    }
+    if (method === "secrets.set") {
+      if (typeof params.key !== "string" || !params.key) throw new Error("缺少密钥名");
+      if (typeof params.value !== "string") throw new Error("密钥值必须是字符串");
+      this.pluginManager.setSecret(pluginId, params.key, params.value);
+      return true;
+    }
+    if (method === "secrets.delete") {
+      this.pluginManager.deleteSecret(pluginId, params.key);
+      return true;
+    }
     throw new Error(`未知的插件核心调用：${String(method)}`);
   }
 
@@ -2049,6 +2070,14 @@ export class Controller extends EventEmitter {
     const result = await this.pluginManager.reload();
     this.emitState();
     return result;
+  }
+
+  async renderPluginPanel(pluginId, panelId, input) {
+    return this.pluginManager.renderPanel(pluginId, panelId, input);
+  }
+
+  async pluginPanelAction(pluginId, panelId, action, input) {
+    return this.pluginManager.panelAction(pluginId, panelId, action, input);
   }
 
   async autoConnect() {

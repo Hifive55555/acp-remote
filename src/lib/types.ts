@@ -366,9 +366,59 @@ export type PluginInfo = {
   apiVersion: number | null;
   permissions: string[];
   enabled: boolean;
+  panels: PluginPanelMeta[];
   valid: boolean;
   status: "active" | "disabled" | "loading" | "failed" | "invalid";
   error: string | null;
+};
+
+export type PluginPanelMeta = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+export type PluginPanelField = {
+  name: string;
+  label: string;
+  type?: "text" | "password";
+  placeholder?: string;
+  value?: string;
+  required?: boolean;
+  hint?: string;
+};
+
+export type PluginPanelControl = {
+  id: string;
+  options: { value: string; label: string }[];
+  value: string;
+};
+
+export type PluginPanelSection =
+  | { type: "metrics"; title?: string; items: { label: string; value: string; hint?: string }[] }
+  | { type: "rows"; title?: string; items: { label: string; value: string; hint?: string }[] }
+  | { type: "bars"; title?: string; items: { label: string; ratio: number | null; caption?: string }[] }
+  | {
+      type: "table";
+      title?: string;
+      columns: { key: string; label: string }[];
+      rows: Record<string, string>[];
+    }
+  | { type: "notice"; tone?: "info" | "warn" | "error"; text: string }
+  | {
+      type: "form";
+      id: string;
+      title?: string;
+      hint?: string;
+      submitLabel?: string;
+      fields: PluginPanelField[];
+    };
+
+export type PluginPanelView = {
+  title?: string;
+  description?: string;
+  controls?: PluginPanelControl[];
+  sections?: PluginPanelSection[];
 };
 
 export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };

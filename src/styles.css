@@ -2972,3 +2972,262 @@ summary:focus-visible {
 .plugin-status.invalid {
   color: #b45309;
 }
+
+/* Plugin panel view -------------------------------------------------------- */
+.plugin-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.plugin-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.plugin-panel-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.plugin-panel-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: 420px;
+}
+
+.plugin-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plugin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.plugin-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.plugin-metric {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.plugin-metric-label {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.plugin-metric-value {
+  margin-top: 3px;
+  font-size: 17px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.plugin-metric-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.plugin-rows {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.plugin-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.plugin-row:last-child {
+  border-bottom: none;
+}
+
+.plugin-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.plugin-row-label {
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.plugin-row-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.plugin-row-value {
+  flex: none;
+  max-width: 45%;
+  text-align: right;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.plugin-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-bar {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.plugin-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.plugin-bar-label {
+  font-weight: 550;
+  word-break: break-word;
+}
+
+.plugin-bar-value {
+  flex: none;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+
+.plugin-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+.plugin-bar-caption {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  word-break: break-word;
+}
+
+.plugin-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.plugin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.plugin-table th,
+.plugin-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.plugin-table th {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+.plugin-table tr:last-child td {
+  border-bottom: none;
+}
+
+.plugin-table td:not(:first-child),
+.plugin-table th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.plugin-notice svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.plugin-notice.error {
+  border-color: color-mix(in oklab, var(--destructive) 40%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 7%, var(--card));
+  color: var(--destructive);
+}
+
+.plugin-notice.warn {
+  border-color: color-mix(in oklab, var(--warn) 45%, var(--border));
+  background: color-mix(in oklab, var(--warn) 8%, var(--card));
+}
+
+.plugin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  padding: 12px;
+}

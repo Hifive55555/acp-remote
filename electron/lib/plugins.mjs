@@ -20,6 +20,7 @@ import {
   PLUGIN_API_VERSION,
   PLUGIN_EVENT_SET,
 } from "./plugin-protocol.mjs";
+import { SecretStore } from "./plugin-secrets.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
@@ -218,6 +219,7 @@ export class PluginManager {
     officialPluginsDir,
     hostScriptPath,
     appVersion,
+    secretCodec,
     log,
     onChange,
   } = {}) {
@@ -233,10 +235,17 @@ export class PluginManager {
     };
     this.changeListeners = new Set();
     if (typeof onChange === "function") this.changeListeners.add(onChange);
+    this.secrets = new SecretStore({
+      file: join(stateDir, "plugin-secrets.json"),
+      codec: secretCodec || null,
+      log: (level, pluginId, message) => this.emitLog(pluginId, level, message),
+    });
     this.plugins = [];
     this.enabled = {};
     this.coreCall = null;
     this.generation = 0;
+    this.requestSeq = 0;
+    this.pendingRequests = new Map();
     this.child = null;
     this.rl = null;
     this.ready = false;
@@ -376,6 +385,7 @@ export class PluginManager {
           errors,
           warnings: validated.warnings || [],
           enabled: false,
+          panels: [],
           status: valid ? "disabled" : "invalid",
           error: valid ? null : errors.join("; "),
         };
@@ -398,6 +408,7 @@ export class PluginManager {
       apiVersion: plugin.apiVersion,
       permissions: [...(plugin.permissions || [])],
       enabled: plugin.enabled,
+      panels: (plugin.panels || []).map((panel) => ({ ...panel })),
       valid: plugin.valid,
       status: plugin.status,
       error: plugin.error,
@@ -443,6 +454,85 @@ export class PluginManager {
     return this.restart();
   }
 
+  getSecret(pluginId, key) {
+    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
+    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    return this.secrets.get(pluginId, key);
+  }
+
+  setSecret(pluginId, key, value) {
+    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
+    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    this.secrets.set(pluginId, key, value);
+    return true;
+  }
+
+  deleteSecret(pluginId, key) {
+    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
+    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    this.secrets.delete(pluginId, key);
+    return true;
+  }
+
+  requestHost(method, payload) {
+    if (!this.ready || !this.child?.stdin?.writable) {
+      return Promise.reject(new Error("插件宿主未运行"));
+    }
+    const child = this.child;
+    const id = `req-${++this.requestSeq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(id);
+        reject(new Error("插件请求超时"));
+      }, 60000);
+      this.pendingRequests.set(id, { resolve, reject, timer });
+      this.writeChild(child, { op: "request", id, method, payload });
+    });
+  }
+
+  async renderPanel(pluginId, panelId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof panelId !== "string" || !panelId) return { ok: false, error: "缺少面板 id" };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const view = await this.requestHost("panel.render", {
+        pluginId,
+        panelId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: "插件返回的页面数据无效" };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async panelAction(pluginId, panelId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof panelId !== "string" || !panelId) return { ok: false, error: "缺少面板 id" };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const result = await this.requestHost("panel.action", {
+        pluginId,
+        panelId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: "插件返回的操作结果无效" };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
   emitEvent(name, payload) {
     if (this.disposed) return;
     if (!PLUGIN_EVENT_SET.has(name)) {
@@ -476,6 +566,11 @@ export class PluginManager {
 
   stopChild() {
     this.generation += 1;
+    for (const entry of this.pendingRequests.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error("插件宿主已停止"));
+    }
+    this.pendingRequests.clear();
     const child = this.child;
     this.child = null;
     try {
@@ -516,6 +611,7 @@ export class PluginManager {
     for (const plugin of active) {
       plugin.status = "failed";
       plugin.error = message;
+      plugin.panels = [];
     }
     this.activeIds = new Set();
     this.pendingEvents = [];
@@ -591,6 +687,7 @@ export class PluginManager {
     this.activeIds = new Set(active.map((plugin) => plugin.id));
     for (const plugin of this.plugins) {
       if (!plugin.valid) continue;
+      plugin.panels = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -653,6 +750,13 @@ export class PluginManager {
         settle({ results: Array.isArray(message.results) ? message.results : [] });
       } else if (message.op === "call") {
         void this.handleCall(child, message);
+      } else if (message.op === "response") {
+        const entry = this.pendingRequests.get(message.id);
+        if (!entry) return;
+        this.pendingRequests.delete(message.id);
+        clearTimeout(entry.timer);
+        if (message.ok) entry.resolve(message.result ?? null);
+        else entry.reject(new Error(message.error || "插件请求失败"));
       } else if (message.op === "log") {
         this.emitLog(message.pluginId ?? null, message.level || "info", message.message ?? "");
       }
@@ -666,6 +770,11 @@ export class PluginManager {
       this.child = null;
       this.ready = false;
       this.rl = null;
+      for (const entry of this.pendingRequests.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error("插件宿主已退出"));
+      }
+      this.pendingRequests.clear();
       settle({ exited: true, code, signal, stderr: stderrTail });
       if (wasReady && !this.disposed) this.onHostCrash(code, signal, stderrTail);
     });
@@ -710,9 +819,19 @@ export class PluginManager {
       if (result && result.ok === true) {
         plugin.status = "active";
         plugin.error = null;
+        plugin.panels = Array.isArray(result.panels)
+          ? result.panels
+              .filter((panel) => panel && typeof panel.id === "string" && panel.id)
+              .map((panel) => ({
+                id: panel.id,
+                title: typeof panel.title === "string" && panel.title ? panel.title : panel.id,
+                description: typeof panel.description === "string" ? panel.description : "",
+              }))
+          : [];
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
+        plugin.panels = [];
       }
     }
     this.ready = true;

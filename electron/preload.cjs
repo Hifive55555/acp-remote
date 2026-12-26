@@ -27,6 +27,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPluginEnabled: (pluginId, enabled) =>
     ipcRenderer.invoke("plugin:setEnabled", { pluginId, enabled }),
   reloadPlugins: () => ipcRenderer.invoke("plugin:reload"),
+  renderPluginPanel: (pluginId, panelId, input) =>
+    ipcRenderer.invoke("plugin:panel", { pluginId, panelId, input }),
+  pluginPanelAction: (pluginId, panelId, action, input) =>
+    ipcRenderer.invoke("plugin:panelAction", { pluginId, panelId, action, input }),
   scanPeers: () => ipcRenderer.invoke("peer:scan"),
   beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
   confirmPeerPair: (input) => ipcRenderer.invoke("peer:confirmPair", input),

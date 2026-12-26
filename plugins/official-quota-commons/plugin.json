@@ -1,0 +1,10 @@
+{
+  "id": "official.quota-commons",
+  "name": "额度公社",
+  "version": "0.1.0",
+  "description": "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+  "apiVersion": 1,
+  "engines": { "acpRemote": ">=0.1.0-beta.1" },
+  "main": "index.mjs",
+  "permissions": ["network"]
+}
