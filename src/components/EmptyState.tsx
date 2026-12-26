@@ -178,7 +178,8 @@ export function EmptyState({
                 <div className="banner warn">
                   <AlertTriangle size={14} />
                   <div style={{ flex: 1 }}>
-                    该 Host 上没有发现任何 Harness 实例。请安装 dsh 或 Codex/Claude ACP，然后点击刷新。
+                    该 Host 上没有发现任何 Harness 实例。请先到「设置 → 插件」的官方插件市场安装
+                    DeepSeek Harness（DSH）插件（并确认该 Host 上已安装可运行的 dsh），或安装 Codex / Claude ACP，然后点击刷新。
                   </div>
                 </div>
               ) : (

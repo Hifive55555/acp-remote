@@ -104,14 +104,6 @@ const HOST_WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
 
 const KNOWN_HARNESSES = [
   {
-    kind: "dsh",
-    name: "DeepSeek Harness",
-    command: "dsh",
-    args: ["--profile", "acp"],
-    versionArgs: ["--version"],
-    supportsOnlyA: true,
-  },
-  {
     kind: "codex",
     name: "Codex ACP",
     command: "codex-acp",
@@ -1384,7 +1376,8 @@ function deployPluginHarnesses(entries) {
 // ---------------------------------------------------------------------------
 // Environment restriction: "only A" hides the harness's native tools on B so
 // the model can only act through the computer-A bridge (DSH via a profile
-// overlay). Harnesses that cannot hide native tools report supportsOnlyA=false.
+// overlay provided by the official.harness-dsh market plugin). Harnesses that
+// cannot hide native tools report supportsOnlyA=false.
 // ---------------------------------------------------------------------------
 
 const DSH_ONLY_A_PATCH = [
@@ -1422,6 +1415,19 @@ function onlyAPatchPath() {
   }
   onlyAPatchFile = file;
   return file;
+}
+
+/**
+ * Expand `$HOME` / `${HOME}` in harness argument strings to the Host home
+ * directory. Only those two variables are substituted; nothing is passed to a
+ * shell, so globbing, command substitution and other variables are untouched.
+ */
+function expandHomeArgs(args) {
+  if (!Array.isArray(args) || !args.length) return [];
+  const home = homedir();
+  return args.map((arg) =>
+    typeof arg === "string" ? arg.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, () => home) : arg,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -2985,19 +2991,23 @@ async function handleRequest(msg) {
         const { harnesses } = discoverHarnesses();
         const harness = harnesses.find((h) => h.id === harnessId);
         if (!harness || !harness.available) throw acpError("EUNSUPPORTED", "指定的 harness 实例不可用");
-        const sessionHarness = { ...harness, args: [...(harness.args || [])] };
+        const sessionHarness = { ...harness, args: expandHomeArgs(harness.args) };
         if (envAllow === "A") {
           if (!harness.supportsOnlyA) {
             throw acpError("EUNSUPPORTED", "该 Harness 不能在隐藏服务器 B 原生工具的情况下运行，不支持“仅 A 环境”");
           }
+          const onlyAArgs = expandHomeArgs(harness.onlyA?.args);
+          // kind=dsh keeps the Host-owned only-A profile patch. Ensure the
+          // patch file exists and auto-append `--patch` only for legacy/manual
+          // kind=dsh harnesses whose onlyA.args do not declare it themselves
+          // (the official.harness-dsh plugin already passes `--patch $HOME/...`).
           if (harness.kind === "dsh") {
-            sessionHarness.args.push("--patch", onlyAPatchPath());
-          }
-          if (harness.onlyA) {
-            if (Array.isArray(harness.onlyA.args) && harness.onlyA.args.length) {
-              sessionHarness.args.push(...harness.onlyA.args);
+            const patchPath = onlyAPatchPath();
+            if (!onlyAArgs.some((arg) => arg === "--patch" || arg.startsWith("--patch="))) {
+              sessionHarness.args.push("--patch", patchPath);
             }
           }
+          if (onlyAArgs.length) sessionHarness.args.push(...onlyAArgs);
         }
         // Env precedence: host env (added in AcpSession.start) < harness.env <
         // onlyA.env (only when envAllow === "A") < per-session env from the

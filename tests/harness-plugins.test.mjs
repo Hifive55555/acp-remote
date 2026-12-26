@@ -496,8 +496,12 @@ test("plugin manager: builtin, cross-plugin duplicate and over-limit contributio
     "03-builtin",
     { id: "test.builtin", name: "Builtin Clash", version: "1.0.0", apiVersion: 1 },
     pluginSource([
-      { id: "dsh", kind: "dsh-plugin-kind", name: "Shadow DSH", command: node },
+      { id: "codex", kind: "codex-plugin-kind", name: "Shadow Codex", command: node },
       { id: "plain-tool", kind: "claude", name: "Shadow Claude Kind", command: node },
+      // DSH is no longer builtin: the official.harness-dsh market plugin owns
+      // this id/kind, so another plugin claiming it is accepted here (the Host
+      // still rejects duplicate id/kind across plugins).
+      { id: "dsh", kind: "dsh", name: "DeepSeek Harness", command: node },
       { id: "plain-ok", kind: "plain-ok", name: "Plain OK", command: node },
     ]),
   );
@@ -535,14 +539,19 @@ test("plugin manager: builtin, cross-plugin duplicate and over-limit contributio
   assert.ok(second.harnessErrors.some((error) => /kind "shared-kind" 与插件 "test.first"/.test(error)));
 
   const builtin = listed.get("test.builtin");
-  assert.deepEqual(builtin.harnesses.map((h) => h.id), ["plain-ok"]);
+  assert.deepEqual(builtin.harnesses.map((h) => h.id), ["dsh", "plain-ok"]);
+  assert.deepEqual(
+    builtin.harnesses.find((h) => h.id === "dsh"),
+    { id: "dsh", kind: "dsh", name: "DeepSeek Harness", supportsOnlyA: false, adapter: false },
+    "dsh id/kind is no longer rejected as a builtin conflict",
+  );
   assert.equal(builtin.harnessErrors.length, 2);
   for (const error of builtin.harnessErrors) assert.match(error, /内置 Harness/);
 
   const manyPlugin = listed.get("test.many");
-  assert.equal(manyPlugin.harnesses.length, MAX_PLUGIN_HARNESSES - 4);
+  assert.equal(manyPlugin.harnesses.length, MAX_PLUGIN_HARNESSES - 5);
   assert.ok(manyPlugin.harnesses.every((h) => /^many-/.test(h.id)));
-  assert.equal(manyPlugin.harnessErrors.length, 5);
+  assert.equal(manyPlugin.harnessErrors.length, 6);
   for (const error of manyPlugin.harnessErrors) assert.match(error, /上限 16/);
 
   const contributions = manager.harnessContributions();
@@ -785,6 +794,211 @@ test("local host controller: plugin adapter harness syncs, delivers secrets, run
   const recreate = await controller.createConversation({ harnessId: "local-echo", localWorkspace: workspace });
   assert.equal(recreate.ok, false);
   assert.match(recreate.error, /不存在|不可用/);
+});
+
+// onlyA is only enforced for remote Hosts (localhost runs with envAllow "AB"),
+// so the $HOME expansion and kind=dsh patch behaviour are exercised through the
+// loopback sshd Host below.
+
+test("plugin dsh harness on a remote Host: onlyA $HOME args expand and Host writes the only-a patch once", {
+  timeout: 120000,
+  skip: process.platform === "win32" || !findSshd(),
+}, async (t) => {
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  t.after(() => closeSshControlMaster(sshd.profile).catch(() => false));
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-dsh-onlya-state-"));
+  const pluginId = "test.harness-dsh";
+  writePlugin(
+    join(stateDir, "plugins"),
+    "dsh-plugin",
+    {
+      id: pluginId,
+      name: "DSH Harness Plugin",
+      version: "0.1.0",
+      apiVersion: 1,
+      engines: { acpRemote: ">=0.1.0-beta.2" },
+    },
+    pluginSource([
+      {
+        id: "dsh",
+        kind: "dsh",
+        name: "DeepSeek Harness",
+        adapter: { entry: "adapter-echo.mjs" },
+        args: ["--profile", "acp", "--data", "$HOME/dsh-data", "--cache", "${HOME}/cache"],
+        versionArgs: ["--version"],
+        supportsOnlyA: true,
+        onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
+      },
+    ]),
+    { "adapter-echo.mjs": ECHO_ADAPTER_SOURCE },
+  );
+  writeEnabledState(stateDir, [pluginId]);
+
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0-beta.2",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const plugin = controller.getSnapshot().plugins.find((item) => item.id === pluginId);
+  assert.equal(plugin.status, "active", plugin.error || "");
+  assert.deepEqual(plugin.harnesses, [
+    { id: "dsh", kind: "dsh", name: "DeepSeek Harness", supportsOnlyA: true, adapter: true },
+  ]);
+  const contribution = controller.pluginManager.harnessContributions();
+  assert.deepEqual(contribution.items[0].harness.onlyA.args, ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]);
+  assert.deepEqual(contribution.items[0].harness.args, [
+    "--profile",
+    "acp",
+    "--data",
+    "$HOME/dsh-data",
+    "--cache",
+    "${HOME}/cache",
+  ]);
+
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback dsh host" });
+  assert.equal(connected.ok, true, connected.error);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.equal(snapshot.connection.harnessSyncError, null);
+  const listedDsh = snapshot.connection.info.harnesses.find((harness) => harness.id === "dsh");
+  assert.ok(listedDsh, "plugin dsh harness is listed on the remote Host");
+  assert.equal(listedDsh.source, "plugin");
+  assert.equal(listedDsh.pluginId, pluginId);
+  assert.equal(listedDsh.kind, "dsh");
+  assert.equal(listedDsh.supportsOnlyA, true);
+  assert.equal(listedDsh.available, true);
+
+  // The Host registry keeps the placeholders; expansion happens at session.create.
+  const registry = JSON.parse(readFileSync(join(sshd.home, ".acp-remote", "plugin-harnesses.json"), "utf8"));
+  assert.deepEqual(registry.harnesses[0].harness.onlyA.args, ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]);
+
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-onlya-ws-"));
+  writeFileSync(join(workspace, "hello.txt"), "local workspace\n");
+  const created = await controller.createConversation({
+    harnessId: "dsh",
+    localWorkspace: workspace,
+    filesSide: "A",
+    envAllow: "A",
+    title: "dsh onlyA",
+  });
+  assert.equal(created.ok, true, created.error);
+  const convId = created.id;
+  const conv = controller.findConversation(convId);
+  assert.equal(conv.status, "idle", conv.error || conv.statusText);
+  assert.equal(conv.envAllow, "A");
+
+  const sent = await controller.sendPrompt(convId, "report argv");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(() => {
+    const current = controller.findConversation(convId);
+    return current && current.status === "idle" && assistantText(current) ? current : null;
+  });
+  const report = JSON.parse(assistantText(controller.findConversation(convId)));
+  const patchPath = join(sshd.home, ".acp-remote", "patches", "only-a.yml");
+  assert.deepEqual(report.argv, [
+    "--profile",
+    "acp",
+    "--data",
+    join(sshd.home, "dsh-data"),
+    "--cache",
+    join(sshd.home, "cache"),
+    "--patch",
+    patchPath,
+  ]);
+  assert.equal(report.argv.filter((arg) => arg === "--patch").length, 1, "exactly one --patch is passed");
+  assert.equal(report.argv.filter((arg) => arg === patchPath).length, 1, "the only-a patch path is passed once");
+  assert.equal(
+    report.argv.some((arg) => arg.includes("$HOME") || arg.includes("${HOME}")),
+    false,
+    "all $HOME placeholders are expanded before the harness starts",
+  );
+  assert.ok(existsSync(patchPath), "Host writes the only-a patch file for kind=dsh");
+  const patchText = readFileSync(patchPath, "utf8");
+  assert.match(patchText, /Generated by acp-remote/);
+  assert.match(patchText, /- id: tool-bash/);
+});
+
+test("legacy kind=dsh custom harness on a remote Host: Host still auto-appends --patch when onlyA.args omits it", {
+  timeout: 120000,
+  skip: process.platform === "win32" || !findSshd(),
+}, async (t) => {
+  const sshd = await startSshd();
+  t.after(() => sshd.stop());
+  t.after(() => closeSshControlMaster(sshd.profile).catch(() => false));
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-dsh-legacy-state-"));
+  // A hand-written kind=dsh harness (harnesses.json) with supportsOnlyA but no
+  // onlyA.args: the Host must keep its legacy auto-append behaviour. The echo
+  // adapter runs through the Host's Node and reports its startup argv.
+  const echoPath = join(sshd.home, "legacy-echo.mjs");
+  writeFileSync(echoPath, ECHO_ADAPTER_SOURCE);
+  mkdirSync(join(sshd.home, ".acp-remote"), { recursive: true });
+  writeFileSync(
+    join(sshd.home, ".acp-remote", "harnesses.json"),
+    JSON.stringify(
+      [
+        {
+          id: "dsh-legacy",
+          kind: "dsh",
+          name: "Legacy DeepSeek Harness",
+          command: process.execPath,
+          args: [echoPath, "--legacy-marker"],
+          supportsOnlyA: true,
+        },
+      ],
+      null,
+      2,
+    ),
+  );
+
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0-beta.2",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback legacy dsh host" });
+  assert.equal(connected.ok, true, connected.error);
+  const listed = controller.getSnapshot().connection.info.harnesses.find((harness) => harness.id === "dsh-legacy");
+  assert.ok(listed, "custom kind=dsh harness is listed on the remote Host");
+  assert.equal(listed.source, "custom");
+  assert.equal(listed.kind, "dsh");
+  assert.equal(listed.supportsOnlyA, true);
+  assert.equal(listed.available, true);
+
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-legacy-ws-"));
+  const created = await controller.createConversation({
+    harnessId: "dsh-legacy",
+    localWorkspace: workspace,
+    filesSide: "A",
+    envAllow: "A",
+    title: "legacy dsh",
+  });
+  assert.equal(created.ok, true, created.error);
+  const convId = created.id;
+
+  const sent = await controller.sendPrompt(convId, "report argv");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(() => {
+    const current = controller.findConversation(convId);
+    return current && current.status === "idle" && assistantText(current) ? current : null;
+  });
+  const report = JSON.parse(assistantText(controller.findConversation(convId)));
+  const patchPath = join(sshd.home, ".acp-remote", "patches", "only-a.yml");
+  assert.deepEqual(report.argv, ["--legacy-marker", "--patch", patchPath]);
+  assert.equal(report.argv.filter((arg) => arg === "--patch").length, 1, "auto-appended --patch appears once");
+  assert.ok(existsSync(patchPath), "Host writes the only-a patch file for legacy kind=dsh");
 });
 
 // ---------------------------------------------------------------------------
