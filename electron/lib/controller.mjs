@@ -1065,7 +1065,12 @@ export class Controller extends EventEmitter {
     if (!this.loaded || !conv?.id || !Array.isArray(messages)) return;
     // Make sure the fingerprint cache reflects what is already on disk (the
     // history may still be lazy after a restart or after LRU eviction).
-    if (!this.isHistoryLoaded(conv)) this.messageArrayFor(conv);
+    // Do not load a brand-new conversation (no log yet) here: reading the
+    // missing log would cache an empty history before the first append, and
+    // later reads would return that stale empty array instead of the messages
+    // just persisted.
+    const file = this.conversationLogPath(conv.id);
+    if (!this.isHistoryLoaded(conv) && existsSync(file)) this.messageArrayFor(conv);
     let cache = this.persistedMessages.get(conv.id);
     if (!cache) {
       cache = new Map();
@@ -1082,7 +1087,6 @@ export class Controller extends EventEmitter {
     if (!pending.length) return;
     try {
       mkdirSync(this.conversationsDir, { recursive: true });
-      const file = this.conversationLogPath(conv.id);
       const knownCount = Number.isInteger(conv.messageCount) ? conv.messageCount : 0;
       const stats = this.logStats.get(conv.id) || {
         // Lower bound for an existing log written by a previous process: every
@@ -3619,6 +3623,14 @@ export class Controller extends EventEmitter {
 
   async pluginConnectionAction(pluginId, connectionId, action, input) {
     return this.pluginManager.connectionAction(pluginId, connectionId, action, input);
+  }
+
+  async renderPluginSettings(pluginId, settingsId, input) {
+    return this.pluginManager.renderSettings(pluginId, settingsId, input);
+  }
+
+  async pluginSettingsAction(pluginId, settingsId, action, input) {
+    return this.pluginManager.settingsAction(pluginId, settingsId, action, input);
   }
 
   async listPluginMarket() {

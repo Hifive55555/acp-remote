@@ -182,6 +182,17 @@ function notifyHarnesses(state) {
   });
 }
 
+const CONTRIBUTION_KINDS = Object.freeze({
+  panels: "面板",
+  sidebar: "侧栏组件",
+  settings: "设置页",
+  connections: "连接栏组件",
+});
+
+function contributionKindLabel(kind) {
+  return CONTRIBUTION_KINDS[kind] || "贡献";
+}
+
 // Plugins commonly call console.log(); route whatever they write to stdout
 // into protocol log messages so it cannot corrupt the JSON channel.
 process.stdout.write = function (chunk, encoding, callback) {
@@ -244,19 +255,18 @@ function makeContext(state) {
     error: (...args) => emitLog(id, "error", args),
   });
   const registerContribution = (kind, contribution) => {
-    const noun =
-      kind === "panels" ? "面板" : kind === "sidebar" ? "侧栏组件" : "连接栏组件";
+    const label = contributionKindLabel(kind);
     if (!contribution || typeof contribution !== "object") {
-      throw new Error(`ctx.${kind}.register 需要一个${noun}对象`);
+      throw new Error(`ctx.${kind}.register 需要一个${label}对象`);
     }
     const contributionId =
       typeof contribution.id === "string" && contribution.id ? contribution.id : "default";
     const store = state[kind];
     if (store.has(contributionId)) {
-      throw new Error(`${noun} id 重复：${contributionId}`);
+      throw new Error(`${label} id 重复：${contributionId}`);
     }
     if (typeof contribution.render !== "function") {
-      throw new Error(`${noun}必须提供 render 函数`);
+      throw new Error(`${label}必须提供 render 函数`);
     }
     const record = {
       id: contributionId,
@@ -323,6 +333,9 @@ function makeContext(state) {
     connections: Object.freeze({
       register: (contribution) => registerContribution("connections", contribution),
     }),
+    settings: Object.freeze({
+      register: (contribution) => registerContribution("settings", contribution),
+    }),
     secrets: Object.freeze({
       get: (key) => callCore(id, "secrets.get", { key }),
       set: (key, value) => callCore(id, "secrets.set", { key, value }),
@@ -347,6 +360,7 @@ async function disposeState(state) {
   state.panels.clear();
   state.sidebar.clear();
   state.connections.clear();
+  state.settings.clear();
   state.harnesses.clear();
   state.active = false;
 }
@@ -365,6 +379,7 @@ async function loadPlugin(entry) {
     panels: new Map(),
     sidebar: new Map(),
     connections: new Map(),
+    settings: new Map(),
     harnesses: new Map(),
     cleanups: [],
     active: false,
@@ -412,6 +427,7 @@ async function handleInit(msg) {
         panels: loaded ? summarize(loaded.panels) : [],
         sidebar: loaded ? summarize(loaded.sidebar) : [],
         connections: loaded ? summarize(loaded.connections) : [],
+        settings: loaded ? summarize(loaded.settings) : [],
         harnesses: loaded ? [...loaded.harnesses.values()] : [],
       });
     } catch (error) {
@@ -436,8 +452,9 @@ async function handleRequest(msg) {
         ? "sidebar"
         : msg.method === "connections.render" || msg.method === "connections.action"
           ? "connections"
-          : "panels";
-    const noun = kind === "panels" ? "面板" : kind === "sidebar" ? "侧栏组件" : "连接栏组件";
+          : msg.method === "settings.render" || msg.method === "settings.action"
+            ? "settings"
+            : "panels";
     const itemId =
       kind === "sidebar"
         ? typeof payload.sidebarId === "string" && payload.sidebarId
@@ -447,29 +464,41 @@ async function handleRequest(msg) {
           ? typeof payload.connectionId === "string" && payload.connectionId
             ? payload.connectionId
             : "default"
-        : typeof payload.panelId === "string" && payload.panelId
-          ? payload.panelId
-          : "default";
+          : kind === "settings"
+            ? typeof payload.settingsId === "string" && payload.settingsId
+              ? payload.settingsId
+              : "default"
+            : typeof payload.panelId === "string" && payload.panelId
+              ? payload.panelId
+              : "default";
     const state = plugins.get(pluginId);
     if (!state || !state.active) throw new Error(`插件未运行：${pluginId}`);
     const item = state[kind].get(itemId);
     if (!item) {
-      throw new Error(`${noun}不存在：${pluginId}/${itemId}`);
+      const label = contributionKindLabel(kind);
+      throw new Error(
+        `${label}不存在：${pluginId}/${itemId}`,
+      );
     }
     let result;
     if (
       msg.method === "panel.render" ||
       msg.method === "sidebar.render" ||
-      msg.method === "connections.render"
+      msg.method === "connections.render" ||
+      msg.method === "settings.render"
     ) {
       result = await item.render(payload.input && typeof payload.input === "object" ? payload.input : {});
     } else if (
       msg.method === "panel.action" ||
       msg.method === "sidebar.action" ||
-      msg.method === "connections.action"
+      msg.method === "connections.action" ||
+      msg.method === "settings.action"
     ) {
       if (!item.action) {
-        throw new Error(`${noun}不支持操作：${pluginId}/${itemId}`);
+        const label = contributionKindLabel(kind);
+        throw new Error(
+          `${label}不支持操作：${pluginId}/${itemId}`,
+        );
       }
       result = await item.action(
         payload.action && typeof payload.action === "object" ? payload.action : {},

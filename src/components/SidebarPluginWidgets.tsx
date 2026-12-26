@@ -30,12 +30,14 @@ export function SidebarPluginWidgets({
   onSelect,
   refreshToken = 0,
   onDataChanged,
+  onOpenPluginSettings,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onSelect: (id: string) => void;
   refreshToken?: number;
   onDataChanged?: () => void;
+  onOpenPluginSettings?: (pluginId: string) => void;
 }) {
   const entries = useMemo<SidebarEntry[]>(() => {
     const result: SidebarEntry[] = [];
@@ -104,6 +106,15 @@ export function SidebarPluginWidgets({
   }, [entrySignature, api, refreshToken]);
 
   useEffect(() => {
+    const onSettingsChanged = () => {
+      void refresh();
+    };
+    window.addEventListener("acp-remote:plugin-settings-changed", onSettingsChanged);
+    return () =>
+      window.removeEventListener("acp-remote:plugin-settings-changed", onSettingsChanged);
+  }, [refresh]);
+
+  useEffect(() => {
     if (entries.length === 0) return;
     const timer = setInterval(() => {
       void refresh();
@@ -115,9 +126,13 @@ export function SidebarPluginWidgets({
     pluginId: string,
     sidebarId: string,
     view: PluginSidebarView,
-    action: { id: string; label: string; openPanel?: string },
+    action: { id: string; label: string; openPanel?: string; openSettings?: boolean },
   ) => {
     if (!action) return;
+    if (action.openSettings) {
+      onOpenPluginSettings?.(pluginId);
+      return;
+    }
     if (action.openPanel) {
       setOpenPanel({
         pluginId,

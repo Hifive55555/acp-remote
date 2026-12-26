@@ -184,6 +184,21 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
             action: { id: "open", label: "打开", openPanel: "main" },
           }),
         });
+        ctx.settings.register({
+          id: "config",
+          title: "插件设置",
+          render: () => ({
+            title: "插件设置",
+            sections: [
+              {
+                type: "form",
+                id: "config",
+                fields: [{ name: "token", label: "Token" }],
+              },
+            ],
+          }),
+          action: async (action) => ({ ok: true, token: action?.values?.token || "" }),
+        });
       }
     `,
   );
@@ -204,6 +219,7 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
   assert.equal(plugin.status, "active");
   assert.ok(plugin.panels.some((panel) => panel.id === "main"));
   assert.ok(plugin.sidebar.some((item) => item.id === "side"));
+  assert.ok(plugin.settings.some((item) => item.id === "config"));
 
   const sidebar = await manager.renderSidebar("user.hello", "side", {});
   assert.equal(sidebar.ok, true, sidebar.error);
@@ -211,6 +227,17 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
   const panel = await manager.renderPanel("user.hello", "main", {});
   assert.equal(panel.ok, true, panel.error);
   assert.ok(JSON.stringify(panel.view).includes("panel view"));
+  const settings = await manager.renderSettings("user.hello", "config", {});
+  assert.equal(settings.ok, true, settings.error);
+  assert.ok(JSON.stringify(settings.view).includes("插件设置"));
+  const settingsResult = await manager.settingsAction(
+    "user.hello",
+    "config",
+    { type: "submit", id: "config", values: { token: "secret" } },
+    {},
+  );
+  assert.equal(settingsResult.ok, true, settingsResult.error);
+  assert.equal(settingsResult.token, "secret");
 
   const persisted = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8"));
   assert.equal(persisted.enabled["user.hello"], true);

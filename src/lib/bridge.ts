@@ -86,6 +86,17 @@ export type AcpRemoteBridge = {
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
+  renderPluginSettings(
+    pluginId: string,
+    settingsId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginPanelView }>;
+  pluginSettingsAction(
+    pluginId: string,
+    settingsId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
   listPluginMarket(): Promise<
     ActionResult & {
       plugins?: PluginMarketEntry[];
@@ -414,6 +425,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         enabled: true,
         panels: [],
         sidebar: [],
+        settings: [],
         valid: true,
         status: "active",
         error: null,
@@ -430,6 +442,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         enabled: true,
         panels: [{ id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" }],
         sidebar: [{ id: "quota", title: "额度公社", description: "今日用量与个人限额" }],
+        settings: [{ id: "credentials", title: "登录凭据", description: "配置额度公社登录凭据" }],
         valid: true,
         status: "active",
         error: null,
@@ -840,6 +853,48 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, view };
     },
     pluginPanelAction: async () => ({ ok: true }),
+    renderPluginSettings: async (pluginId, settingsId) => {
+      if (pluginId === "official.quota-commons" && settingsId === "credentials") {
+        const view: PluginPanelView = {
+          title: "额度公社设置",
+          description: "配置额度公社的登录凭据。演示模式不会连接真实网关。",
+          sections: [
+            {
+              type: "form",
+              id: "credentials",
+              title: "登录凭据",
+              hint: "密码保存在本机插件密钥存储中，不会写入会话、配置或日志。",
+              submitLabel: "保存并登录",
+              fields: [
+                {
+                  name: "baseUrl",
+                  label: "服务地址",
+                  type: "text",
+                  value: "https://gateway.hi55555.cn",
+                  required: true,
+                },
+                { name: "username", label: "登录名", type: "text", value: "", required: true },
+                {
+                  name: "password",
+                  label: "密码",
+                  type: "password",
+                  placeholder: "已保存（留空保持不变）",
+                },
+              ],
+            },
+          ],
+        };
+        return { ok: true, view };
+      }
+      return {
+        ok: true,
+        view: {
+          title: "插件设置",
+          sections: [{ type: "notice", tone: "info", text: "该插件没有可配置的设置。" }],
+        },
+      };
+    },
+    pluginSettingsAction: async () => ({ ok: true }),
     renderPluginSidebar: async (pluginId, sidebarId) => {
       if (pluginId === "official.quota-commons" && sidebarId === "quota") {
         return {

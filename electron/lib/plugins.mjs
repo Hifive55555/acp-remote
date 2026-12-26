@@ -825,6 +825,7 @@ export class PluginManager {
           panels: [],
           sidebar: [],
           connections: [],
+          settings: [],
           harnesses: [],
           harnessErrors: [],
           harnessFiles: [],
@@ -853,6 +854,7 @@ export class PluginManager {
       panels: (plugin.panels || []).map((panel) => ({ ...panel })),
       sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
       connections: (plugin.connections || []).map((item) => ({ ...item })),
+      settings: (plugin.settings || []).map((item) => ({ ...item })),
       harnesses: (plugin.harnesses || []).map((harness) => ({
         id: harness.id,
         kind: harness.kind,
@@ -1243,6 +1245,27 @@ export class PluginManager {
     }
   }
 
+  async renderSettings(pluginId, settingsId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: "缺少设置页 id" };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const view = await this.requestHost("settings.render", {
+        pluginId,
+        settingsId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: "插件返回的设置页数据无效" };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
   async connectionAction(pluginId, connectionId, action, input) {
     if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
     if (typeof connectionId !== "string" || !connectionId) {
@@ -1255,6 +1278,28 @@ export class PluginManager {
       const result = await this.requestHost("connections.action", {
         pluginId,
         connectionId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: "插件返回的操作结果无效" };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async settingsAction(pluginId, settingsId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: "缺少设置页 id" };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const result = await this.requestHost("settings.action", {
+        pluginId,
+        settingsId,
         action: action && typeof action === "object" ? action : {},
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
@@ -1558,6 +1603,7 @@ export class PluginManager {
       plugin.panels = [];
       plugin.sidebar = [];
       plugin.connections = [];
+      plugin.settings = [];
       clearHarnessState(plugin);
     }
     this.activeIds = new Set();
@@ -1582,6 +1628,7 @@ export class PluginManager {
         plugin.panels = [];
         plugin.sidebar = [];
         plugin.connections = [];
+        plugin.settings = [];
         clearHarnessState(plugin);
       }
       this.activeIds = new Set();
@@ -1595,6 +1642,10 @@ export class PluginManager {
       plugin.error = `插件宿主异常退出，正在重启。${detail}`;
       // Clear stale contributions without emitting: the pending restart will
       // emit once it settles (or failActive will emit on failure).
+      plugin.panels = [];
+      plugin.sidebar = [];
+      plugin.connections = [];
+      plugin.settings = [];
       clearHarnessState(plugin);
     }
     this.emitChange();
@@ -1647,6 +1698,7 @@ export class PluginManager {
       plugin.panels = [];
       plugin.sidebar = [];
       plugin.connections = [];
+      plugin.settings = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -1808,12 +1860,22 @@ export class PluginManager {
                 description: typeof item.description === "string" ? item.description : "",
               }))
           : [];
+        plugin.settings = Array.isArray(result.settings)
+          ? result.settings
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
         plugin.panels = [];
         plugin.sidebar = [];
         plugin.connections = [];
+        plugin.settings = [];
         clearHarnessState(plugin);
       }
     }

@@ -27,6 +27,8 @@ export function AppSettingsModal({
   snapshot,
   api,
   onConnectServer,
+  pluginId,
+  onPluginIdChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -37,6 +39,8 @@ export function AppSettingsModal({
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
+  pluginId: string | null;
+  onPluginIdChange: (pluginId: string | null) => void;
 }) {
   if (!open) return null;
   const current = SETTINGS_TITLES[tab];
@@ -132,7 +136,14 @@ export function AppSettingsModal({
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
             {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} /> : null}
-            {tab === "plugins" ? <PluginSettingsPage snapshot={snapshot} api={api} /> : null}
+            {tab === "plugins" ? (
+              <PluginSettingsPage
+                snapshot={snapshot}
+                api={api}
+                selectedPluginId={pluginId}
+                onSelectPluginId={onPluginIdChange}
+              />
+            ) : null}
             {tab === "about" ? <UpdateSettingsPage api={api} /> : null}
           </div>
         </div>
