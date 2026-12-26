@@ -575,7 +575,7 @@ export function Sidebar({
         )}
       </div>
 
-      <SidebarPluginWidgets snapshot={snapshot} api={api} />
+      <SidebarPluginWidgets snapshot={snapshot} api={api} onSelect={onSelect} />
 
       <div className="sidebar-foot">
         <button

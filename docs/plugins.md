@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包）。
+> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
@@ -21,8 +21,8 @@
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
   - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到在线且支持 `capabilities.harnessSync` 的 Host（本机或 SSH），Host 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）；
   - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）与插件市场安装/更新；不在设置页里放插件的展示页。
-- 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。
-- 连接方式插件化、主题插件和统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 描述符与 ACP 适配器包已经可以由插件贡献（见 §4.9）。
+- 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）和 `official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）。
+- 连接方式插件化、主题插件、统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 描述符与 ACP 适配器包已经可以由插件贡献（见 §4.9）。
 
 ## 2. 可以借鉴的成熟做法
 
@@ -112,6 +112,8 @@ export default async function activate(ctx) {
 | `ctx.on(event, handler)` | 订阅核心事件，返回取消订阅函数；事件名必须是已声明的事件 |
 | `ctx.effect(fn)` | 立即执行 `fn`（可返回清理函数），清理函数在停用时调用 |
 | `ctx.conversations.rename(id, title)` | 显式动作：请求核心修改会话标题，核心负责校验和持久化 |
+| `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、状态等），用于插件查找已关联会话 |
+| `ctx.conversations.sync({ harnessId, profileId?, workspace?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题与导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、进度条、提示、按钮） |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
@@ -172,7 +174,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 面板、侧栏与密钥相关协议：
 - 宿主 → 主进程：`ready` 的每个插件结果附带 `panels` 与 `sidebar` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action", payload: { pluginId, panelId? / sidebarId?, input?, action? } }`。
-- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form` 六种；宿主负责渲染，插件不直接接触 DOM 或 React。
+- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form`、`list`（可带点击动作的条目）七种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
 - 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情/登录弹窗）。
 
 ### 4.5 设置页
@@ -318,6 +320,18 @@ export default async function activate(ctx) {
 - **onlyA 由插件负责**：Host 只执行 `onlyA` 参数/环境策略，无法验证适配器是否真的隐藏原生工具。
 - **密钥与运行中会话**：密钥只映射为环境变量；运行中会话环境不可变，没有自动重启/恢复或统一凭据切换（见 §7）。密钥缺失会导致新会话创建失败。
 - **手工 `plugin-harnesses/` 目录**：由同步独占管理，不是用户配置入口；自定义 Harness 仍应写 `harnesses.json`。
+
+### 4.10 插件市场上的 SmartRouter 插件：`official.smartrouter`
+
+该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 接入 ACP Remote：
+
+- 面板表单保存并校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；
+- 激活/保存时把 `client.mjs`、`adapter.mjs` 复制到 `~/.acp-remote/smartrouter/`，写入 0600 的 `config.json`，并在 `~/.acp-remote/harnesses.json` 注册 `kind: smartrouter` 的自定义 Harness；
+- **只配置 Key**：表单不要求选择 Harness/对话类型，也不填写项目 ID 和本机文件夹；项目、会话、可用对话类型与额度都自动拉取；
+- 左侧栏插件位展示连接状态、会话数、运行/排队与额度，并提供「新建会话」「详情/配置」；面板提供可点击的会话列表和「新建 SmartRouter 会话」按钮。插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（客户端侧栏可见、可点击进入），新建会话自动选择最近的 SmartRouter 项目和可用的对话类型；打开时返回 `conversationId` 由客户端选中；
+- Host 启动 Harness 时运行 `adapter.mjs`（独立 ACP 进程，不是插件宿主内代码），适配器用 `?client=mobile` 连接 SmartRouter 网关，翻译 ACP 的 `session/new`、`session/resume`、`session/load`、`session/prompt`、`session/cancel`、`session/request_permission`、`session/set_config_option` 到网关 REST `/v1/*` 与 WS 帧。
+
+关联会话不会立即启动 Harness，首次发送消息时才按需恢复 SmartRouter 原生会话；插件同步时会导入/刷新历史与标题。限制（仅本机 Host、外部新消息按刷新周期同步、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
 
 ## 5. 插件类型与内核边界
 

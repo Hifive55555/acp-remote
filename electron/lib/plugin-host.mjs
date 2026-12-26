@@ -296,6 +296,9 @@ function makeContext(state) {
     conversations: Object.freeze({
       rename: (conversationId, title) =>
         callCore(id, "conversations.rename", { conversationId, title }),
+      list: () => callCore(id, "conversations.list", {}),
+      sync: (input) =>
+        callCore(id, "conversations.sync", input && typeof input === "object" ? input : {}),
     }),
     panels: Object.freeze({
       register: (panel) => registerContribution("panels", panel),

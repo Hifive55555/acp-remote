@@ -458,6 +458,7 @@ export type PluginSidebarView = {
   bars?: { label: string; ratio: number | null; caption?: string }[];
   notice?: { tone?: "info" | "warn" | "error"; text: string };
   action?: { id: string; label: string; openPanel?: string };
+  actions?: { id: string; label: string; openPanel?: string }[];
 };
 
 export type PluginMarketEntry = {
@@ -515,16 +516,35 @@ export type PluginPanelSection =
       hint?: string;
       submitLabel?: string;
       fields: PluginPanelField[];
+    }
+  | {
+      type: "list";
+      title?: string;
+      hint?: string;
+      items: {
+        id?: string;
+        title: string;
+        subtitle?: string;
+        meta?: string;
+        action?: { id: string; label?: string; values?: Record<string, string> };
+      }[];
     };
 
 export type PluginPanelView = {
   title?: string;
   description?: string;
   controls?: PluginPanelControl[];
+  actions?: { id: string; label: string; values?: Record<string, string>; primary?: boolean }[];
   sections?: PluginPanelSection[];
 };
 
-export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };
+export type ActionResult = {
+  ok: boolean;
+  error?: string;
+  errorInfo?: ErrorInfo;
+  id?: string;
+  conversationId?: string;
+};
 
 export const EMPTY_CONNECTION: Connection = {
   status: "offline",

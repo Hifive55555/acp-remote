@@ -284,7 +284,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 > 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`）；Host `0.4.0` 起 `capabilities` 增加 `harnessSync` 并新增 `harness.sync` 方法（用于插件 Harness/适配器同步）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
 
-上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统：可信本地插件、独立扩展宿主、声明式插件面板与左侧栏插件位、插件密钥存储、插件贡献 Harness 与 ACP 适配器包（同步到已连接且支持 `harnessSync` 的 Host），以及从 `extension.hi55555.cn` 获取和更新插件的静态插件市场；应用本体不打包插件，插件源码与市场条目在独立仓库 `acp-remote-extensions` 维护。详见 [docs/plugins.md](docs/plugins.md)；连接方式插件化尚未实现。
+上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统：可信本地插件、独立扩展宿主、声明式插件面板与左侧栏插件位、插件密钥存储、插件贡献 Harness 与 ACP 适配器包（同步到已连接且支持 `harnessSync` 的 Host），以及从 `extension.hi55555.cn` 获取和更新插件的静态插件市场（已发布会话自动标题、额度公社与 SmartRouter 接入插件）；应用本体不打包插件，插件源码与市场条目在独立仓库 `acp-remote-extensions` 维护。详见 [docs/plugins.md](docs/plugins.md) 与 [docs/smartrouter.md](docs/smartrouter.md)；连接方式插件化尚未实现。
 
 ## 文件
 
@@ -306,6 +306,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
 | `docs/plugins.md` | 插件系统设计、Harness 插件与适配器包、插件市场草案与统一供应商管理调研 |
+| `docs/smartrouter.md` | SmartRouter 接入：`cf2.` Key、会话接入、协议映射、使用步骤与限制 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
 

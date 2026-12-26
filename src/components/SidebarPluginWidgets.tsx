@@ -27,9 +27,11 @@ function errorMessage(error: unknown): string {
 export function SidebarPluginWidgets({
   snapshot,
   api,
+  onSelect,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
+  onSelect: (id: string) => void;
 }) {
   const entries = useMemo<SidebarEntry[]>(() => {
     const result: SidebarEntry[] = [];
@@ -105,8 +107,12 @@ export function SidebarPluginWidgets({
     return () => clearInterval(timer);
   }, [entrySignature, refresh, entries.length]);
 
-  const runAction = async (pluginId: string, sidebarId: string, view: PluginSidebarView) => {
-    const action = view.action;
+  const runAction = async (
+    pluginId: string,
+    sidebarId: string,
+    view: PluginSidebarView,
+    action: { id: string; label: string; openPanel?: string },
+  ) => {
     if (!action) return;
     if (action.openPanel) {
       setOpenPanel({
@@ -136,6 +142,7 @@ export function SidebarPluginWidgets({
         }));
         return;
       }
+      if (result.conversationId) onSelect(result.conversationId);
       await refresh();
     } catch (error) {
       setViews((current) => ({
@@ -240,17 +247,30 @@ export function SidebarPluginWidgets({
                   <span>{state.error}</span>
                 </div>
               ) : null}
-              {view?.action ? (
-                <button
-                  type="button"
-                  className="btn sm sidebar-plugin-action"
-                  disabled={busyKey === key}
-                  onClick={() => void runAction(plugin.id, sidebar.id, view)}
-                >
-                  {busyKey === key ? <Spinner size={11} /> : null}
-                  {view.action.label}
-                </button>
-              ) : null}
+              {(() => {
+                const actions = view?.actions?.length
+                  ? view.actions
+                  : view?.action
+                    ? [view.action]
+                    : [];
+                if (!actions.length || !view) return null;
+                return (
+                  <div className="sidebar-plugin-actions">
+                    {actions.map((action) => (
+                      <button
+                        type="button"
+                        className="btn sm sidebar-plugin-action"
+                        key={action.id}
+                        disabled={busyKey === key}
+                        onClick={() => void runAction(plugin.id, sidebar.id, view, action)}
+                      >
+                        {busyKey === key ? <Spinner size={11} /> : null}
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}
@@ -274,6 +294,11 @@ export function SidebarPluginWidgets({
               void refresh();
             }}
             onActionComplete={() => void refresh()}
+            onConversationOpen={(conversationId) => {
+              onSelect(conversationId);
+              setOpenPanel(null);
+              void refresh();
+            }}
           />
         </Modal>
       ) : null}

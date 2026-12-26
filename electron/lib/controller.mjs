@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { arch, homedir, platform } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import { clientCapabilities } from "./platform.mjs";
@@ -144,6 +144,73 @@ function clearConversationError(conv) {
   conv.error = null;
   conv.errorCode = null;
   conv.errorInfo = null;
+}
+
+function normalizeImportedMessages(input) {
+  if (!Array.isArray(input)) return [];
+  const now = nowIso();
+  const out = [];
+  const usedIds = new Set();
+  const nextId = () => {
+    let id = randomUUID();
+    while (usedIds.has(id)) id = randomUUID();
+    usedIds.add(id);
+    return id;
+  };
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const role = raw.role === "user" || raw.role === "assistant" || raw.role === "system" ? raw.role : null;
+    if (!role) continue;
+    const id = typeof raw.id === "string" && raw.id && !usedIds.has(raw.id) ? raw.id : nextId();
+    usedIds.add(id);
+    const at = typeof raw.at === "string" && Number.isFinite(Date.parse(raw.at)) ? raw.at : now;
+    if (role === "user" || role === "system") {
+      const text = typeof raw.text === "string" ? raw.text : "";
+      if (!text.trim()) continue;
+      out.push({ id, role, text, at });
+      continue;
+    }
+    const blocks = [];
+    for (const block of Array.isArray(raw.blocks) ? raw.blocks : []) {
+      if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+      if (block.type === "text" || block.type === "thought") {
+        if (typeof block.text !== "string" || !block.text) continue;
+        blocks.push({ type: block.type, text: block.text });
+      } else if (block.type === "tool") {
+        const toolCallId =
+          typeof block.toolCallId === "string" && block.toolCallId ? block.toolCallId : nextId();
+        const statuses = new Set(["pending", "in_progress", "completed", "failed"]);
+        blocks.push({
+          type: "tool",
+          toolCallId,
+          title: typeof block.title === "string" && block.title ? block.title.slice(0, 200) : "工具",
+          status: statuses.has(block.status) ? block.status : "completed",
+          kind: typeof block.kind === "string" ? block.kind : null,
+          summary: typeof block.summary === "string" ? block.summary : null,
+          rawInput:
+            typeof block.rawInput === "string"
+              ? block.rawInput
+              : block.rawInput === undefined
+                ? null
+                : JSON.stringify(block.rawInput),
+        });
+      } else if (block.type === "plan") {
+        const entries = Array.isArray(block.entries)
+          ? block.entries
+              .filter((entry) => entry && typeof entry === "object")
+              .map((entry) => ({
+                content: typeof entry.content === "string" ? entry.content : "",
+                priority: typeof entry.priority === "string" ? entry.priority : "medium",
+                status: typeof entry.status === "string" ? entry.status : "pending",
+              }))
+          : [];
+        blocks.push({ type: "plan", entries });
+      }
+    }
+    if (!blocks.length) continue;
+    out.push({ id, role, blocks, at });
+  }
+  return out;
 }
 
 /** Normalize a Host `session.question` payload into the stored pending shape. */
@@ -3134,6 +3201,25 @@ export class Controller extends EventEmitter {
       const title = typeof params.title === "string" ? params.title : "";
       return this.renameConversationByPlugin(pluginId, conversationId, title);
     }
+    if (method === "conversations.list") {
+      return {
+        conversations: this.state.conversations.map((conv) => ({
+          id: conv.id,
+          title: conv.title,
+          titleSource: conv.titleSource || "manual",
+          profileId: conv.profileId,
+          harnessId: conv.harnessId,
+          harnessKind: conv.harnessKind,
+          nativeSessionId: conv.nativeSessionId || null,
+          status: conv.status,
+          updatedAt: conv.updatedAt,
+          messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0,
+        })),
+      };
+    }
+    if (method === "conversations.sync") {
+      return this.syncPluginConversations(pluginId, params && typeof params === "object" ? params : {});
+    }
     if (method === "secrets.get") {
       return this.pluginManager.getSecret(pluginId, params.key);
     }
@@ -3148,6 +3234,158 @@ export class Controller extends EventEmitter {
       return true;
     }
     throw new Error(`未知的插件核心调用：${String(method)}`);
+  }
+
+  /**
+   * Create/update conversations linked to sessions that live in an external
+   * service (used by plugins such as SmartRouter). Linked conversations are
+   * stored without eagerly starting a harness; sendPrompt/ensureSession starts
+   * or resumes the native session on demand.
+   */
+  async syncPluginConversations(pluginId, params) {
+    const harnessRequested = typeof params.harnessId === "string" ? params.harnessId.trim() : "";
+    if (!harnessRequested) return { ok: false, error: "缺少 harnessId" };
+    const profileId =
+      typeof params.profileId === "string" && params.profileId ? params.profileId : LOCAL_PROFILE_ID;
+    const profile = this.state.profiles.find((item) => item.id === profileId);
+    if (!profile) return { ok: false, error: "目标 Host 不存在" };
+    if (!isLocalProfile(profile)) {
+      return { ok: false, error: "插件关联会话目前只支持本机 Host" };
+    }
+    const workspaceInput = typeof params.workspace === "string" ? params.workspace.trim() : "";
+    if (workspaceInput && !isAbsolute(workspaceInput)) {
+      return { ok: false, error: "关联会话的工作区路径必须是绝对路径" };
+    }
+    const workspace = workspaceInput || join(homedir(), ".acp-remote", "workspaces", "plugins", pluginId);
+    try {
+      mkdirSync(workspace, { recursive: true });
+    } catch (error) {
+      return { ok: false, error: `无法创建关联会话工作区：${errorMessage(error)}` };
+    }
+    let rt = this.connectionFor(profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      const connected = await this.connectProfile({ mode: "local" });
+      if (!connected.ok) return { ok: false, error: connected.error || "无法连接本机 Host" };
+      rt = this.connectionFor(profileId);
+    }
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: "本机 Host 未连接" };
+    }
+    let harness = (rt.info?.harnesses || []).find(
+      (item) => item.id === harnessRequested || item.kind === harnessRequested,
+    );
+    if (!harness || !harness.available) {
+      await this.refreshHarnesses(profileId);
+      rt = this.connectionFor(profileId);
+      harness = (rt?.info?.harnesses || []).find(
+        (item) => item.id === harnessRequested || item.kind === harnessRequested,
+      );
+    }
+    if (!harness) {
+      return { ok: false, error: `本机没有注册 Harness「${harnessRequested}」` };
+    }
+    if (!harness.available) {
+      return { ok: false, error: `Harness「${harness.name || harness.id}」不可用：${harness.error || "未找到命令"}` };
+    }
+    const sessions = Array.isArray(params.sessions) ? params.sessions : [];
+    const source = `plugin:${pluginId}`;
+    const result = [];
+    let changed = false;
+    for (const item of sessions) {
+      if (!item || typeof item !== "object") continue;
+      const nativeSessionId = typeof item.nativeSessionId === "string" ? item.nativeSessionId.trim() : "";
+      if (!nativeSessionId || nativeSessionId.length > 200 || /[\0\r\n]/.test(nativeSessionId)) continue;
+      const rawTitle = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
+      const title = rawTitle || "SmartRouter 会话";
+      const hasMessages = Array.isArray(item.messages);
+      const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
+      const existing = this.state.conversations.find(
+        (conv) =>
+          conv.profileId === profileId &&
+          harnessKindKey(conv.harnessKind || conv.harnessId) === harnessKindKey(harness.kind) &&
+          conv.nativeSessionId === nativeSessionId,
+      );
+      if (!existing) {
+        const id = randomUUID();
+        const conv = {
+          id,
+          title,
+          titleSource: source,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+          profileId,
+          hostName: rt.info?.hostname || profile.name || "本机",
+          local: true,
+          harnessId: harness.id,
+          harnessKind: harness.kind,
+          harnessLabel: harnessLabelOf(harness),
+          filesSide: "A",
+          envAllow: "A",
+          workspaceLocal: workspace,
+          workspaceRemote: workspace,
+          nativeSessionId,
+          nativeSessions: {
+            [profileId]: {
+              nativeSessionId,
+              watermark: messages ? messages.length : 0,
+              harnessKind: harness.kind,
+            },
+          },
+          agentInfo: null,
+          configOptions: [],
+          usage: null,
+          currentModeId: null,
+          pendingPermission: null,
+          status: "idle",
+          statusText: null,
+          error: null,
+          errorCode: null,
+          errorInfo: null,
+          lastSyncedAt: null,
+          messages: messages || [],
+        };
+        this.state.conversations.unshift(conv);
+        if (messages && messages.length) this.persistMessages(conv, messages);
+        changed = true;
+        result.push({ nativeSessionId, conversationId: id, created: true });
+        continue;
+      }
+      let updated = false;
+      if (
+        title &&
+        existing.title !== title &&
+        (!existing.titleSource || existing.titleSource === "default" || existing.titleSource === source)
+      ) {
+        existing.title = title;
+        existing.titleSource = source;
+        updated = true;
+      }
+      if (existing.titleSource === undefined) existing.titleSource = source;
+      const running = existing.status === "running" || existing.status === "starting" || this.runtime.get(existing.id)?.running;
+      if (hasMessages && messages && !running) {
+        if (messages.length === 0 && existing.messages.length === 0) {
+          /* nothing to import */
+        } else if (existing.messages.length === 0 || item.replaceMessages === true) {
+          existing.messages = messages;
+          this.writeConversationLog(existing, messages);
+          setNativeSessionEntry(existing, profileId, {
+            nativeSessionId,
+            watermark: messages.length,
+            harnessKind: existing.harnessKind || harness.kind,
+          });
+          existing.updatedAt = nowIso();
+          updated = true;
+        }
+      }
+      if (updated) changed = true;
+      result.push({ nativeSessionId, conversationId: existing.id, created: false });
+    }
+    if (changed) {
+      this.save();
+      this.emitState();
+      this.broadcastPeerCatalog();
+    }
+    return { ok: true, conversations: result };
   }
 
   async renameConversationByPlugin(pluginId, conversationId, title) {
