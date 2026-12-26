@@ -467,7 +467,10 @@ export function createDemoBridge(): AcpRemoteBridge {
         apiVersion: 1,
         permissions: ["network"],
         enabled: true,
-        panels: [{ id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" }],
+        panels: [
+          { id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" },
+          { id: "api-keys", title: "API 密钥", description: "管理当前账号的 API 密钥" },
+        ],
         sidebar: [{ id: "quota", title: "额度公社", description: "今日用量与个人限额" }],
         settings: [{ id: "credentials", title: "登录凭据", description: "配置额度公社登录凭据" }],
         valid: true,
@@ -837,7 +840,56 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
-    renderPluginPanel: async (_pluginId, _panelId) => {
+    renderPluginPanel: async (_pluginId, panelId) => {
+      if (panelId === "api-keys") {
+        const keysView: PluginPanelView = {
+          title: "API 密钥",
+          description: "演示模式：展示 API 密钥管理页，不会连接真实网关。",
+          sections: [
+            {
+              type: "form",
+              id: "create-key",
+              title: "新建 API 密钥",
+              hint: "密钥留空将自动生成；渠道和模型组 ID 用逗号分隔，留空表示不限。",
+              submitLabel: "创建密钥",
+              fields: [
+                {
+                  name: "api_key",
+                  label: "密钥（可选）",
+                  type: "text",
+                  placeholder: "留空自动生成",
+                },
+                { name: "channels", label: "渠道 ID（可选）", type: "text", placeholder: "例如 1, 2" },
+                {
+                  name: "model_groups",
+                  label: "模型组 ID（可选）",
+                  type: "text",
+                  placeholder: "例如 3, 4",
+                },
+              ],
+            },
+            {
+              type: "list",
+              title: "已有密钥（1）",
+              hint: "演示数据；真实应用中点击密钥可查看、显示、编辑或删除。",
+              items: [
+                {
+                  id: "101",
+                  title: "sk-te…mnop",
+                  subtitle: "#101 · 渠道 1, 2 · 模型组 3 · 创建 12/20 16:00",
+                  meta: "管理",
+                },
+              ],
+            },
+            {
+              type: "notice",
+              tone: "info",
+              text: "演示模式：请在真实应用中登录额度公社后管理 API 密钥。",
+            },
+          ],
+        };
+        return { ok: true, view: keysView };
+      }
       const view: PluginPanelView = {
         title: "额度公社",
         description: "演示模式：展示示例额度数据，不会请求真实网关。",
@@ -864,14 +916,113 @@ export function createDemoBridge(): AcpRemoteBridge {
             ],
           },
           {
-            type: "bars",
-            title: "个人限额",
+            type: "metrics",
+            title: "我的用量",
+            items: [
+              { label: "我的费用", value: "¥12.34" },
+              { label: "我的请求数", value: "68" },
+              { label: "我的 Tokens", value: "900" },
+              { label: "我的额度当量", value: "¥10.00" },
+              { label: "我的费用占比", value: "10%" },
+              { label: "我的额度占比", value: "15%" },
+            ],
+          },
+          {
+            type: "donut",
+            title: "我的额度当量占比",
+            hint: "按统一额度当量估算，我占全站本周期用量的比例",
+            center: { value: "15%", label: "我的额度当量" },
+            items: [
+              { label: "我", value: 10, display: "¥10.00", tone: "info" },
+              { label: "其他成员", value: 56.67, display: "¥56.67", tone: "violet" },
+            ],
+          },
+          {
+            type: "gauges",
+            title: "个人限额 · 剩余比例",
+            hint: "彩色圆环为剩余额度比例，灰色部分为已用；说明文字给出金额与释放时间。",
             items: [
               {
-                label: "DeepSeek · 个人限额 · 今日",
-                ratio: 0.25,
-                caption: "上限 ¥10.00 · 已用 ¥2.50 · 剩余 ¥7.50",
+                label: "DeepSeek · 5 小时滚动",
+                ratio: 0.72,
+                caption: "已用 ¥1.40（28%） · 剩余 ¥3.60 / 上限 ¥5.00 · 释放 12/26 22:00",
+                tone: "ok",
               },
+              {
+                label: "DeepSeek · 24 小时滚动",
+                ratio: 0.25,
+                caption: "已用 ¥7.50（75%） · 剩余 ¥2.50 / 上限 ¥10.00 · 释放 12/27 09:00",
+                tone: "warn",
+              },
+              {
+                label: "Codex · 7 天滚动",
+                ratio: 0.08,
+                caption: "已用 ¥18.40（92%） · 剩余 ¥1.60 / 上限 ¥20.00",
+                tone: "danger",
+              },
+            ],
+          },
+          {
+            type: "gauges",
+            title: "订阅额度 · 剩余比例",
+            hint: "彩色圆环为账号平均剩余比例，灰色部分为已用；取最近一次快照。",
+            items: [
+              {
+                label: "Kimi · 5 小时窗口",
+                ratio: 0.64,
+                caption: "3 个账号 · 重置 12/26 23:00",
+                tone: "ok",
+              },
+            ],
+          },
+          {
+            type: "bars",
+            title: "渠道用量占比",
+            items: [
+              {
+                label: "DeepSeek · 我的费用占比",
+                ratio: 0.12,
+                caption: "我 ¥8.20 / 渠道 ¥68.30",
+              },
+              {
+                label: "Kimi · 我的费用占比",
+                ratio: 0.35,
+                caption: "我 ¥4.14 / 渠道 ¥11.83",
+              },
+            ],
+          },
+          {
+            type: "rows",
+            title: "API 余额",
+            items: [
+              { label: "DeepSeek · API 余额", value: "¥42.00" },
+              { label: "Kimi · API 余额", value: "¥15.80", hint: "待更新" },
+            ],
+          },
+          {
+            type: "donut",
+            title: "模型费用分布",
+            hint: "统计周期内各模型的费用占比",
+            center: { value: "58.6%", label: "最高模型占比" },
+            items: [
+              { label: "DeepSeek / deepseek-chat", value: 7.23, display: "¥7.23", tone: "info" },
+              { label: "Anthropic / claude-sonnet", value: 3.11, display: "¥3.11", tone: "violet" },
+              { label: "其他模型", value: 2.0, display: "¥2.00", tone: "neutral" },
+            ],
+          },
+          {
+            type: "table",
+            title: "模型用量",
+            columns: [
+              { key: "name", label: "模型" },
+              { key: "cost", label: "费用" },
+              { key: "requests", label: "请求数" },
+              { key: "tokens", label: "Tokens" },
+            ],
+            rows: [
+              { name: "DeepSeek / deepseek-chat", cost: "¥7.23", requests: "31", tokens: "5,200" },
+              { name: "Anthropic / claude-sonnet", cost: "¥3.11", requests: "12", tokens: "1,900" },
+              { name: "其他模型", cost: "¥2.00", requests: "25", tokens: "1,900" },
             ],
           },
           { type: "notice", tone: "info", text: "演示模式：请在真实应用中登录额度公社查看实时额度。" },
@@ -930,17 +1081,27 @@ export function createDemoBridge(): AcpRemoteBridge {
             title: "额度公社",
             subtitle: "今日 · 演示数据",
             metrics: [
-              { label: "我的费用", value: "¥1.50" },
-              { label: "请求", value: "3" },
+              { label: "我的费用", value: "¥12.34" },
+              { label: "请求数", value: "68" },
             ],
-            bars: [
+            gauges: [
               {
-                label: "DeepSeek · 个人限额",
+                label: "DeepSeek · 24 小时滚动 · 剩余",
                 ratio: 0.25,
-                caption: "剩余 ¥7.50",
+                caption: "已用 75% · 剩余 ¥2.50 / ¥10.00",
+                tone: "warn",
+              },
+              {
+                label: "我的额度当量占比",
+                ratio: 0.15,
+                caption: "我 ¥10.00 / 全局 ¥66.67",
+                tone: "info",
               },
             ],
-            action: { id: "details", label: "详情", openPanel: "quota" },
+            actions: [
+              { id: "details", label: "详情", openPanel: "quota" },
+              { id: "keys", label: "API 密钥", openPanel: "api-keys" },
+            ],
           },
         };
       }

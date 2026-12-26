@@ -116,7 +116,7 @@ export default async function activate(ctx) {
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.settings.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件设置页；在「设置 → 插件」中点击插件卡片的「设置」进入，`render` 返回与面板相同的声明式视图模型，`action` 处理表单提交 |
-| `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、进度条、提示、按钮） |
+| `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、环形仪表、进度条、提示、按钮） |
 | `ctx.connections.register({ id, title, description?, render(input), action(action, input) })` | 向左侧服务器连接栏注册组件；`render` 返回 `{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，点击条目触发 `action({ type: "select", id })` |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
@@ -176,9 +176,10 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 面板、侧栏与密钥相关协议：
 - 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings`、`connections` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置/连接栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId?, input?, action? } }`。
-- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, accent?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form`、`list`（可带点击动作的条目）七种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
+- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, accent?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`gauges`、`donut`、`table`、`notice`、`form`、`list`（可带点击动作的条目）九种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
+- 可视化分区：`gauges` 的每个条目是 `{ label, ratio, caption?, tone? }`，以圆环和中央百分比展示 0..1 的比例（常用于剩余额度）；`donut` 是 `{ items: [{ label, value, display?, tone? }], center? }`，按 `value` 计算并绘制占比环图与图例。`tone` 可选 `neutral | ok | warn | danger | info | violet`，缺省时使用中性色或调色板；无效比例会显示为 `—`。
 - 设置页 `render` 返回与面板相同的声明式视图模型，由「设置 → 插件 → 点击插件的设置」打开；插件配置表单应放在设置页中，面板只放展示内容。
-- 侧栏 `render` 返回：`{ title?, subtitle?, accent?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页；`accent` 是插件主题色，用于侧栏卡片标题与连接栏。
+- 侧栏 `render` 返回：`{ title?, subtitle?, accent?, metrics?, gauges?, bars?, notice?, action? }`，其中 `gauges` 使用与面板相同的 `{ label, ratio, caption?, tone? }` 结构并以紧凑圆环展示；`action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页；`accent` 是插件主题色，用于侧栏卡片标题与连接栏。
 - 连接栏 `render` 返回：`{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，渲染在左侧服务器连接栏中；点击条目发送 `action({ type: "select", id })`，由插件切换当前连接。
 
 ### 4.5 设置页
@@ -199,32 +200,40 @@ v1 核心事件（payload 都是纯 JSON 快照）：
   - 视图模型字段全部是可序列化 JSON，渲染层不认识插件内部逻辑；未来要限制 UI 插件权限或换到沙箱页面时，插件侧接口不用重写。
   - 面板输入（例如时间范围 tabs）由渲染层保存在 `input` 对象中并在重新渲染时原样传回。
 - **设置页**：插件在 `activate` 中调用 `ctx.settings.register(...)`，用于放置登录凭据、密钥等配置表单；主进程通过扩展宿主请求 `settings.render(input)`，由「设置 → 插件」中点击插件卡片的「设置」进入，视图模型和面板相同，提交走 `settings.action`。每个已安装插件的卡片都提供「设置」入口；没有设置贡献的插件会显示空状态提示。
-- **左侧栏插件位**：插件在 `activate` 中调用 `ctx.sidebar.register(...)`。渲染进程的 `SidebarPluginWidgets` 把已启用插件的侧栏组件渲染在左侧栏底部（设置按钮上方），支持指标、进度条、提示和操作按钮；`action.openPanel` 会打开对应面板弹窗，`action.openSettings: true` 会直接打开该插件的设置页。侧栏视图通常只展示摘要，不调用复杂表单。
+- **左侧栏插件位**：插件在 `activate` 中调用 `ctx.sidebar.register(...)`。渲染进程的 `SidebarPluginWidgets` 把已启用插件的侧栏组件渲染在左侧栏底部（设置按钮上方），支持指标、环形仪表、进度条、提示和操作按钮；`action.openPanel` 会打开对应面板弹窗，`action.openSettings: true` 会直接打开该插件的设置页。侧栏视图通常只展示摘要，不调用复杂表单。
 - **密钥**：`ctx.secrets` 按插件 id 隔离，存于 `<stateDir>/plugin-secrets.json`。主进程可用时用 Electron `safeStorage` 加密；不可用时以 0600 权限明文保存并在文档中说明。密钥只传回所属插件，不进入 `state.json`、会话日志、事件 payload 或状态快照。
 
 ### 4.8 插件市场上的额度公社插件：`official.quota-commons`
 
-该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-quota-commons`），对接额度公社网关 `https://gateway.hi55555.cn`（Quota Commons，接口为 `/user/login`、`/user/login/totp` 与 `GET /api/member/summary?range=today|7d|30d`），用当前用户账号登录后以只读方式展示：
+该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-quota-commons`），对接额度公社网关 `https://gateway.hi55555.cn`（Quota Commons，接口为 `/user/login`、`/user/login/totp`、`GET /api/member/summary?range=today|7d|30d` 以及 `/user/api-keys`），用当前用户账号登录后展示用量，并管理当前账号自己的 API 密钥：
 
 左侧栏（摘要，位于左侧栏底部）：
 
 - 未登录时显示「请登录」按钮，点击直接打开「设置 → 插件 → 额度公社」的设置页；
-- 登录后显示今日「我的费用」「请求数」等指标、最多两条个人限额进度条，以及「详情」按钮。
+- 登录后显示今日「我的费用」「请求数」等指标；用圆环展示最紧张的个人限额（或订阅额度）的剩余比例，再用圆环展示我的费用/额度占比，以及「详情」「API 密钥」按钮。
 
 详情面板：
 
 - 全局费用、请求数、总 Tokens、活跃成员；
-- 我的费用、请求数、Tokens、额度当量及费用占比；
-- 各渠道的个人限额进度（上限/已用/剩余/释放时间）、API 余额与订阅额度窗口；
-- 各渠道模型用量表。
+- 我的费用、请求数、Tokens、额度当量及费用/额度占比；
+- 用占比环图展示我占全站的费用或额度当量比例；
+- 各渠道的个人限额与订阅额度以圆环展示剩余比例，说明文字给出已用/剩余/上限与释放时间；低于 30% 显示警告色，低于 10% 显示危险色；
+- 各渠道用量占比进度条、API 余额、模型费用分布环图与模型用量表。
+
+API 密钥面板：
+
+- 列出当前账号的密钥（默认掩码显示）、使用范围（渠道/模型组）和创建时间；
+- 新建密钥（留空自动生成）、指定渠道/模型组 ID；创建后的提示只显示一次，之后可在管理视图显示/隐藏明文；
+- 点击密钥进入管理视图，可显示/隐藏明文、修改密钥或使用范围、删除密钥（需二次确认）。
 
 实现要点：
 
 - 服务地址、登录名和密码在「设置 → 插件 → 额度公社」的「设置」中配置；额度面板只展示用量、限额与余额，不再包含登录表单。
-- 登录名、密码和服务地址保存在插件自己的密钥存储；会话 token 只缓存在扩展宿主进程内存中，不落盘。
+- 登录名、密码和服务地址保存在插件自己的密钥存储；会话 token、密钥明文和面板编辑状态只缓存在扩展宿主进程内存中，不落盘。
+- API 密钥管理沿用成员登录会话，通过网关的 `/user/api-keys`（`GET` 列表、`POST` 创建、`PATCH /:id` 修改、`DELETE /:id` 删除）只操作当前账号自己的密钥；明文密钥不会写入日志、会话或配置文件。
 - 登录失败、需要 TOTP 两步验证、网络错误都转成侧栏或面板内的提示；TOTP 验证码只在当次登录使用，不保存。
 - 服务地址可在设置页表单里修改，默认网关地址也可用环境变量 `ACP_QUOTA_COMMONS_URL` 覆盖（测试用）。
-- 错误信息和日志不包含密码或 token。
+- 错误信息和日志不包含密码、token 或 API 密钥明文。
 
 ### 4.9 插件贡献 Harness 与适配器包
 
