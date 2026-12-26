@@ -316,11 +316,11 @@ pnpm test
 node scripts/peer-demo.mjs
 ```
 
-手动冒烟（可选，需要本地能跑 `dsh`）：
+真实 DSH 冒烟（可选，需要本地能跑 `dsh`，并且已构建扩展市场；构建缺失时该测试自动跳过）：
 
 ```sh
-# 用本机回环 sshd（独立 HOME）连接并使用真实 DSH 握手
-node --test tests/vertical.test.mjs
+# 隔离 HOME：市场安装 DSH 插件 → 本机 Host → 真实 DSH 会话与仅 A 参数
+node --test tests/harness-market.test.mjs
 ```
 
 ## 发布版本
