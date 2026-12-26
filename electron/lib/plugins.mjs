@@ -60,12 +60,6 @@ const MAX_PENDING_EVENTS = 200;
 const HOST_READY_TIMEOUT_MS = 15000;
 const CRASH_WINDOW_MS = 60000;
 const MAX_CRASHES = 3;
-/**
- * Builtin harness ids/kinds on the Host; plugin harnesses may not shadow them.
- * DSH is no longer builtin: it is contributed by the official.harness-dsh
- * market plugin, so its id/kind are now free for plugins to claim.
- */
-const BUILTIN_HARNESS_IDS = new Set(["codex", "claude", "antigravity"]);
 
 function readDefaultAppVersion() {
   try {
@@ -1754,8 +1748,8 @@ export class PluginManager {
     }
     // Normalize and validate contributed harnesses in deterministic plugin
     // order. Invalid contributions are reported per plugin without taking the
-    // plugin down; builtin and cross-plugin id/kind collisions and the global
-    // count limit are enforced here.
+    // plugin down; cross-plugin id/kind collisions and the global count limit
+    // are enforced here.
     const acceptedIds = new Map(); // harness id -> plugin id
     const acceptedKinds = new Map(); // harness kind -> plugin id
     let acceptedTotal = 0;
@@ -1772,12 +1766,6 @@ export class PluginManager {
           continue;
         }
         const { harness, files } = normalized;
-        if (BUILTIN_HARNESS_IDS.has(harness.id) || BUILTIN_HARNESS_IDS.has(harness.kind)) {
-          plugin.harnessErrors.push(
-            `Harness "${harness.id}" 不能使用内置 Harness 的 id 或 kind（${[...BUILTIN_HARNESS_IDS].join(" / ")}）`,
-          );
-          continue;
-        }
         if (acceptedIds.has(harness.id)) {
           plugin.harnessErrors.push(
             `Harness id "${harness.id}" 与插件 "${acceptedIds.get(harness.id)}" 的 Harness 冲突`,

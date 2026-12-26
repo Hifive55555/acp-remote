@@ -13,8 +13,8 @@ test("HOST_PROTOCOL is 2", () => {
   assert.equal(HOST_PROTOCOL, 2);
 });
 
-test("HOST_VERSION is 0.4.0", () => {
-  assert.equal(HOST_VERSION, "0.4.0");
+test("HOST_VERSION is 0.5.0", () => {
+  assert.equal(HOST_VERSION, "0.5.0");
 });
 
 test("resolveCommandOnPath finds bare commands on a POSIX PATH", () => {
@@ -278,7 +278,6 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     clientBridge: true,
     processTreeKill: true,
     mount: false,
-    harnessSync: true,
   });
   // sshfs on a Windows host does not make mounts available.
   assert.equal(hostCapabilities({ platform: "win32", hasSshfs: true }).mount, false);
@@ -288,12 +287,11 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     clientBridge: true,
     processTreeKill: true,
     mount: true,
-    harnessSync: true,
   });
   assert.equal(hostCapabilities({ platform: "linux", hasSshfs: false }).mount, false);
   assert.equal(hostCapabilities({ platform: "linux" }).mount, false);
   assert.equal(hostCapabilities({ platform: "darwin", hasSshfs: true }).mount, false);
-  assert.equal(hostCapabilities({ platform: "darwin" }).harnessSync, true);
+  assert.equal(hostCapabilities({ platform: "darwin" }).mount, false);
 });
 
 test("killProcessTree sends SIGTERM on POSIX", () => {

@@ -50,12 +50,11 @@ import {
 import { fileURLToPath } from "node:url";
 
 export const HOST_PROTOCOL = 2;
-export const HOST_VERSION = "0.4.0";
+export const HOST_VERSION = "0.5.0";
 
 // Protocol/behavior limits. Keep in sync with docs/protocol.md.
 const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
 const DISCOVERY_TTL_MS = 60_000;
-const MAX_CUSTOM_HARNESSES = 32;
 const MAX_HARNESS_ENV_ENTRIES = 100;
 const MAX_PLUGIN_HARNESSES = 16;
 const MAX_PLUGIN_HARNESS_FILES = 16;
@@ -93,7 +92,6 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     clientBridge: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
-    harnessSync: true,
   };
 }
 
@@ -101,30 +99,6 @@ export const HOST_WORKSPACE_ROOT = () => join(homedir(), ".acp-remote", "workspa
 
 const HOST_WORKSPACE_TEXT_PREVIEW_LIMIT = 4 * 1024 * 1024;
 const HOST_WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
-
-const KNOWN_HARNESSES = [
-  {
-    kind: "codex",
-    name: "Codex ACP",
-    command: "codex-acp",
-    args: [],
-    versionArgs: ["--version"],
-  },
-  {
-    kind: "claude",
-    name: "Claude Agent ACP",
-    command: "claude-agent-acp",
-    args: [],
-    versionArgs: ["--version"],
-  },
-  {
-    kind: "antigravity",
-    name: "Antigravity CLI",
-    command: "agy",
-    args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
-    versionArgs: ["--version"],
-  },
-];
 
 const log = (...parts) => {
   try {
@@ -617,7 +591,11 @@ function versionOf(binary, versionArgs) {
   }
 }
 
-/** Some ACP adapters (codex-acp) have no --version flag; read their package.json. */
+/**
+ * Some ACP adapter launchers (e.g. codex-acp) have no --version flag. When
+ * --version fails, walk up from the resolved binary and read the package.json
+ * of the installed adapter package.
+ */
 function packageVersionNear(binary) {
   try {
     let dir = dirname(realpathSync(binary));
@@ -625,9 +603,7 @@ function packageVersionNear(binary) {
       const pkg = join(dir, "package.json");
       if (existsSync(pkg)) {
         const parsed = JSON.parse(readFileSync(pkg, "utf8"));
-        if (parsed && typeof parsed.version === "string" && String(parsed.name || "").includes("codex-acp")) {
-          return parsed.version;
-        }
+        if (parsed && typeof parsed.version === "string" && parsed.version) return parsed.version;
       }
       const parent = dirname(dir);
       if (parent === dir) break;
@@ -639,25 +615,7 @@ function packageVersionNear(binary) {
   return null;
 }
 
-function readCustomHarnesses() {
-  const file = join(homedir(), ".acp-remote", "harnesses.json");
-  if (!existsSync(file)) return { list: [], warnings: [] };
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
-    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.harnesses) ? parsed.harnesses : [];
-    const warnings = [];
-    let bounded = list;
-    if (list.length > MAX_CUSTOM_HARNESSES) {
-      bounded = list.slice(0, MAX_CUSTOM_HARNESSES);
-      warnings.push(`自定义 Harness 数量超过 ${MAX_CUSTOM_HARNESSES}，已忽略其余 ${list.length - MAX_CUSTOM_HARNESSES} 项`);
-    }
-    return { list: bounded, warnings };
-  } catch (error) {
-    return { list: [], warnings: [`无法解析 ${file}: ${error.message}`] };
-  }
-}
-
-/** Validate custom harness env: plain object with identifier keys and scalar values. */
+/** Lenient harness env parser used by discovery: identifier keys, scalar values. */
 function normalizeHarnessEnv(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out = {};
@@ -717,7 +675,7 @@ function isRegularFile(file) {
   }
 }
 
-/** Lenient onlyA strategy parser used for custom harnesses and discovery. */
+/** Lenient onlyA strategy parser used by discovery. */
 function normalizeOnlyAStrategy(raw) {
   if (!isPlainObject(raw)) return undefined;
   const args = Array.isArray(raw.args)
@@ -745,25 +703,6 @@ function normalizePluginSecretMapping(raw) {
   return count ? out : undefined;
 }
 
-function customHarnessDefinition(item, index) {
-  const raw = isPlainObject(item) ? item : {};
-  const rawKind = typeof raw.kind === "string" && raw.kind ? raw.kind : "";
-  const kind = rawKind || `custom-${index + 1}`;
-  return {
-    id: typeof raw.id === "string" && raw.id ? raw.id : rawKind || undefined,
-    kind,
-    name: typeof raw.name === "string" && raw.name ? raw.name : rawKind || `Custom ${index + 1}`,
-    command: raw.command,
-    args: Array.isArray(raw.args) ? raw.args.map(String) : [],
-    versionArgs: Array.isArray(raw.versionArgs) ? raw.versionArgs.map(String) : ["--version"],
-    version: typeof raw.version === "string" && raw.version.trim() ? raw.version.trim() : undefined,
-    env: normalizeHarnessEnv(raw.env),
-    onlyA: normalizeOnlyAStrategy(raw.onlyA),
-    supportsOnlyA: raw.supportsOnlyA === true,
-    source: "custom",
-  };
-}
-
 function readPluginHarnessRegistry() {
   const file = pluginHarnessRegistryFile();
   if (!existsSync(file)) return { entries: [], warnings: [] };
@@ -785,13 +724,15 @@ function readPluginHarnessRegistry() {
 }
 
 /**
- * Append plugin-contributed harnesses after builtin/custom ones. Entries that
- * are malformed, collide with an existing id/kind, or whose adapter entry is
- * missing from disk are skipped with a warning instead of failing discovery.
+ * Discover the harnesses deployed by the controller's harness.sync. Entries
+ * that are malformed, collide on id/kind, or whose adapter entry is missing
+ * from disk are skipped with a warning instead of failing discovery.
  */
-function discoverPluginHarnesses({ usedIds, usedKinds }) {
+function discoverPluginHarnesses() {
   const warnings = [];
   const harnesses = [];
+  const usedIds = new Set();
+  const usedKinds = new Set();
   const registry = readPluginHarnessRegistry();
   warnings.push(...registry.warnings);
   for (const rawEntry of registry.entries) {
@@ -906,52 +847,6 @@ function cachedWhich(command) {
   return value;
 }
 
-function discoverHarnessesUncached() {
-  const warnings = [];
-  const custom = readCustomHarnesses();
-  warnings.push(...custom.warnings);
-  const definitions = [
-    ...KNOWN_HARNESSES.map((def) => ({ ...def, source: "builtin" })),
-    ...custom.list.map((item, index) => customHarnessDefinition(item, index)),
-  ];
-
-  const usedIds = new Set();
-  const usedKinds = new Set();
-  const harnesses = [];
-  for (const def of definitions) {
-    if (typeof def.command !== "string" || !def.command) continue;
-    let id = def.id || def.kind;
-    let n = 2;
-    while (usedIds.has(id)) id = `${def.kind}-${n++}`;
-    usedIds.add(id);
-    usedKinds.add(def.kind);
-    const target = whichSync(def.command);
-    const available = Boolean(target);
-    const declaredVersion = typeof def.version === "string" && def.version ? def.version : null;
-    const harness = {
-      id,
-      kind: def.kind,
-      name: def.name,
-      source: def.source,
-      command: target || def.command,
-      args: def.args,
-      available,
-      version: declaredVersion || (available ? versionOf(target, def.versionArgs) : null),
-      env: def.env,
-      supportsOnlyA: Boolean(def.supportsOnlyA),
-    };
-    if (def.onlyA) harness.onlyA = def.onlyA;
-    if (!available) {
-      harness.error = `未找到命令 ${def.command}`;
-    }
-    harnesses.push(harness);
-  }
-  const plugin = discoverPluginHarnesses({ usedIds, usedKinds });
-  warnings.push(...plugin.warnings);
-  harnesses.push(...plugin.harnesses);
-  return { harnesses, warnings };
-}
-
 let harnessDiscoveryCache = null; // { at, result }
 
 function cloneHarnessResult(result) {
@@ -988,7 +883,7 @@ export function discoverHarnesses({ fresh = false } = {}) {
     return cloneHarnessResult(harnessDiscoveryCache.result);
   }
   if (fresh) toolProbeCache.clear();
-  const result = discoverHarnessesUncached();
+  const result = discoverPluginHarnesses();
   harnessDiscoveryCache = { at: now, result };
   return cloneHarnessResult(result);
 }
@@ -1137,16 +1032,13 @@ function normalizePluginHarnessFilesStrict(rawFiles, adapter) {
   return files;
 }
 
-function normalizePluginHarnessStrict(raw, reservedIds, reservedKinds, index) {
+function normalizePluginHarnessStrict(raw, index) {
   if (!isPlainObject(raw)) throw invalidHarnessSync(`harnesses[${index}].harness 必须是对象`);
   if (typeof raw.id !== "string" || !HARNESS_ID_RE.test(raw.id)) {
     throw invalidHarnessSync(`harnesses[${index}].harness.id 无效`);
   }
   if (typeof raw.kind !== "string" || !HARNESS_ID_RE.test(raw.kind)) {
     throw invalidHarnessSync(`harnesses[${index}].harness.kind 无效`);
-  }
-  if (reservedIds.has(raw.id) || reservedKinds.has(raw.kind)) {
-    throw invalidHarnessSync(`harness ${raw.id} 与内置或自定义 Harness 冲突`);
   }
   if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > MAX_PLUGIN_HARNESS_NAME_CHARS) {
     throw invalidHarnessSync(
@@ -1209,18 +1101,6 @@ function validatePluginHarnessSync(params) {
   if (list.length > MAX_PLUGIN_HARNESSES) {
     throw invalidHarnessSync(`插件 Harness 数量超过上限 ${MAX_PLUGIN_HARNESSES}`);
   }
-  const reservedIds = new Set();
-  const reservedKinds = new Set();
-  for (const def of KNOWN_HARNESSES) {
-    reservedIds.add(def.id || def.kind);
-    reservedKinds.add(def.kind);
-  }
-  const custom = readCustomHarnesses();
-  custom.list.forEach((item, index) => {
-    const def = customHarnessDefinition(item, index);
-    reservedIds.add(def.id || def.kind);
-    reservedKinds.add(def.kind);
-  });
   const seenIds = new Set();
   const seenKinds = new Set();
   const entries = [];
@@ -1237,7 +1117,7 @@ function validatePluginHarnessSync(params) {
       }
       pluginVersion = entry.pluginVersion;
     }
-    const { harness, adapter } = normalizePluginHarnessStrict(entry.harness, reservedIds, reservedKinds, index);
+    const { harness, adapter } = normalizePluginHarnessStrict(entry.harness, index);
     if (seenIds.has(harness.id)) throw invalidHarnessSync(`harness id 重复: ${harness.id}`);
     if (seenKinds.has(harness.kind)) throw invalidHarnessSync(`harness kind 重复: ${harness.kind}`);
     seenIds.add(harness.id);
@@ -1375,12 +1255,13 @@ function deployPluginHarnesses(entries) {
 
 // ---------------------------------------------------------------------------
 // Environment restriction: "only A" hides the harness's native tools on B so
-// the model can only act through the computer-A bridge (DSH via a profile
-// overlay provided by the official.harness-dsh market plugin). Harnesses that
-// cannot hide native tools report supportsOnlyA=false.
+// the model can only act through the computer-A bridge. Harnesses advertise
+// their strategy through onlyA.args/onlyA.env; DSH's strategy references the
+// Host-owned profile overlay below. Harnesses that cannot hide native tools
+// report supportsOnlyA=false.
 // ---------------------------------------------------------------------------
 
-const DSH_ONLY_A_PATCH = [
+const ONLY_A_PATCH = [
   "# Generated by acp-remote: disable native tools so only computer-A tools remain.",
   ...[
     "tool-bash",
@@ -1403,15 +1284,16 @@ const DSH_ONLY_A_PATCH = [
 
 let onlyAPatchFile = null;
 
-function onlyAPatchPath() {
+/** Ensure the Host-owned DSH only-A profile overlay exists and return its path. */
+function ensureOnlyAPatchFile() {
   if (onlyAPatchFile) return onlyAPatchFile;
   const dir = join(homedir(), ".acp-remote", "patches");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "only-a.yml");
   try {
-    if (readFileSync(file, "utf8") !== DSH_ONLY_A_PATCH) writeFileSync(file, DSH_ONLY_A_PATCH);
+    if (readFileSync(file, "utf8") !== ONLY_A_PATCH) writeFileSync(file, ONLY_A_PATCH);
   } catch {
-    writeFileSync(file, DSH_ONLY_A_PATCH);
+    writeFileSync(file, ONLY_A_PATCH);
   }
   onlyAPatchFile = file;
   return file;
@@ -2996,17 +2878,10 @@ async function handleRequest(msg) {
           if (!harness.supportsOnlyA) {
             throw acpError("EUNSUPPORTED", "该 Harness 不能在隐藏服务器 B 原生工具的情况下运行，不支持“仅 A 环境”");
           }
+          // The official.harness-dsh plugin points --patch at this Host-owned
+          // overlay; keep it in sync before any only-A session starts.
+          ensureOnlyAPatchFile();
           const onlyAArgs = expandHomeArgs(harness.onlyA?.args);
-          // kind=dsh keeps the Host-owned only-A profile patch. Ensure the
-          // patch file exists and auto-append `--patch` only for legacy/manual
-          // kind=dsh harnesses whose onlyA.args do not declare it themselves
-          // (the official.harness-dsh plugin already passes `--patch $HOME/...`).
-          if (harness.kind === "dsh") {
-            const patchPath = onlyAPatchPath();
-            if (!onlyAArgs.some((arg) => arg === "--patch" || arg.startsWith("--patch="))) {
-              sessionHarness.args.push("--patch", patchPath);
-            }
-          }
           if (onlyAArgs.length) sessionHarness.args.push(...onlyAArgs);
         }
         // Env precedence: host env (added in AcpSession.start) < harness.env <

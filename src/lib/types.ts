@@ -35,7 +35,6 @@ export type HostInfo = {
     clientBridge?: boolean;
     processTreeKill?: boolean;
     mount?: boolean;
-    harnessSync?: boolean;
   } | null;
 };
 
