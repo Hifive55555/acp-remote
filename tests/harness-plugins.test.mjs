@@ -1,11 +1,14 @@
 // Plugin-contributed Harness descriptors and self-contained ACP adapters:
-// plugin runtime validation, local and remote (loopback sshd) end-to-end sync,
-// onlyA strategy, secret-to-env delivery and legacy Host compatibility.
+// plugin runtime validation, Host-side plugin-only discovery and sync
+// validation, local and remote (loopback sshd) end-to-end sync, onlyA strategy
+// and secret-to-env delivery.
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -90,6 +93,111 @@ function assistantText(conv) {
     .filter((message) => message.role === "assistant")
     .flatMap((message) => (message.blocks || []).filter((block) => block.type === "text").map((block) => block.text))
     .join("");
+}
+
+/**
+ * Spawn host/host.mjs directly and speak its newline-delimited JSON-RPC on
+ * stdio. Used for Host-side discovery and harness.sync validation when the
+ * Controller is not part of the scenario.
+ */
+function spawnRawHost({ home, env = {} }) {
+  const child = spawn(process.execPath, [hostScriptPath], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, ...env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let buffer = "";
+  let stderr = "";
+  let sequence = 0;
+  const pending = new Map();
+  const rejectPending = (error) => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    pending.clear();
+  };
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr = (stderr + chunk).slice(-4000);
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (message.id === undefined || !pending.has(message.id)) continue;
+      const entry = pending.get(message.id);
+      pending.delete(message.id);
+      clearTimeout(entry.timer);
+      if (message.error) entry.reject(new Error(message.error.message || "Host request failed"));
+      else entry.resolve(message.result);
+    }
+  });
+  child.on("exit", (code, signal) => {
+    rejectPending(new Error(`Host exited (${code ?? signal}): ${stderr.trim()}`));
+  });
+  child.on("error", (error) => rejectPending(error));
+  const request = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      if (child.exitCode !== null || child.killed) {
+        reject(new Error(`Host is not running: ${stderr.trim()}`));
+        return;
+      }
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`Host request timed out: ${method}`));
+      }, 30000);
+      pending.set(id, { resolve, reject, timer });
+      child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+    });
+  const stop = async () => {
+    if (child.exitCode !== null) return;
+    child.kill("SIGTERM");
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
+        resolve();
+      }, 2000);
+      timer.unref?.();
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  };
+  return { request, stop };
+}
+
+/** Executable POSIX command stub whose only job is to report a version. */
+function writePosixCommandStub(dir, name, version) {
+  const file = join(dir, name);
+  writeFileSync(
+    file,
+    [
+      `#!${process.execPath}`,
+      'if (process.argv.includes("--version")) {',
+      `  process.stdout.write(${JSON.stringify(version)} + "\\n");`,
+      "  process.exit(0);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  chmodSync(file, 0o755);
+  return file;
 }
 
 // Small ACP adapter that reports its startup argv and selected env vars in its
@@ -468,7 +576,7 @@ test("plugin manager: contributions, file sha, secrets, change detection and lis
   assert.equal(events, eventsBeforeDisable + 1, "unregistered listeners are no longer called");
 });
 
-test("plugin manager: builtin, cross-plugin duplicate and over-limit contributions report harnessErrors", async (t) => {
+test("plugin manager: official harness ids/kinds are not reserved; cross-plugin duplicates and over-limit contributions report harnessErrors", async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-conflicts-"));
   const pluginsRoot = join(stateDir, "plugins");
   const node = process.execPath;
@@ -493,14 +601,15 @@ test("plugin manager: builtin, cross-plugin duplicate and over-limit contributio
   );
   writePlugin(
     pluginsRoot,
-    "03-builtin",
-    { id: "test.builtin", name: "Builtin Clash", version: "1.0.0", apiVersion: 1 },
+    "03-official-ids",
+    { id: "test.official-ids", name: "Official Ids", version: "1.0.0", apiVersion: 1 },
     pluginSource([
-      { id: "codex", kind: "codex-plugin-kind", name: "Shadow Codex", command: node },
-      { id: "plain-tool", kind: "claude", name: "Shadow Claude Kind", command: node },
-      // DSH is no longer builtin: the official.harness-dsh market plugin owns
-      // this id/kind, so another plugin claiming it is accepted here (the Host
-      // still rejects duplicate id/kind across plugins).
+      // dsh/codex/claude/antigravity used to be reserved builtin ids/kinds.
+      // They are now ordinary plugin ids/kinds: the official harness plugins
+      // claim them, and nothing else reserves them here.
+      { id: "codex", kind: "codex", name: "Codex ACP", command: node },
+      { id: "claude", kind: "claude", name: "Claude Agent ACP", command: node },
+      { id: "antigravity", kind: "antigravity", name: "Antigravity CLI", command: node },
       { id: "dsh", kind: "dsh", name: "DeepSeek Harness", command: node },
       { id: "plain-ok", kind: "plain-ok", name: "Plain OK", command: node },
     ]),
@@ -517,7 +626,7 @@ test("plugin manager: builtin, cross-plugin duplicate and over-limit contributio
     { id: "test.many", name: "Many", version: "1.0.0", apiVersion: 1 },
     pluginSource(many),
   );
-  writeEnabledState(stateDir, ["test.first", "test.second", "test.builtin", "test.many"]);
+  writeEnabledState(stateDir, ["test.first", "test.second", "test.official-ids", "test.many"]);
 
   const manager = new PluginManager({ stateDir, hostScriptPath: pluginHostScriptPath, appVersion: "0.1.0" });
   manager.load();
@@ -538,20 +647,19 @@ test("plugin manager: builtin, cross-plugin duplicate and over-limit contributio
   assert.ok(second.harnessErrors.some((error) => /id "dup-id" 与插件 "test.first"/.test(error)));
   assert.ok(second.harnessErrors.some((error) => /kind "shared-kind" 与插件 "test.first"/.test(error)));
 
-  const builtin = listed.get("test.builtin");
-  assert.deepEqual(builtin.harnesses.map((h) => h.id), ["dsh", "plain-ok"]);
+  const official = listed.get("test.official-ids");
+  assert.deepEqual(official.harnesses.map((h) => h.id), ["codex", "claude", "antigravity", "dsh", "plain-ok"]);
+  assert.deepEqual(official.harnessErrors, []);
   assert.deepEqual(
-    builtin.harnesses.find((h) => h.id === "dsh"),
+    official.harnesses.find((h) => h.id === "dsh"),
     { id: "dsh", kind: "dsh", name: "DeepSeek Harness", supportsOnlyA: false, adapter: false },
-    "dsh id/kind is no longer rejected as a builtin conflict",
   );
-  assert.equal(builtin.harnessErrors.length, 2);
-  for (const error of builtin.harnessErrors) assert.match(error, /内置 Harness/);
 
+  // Accepted before the over-limit plugin: first 2 + second 1 + official 5 = 8.
   const manyPlugin = listed.get("test.many");
-  assert.equal(manyPlugin.harnesses.length, MAX_PLUGIN_HARNESSES - 5);
+  assert.equal(manyPlugin.harnesses.length, MAX_PLUGIN_HARNESSES - 8);
   assert.ok(manyPlugin.harnesses.every((h) => /^many-/.test(h.id)));
-  assert.equal(manyPlugin.harnessErrors.length, 6);
+  assert.equal(manyPlugin.harnessErrors.length, 9);
   for (const error of manyPlugin.harnessErrors) assert.match(error, /上限 16/);
 
   const contributions = manager.harnessContributions();
@@ -610,7 +718,166 @@ test("plugin runtime: malformed adapter contributions keep the plugin active and
 });
 
 // ---------------------------------------------------------------------------
-// 2. Local Host + Controller end-to-end
+// 2. Host-side discovery and harness.sync validation
+// ---------------------------------------------------------------------------
+
+test("host discovery: only plugin-registry harnesses are listed; legacy custom harnesses and builtin commands are ignored", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-host-discovery-home-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const stubVersions = {
+    "codex-acp": "codex-acp 1.0.0",
+    "claude-agent-acp": "claude-agent-acp 2.0.0",
+    agy: "agy 3.0.0",
+    dsh: "dsh 4.0.0",
+  };
+  for (const [name, version] of Object.entries(stubVersions)) {
+    writePosixCommandStub(binDir, name, version);
+  }
+  // The removed custom-harness mechanism must be ignored even when the command
+  // it references is runnable.
+  mkdirSync(join(home, ".acp-remote"), { recursive: true });
+  writeFileSync(
+    join(home, ".acp-remote", "harnesses.json"),
+    JSON.stringify(
+      [{ id: "legacy-custom", kind: "legacy-custom", name: "Legacy Custom", command: "dsh" }],
+      null,
+      2,
+    ),
+  );
+
+  const host = spawnRawHost({ home, env: { PATH: `${binDir}:${process.env.PATH || ""}` } });
+  t.after(() => host.stop());
+
+  const hello = await host.request("hello");
+  assert.equal(hello.hostVersion, "0.5.0");
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(hello.capabilities, "harnessSync"),
+    false,
+    "Host no longer advertises the removed harnessSync capability",
+  );
+  assert.deepEqual(hello.harnesses, [], "builtin commands and harnesses.json are not discovered");
+
+  const syncEntry = (pluginId, harness) => ({
+    pluginId,
+    pluginVersion: "1.0.0",
+    harness: {
+      args: [],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+      ...harness,
+    },
+  });
+
+  // The Host rejects duplicate ids/kinds within one sync before touching disk.
+  await assert.rejects(
+    host.request("harness.sync", {
+      harnesses: [
+        syncEntry("test.dup", { id: "dup", kind: "dup-one", name: "Dup One", command: "dsh" }),
+        syncEntry("test.dup", { id: "dup", kind: "dup-two", name: "Dup Two", command: "dsh" }),
+      ],
+    }),
+    /harness id 重复: dup/,
+  );
+  assert.equal(
+    existsSync(join(home, ".acp-remote", "plugin-harnesses.json")),
+    false,
+    "a rejected sync writes no registry",
+  );
+  await assert.rejects(
+    host.request("harness.sync", {
+      harnesses: [
+        syncEntry("test.dup", { id: "kind-one", kind: "dup-kind", name: "Kind One", command: "dsh" }),
+        syncEntry("test.dup", { id: "kind-two", kind: "dup-kind", name: "Kind Two", command: "dsh" }),
+      ],
+    }),
+    /harness kind 重复: dup-kind/,
+  );
+  assert.equal(
+    existsSync(join(home, ".acp-remote", "plugin-harnesses.json")),
+    false,
+    "a duplicate-kind sync writes no registry",
+  );
+
+  // dsh/codex/claude/antigravity are ordinary plugin ids/kinds: nothing is
+  // reserved and the Host lists them with source "plugin".
+  const pluginId = "test.official-ids";
+  const official = [
+    { id: "codex", kind: "codex", name: "Codex ACP", command: "codex-acp" },
+    { id: "claude", kind: "claude", name: "Claude Agent ACP", command: "claude-agent-acp" },
+    {
+      id: "antigravity",
+      kind: "antigravity",
+      name: "Antigravity CLI",
+      command: "agy",
+      args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
+    },
+    {
+      id: "dsh",
+      kind: "dsh",
+      name: "DeepSeek Harness",
+      command: "dsh",
+      args: ["--profile", "acp"],
+      supportsOnlyA: true,
+      onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
+    },
+  ];
+  const synced = await host.request("harness.sync", {
+    harnesses: official.map((harness) => syncEntry(pluginId, harness)),
+  });
+  assert.deepEqual(synced.harnesses, ["codex", "claude", "antigravity", "dsh"]);
+  assert.ok(existsSync(join(home, ".acp-remote", "plugin-harnesses.json")));
+
+  const listed = await host.request("harness.list");
+  assert.deepEqual(
+    listed.harnesses.map((harness) => harness.id),
+    ["codex", "claude", "antigravity", "dsh"],
+    "only the plugin registry is listed",
+  );
+  const byId = new Map(listed.harnesses.map((harness) => [harness.id, harness]));
+  for (const harness of official) {
+    const found = byId.get(harness.id);
+    assert.equal(found.source, "plugin", harness.id);
+    assert.equal(found.pluginId, pluginId, harness.id);
+    assert.equal(found.kind, harness.kind, harness.id);
+    assert.equal(found.name, harness.name, harness.id);
+    assert.equal(found.available, true, harness.id);
+    assert.equal(found.command, join(binDir, harness.command), harness.id);
+    assert.deepEqual(found.args, harness.args || [], harness.id);
+    assert.equal(found.version, stubVersions[harness.command], harness.id);
+  }
+  assert.equal(byId.get("codex").supportsOnlyA, false);
+  assert.equal(byId.get("claude").supportsOnlyA, false);
+  assert.equal(byId.get("antigravity").supportsOnlyA, false);
+  assert.equal(byId.get("dsh").supportsOnlyA, true);
+  assert.deepEqual(
+    byId.get("dsh").onlyA.args,
+    ["--patch", "$HOME/.acp-remote/patches/only-a.yml"],
+    "the registry keeps $HOME placeholders; expansion happens at session.create",
+  );
+
+  // A rejected later sync keeps the previously deployed state intact.
+  await assert.rejects(
+    host.request("harness.sync", {
+      harnesses: [
+        syncEntry(pluginId, { id: "dsh", kind: "dsh", name: "Duplicate DSH", command: "dsh" }),
+        syncEntry(pluginId, { id: "dsh", kind: "dsh-other", name: "Duplicate DSH 2", command: "dsh" }),
+      ],
+    }),
+    /harness id 重复: dsh/,
+  );
+  const afterRejected = await host.request("harness.list");
+  assert.deepEqual(
+    afterRejected.harnesses.map((harness) => harness.id),
+    ["codex", "claude", "antigravity", "dsh"],
+    "a rejected sync preserves the previous registry",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 3. Local Host + Controller end-to-end
 // ---------------------------------------------------------------------------
 
 test("local host controller: plugin adapter harness syncs, delivers secrets, runs and disappears on disable", { timeout: 120000 }, async (t) => {
@@ -688,6 +955,16 @@ test("local host controller: plugin adapter harness syncs, delivers secrets, run
   snapshot = controller.getSnapshot();
   assert.equal(snapshot.connection.status, "online");
   assert.equal(snapshot.connection.harnessSyncError, null);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(snapshot.connection.info.capabilities, "harnessSync"),
+    false,
+    "Host no longer advertises the removed harnessSync capability",
+  );
+  assert.deepEqual(
+    snapshot.connection.info.harnesses.map((harness) => harness.id).sort(),
+    ["local-echo", "local-mock"],
+    "local Host lists only plugin-contributed harnesses",
+  );
 
   const echoHarness = snapshot.connection.info.harnesses.find((harness) => harness.id === "local-echo");
   assert.ok(echoHarness, "plugin echo harness is listed on localhost");
@@ -796,11 +1073,69 @@ test("local host controller: plugin adapter harness syncs, delivers secrets, run
   assert.match(recreate.error, /不存在|不可用/);
 });
 
-// onlyA is only enforced for remote Hosts (localhost runs with envAllow "AB"),
-// so the $HOME expansion and kind=dsh patch behaviour are exercised through the
-// loopback sshd Host below.
+test("controller waits for plugin host readiness before the first harness.sync on connect", { timeout: 120000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-slow-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
 
-test("plugin dsh harness on a remote Host: onlyA $HOME args expand and Host writes the only-a patch once", {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-slow-state-"));
+  const pluginId = "test.slow-harness";
+  writePlugin(
+    join(stateDir, "plugins"),
+    "slow-plugin",
+    { id: pluginId, name: "Slow Plugin", version: "1.0.0", apiVersion: 1 },
+    [
+      "export default async function activate(ctx) {",
+      "  await new Promise((resolve) => setTimeout(resolve, 1500));",
+      `  ctx.harnesses.register({ id: "slow-echo", kind: "slow-echo", name: "Slow Echo", command: ${JSON.stringify(process.execPath)}, args: ["--version"], versionArgs: ["--version"] });`,
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeEnabledState(stateDir, [pluginId]);
+
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+
+  // Deliberately do not await pluginManager.waitReady() here: connecting must
+  // wait for the plugin host itself so the very first harness.sync after hello
+  // already carries the plugin's harness.
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.equal(snapshot.connection.harnessSyncError, null);
+  const plugin = snapshot.plugins.find((item) => item.id === pluginId);
+  assert.equal(plugin.status, "active", plugin.error || "");
+  const listed = snapshot.connection.info.harnesses.find((harness) => harness.id === "slow-echo");
+  assert.ok(listed, "the first sync after connect carries the slow plugin's harness");
+  assert.equal(listed.source, "plugin");
+  assert.equal(listed.pluginId, pluginId);
+  assert.equal(listed.available, true);
+});
+
+// ---------------------------------------------------------------------------
+// 3. onlyA on a remote Host
+// ---------------------------------------------------------------------------
+
+// onlyA is only enforced for remote Hosts (localhost runs with envAllow "AB"),
+// so $HOME expansion, the unique declared --patch and the Host-owned only-A
+// profile overlay are exercised through the loopback sshd Host below.
+test("plugin harness on a remote Host: onlyA expands $HOME args, writes the only-a patch and passes the declared --patch once", {
   timeout: 120000,
   skip: process.platform === "win32" || !findSshd(),
 }, async (t) => {
@@ -919,90 +1254,14 @@ test("plugin dsh harness on a remote Host: onlyA $HOME args expand and Host writ
     false,
     "all $HOME placeholders are expanded before the harness starts",
   );
-  assert.ok(existsSync(patchPath), "Host writes the only-a patch file for kind=dsh");
+  assert.ok(existsSync(patchPath), "Host writes the Host-owned only-a profile overlay for the only-A session");
   const patchText = readFileSync(patchPath, "utf8");
   assert.match(patchText, /Generated by acp-remote/);
   assert.match(patchText, /- id: tool-bash/);
 });
 
-test("legacy kind=dsh custom harness on a remote Host: Host still auto-appends --patch when onlyA.args omits it", {
-  timeout: 120000,
-  skip: process.platform === "win32" || !findSshd(),
-}, async (t) => {
-  const sshd = await startSshd();
-  t.after(() => sshd.stop());
-  t.after(() => closeSshControlMaster(sshd.profile).catch(() => false));
-
-  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-dsh-legacy-state-"));
-  // A hand-written kind=dsh harness (harnesses.json) with supportsOnlyA but no
-  // onlyA.args: the Host must keep its legacy auto-append behaviour. The echo
-  // adapter runs through the Host's Node and reports its startup argv.
-  const echoPath = join(sshd.home, "legacy-echo.mjs");
-  writeFileSync(echoPath, ECHO_ADAPTER_SOURCE);
-  mkdirSync(join(sshd.home, ".acp-remote"), { recursive: true });
-  writeFileSync(
-    join(sshd.home, ".acp-remote", "harnesses.json"),
-    JSON.stringify(
-      [
-        {
-          id: "dsh-legacy",
-          kind: "dsh",
-          name: "Legacy DeepSeek Harness",
-          command: process.execPath,
-          args: [echoPath, "--legacy-marker"],
-          supportsOnlyA: true,
-        },
-      ],
-      null,
-      2,
-    ),
-  );
-
-  const controller = new Controller({
-    statePath: join(stateDir, "state.json"),
-    hostScriptPath,
-    pluginHostScriptPath,
-    appVersion: "0.1.0-beta.2",
-  });
-  controller.load();
-  await controller.pluginManager.waitReady();
-  t.after(() => controller.dispose());
-
-  const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback legacy dsh host" });
-  assert.equal(connected.ok, true, connected.error);
-  const listed = controller.getSnapshot().connection.info.harnesses.find((harness) => harness.id === "dsh-legacy");
-  assert.ok(listed, "custom kind=dsh harness is listed on the remote Host");
-  assert.equal(listed.source, "custom");
-  assert.equal(listed.kind, "dsh");
-  assert.equal(listed.supportsOnlyA, true);
-  assert.equal(listed.available, true);
-
-  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-legacy-ws-"));
-  const created = await controller.createConversation({
-    harnessId: "dsh-legacy",
-    localWorkspace: workspace,
-    filesSide: "A",
-    envAllow: "A",
-    title: "legacy dsh",
-  });
-  assert.equal(created.ok, true, created.error);
-  const convId = created.id;
-
-  const sent = await controller.sendPrompt(convId, "report argv");
-  assert.equal(sent.ok, true, sent.error);
-  await waitFor(() => {
-    const current = controller.findConversation(convId);
-    return current && current.status === "idle" && assistantText(current) ? current : null;
-  });
-  const report = JSON.parse(assistantText(controller.findConversation(convId)));
-  const patchPath = join(sshd.home, ".acp-remote", "patches", "only-a.yml");
-  assert.deepEqual(report.argv, ["--legacy-marker", "--patch", patchPath]);
-  assert.equal(report.argv.filter((arg) => arg === "--patch").length, 1, "auto-appended --patch appears once");
-  assert.ok(existsSync(patchPath), "Host writes the only-a patch file for legacy kind=dsh");
-});
-
 // ---------------------------------------------------------------------------
-// 3. Remote Host via loopback sshd
+// 4. Remote Host via loopback sshd
 // ---------------------------------------------------------------------------
 
 test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secrets, and is removed on disable", {
@@ -1056,7 +1315,8 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
     ]),
     { "adapter-echo.mjs": ECHO_ADAPTER_SOURCE },
   );
-  // Enabled before connecting; the initial connect must perform the full sync.
+  // Enabled before connecting; the initial connect waits for plugin readiness
+  // and then performs the full sync without any capability gate.
   writeEnabledState(stateDir, [pluginId]);
 
   const controller = new Controller({
@@ -1083,7 +1343,11 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
   let snapshot = controller.getSnapshot();
   assert.equal(snapshot.connection.status, "online");
   assert.equal(snapshot.connection.harnessSyncError, null);
-  assert.equal(snapshot.connection.info.capabilities.harnessSync, true);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(snapshot.connection.info.capabilities, "harnessSync"),
+    false,
+    "Host no longer advertises the removed harnessSync capability",
+  );
   const profileId = snapshot.activeProfileId;
 
   const echo = snapshot.connection.info.harnesses.find((harness) => harness.id === "remote-echo");
@@ -1195,6 +1459,19 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
   });
   const report = JSON.parse(assistantText(controller.findConversation(convId)));
   assert.deepEqual(report.argv, ["--declared", "--only-a", "--only-a-mode=bridge"]);
+  assert.equal(
+    report.argv.includes("--patch"),
+    false,
+    "only-A sessions append only the plugin-declared onlyA args (no kind=dsh special case)",
+  );
+  const onlyAPatchPath = join(sshd.home, ".acp-remote", "patches", "only-a.yml");
+  assert.ok(
+    existsSync(onlyAPatchPath),
+    "the Host ensures the only-a profile overlay exists for every only-A session",
+  );
+  const onlyAPatchText = readFileSync(onlyAPatchPath, "utf8");
+  assert.match(onlyAPatchText, /Generated by acp-remote/);
+  assert.match(onlyAPatchText, /- id: tool-bash/);
   assert.equal(report.env.PLUGIN_TEST_HARNESS, "from-harness");
   assert.equal(report.env.PLUGIN_TEST_HARNESS_ONLY, "harness-only");
   assert.equal(report.env.PLUGIN_TEST_ONLY_A, "only-a");
@@ -1242,106 +1519,4 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
   });
   assert.equal(recreate.ok, false);
   assert.match(recreate.error, /不存在|不可用/);
-});
-
-// ---------------------------------------------------------------------------
-// 4. Legacy Host capability: no harness.sync, connection still succeeds
-// ---------------------------------------------------------------------------
-
-function writeLegacyHost(dir, name, capabilities) {
-  const logFile = join(dir, `${name}-methods.log`);
-  const source = [
-    'import { appendFileSync, writeFileSync } from "node:fs";',
-    'import { createInterface } from "node:readline";',
-    `const capabilities = ${capabilities === undefined ? "null" : JSON.stringify(capabilities)};`,
-    `const logFile = ${JSON.stringify(logFile)};`,
-    'writeFileSync(logFile, "");',
-    'const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");',
-    "const rl = createInterface({ input: process.stdin });",
-    'rl.on("line", (line) => {',
-    "  if (!line.trim()) return;",
-    "  let msg;",
-    "  try { msg = JSON.parse(line); } catch { return; }",
-    '  if (typeof msg.method !== "string") return;',
-    "  appendFileSync(logFile, msg.method + \"\\n\");",
-    '  if (msg.method === "hello") {',
-    '    const result = { hostId: "legacy", hostname: "legacy-host", platform: "linux", arch: "x64", node: process.version, home: process.env.HOME || "/tmp", hostVersion: "0.3.0", protocol: 2, harnesses: [], warnings: [] };',
-    '    if (capabilities !== null) result.capabilities = capabilities;',
-    "    send({ id: msg.id, result });",
-    "    return;",
-    "  }",
-    '  if (msg.method === "harness.sync") {',
-    '    send({ id: msg.id, error: { code: "EINVAL", message: "legacy host does not support harness.sync" } });',
-    "    return;",
-    "  }",
-    "  send({ id: msg.id, result: { ok: true } });",
-    "});",
-    'rl.on("close", () => process.exit(0));',
-    "",
-  ].join("\n");
-  const file = join(dir, `${name}-host.mjs`);
-  writeFileSync(file, source);
-  return { file, logFile };
-}
-
-test("legacy host without harnessSync capability connects normally and receives no harness.sync", { timeout: 120000 }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "acp-remote-harness-legacy-"));
-  const variants = [
-    {
-      name: "sync-false",
-      capabilities: { localExec: { shell: "bash" }, clientBridge: true, processTreeKill: true, mount: true, harnessSync: false },
-    },
-    {
-      name: "sync-missing",
-      capabilities: { localExec: { shell: "bash" }, clientBridge: true, processTreeKill: true, mount: true },
-    },
-    { name: "capabilities-missing", capabilities: undefined },
-  ];
-  for (const variant of variants) {
-    const stateDir = mkdtempSync(join(tmpdir(), `acp-remote-harness-legacy-${variant.name}-`));
-    const pluginId = "test.legacy-plugin";
-    writePlugin(
-      join(stateDir, "plugins"),
-      "legacy-plugin",
-      { id: pluginId, name: "Legacy Plugin", version: "1.0.0", apiVersion: 1 },
-      pluginSource([
-        { id: "legacy-echo", kind: "legacy-echo", name: "Legacy Echo", adapter: { entry: "adapter-echo.mjs" } },
-      ]),
-      { "adapter-echo.mjs": ECHO_ADAPTER_SOURCE },
-    );
-    writeEnabledState(stateDir, [pluginId]);
-    const legacy = writeLegacyHost(root, variant.name, variant.capabilities);
-    const controller = new Controller({
-      statePath: join(stateDir, "state.json"),
-      hostScriptPath: legacy.file,
-      pluginHostScriptPath,
-      appVersion: "0.1.0",
-    });
-    controller.load();
-    await controller.pluginManager.waitReady();
-    try {
-      const pluginInfo = controller.getSnapshot().plugins.find((plugin) => plugin.id === pluginId);
-      assert.equal(pluginInfo.status, "active", `${variant.name}: ${pluginInfo.error || ""}`);
-      assert.equal(
-        controller.pluginManager.harnessContributions().items.length,
-        1,
-        `${variant.name}: an active contribution exists that a capable Host would receive`,
-      );
-
-      const connected = await controller.connectProfile({ mode: "local" });
-      assert.equal(connected.ok, true, `${variant.name}: ${connected.error}`);
-      const snapshot = controller.getSnapshot();
-      assert.equal(snapshot.connection.status, "online", variant.name);
-      assert.equal(snapshot.connection.harnessSyncError, null, variant.name);
-      assert.equal(snapshot.connection.info.hostVersion, "0.3.0", variant.name);
-      assert.deepEqual(snapshot.connection.info.harnesses, [], `${variant.name}: legacy Host lists no plugin harness`);
-
-      const methods = readFileSync(legacy.logFile, "utf8").split("\n").filter(Boolean);
-      assert.ok(methods.includes("hello"), `${variant.name}: hello was sent`);
-      assert.equal(methods.includes("harness.sync"), false, `${variant.name}: no harness.sync sent to legacy Host`);
-      assert.equal(methods.includes("harness.list"), false, `${variant.name}: harness.list is skipped on legacy Host`);
-    } finally {
-      controller.dispose();
-    }
-  }
 });
