@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Brain,
   Check,
+  Layers,
   Circle,
   ChevronRight,
   ListTodo,
@@ -9,9 +10,61 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import type { Block, ToolBlock } from "../lib/types";
+import { memo, useState, type ReactNode } from "react";
+import type { Block, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
 import { MarkdownBlock } from "./MarkdownBlock";
+
+/**
+ * Content comparison for blocks. IPC snapshots (and streamed updates) create
+ * fresh objects/arrays every time, so reference equality would rerender the
+ * whole transcript; the fields below are exactly the ones the views read.
+ */
+function blockEquals(a: Block, b: Block): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case "text": {
+      const other = b as TextBlock;
+      return a.text === other.text;
+    }
+    case "thought": {
+      const other = b as ThoughtBlock;
+      return a.text === other.text;
+    }
+    case "tool": {
+      const other = b as ToolBlock;
+      return (
+        a.toolCallId === other.toolCallId &&
+        a.title === other.title &&
+        a.status === other.status &&
+        a.rawInput === other.rawInput &&
+        a.summary === other.summary
+      );
+    }
+    case "plan": {
+      const other = b as Extract<Block, { type: "plan" }>;
+      if (a.entries.length !== other.entries.length) return false;
+      return a.entries.every(
+        (entry, index) =>
+          entry.content === other.entries[index].content &&
+          entry.status === other.entries[index].status,
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+export function blocksEqual(previous: Block[] | undefined, next: Block[] | undefined): boolean {
+  if (previous === next) return true;
+  const left = previous ?? [];
+  const right = next ?? [];
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    if (!blockEquals(left[index], right[index])) return false;
+  }
+  return true;
+}
 
 function Disclosure({
   icon,
@@ -81,62 +134,185 @@ function ToolStatus({ status }: { status: ToolBlock["status"] }) {
   );
 }
 
-function ToolCard({ block }: { block: ToolBlock }) {
-  const hasDetails = Boolean(block.summary || block.rawInput);
-  return (
-    <Disclosure
-      icon={<TerminalSquare size={13} />}
-      title={block.title}
-      trailing={<ToolStatus status={block.status} />}
-      hasBody={hasDetails}
-    >
-      {block.rawInput ? <div className="tool-input">{block.rawInput}</div> : null}
-      {block.summary ? <div className="tool-summary">{block.summary}</div> : null}
-    </Disclosure>
-  );
-}
-
-function PlanCard({ block }: { block: Extract<Block, { type: "plan" }> }) {
-  const done = block.entries.filter((entry) => entry.status === "completed").length;
-  return (
-    <Disclosure
-      icon={<ListTodo size={13} />}
-      title="任务计划"
-      trailing={<span className="plan-count">{done}/{block.entries.length}</span>}
-    >
-      <div className="plan-list">
-        {block.entries.map((entry, index) => (
-          <div className="plan-row" key={index}>
-            <span className={`plan-mark ${entry.status}`}>
-              {entry.status === "completed" ? (
-                <Check size={12} />
-              ) : entry.status === "in_progress" ? (
-                <Loader2 size={11} className="spin" />
-              ) : (
-                <Circle size={8} />
-              )}
-            </span>
-            <span>{entry.content}</span>
-          </div>
-        ))}
-      </div>
-    </Disclosure>
-  );
-}
-
-export function BlockView({ block }: { block: Block }) {
-  if (block.type === "text") return <MarkdownBlock text={block.text} />;
-  if (block.type === "thought") {
+const ToolCard = memo(
+  function ToolCard({ block }: { block: ToolBlock }) {
+    const hasDetails = Boolean(block.summary || block.rawInput);
     return (
-      <Disclosure icon={<Brain size={14} />} title="思考过程">
-        <div className="thought-body">{block.text}</div>
+      <Disclosure
+        icon={<TerminalSquare size={13} />}
+        title={block.title}
+        trailing={<ToolStatus status={block.status} />}
+        hasBody={hasDetails}
+      >
+        {block.rawInput ? <div className="tool-input">{block.rawInput}</div> : null}
+        {block.summary ? <div className="tool-summary">{block.summary}</div> : null}
       </Disclosure>
     );
-  }
-  if (block.type === "tool") return <ToolCard block={block} />;
-  if (block.type === "plan") return <PlanCard block={block} />;
-  return null;
+  },
+  (previous, next) => blockEquals(previous.block, next.block),
+);
+
+const PlanCard = memo(
+  function PlanCard({ block }: { block: Extract<Block, { type: "plan" }> }) {
+    const done = block.entries.filter((entry) => entry.status === "completed").length;
+    return (
+      <Disclosure
+        icon={<ListTodo size={13} />}
+        title="任务计划"
+        trailing={<span className="plan-count">{done}/{block.entries.length}</span>}
+      >
+        <div className="plan-list">
+          {block.entries.map((entry, index) => (
+            // Plan entries carry no id; the list only grows/updates in place.
+            <div className="plan-row" key={index}>
+              <span className={`plan-mark ${entry.status}`}>
+                {entry.status === "completed" ? (
+                  <Check size={12} />
+                ) : entry.status === "in_progress" ? (
+                  <Loader2 size={11} className="spin" />
+                ) : (
+                  <Circle size={8} />
+                )}
+              </span>
+              <span>{entry.content}</span>
+            </div>
+          ))}
+        </div>
+      </Disclosure>
+    );
+  },
+  (previous, next) => blockEquals(previous.block, next.block),
+);
+
+export const BlockView = memo(
+  function BlockView({ block }: { block: Block }) {
+    if (block.type === "text") return <MarkdownBlock text={block.text} />;
+    if (block.type === "thought") {
+      return (
+        <Disclosure icon={<Brain size={14} />} title="思考过程">
+          <div className="thought-body">{block.text}</div>
+        </Disclosure>
+      );
+    }
+    if (block.type === "tool") return <ToolCard block={block} />;
+    if (block.type === "plan") return <PlanCard block={block} />;
+    return null;
+  },
+  (previous, next) => blockEquals(previous.block, next.block),
+);
+
+type ActivityBlock = Exclude<Block, { type: "text" }>;
+
+function activitySummary(blocks: ActivityBlock[]): string {
+  const thoughts = blocks.filter((block) => block.type === "thought").length;
+  const tools = blocks.filter((block) => block.type === "tool").length;
+  const plans = blocks.filter((block) => block.type === "plan").length;
+  const parts: string[] = [];
+  if (thoughts > 0) parts.push("思考过程");
+  if (tools > 0) parts.push(`${tools} 个工具调用`);
+  if (plans > 0) parts.push("任务计划");
+  return parts.join(" · ") || "过程";
 }
+
+/**
+ * Everything between two text outputs: consecutive thought / tool / plan rows
+ * belong to one collapsible parent so the transcript reads as text outputs
+ * separated by a single summary line.
+ */
+const ActivityGroup = memo(
+  function ActivityGroup({ blocks }: { blocks: ActivityBlock[] }) {
+    const tools = blocks.filter((block): block is ToolBlock => block.type === "tool");
+    const running = tools.some((tool) => tool.status === "pending" || tool.status === "in_progress");
+    const failed = tools.filter((tool) => tool.status === "failed").length;
+    return (
+      <Disclosure
+        icon={running ? <Loader2 size={13} className="spin" /> : <Layers size={13} />}
+        title={activitySummary(blocks)}
+        trailing={
+          failed > 0 ? (
+            <span
+              className="tool-status failed"
+              title={`${failed} 个工具调用失败`}
+              aria-label={`${failed} 个工具调用失败`}
+            >
+              <X size={12} />
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="activity-list">
+          {blocks.map((block, index) => (
+            // Tools have a stable toolCallId; thought/plan blocks have no id
+            // and are only appended (never reordered), so their index is safe.
+            <BlockView
+              key={block.type === "tool" ? `tool-${block.toolCallId}` : `${block.type}-${index}`}
+              block={block}
+            />
+          ))}
+        </div>
+      </Disclosure>
+    );
+  },
+  (previous, next) => blocksEqual(previous.blocks, next.blocks),
+);
+
+type Segment = { key: string; blocks: Block[] };
+
+function buildSegments(blocks: Block[]): Segment[] {
+  const segments: Segment[] = [];
+  for (let index = 0; index < blocks.length; index++) {
+    const block = blocks[index];
+    const last = segments[segments.length - 1];
+    if (block.type === "text") {
+      segments.push({ key: `text-${index}`, blocks: [block] });
+    } else if (last && last.blocks[0].type !== "text") {
+      last.blocks.push(block);
+    } else {
+      // First block of an activity run: prefer the tool's stable id so the
+      // Disclosure's open state follows the tool when earlier blocks change.
+      const key = block.type === "tool" ? `tool-${block.toolCallId}` : `${block.type}-${index}`;
+      segments.push({ key, blocks: [block] });
+    }
+  }
+  return segments;
+}
+
+/**
+ * Render a message's blocks, folding each run of thought / tool / plan blocks
+ * between text outputs into one parent row. A lone non-text block renders on
+ * its own so revealing it still takes a single click.
+ *
+ * `streaming` marks the assistant message whose turn is still running; only
+ * its trailing text block renders as plain text (see MarkdownBlock).
+ */
+export const BlockList = memo(
+  function BlockList({ blocks, streaming = false }: { blocks: Block[]; streaming?: boolean }) {
+    const segments = buildSegments(blocks);
+    const lastIndex = segments.length - 1;
+    return (
+      <>
+        {segments.map((segment, index) => {
+          const first = segment.blocks[0];
+          if (first.type === "text") {
+            return (
+              <MarkdownBlock
+                key={segment.key}
+                text={(first as TextBlock).text}
+                streaming={streaming && index === lastIndex}
+              />
+            );
+          }
+          if (segment.blocks.length === 1) {
+            return <BlockView key={segment.key} block={first} />;
+          }
+          return <ActivityGroup key={segment.key} blocks={segment.blocks as ActivityBlock[]} />;
+        })}
+      </>
+    );
+  },
+  (previous, next) =>
+    previous.streaming === next.streaming && blocksEqual(previous.blocks, next.blocks),
+);
 
 export function AlertIcon({ size = 14 }: { size?: number }) {
   return <AlertTriangle size={size} />;
