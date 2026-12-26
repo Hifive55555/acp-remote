@@ -18,6 +18,7 @@ import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
 import { availablePluginUpdates } from "./lib/plugin-market";
+import { commandsForHarness } from "./lib/composer";
 import {
   PREVIEW_DEFAULT_WIDTH,
   computeSidebarLayout,
@@ -852,9 +853,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             <ConversationView
               key={`${"shared" in selected ? "shared" : "local"}:${selected.id}`}
               conversation={selected}
+              pluginCommands={commandsForHarness(snapshot.plugins, selected)}
+              onOpenPlugins={() => openSettings("plugins")}
               connection={selectedConnection}
               connections={snapshot.connections}
-              onSend={(text) => api.sendPrompt(selected.id, text)}
+              api={api}
+              onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>

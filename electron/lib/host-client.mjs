@@ -107,6 +107,7 @@ export function normalizeHostCapabilities(info) {
     capabilities: {
       localExec,
       clientBridge: raw.clientBridge === true,
+      promptAttachments: raw.promptAttachments === true,
       processTreeKill: raw.processTreeKill === true,
       mount: raw.mount === true,
     },

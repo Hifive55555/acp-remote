@@ -88,6 +88,7 @@ export const MOCK_PROTOCOL_VERSION = 1;
 
 export const SCENARIOS = [
   "basic",
+  "composer",
   "minimal",
   "permission",
   "question",
@@ -358,7 +359,9 @@ export class MockAcpAgent {
     const minimal = this.options.scenario === "minimal";
     return {
       loadSession: !minimal,
-      promptCapabilities: { image: false, audio: false, embeddedContext: false },
+      promptCapabilities: this.options.scenario === "composer"
+        ? { image: true, audio: false, embeddedContext: true }
+        : { image: false, audio: false, embeddedContext: false },
       mcpCapabilities: minimal ? { http: true } : { stdio: true, http: true, sse: true, acp: true },
       sessionCapabilities: clone(minimal ? SESSION_CAPABILITIES_MINIMAL : SESSION_CAPABILITIES_FULL),
       authMethods: [],
@@ -488,6 +491,15 @@ export class MockAcpAgent {
       history: [],
     };
     this.sessions.set(sessionId, session);
+    if (this.options.scenario === "composer") {
+      this.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "review", description: "Review files", input: { hint: "path" } }],
+        },
+      });
+    }
     const result = { sessionId };
     if (session.configOptions) result.configOptions = clone(session.configOptions);
     return this.sendResponse(id, result);
@@ -537,6 +549,22 @@ export class MockAcpAgent {
       this.sendResponse(id, { stopReason: "cancelled" });
     };
     const delay = this.options.promptDelayMs;
+
+    if (this.options.scenario === "composer") {
+      // Report the wire shape without reflecting any attachment bytes.
+      const summary = params.prompt.map((part) => part.type === "text"
+        ? part.text
+        : [part.type, part.mimeType ?? part.resource.mimeType, part.data?.length ?? part.resource.text?.length]);
+      this.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(summary) } },
+      });
+      this.sendResponse(id, { stopReason: "end_turn" });
+      this.notify("session/update", {
+        sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+      });
+      return;
+    }
 
     // Echo mode: emit the complete received prompt as a single deterministic
     // chunk and end the turn. Used to inspect the prompt a harness receives.

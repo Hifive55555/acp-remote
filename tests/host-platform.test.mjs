@@ -276,6 +276,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
   assert.deepEqual(hostCapabilities({ platform: "win32" }), {
     localExec: { shell: "powershell" },
     clientBridge: true,
+    promptAttachments: true,
     processTreeKill: true,
     mount: false,
   });
@@ -285,6 +286,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
   assert.deepEqual(hostCapabilities({ platform: "linux", hasSshfs: true }), {
     localExec: { shell: "bash" },
     clientBridge: true,
+    promptAttachments: true,
     processTreeKill: true,
     mount: true,
   });

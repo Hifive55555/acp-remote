@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join, win32 as pathWin32 } from "node:path";
+import { join, posix as pathPosix, win32 as pathWin32 } from "node:path";
 import { resolveCommand } from "./platform.mjs";
 
 /** User-facing hint when the system OpenSSH client is not available. */
@@ -212,7 +212,7 @@ export function sshControlPath(
   const hash = createHash("sha256").update(identity).digest("hex").slice(0, 16);
   const name = `acp-remote-ssh-${hash}.sock`;
   if (platform === "win32") return `/tmp/${name}`;
-  const candidate = join(baseTmp, name);
+  const candidate = pathPosix.join(baseTmp, name);
   if (Buffer.byteLength(candidate) > maxLength) return `/tmp/${name}`;
   return candidate;
 }

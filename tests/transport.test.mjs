@@ -114,6 +114,7 @@ test("normalizeHostCapabilities handles v2, legacy and malformed hello results",
       capabilities: {
         localExec: { shell: "powershell" },
         clientBridge: true,
+        promptAttachments: true,
         processTreeKill: true,
         mount: false,
       },
@@ -123,6 +124,7 @@ test("normalizeHostCapabilities handles v2, legacy and malformed hello results",
       capabilities: {
         localExec: { shell: "powershell" },
         clientBridge: true,
+        promptAttachments: true,
         processTreeKill: true,
         mount: false,
       },
@@ -143,6 +145,7 @@ test("normalizeHostCapabilities handles v2, legacy and malformed hello results",
     capabilities: {
       localExec: null,
       clientBridge: false,
+      promptAttachments: false,
       processTreeKill: false,
       mount: true,
     },
@@ -158,12 +161,13 @@ test("normalizeHostCapabilities handles v2, legacy and malformed hello results",
     capabilities: null,
   });
   assert.deepEqual(
-    normalizeHostCapabilities({ protocol: 2, capabilities: { localExec: "bash", mount: "false" } }),
+    normalizeHostCapabilities({ protocol: 2, capabilities: { localExec: "bash", mount: "false", promptAttachments: "true" } }),
     {
       protocol: 2,
       capabilities: {
         localExec: null,
         clientBridge: false,
+        promptAttachments: false,
         processTreeKill: false,
         mount: false,
       },

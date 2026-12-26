@@ -21,7 +21,9 @@ contextBridge.exposeInMainWorld("acpRemote", {
   createConversation: (opts) => ipcRenderer.invoke("conversation:create", opts),
   switchConversationHost: (conversationId, profileId) =>
     ipcRenderer.invoke("conversation:switchHost", { conversationId, profileId }),
-  sendPrompt: (conversationId, text) => ipcRenderer.invoke("conversation:prompt", { conversationId, text }),
+  connectSession: (conversationId) => ipcRenderer.invoke("conversation:connect", conversationId),
+  sendPrompt: (conversationId, text, attachments) =>
+    ipcRenderer.invoke("conversation:prompt", { conversationId, text, attachments }),
   cancelTurn: (conversationId) => ipcRenderer.invoke("conversation:cancel", conversationId),
   replyPermission: (conversationId, requestId, optionId) =>
     ipcRenderer.invoke("conversation:permission", { conversationId, requestId, optionId }),

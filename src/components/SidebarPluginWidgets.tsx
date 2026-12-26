@@ -1,5 +1,5 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
 import { PluginPanelView } from "./PluginPanelView";
@@ -23,6 +23,71 @@ function entryKey(pluginId: string, sidebarId: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function SidebarPluginCard({
+  entryId,
+  title,
+  accent,
+  loading,
+  onRefresh,
+  children,
+}: {
+  entryId: string;
+  title: string;
+  accent?: string;
+  loading: boolean;
+  onRefresh: () => void;
+  children: ReactNode;
+}) {
+  const storageKey = `acp-remote-sidebar-plugin-collapsed:${entryId}`;
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    setCollapsed(!collapsed);
+    try {
+      if (collapsed) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, "1");
+    } catch {
+      // Keep the toggle usable even when storage is unavailable.
+    }
+  };
+
+  return (
+    <div
+      className="sidebar-plugin-card"
+      style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
+    >
+      <div className="sidebar-plugin-head">
+        <button
+          type="button"
+          className="sidebar-plugin-toggle"
+          aria-expanded={!collapsed}
+          title={`${collapsed ? "展开" : "收起"}${title}`}
+          onClick={toggle}
+        >
+          {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+          <span className="sidebar-plugin-title">{title}</span>
+        </button>
+        <button
+          type="button"
+          className="sidebar-plugin-refresh"
+          title="刷新"
+          aria-label={`刷新${title}`}
+          onClick={onRefresh}
+          disabled={loading}
+        >
+          {loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
+        </button>
+      </div>
+      {!collapsed && children}
+    </div>
+  );
 }
 
 export function SidebarPluginWidgets({
@@ -190,26 +255,14 @@ export function SidebarPluginWidgets({
           const view = state?.view ?? null;
           const title = view?.title || sidebar.title || plugin.name;
           return (
-            <div
-              className="sidebar-plugin-card"
+            <SidebarPluginCard
               key={key}
-              style={view?.accent ? ({ "--plugin-accent": view.accent } as CSSProperties) : undefined}
+              entryId={key}
+              title={title}
+              accent={view?.accent}
+              loading={Boolean(state?.loading)}
+              onRefresh={() => void refresh()}
             >
-              <div className="sidebar-plugin-head">
-                <span className="sidebar-plugin-title" title={title}>
-                  {title}
-                </span>
-                <button
-                  type="button"
-                  className="sidebar-plugin-refresh"
-                  title="刷新"
-                  aria-label="刷新插件信息"
-                  onClick={() => void refresh()}
-                  disabled={state?.loading}
-                >
-                  {state?.loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
-                </button>
-              </div>
               {view?.subtitle ? <div className="sidebar-plugin-sub">{view.subtitle}</div> : null}
               {state?.loading && !view ? (
                 <div className="sidebar-plugin-loading">
@@ -303,7 +356,7 @@ export function SidebarPluginWidgets({
                   </div>
                 );
               })()}
-            </div>
+            </SidebarPluginCard>
           );
         })}
       </div>

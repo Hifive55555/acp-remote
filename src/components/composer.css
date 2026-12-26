@@ -1,0 +1,95 @@
+.composer-inner {
+  position: relative;
+}
+.composer-suggestions {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 8px);
+  width: min(100%, 560px);
+  max-height: min(34vh, 300px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 5px;
+  box-shadow: var(--shadow-md);
+}
+.composer-suggestions button,
+.composer-files button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 7px;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+}
+.composer-suggestions button:hover,
+.composer-files button:hover {
+  background: var(--sidebar-accent);
+}
+.composer-suggestions [aria-selected="true"] {
+  background: var(--accent);
+}
+.composer-suggestions span,
+.composer-files span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-suggestions span:first-of-type {
+  flex: none;
+  max-width: 60%;
+  font-weight: 500;
+}
+.composer-suggestions span + span {
+  flex: 1;
+}
+.composer-suggestions small {
+  max-width: 38%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-suggestions span + span,
+.composer-suggestions small,
+.composer-files small,
+.composer-suggestions svg {
+  color: var(--muted-foreground);
+}
+.composer-hint,
+.composer-files {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px 0;
+  align-items: center;
+}
+.composer-hint {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--muted-foreground);
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.composer-suggestions .composer-hint {
+  padding: 7px 9px;
+}
+.composer-hint[role="alert"] {
+  color: var(--destructive);
+}
+.composer-files {
+  flex-wrap: wrap;
+}
+.composer-files button {
+  background: var(--muted);
+  width: auto;
+  max-width: min(100%, 230px);
+  padding: 4px 7px;
+  gap: 5px;
+}
+.composer-files button > :not(span) {
+  flex: none;
+}
