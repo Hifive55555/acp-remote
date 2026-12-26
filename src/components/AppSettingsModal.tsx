@@ -29,6 +29,8 @@ export function AppSettingsModal({
   onConnectServer,
   pluginId,
   onPluginIdChange,
+  pluginUpdateCount,
+  onPluginUpdateCountChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -41,6 +43,8 @@ export function AppSettingsModal({
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
   pluginId: string | null;
   onPluginIdChange: (pluginId: string | null) => void;
+  pluginUpdateCount: number;
+  onPluginUpdateCountChange: (count: number) => void;
 }) {
   if (!open) return null;
   const current = SETTINGS_TITLES[tab];
@@ -93,6 +97,9 @@ export function AppSettingsModal({
           >
             <Puzzle size={14} />
             插件
+            {pluginUpdateCount > 0 ? (
+              <span className="settings-nav-count update">{pluginUpdateCount}</span>
+            ) : null}
           </button>
           <button
             type="button"
@@ -142,6 +149,7 @@ export function AppSettingsModal({
                 api={api}
                 selectedPluginId={pluginId}
                 onSelectPluginId={onPluginIdChange}
+                onPluginUpdateCountChange={onPluginUpdateCountChange}
               />
             ) : null}
             {tab === "about" ? <UpdateSettingsPage api={api} /> : null}

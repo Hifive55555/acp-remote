@@ -809,6 +809,20 @@ textarea {
   background: var(--sidebar-accent);
   color: var(--foreground);
 }
+.sidebar-settings-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--info) 15%, var(--card));
+  color: var(--info);
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 
 .sidebar-label.shared-label {
   margin-top: 4px;
@@ -1122,6 +1136,15 @@ textarea {
 .btn.primary:hover:not(:disabled) {
   background: color-mix(in oklab, var(--primary) 88%, transparent);
   border-color: var(--primary);
+}
+.btn.update {
+  background: color-mix(in oklab, var(--info) 10%, var(--card));
+  border-color: color-mix(in oklab, var(--info) 42%, var(--border));
+  color: var(--info);
+}
+.btn.update:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--info) 16%, var(--card));
+  border-color: color-mix(in oklab, var(--info) 55%, var(--border));
 }
 .btn.ghost {
   border-color: transparent;
@@ -2257,6 +2280,9 @@ textarea {
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
+.settings-nav-count.update {
+  color: var(--info);
+}
 .settings-pane {
   display: flex;
   flex-direction: column;
@@ -3200,6 +3226,15 @@ summary:focus-visible {
   padding: 1px 8px;
 }
 
+.plugin-update-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--info);
+  background: color-mix(in oklab, var(--info) 12%, transparent);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
 .plugin-id {
   font-family: var(--font-mono);
   font-size: 0.72rem;
@@ -3809,6 +3844,34 @@ summary:focus-visible {
   font-family: var(--font-mono);
   font-size: 11px;
   word-break: break-all;
+}
+
+.plugin-market-search {
+  position: relative;
+  margin-top: 10px;
+}
+.plugin-market-search > svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.plugin-market-search .input {
+  padding-left: 30px;
+  padding-right: 32px;
+}
+.plugin-market-search .input::-webkit-search-cancel-button {
+  display: none;
+}
+.plugin-market-search .icon-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
 }
 
 .plugin-card.market {

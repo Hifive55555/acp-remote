@@ -16,6 +16,7 @@ import type { SettingsTab } from "./components/AppSettingsModal";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import { availablePluginUpdates } from "./lib/plugin-market";
 import {
   PREVIEW_DEFAULT_WIDTH,
   computeSidebarLayout,
@@ -128,6 +129,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
+  const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
@@ -364,6 +366,35 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       setSettingsOpen(true);
     }
   }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo]);
+
+  // Check the plugin market once after startup and remind the user when
+  // installed plugins have updates. Failures stay silent; the settings page
+  // offers a manual refresh with an error message.
+  const hasInstalledPlugins = (snapshot.plugins?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!loaded || !hasInstalledPlugins) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void api
+        .listPluginMarket()
+        .then((result) => {
+          if (!alive || !result.ok || !result.plugins) return;
+          const updates = availablePluginUpdates(result.plugins);
+          setPluginUpdateCount(updates.length);
+          if (updates.length > 0) {
+            const names = updates.map((entry) => entry.name).join("、");
+            showToast(`发现 ${updates.length} 个插件可更新：${names}。可在「设置 → 插件」中更新。`);
+          }
+        })
+        .catch(() => {
+          /* startup update check is best-effort */
+        });
+    }, 3000);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [api, hasInstalledPlugins, loaded, showToast]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -702,6 +733,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
         onToggle={toggleLeftSidebar}
+        pluginUpdateCount={pluginUpdateCount}
       />
 
       <main className="main" id="main-content" tabIndex={-1}>
@@ -782,6 +814,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
+            pluginUpdateCount={pluginUpdateCount}
+            onPluginUpdateCountChange={setPluginUpdateCount}
           />
         </Suspense>
       ) : null}

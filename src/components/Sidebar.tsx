@@ -340,6 +340,7 @@ export function Sidebar({
   autoCollapsed,
   expandable,
   onToggle,
+  pluginUpdateCount,
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
@@ -365,6 +366,7 @@ export function Sidebar({
   /** Whether expanding the sidebar can still preserve the center width. */
   expandable: boolean;
   onToggle: () => void;
+  pluginUpdateCount: number;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
   const [openMenu, setOpenMenu] = useState<{ kind: "server" | "peer"; id: string } | null>(null);
@@ -646,10 +648,17 @@ export function Sidebar({
           type="button"
           className="sidebar-settings-btn"
           onClick={() => actions.openSettings()}
-          title="ACP Remote 设置"
+          title={
+            pluginUpdateCount > 0
+              ? `ACP Remote 设置（${pluginUpdateCount} 个插件可更新）`
+              : "ACP Remote 设置"
+          }
         >
           <Settings size={14} />
           ACP Remote 设置
+          {pluginUpdateCount > 0 ? (
+            <span className="sidebar-settings-badge">{pluginUpdateCount}</span>
+          ) : null}
         </button>
         <button
           type="button"
