@@ -7,7 +7,9 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    target: "chrome140",
+    // Electron 45.8.2 ships Chromium 156 (Node 24); the renderer never runs
+    // in older browsers, so avoid lowering syntax unnecessarily.
+    target: "chrome156",
   },
   server: {
     port: 5199,
