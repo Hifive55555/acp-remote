@@ -541,7 +541,95 @@ const peerMethods = {
       "session.questionReply": (params, ctx) => this.peerSessionQuestionReply(params, ctx),
       "session.setOption": (params, ctx) => this.peerSessionSetOption(params, ctx),
       "conversation.create": (params, ctx) => this.peerCreateConversation(params, ctx),
+      "workspace.list": (params) => this.peerWorkspaceList(params),
+      "workspace.read": (params) => this.peerWorkspaceRead(params),
     };
+  },
+
+  async peerWorkspaceList(params = {}) {
+    if (this.peerStore.settings.shareMode === "off") {
+      throw new PeerError("EPERM", "对方没有开启共享");
+    }
+    const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : "";
+    const conv = this.state.conversations.find(
+      (item) => workspaceIdForKey(workspaceKeyForConversation(item)) === workspaceId,
+    );
+    if (!conv) throw new PeerError("ENOENT", "工作区不存在");
+    const result = await this.listWorkspaceFiles(
+      conv.id,
+      typeof params.path === "string" ? params.path : "",
+    );
+    if (!result.ok) throw new PeerError("EIO", result.error || "列出工作区文件失败");
+    return { path: result.path ?? "", entries: result.entries ?? [] };
+  },
+
+  async peerWorkspaceRead(params = {}) {
+    if (this.peerStore.settings.shareMode === "off") {
+      throw new PeerError("EPERM", "对方没有开启共享");
+    }
+    if (typeof params.path !== "string" || !params.path.trim()) {
+      throw new PeerError("EINVAL", "缺少文件路径");
+    }
+    const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : "";
+    const conv = this.state.conversations.find(
+      (item) => workspaceIdForKey(workspaceKeyForConversation(item)) === workspaceId,
+    );
+    if (!conv) throw new PeerError("ENOENT", "工作区不存在");
+    const result = await this.readWorkspaceFile(conv.id, params.path);
+    if (!result.ok) throw new PeerError("EIO", result.error || "读取工作区文件失败");
+    return { file: result.file };
+  },
+
+  sharedWorkspaceContext(conversationId) {
+    const conv = this.sharedConversations?.get(conversationId);
+    if (!conv) return { ok: false, error: "共享会话不存在" };
+    const shared = conv.shared || {};
+    if (!shared.peerId || !shared.workspaceId) {
+      return { ok: false, error: "共享工作区信息不完整，请刷新对端目录后重试" };
+    }
+    if (!shared.online || !this.peerClient?.isConnected(shared.peerId)) {
+      return { ok: false, error: `对方电脑（${shared.peerName || "对方"}）当前离线，无法读取共享文件` };
+    }
+    return { ok: true, peerId: shared.peerId, workspaceId: shared.workspaceId };
+  },
+
+  async listSharedWorkspaceFiles(conversationId, relativePath = "") {
+    const ctx = this.sharedWorkspaceContext(conversationId);
+    if (!ctx.ok) return ctx;
+    try {
+      const result = await this.peerClient.request(
+        ctx.peerId,
+        "workspace.list",
+        { workspaceId: ctx.workspaceId, path: typeof relativePath === "string" ? relativePath : "" },
+        30000,
+      );
+      return {
+        ok: true,
+        path: result?.path ?? "",
+        entries: Array.isArray(result?.entries) ? result.entries : [],
+      };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  },
+
+  async readSharedWorkspaceFile(conversationId, relativePath) {
+    if (typeof relativePath !== "string" || !relativePath.trim()) {
+      return { ok: false, error: "缺少文件路径" };
+    }
+    const ctx = this.sharedWorkspaceContext(conversationId);
+    if (!ctx.ok) return ctx;
+    try {
+      const result = await this.peerClient.request(
+        ctx.peerId,
+        "workspace.read",
+        { workspaceId: ctx.workspaceId, path: relativePath },
+        30000,
+      );
+      return { ok: true, file: result?.file };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
   },
 
   /**

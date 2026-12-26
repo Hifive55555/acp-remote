@@ -48,6 +48,8 @@
     "vite": "8.4.5"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "highlight.js": "^11.13.0",
+    "pdfjs-dist": "5.4.624"
   }
 }

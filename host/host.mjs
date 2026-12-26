@@ -26,10 +26,27 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir as mkdirAsync, readFile as readFileAsync } from "node:fs/promises";
+import {
+  mkdir as mkdirAsync,
+  readFile as readFileAsync,
+  readdir as readdirAsync,
+  realpath as realpathAsync,
+  stat as statAsync,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, hostname } from "node:os";
-import { dirname, join, isAbsolute, posix as pathPosix, relative, resolve, win32 as pathWin32 } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  join,
+  isAbsolute,
+  posix as pathPosix,
+  relative,
+  resolve,
+  sep,
+  win32 as pathWin32,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const HOST_PROTOCOL = 2;
@@ -81,6 +98,9 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
 }
 
 export const HOST_WORKSPACE_ROOT = () => join(homedir(), ".acp-remote", "workspaces");
+
+const HOST_WORKSPACE_TEXT_PREVIEW_LIMIT = 4 * 1024 * 1024;
+const HOST_WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
 
 const KNOWN_HARNESSES = [
   {
@@ -984,6 +1004,7 @@ export function discoverHarnesses({ fresh = false } = {}) {
 function acpError(code, message) {
   const error = new Error(message);
   error.code = code;
+  error.acpRemote = true;
   return error;
 }
 
@@ -2514,6 +2535,177 @@ export function normalizeConfigOptions(options) {
 // Client protocol
 // ---------------------------------------------------------------------------
 
+function hostWorkspaceError(error) {
+  if (error?.acpRemote) return error;
+  if (error?.code === "ENOENT") return acpError("ENOENT", "文件或目录不存在");
+  if (error?.code === "EACCES" || error?.code === "EPERM") {
+    return acpError("EACCES", "没有权限读取该文件或目录");
+  }
+  if (error?.code === "ENOTDIR") return acpError("EINVAL", "路径不是有效的目录");
+  return error instanceof Error ? error : acpError("EINVAL", String(error));
+}
+
+function hostWorkspacePath(root, relativePath, allowRoot) {
+  if (typeof root !== "string" || !root.trim()) throw acpError("EINVAL", "工作区目录无效");
+  if (relativePath != null && typeof relativePath !== "string") {
+    throw acpError("EINVAL", "路径必须是字符串");
+  }
+  const resolvedRoot = resolve(root);
+  const requested = typeof relativePath === "string" && relativePath.trim() ? relativePath.trim() : ".";
+  const target = resolve(resolvedRoot, requested);
+  const rel = relative(resolvedRoot, target);
+  if (rel === "") {
+    if (!allowRoot) throw acpError("EINVAL", "路径不能是工作区根目录");
+  } else if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw acpError("EINVAL", "路径超出工作区范围");
+  }
+  return { resolvedRoot, target };
+}
+
+async function hostRealWorkspacePath(root, relativePath, allowRoot) {
+  const { resolvedRoot, target } = hostWorkspacePath(root, relativePath, allowRoot);
+  let realRoot;
+  let realTarget;
+  try {
+    realRoot = await realpathAsync(resolvedRoot);
+    realTarget = await realpathAsync(target);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  const rel = relative(realRoot, realTarget);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw acpError("EACCES", "路径通过符号链接超出了工作区范围");
+  }
+  return { resolvedRoot, target, realTarget };
+}
+
+function toPosixWorkspacePath(root, target) {
+  const rel = relative(root, target);
+  return rel ? rel.split(sep).join("/") : "";
+}
+
+function hostLooksBinary(buffer) {
+  const length = Math.min(buffer.length, 8192);
+  for (let i = 0; i < length; i += 1) {
+    if (buffer[i] === 0) return true;
+  }
+  return false;
+}
+
+function formatHostSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "未知大小";
+  const units = ["B", "KB", "MB", "GB"];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+}
+
+/** List one directory inside a workspace root for the right-hand preview panel. */
+export async function listHostWorkspace(params = {}) {
+  try {
+    const { resolvedRoot, target, realTarget } = await hostRealWorkspacePath(
+      params.root,
+      params.path,
+      true,
+    );
+    let info;
+    try {
+      info = await statAsync(realTarget);
+    } catch (error) {
+      throw hostWorkspaceError(error);
+    }
+    if (!info.isDirectory()) throw acpError("EINVAL", "路径不是目录");
+    let dirents;
+    try {
+      dirents = await readdirAsync(realTarget, { withFileTypes: true });
+    } catch (error) {
+      throw hostWorkspaceError(error);
+    }
+    const base = toPosixWorkspacePath(resolvedRoot, target);
+    const entries = [];
+    for (const dirent of dirents) {
+      let type = dirent.isDirectory() ? "directory" : "file";
+      if (dirent.isSymbolicLink()) {
+        try {
+          const followed = await statAsync(join(realTarget, dirent.name));
+          type = followed.isDirectory() ? "directory" : "file";
+        } catch {
+          /* keep broken symlinks listed as files */
+        }
+      }
+      entries.push({
+        name: dirent.name,
+        path: base ? `${base}/${dirent.name}` : dirent.name,
+        type,
+      });
+    }
+    entries.sort((a, b) => {
+      if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+    return { path: base, entries };
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+}
+
+/** Read one workspace file on the server for preview (PDF bytes or text). */
+export async function readHostWorkspace(params = {}) {
+  try {
+    const { resolvedRoot, target, realTarget } = await hostRealWorkspacePath(
+      params.root,
+      params.path,
+      false,
+    );
+    let info;
+    try {
+      info = await statAsync(realTarget);
+    } catch (error) {
+      throw hostWorkspaceError(error);
+    }
+    if (info.isDirectory()) throw acpError("EINVAL", "路径是目录，不能作为文件预览");
+    if (!info.isFile()) throw acpError("EINVAL", "不支持预览此类型的文件");
+    const name = basename(target);
+    const path = toPosixWorkspacePath(resolvedRoot, target);
+    if (extname(name).toLowerCase() === ".pdf") {
+      if (info.size > HOST_WORKSPACE_PDF_PREVIEW_LIMIT) {
+        throw acpError(
+          "E2BIG",
+          `PDF 文件过大（${formatHostSize(info.size)}），仅支持预览不超过 ${formatHostSize(HOST_WORKSPACE_PDF_PREVIEW_LIMIT)} 的文件`,
+        );
+      }
+      const buffer = await readFileAsync(realTarget);
+      return {
+        kind: "pdf",
+        name,
+        path,
+        size: buffer.length,
+        mimeType: "application/pdf",
+        base64: buffer.toString("base64"),
+      };
+    }
+    if (info.size > HOST_WORKSPACE_TEXT_PREVIEW_LIMIT) {
+      throw acpError(
+        "E2BIG",
+        `文件过大（${formatHostSize(info.size)}），仅支持预览不超过 ${formatHostSize(HOST_WORKSPACE_TEXT_PREVIEW_LIMIT)} 的文本文件`,
+      );
+    }
+    const buffer = await readFileAsync(realTarget);
+    if (hostLooksBinary(buffer)) {
+      return { kind: "binary", name, path, size: buffer.length };
+    }
+    let text = buffer.toString("utf8");
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    return { kind: "text", name, path, size: buffer.length, text };
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+}
+
 const sessions = new Map();
 
 /**
@@ -2646,6 +2838,16 @@ async function handleRequest(msg) {
         deployPluginHarnesses(entries);
         harnessDiscoveryCache = null;
         send({ id, result: { ok: true, harnesses: entries.map((entry) => entry.harness.id) } });
+        return;
+      }
+      case "workspace.list": {
+        const result = await listHostWorkspace(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.read": {
+        const result = await readHostWorkspace(params);
+        send({ id, result });
         return;
       }
       case "sftp.installKey": {

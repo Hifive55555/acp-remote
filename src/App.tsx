@@ -16,6 +16,11 @@ import type { SettingsTab } from "./components/AppSettingsModal";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import {
+  PREVIEW_DEFAULT_WIDTH,
+  computeSidebarLayout,
+  type SidebarFocus,
+} from "./lib/layout";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -46,6 +51,9 @@ const RenameConversationModal = lazy(() =>
   import("./components/RenameConversationModal").then((module) => ({
     default: module.RenameConversationModal,
   })),
+);
+const PreviewSidebar = lazy(() =>
+  import("./components/PreviewSidebar").then((module) => ({ default: module.PreviewSidebar })),
 );
 
 /** Tolerate snapshots from a controller that predates the peer fields. */
@@ -119,6 +127,20 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [previewOpen, setPreviewOpen] = useState(
+    () => localStorage.getItem("acp-remote-preview-open") === "1",
+  );
+  const [leftOpen, setLeftOpen] = useState(
+    () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
+  );
+  const [sidebarFocus, setSidebarFocus] = useState<SidebarFocus>(() =>
+    localStorage.getItem("acp-remote-sidebar-focus") === "right" ? "right" : "left",
+  );
+  const [rightWidth, setRightWidth] = useState(() => {
+    const saved = Number(localStorage.getItem("acp-remote-preview-width"));
+    return Number.isFinite(saved) && saved > 0 ? saved : PREVIEW_DEFAULT_WIDTH;
+  });
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -290,6 +312,28 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("acp-remote-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-preview-open", previewOpen ? "1" : "0");
+  }, [previewOpen]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-left-sidebar-open", leftOpen ? "1" : "0");
+  }, [leftOpen]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-sidebar-focus", sidebarFocus);
+  }, [sidebarFocus]);
+
+  useEffect(() => {
+    localStorage.setItem("acp-remote-preview-width", String(rightWidth));
+  }, [rightWidth]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -580,6 +624,40 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [api, showToast],
   );
 
+  const layout = useMemo(
+    () =>
+      computeSidebarLayout({
+        viewportWidth,
+        leftOpen,
+        rightOpen: previewOpen && Boolean(selected),
+        rightWidth,
+        focused: sidebarFocus,
+      }),
+    [viewportWidth, leftOpen, previewOpen, selected, rightWidth, sidebarFocus],
+  );
+
+  const toggleLeftSidebar = useCallback(() => {
+    if (layout.leftCollapsed) {
+      setSidebarFocus("left");
+      setLeftOpen(true);
+    } else {
+      setLeftOpen(false);
+    }
+  }, [layout.leftCollapsed]);
+
+  const togglePreview = useCallback(() => {
+    if (layout.rightVisible) {
+      setPreviewOpen(false);
+    } else {
+      setSidebarFocus("right");
+      setPreviewOpen(true);
+    }
+  }, [layout.rightVisible]);
+
+  const collapsePreview = useCallback(() => {
+    setPreviewOpen(false);
+  }, []);
+
   const openSettings = useCallback((tab: SettingsTab = "appearance") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -614,6 +692,11 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         busy={busy}
         api={api}
         onToast={showToast}
+        width={layout.leftWidth}
+        collapsed={layout.leftCollapsed}
+        autoCollapsed={layout.leftAutoCollapsed}
+        expandable={layout.leftExpandable}
+        onToggle={toggleLeftSidebar}
       />
 
       <main className="main" id="main-content" tabIndex={-1}>
@@ -642,6 +725,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
                   ? () => loadOlderMessages(effectiveSelectedId)
                   : undefined
               }
+              previewOpen={layout.rightVisible}
+              previewAvailable={layout.rightAvailable}
+              onTogglePreview={togglePreview}
             />
           ) : (
             <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
@@ -659,6 +745,20 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
           />
         )}
       </main>
+
+      {previewOpen && selected && layout.rightVisible ? (
+        <Suspense fallback={null}>
+          <PreviewSidebar
+            key={selected.id}
+            conversation={selected}
+            api={api}
+            width={layout.rightWidth}
+            maxWidth={layout.rightMaxWidth}
+            onWidthChange={setRightWidth}
+            onClose={collapsePreview}
+          />
+        </Suspense>
+      ) : null}
 
       {settingsOpen ? (
         <Suspense fallback={null}>

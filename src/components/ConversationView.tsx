@@ -5,6 +5,7 @@ import {
   FolderOpen,
   Laptop,
   Loader2,
+  PanelRight,
   Pencil,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -170,6 +171,9 @@ export function ConversationView({
   onRename,
   onToast,
   onSwitchHost,
+  previewOpen,
+  previewAvailable,
+  onTogglePreview,
   hasOlderMessages = false,
   onLoadOlder,
 }: {
@@ -188,6 +192,9 @@ export function ConversationView({
   onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
+  previewOpen: boolean;
+  previewAvailable: boolean;
+  onTogglePreview: () => void;
   /** True when older messages exist before the loaded window. */
   hasOlderMessages?: boolean;
   /** Load and prepend the next older page (when hasOlderMessages is true). */
@@ -482,6 +489,19 @@ export function ConversationView({
             </span>
           ) : null}
           <StatusPill conversation={conversation} connected={connected} blocked={blocked} />
+          {!previewOpen ? (
+            <button
+              type="button"
+              className="icon-btn preview-toggle-btn"
+              title={previewAvailable ? "打开文件预览" : "窗口宽度不足，无法打开文件预览"}
+              aria-label="打开文件预览"
+              aria-expanded={false}
+              disabled={!previewAvailable}
+              onClick={onTogglePreview}
+            >
+              <PanelRight size={16} />
+            </button>
+          ) : null}
         </div>
       </header>
 

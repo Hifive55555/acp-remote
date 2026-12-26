@@ -546,6 +546,33 @@ export type ActionResult = {
   conversationId?: string;
 };
 
+export type WorkspaceEntry = {
+  name: string;
+  path: string;
+  type: "file" | "directory";
+};
+
+export type WorkspaceFilePreview =
+  | { kind: "text"; name: string; path: string; size: number; text: string }
+  | {
+      kind: "pdf";
+      name: string;
+      path: string;
+      size: number;
+      mimeType: string;
+      base64: string;
+    }
+  | { kind: "binary"; name: string; path: string; size: number };
+
+export type WorkspaceListResult = ActionResult & {
+  path?: string;
+  entries?: WorkspaceEntry[];
+};
+
+export type WorkspaceReadResult = ActionResult & {
+  file?: WorkspaceFilePreview;
+};
+
 export const EMPTY_CONNECTION: Connection = {
   status: "offline",
   profileId: null,

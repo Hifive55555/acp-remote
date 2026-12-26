@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
   renameConversation: (conversationId, title) =>
     ipcRenderer.invoke("conversation:rename", { conversationId, title }),
+  listWorkspaceFiles: (conversationId, path) =>
+    ipcRenderer.invoke("workspace:list", { conversationId, path }),
+  readWorkspaceFile: (conversationId, path) =>
+    ipcRenderer.invoke("workspace:read", { conversationId, path }),
   setPluginEnabled: (pluginId, enabled) =>
     ipcRenderer.invoke("plugin:setEnabled", { pluginId, enabled }),
   reloadPlugins: () => ipcRenderer.invoke("plugin:reload"),

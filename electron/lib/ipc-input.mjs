@@ -117,6 +117,24 @@ export function validateProfile(input) {
   return profile;
 }
 
+/** Payload for workspace:list (a conversation id and optional relative path). */
+export function validateWorkspaceListPayload(payload) {
+  const source = requireObject(payload, "工作区列表参数");
+  return {
+    conversationId: validateId(source.conversationId, "会话 ID"),
+    path: optionalString(source.path, "文件路径", { maxLength: MAX_PATH, allowEmpty: true }) || "",
+  };
+}
+
+/** Payload for workspace:read (a conversation id and a relative file path). */
+export function validateWorkspaceReadPayload(payload) {
+  const source = requireObject(payload, "工作区文件参数");
+  return {
+    conversationId: validateId(source.conversationId, "会话 ID"),
+    path: requireString(source.path, "文件路径", { maxLength: MAX_PATH }),
+  };
+}
+
 /** Options for conversation:create. */
 export function validateCreateConversation(input) {
   const source = requireObject(input, "创建会话参数");

@@ -32,6 +32,8 @@ import {
   validatePluginActionPayload,
   validatePluginMarketPayload,
   validateConversationHistoryOptions,
+  validateWorkspaceListPayload,
+  validateWorkspaceReadPayload,
 } from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -155,6 +157,14 @@ function registerIpc() {
   handle("conversation:create", (opts) =>
     controller.createConversation(validateCreateConversation(opts)),
   );
+  handle("workspace:list", (payload) => {
+    const { conversationId, path } = validateWorkspaceListPayload(payload);
+    return controller.listWorkspaceFiles(conversationId, path);
+  });
+  handle("workspace:read", (payload) => {
+    const { conversationId, path } = validateWorkspaceReadPayload(payload);
+    return controller.readWorkspaceFile(conversationId, path);
+  });
   handle("conversation:switchHost", (payload) => {
     const { conversationId, profileId } = validateSwitchHostPayload(payload);
     return controller.switchConversationHost(conversationId, profileId);

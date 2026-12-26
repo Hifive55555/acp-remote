@@ -55,6 +55,29 @@ function renderMarkdown(text: string): ReactElement {
   return element;
 }
 
+function renderMarkdownWithLinks(text: string, onOpenFile: (href: string) => void): ReactElement {
+  const components: Components = {
+    a: ({ href, children }) => (
+      <a
+        href={href}
+        onClick={(event) => {
+          event.preventDefault();
+          if (!href) return;
+          if (/^https?:\/\//i.test(href)) {
+            void window.acpRemote?.openExternal(href);
+            return;
+          }
+          if (href.startsWith("#")) return;
+          if (!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) onOpenFile(href);
+        }}
+      >
+        {children}
+      </a>
+    ),
+  };
+  return Markdown({ children: text, remarkPlugins: REMARK_PLUGINS, components });
+}
+
 /**
  * Render Markdown (or, while a turn is still streaming, the same text as
  * plain pre-wrapped text). Plain streaming keeps per-token cost O(n) string
@@ -63,11 +86,26 @@ function renderMarkdown(text: string): ReactElement {
  * links and formatting match the non-streamed result.
  */
 export const MarkdownBlock = memo(
-  function MarkdownBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  function MarkdownBlock({
+    text,
+    streaming = false,
+    onOpenFile,
+  }: {
+    text: string;
+    streaming?: boolean;
+    onOpenFile?: (href: string) => void;
+  }) {
     if (streaming) {
       return <div className="markdown markdown-streaming">{text}</div>;
     }
-    return <div className="markdown">{renderMarkdown(text)}</div>;
+    return (
+      <div className="markdown">
+        {onOpenFile ? renderMarkdownWithLinks(text, onOpenFile) : renderMarkdown(text)}
+      </div>
+    );
   },
-  (previous, next) => previous.text === next.text && previous.streaming === next.streaming,
+  (previous, next) =>
+    previous.text === next.text &&
+    previous.streaming === next.streaming &&
+    previous.onOpenFile === next.onOpenFile,
 );
