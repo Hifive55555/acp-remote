@@ -31,6 +31,13 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("plugin:panel", { pluginId, panelId, input }),
   pluginPanelAction: (pluginId, panelId, action, input) =>
     ipcRenderer.invoke("plugin:panelAction", { pluginId, panelId, action, input }),
+  renderPluginSidebar: (pluginId, sidebarId, input) =>
+    ipcRenderer.invoke("plugin:sidebar", { pluginId, sidebarId, input }),
+  pluginSidebarAction: (pluginId, sidebarId, action, input) =>
+    ipcRenderer.invoke("plugin:sidebarAction", { pluginId, sidebarId, action, input }),
+  listPluginMarket: () => ipcRenderer.invoke("plugin:marketList"),
+  installPluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketInstall", { pluginId }),
+  updatePluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketUpdate", { pluginId }),
   scanPeers: () => ipcRenderer.invoke("peer:scan"),
   beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
   confirmPeerPair: (input) => ipcRenderer.invoke("peer:confirmPair", input),

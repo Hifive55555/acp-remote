@@ -21,8 +21,6 @@ extraResources:
     to: plugin-host/plugin-host.mjs
   - from: electron/lib/plugin-protocol.mjs
     to: plugin-host/plugin-protocol.mjs
-  - from: plugins
-    to: plugins
 asar: true
 npmRebuild: false
 artifactName: ${name}-${version}-${os}-${arch}.${ext}

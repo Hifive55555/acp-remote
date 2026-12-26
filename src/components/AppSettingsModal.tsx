@@ -13,7 +13,7 @@ const SETTINGS_TITLES: Record<SettingsTab, { title: string; subtitle: string }> 
   appearance: { title: "外观", subtitle: "选择应用的浅色或深色外观" },
   servers: { title: "服务器", subtitle: "添加与管理服务器连接" },
   peers: { title: "附近电脑共享", subtitle: "本机共享、局域网发现与新的电脑配对" },
-  plugins: { title: "插件", subtitle: "管理已安装的插件及其启用状态" },
+  plugins: { title: "插件", subtitle: "管理已安装的插件、启用状态与插件市场" },
   about: { title: "关于与更新", subtitle: "查看当前版本、检查更新并安装新版本" },
 };
 
