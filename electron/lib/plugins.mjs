@@ -1743,6 +1743,15 @@ export class PluginManager {
       resolveReady(value);
     };
     this.resolveReady = settle;
+    // On Windows an outstanding stdin write can report EPIPE after stopHost
+    // has killed the child. A try/catch around write() cannot catch it.
+    child.stdin.on("error", (error) => {
+      if (this.child !== child) return;
+      settle({ error: `插件宿主写入失败：${error.message || error}` });
+      // A broken pipe cannot serve new calls. The exit handler rejects
+      // outstanding requests and applies the normal restart policy.
+      child.kill();
+    });
     const rl = createInterface({ input: child.stdout });
     this.rl = rl;
     rl.on("line", (line) => {
