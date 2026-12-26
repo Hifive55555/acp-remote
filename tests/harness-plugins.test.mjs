@@ -742,7 +742,11 @@ test("host discovery: only plugin-registry harnesses are listed; legacy custom h
   writeFileSync(
     join(home, ".acp-remote", "harnesses.json"),
     JSON.stringify(
-      [{ id: "legacy-custom", kind: "legacy-custom", name: "Legacy Custom", command: "dsh" }],
+      [
+        { id: "legacy-custom", kind: "legacy-custom", name: "Legacy Custom", command: "dsh" },
+        // A pre-migration entry must not reserve the official plugin's id or kind.
+        { id: "dsh", kind: "dsh", name: "Legacy DSH", command: "dsh" },
+      ],
       null,
       2,
     ),
