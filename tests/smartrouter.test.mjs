@@ -555,11 +555,8 @@ test("SmartRouter supports multiple saved servers with one active connection and
 test("SmartRouter is installable from the built acp-remote-extensions market", { timeout: 120000 }, async (t) => {
   const marketDir = resolveMarketDir();
   if (!marketDir) return t.skip("acp-remote-extensions market output not found");
-  // Isolate HOME: the pre-harness-plugin market package still writes
-  // ~/.acp-remote/harnesses.json and ~/.acp-remote/smartrouter/* while
-  // activating. Without this the suite mutates the developer's real
-  // ~/.acp-remote and leaves a legacy custom SmartRouter entry that blocks
-  // plugin harness sync (including official.harness-dsh) on their local Host.
+  // Isolate HOME so plugin activation/state never touches the developer's
+  // real ~/.acp-remote or the plugin secrets/state directories.
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-market-home-"));
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
