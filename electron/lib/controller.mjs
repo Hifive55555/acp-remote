@@ -2,7 +2,7 @@
 // its harnesses, create a conversation whose workspace lives on A or B and
 // whose tools run on A, B, or both, and stream ACP events.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -39,6 +39,15 @@ const STATUS_LABELS = {
   idle: "就绪",
 };
 
+// The Host times out session.prompt after 30 minutes; wait a little longer so
+// the Host's timeout error (and its turn cleanup) is what reaches the UI
+// instead of a client-only timeout while the Host may still be running.
+const HOST_PROMPT_TIMEOUT_MS = 30 * 60 * 1000;
+const PROMPT_TIMEOUT_MS = HOST_PROMPT_TIMEOUT_MS + 60_000;
+// Host session.create covers initialize (30s) + session/new (60s), plus
+// discovery/mount setup on slower servers.
+const SESSION_CREATE_TIMEOUT_MS = 150_000;
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -49,6 +58,18 @@ function errorMessage(error) {
 
 function errorCodeOf(error) {
   return typeof error?.code === "string" && error.code ? error.code : null;
+}
+
+/**
+ * Compact fingerprint for the persisted-message cache. Keeping the full JSON
+ * string of every message in memory would double the conversation footprint.
+ */
+function messageFingerprint(message) {
+  return createHash("sha1").update(JSON.stringify(message)).digest("base64");
+}
+
+function jsonFingerprint(json) {
+  return createHash("sha1").update(json).digest("base64");
 }
 
 /** Store a conversation error together with its code so the UI can classify it. */
@@ -382,7 +403,7 @@ export class Controller extends EventEmitter {
     this.hostScriptPath = hostScriptPath;
     this.stateDir = dirname(statePath);
     this.conversationsDir = join(this.stateDir, "conversations");
-    /** convId -> Map(messageId -> last persisted JSON string) */
+    /** convId -> Map(messageId -> fingerprint of the last persisted snapshot) */
     this.persistedMessages = new Map();
     this.state = {
       version: 3,
@@ -394,6 +415,12 @@ export class Controller extends EventEmitter {
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
+    /** profileId -> monotonic counter invalidating in-flight connectProfile calls. */
+    this.connectGenerations = new Map();
+    /** convId -> host session id whose harness exited; remembered for a later delete. */
+    this.endedHostSessionIds = new Map();
+    /** Cached result of ensureSftpKey(); avoids running ssh-keygen on every mount. */
+    this.sftpKeyCache = null;
     this.saveTimer = null;
     this.emitTimer = null;
     this.broadcastQueued = false;
@@ -463,7 +490,7 @@ export class Controller extends EventEmitter {
         conv.messages = readConversationLog(file);
         const cache = new Map();
         for (const message of conv.messages) {
-          if (message?.id) cache.set(message.id, JSON.stringify(message));
+          if (message?.id) cache.set(message.id, messageFingerprint(message));
         }
         this.persistedMessages.set(conv.id, cache);
       }
@@ -502,7 +529,7 @@ export class Controller extends EventEmitter {
     }
     this.loaded = true;
     this.afterPeerLoad();
-    this.save();
+    this.flush();
     this.emitState();
   }
 
@@ -521,8 +548,8 @@ export class Controller extends EventEmitter {
     for (const message of messages) {
       if (!message?.id) continue;
       const json = JSON.stringify(message);
-      cache.set(message.id, json);
-      lines.push(JSON.stringify({ type: "message", message }));
+      cache.set(message.id, jsonFingerprint(json));
+      lines.push(`{"type":"message","message":${json}}`);
     }
     writeFileSync(this.conversationLogPath(conv.id), `${lines.join("\n")}\n`, { mode: 0o600 });
     this.persistedMessages.set(conv.id, cache);
@@ -544,9 +571,10 @@ export class Controller extends EventEmitter {
     for (const message of messages) {
       if (!message?.id) continue;
       const json = JSON.stringify(message);
-      if (cache.get(message.id) === json) continue;
-      cache.set(message.id, json);
-      lines.push(JSON.stringify({ type: "message", message }));
+      const fingerprint = jsonFingerprint(json);
+      if (cache.get(message.id) === fingerprint) continue;
+      cache.set(message.id, fingerprint);
+      lines.push(`{"type":"message","message":${json}}`);
     }
     if (!lines.length) return;
     try {
@@ -973,6 +1001,7 @@ export class Controller extends EventEmitter {
       });
     }
     this.runtime.delete(conv.id);
+    this.endedHostSessionIds.delete(conv.id);
     conv.profileId = rt.profile.id;
     conv.hostName = rt.info?.hostname || rt.profile.name;
     conv.local = model.local;
@@ -1031,7 +1060,7 @@ export class Controller extends EventEmitter {
       if (conv.profileId !== rt.profile.id) continue;
       if (this.syncConversationHarness(conv, rt)) changed = true;
     }
-    if (changed) this.save();
+    if (changed) this.flush();
     return changed;
   }
 
@@ -1101,9 +1130,28 @@ export class Controller extends EventEmitter {
     if (!this.state.connectedProfileIds.includes(profile.id)) {
       this.state.connectedProfileIds.push(profile.id);
     }
-    const rt = { status: "connecting", error: null, agent: null, info: null, probe: null, profile: entry };
+    // Every connect attempt gets a generation. disconnect() bumps it, so a
+    // connect that finishes after the user clicked "断开" notices that it is
+    // stale, stops the agent it created, and never resurrects the connection.
+    const generation = (this.connectGenerations.get(profile.id) || 0) + 1;
+    this.connectGenerations.set(profile.id, generation);
+    const rt = {
+      status: "connecting",
+      error: null,
+      agent: null,
+      info: null,
+      probe: null,
+      profile: entry,
+      generation,
+      cancelled: false,
+    };
     this.connections.set(profile.id, rt);
-    this.save();
+    const isCurrent = () =>
+      this.connections.get(profile.id) === rt &&
+      this.connectGenerations.get(profile.id) === generation &&
+      !rt.cancelled;
+    const cancelledResult = () => ({ ok: false, error: "连接已取消" });
+    this.flush();
     this.emitState();
 
     try {
@@ -1124,15 +1172,25 @@ export class Controller extends EventEmitter {
           if (sshPath && isWindowsSystemSsh(sshPath)) throw new Error(WINDOWS_SYSTEM_SSH_HINT);
         }
         const probe = await probeServer(entry);
+        if (!isCurrent()) return cancelledResult();
         if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
         rt.probe = probe;
 
         const hostScript = readFileSync(this.hostScriptPath, "utf8");
         await ensureHostScript(entry, hostScript);
+        if (!isCurrent()) return cancelledResult();
 
         agent = new HostAgent(entry, probe.nodePath, {
           reverseForwardPort: localSshdPort(),
         });
+      }
+      if (!isCurrent()) {
+        try {
+          agent.stop();
+        } catch {
+          /* ignore */
+        }
+        return cancelledResult();
       }
       rt.agent = agent;
       agent.on("notification", (msg) => this.onHostNotification(entry.id, msg));
@@ -1140,15 +1198,37 @@ export class Controller extends EventEmitter {
       agent.on("exit", (info) => this.onAgentExit(entry.id, info, agent));
       agent.start();
       const info = await agent.hello();
+      if (!isCurrent()) {
+        try {
+          agent.stop();
+        } catch {
+          /* ignore */
+        }
+        if (rt.agent === agent) rt.agent = null;
+        return cancelledResult();
+      }
       rt.info = info;
       rt.status = "online";
       rt.error = null;
       this.markProfileConnected(entry.id);
       this.syncServerConversations(rt);
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: true, info: publicHostInfo(info) };
     } catch (error) {
+      if (!isCurrent()) {
+        // The connection was superseded by disconnect(); leave its state alone
+        // and make sure the agent we created does not linger.
+        if (rt.agent) {
+          try {
+            rt.agent.stop();
+          } catch {
+            /* ignore */
+          }
+          rt.agent = null;
+        }
+        return cancelledResult();
+      }
       const message = errorMessage(error);
       rt.status = "error";
       rt.error = message;
@@ -1161,7 +1241,11 @@ export class Controller extends EventEmitter {
         }
         rt.agent = null;
       }
-      this.save();
+      // A profile that fails to connect must not stay queued for autoConnect,
+      // otherwise every app launch retries it with no backoff. An explicit
+      // retry adds it back through connectProfile().
+      this.state.connectedProfileIds = this.state.connectedProfileIds.filter((p) => p !== entry.id);
+      this.flush();
       this.emitState();
       return { ok: false, error: message };
     }
@@ -1197,12 +1281,24 @@ export class Controller extends EventEmitter {
   async disconnect(profileId) {
     const id = profileId || this.state.activeProfileId;
     const rt = id ? this.connections.get(id) : null;
-    if (rt?.agent) {
+    const wasConnecting = rt?.status === "connecting";
+    if (id) {
+      // Invalidate any connectProfile still awaiting probe/upload/hello.
+      this.connectGenerations.set(id, (this.connectGenerations.get(id) || 0) + 1);
+    }
+    if (rt) rt.cancelled = true;
+    // While still connecting the Host protocol is not up yet, so skip the
+    // courtesy "bye" (it would only wait for the 3s timeout) and stop the
+    // agent directly; the in-flight connect exits through its cancellation
+    // check instead of marking the connection online.
+    if (rt?.agent && !wasConnecting) {
       try {
         await rt.agent.request("bye", {}, 3000).catch(() => {});
       } catch {
         /* ignore */
       }
+    }
+    if (rt?.agent) {
       try {
         rt.agent.stop();
       } catch {
@@ -1224,7 +1320,7 @@ export class Controller extends EventEmitter {
       );
       if (nextOnline) this.state.activeProfileId = nextOnline.id;
     }
-    this.save();
+    this.flush();
     this.emitState();
     return { ok: true };
   }
@@ -1271,13 +1367,14 @@ export class Controller extends EventEmitter {
   onAgentExit(profileId, { error }, agent) {
     const rt = this.connections.get(profileId);
     if (!rt) return;
+    if (this.connections.get(profileId) !== rt) return;
     if (agent && rt.agent !== agent) return;
     rt.status = "offline";
     rt.error = errorMessage(error);
     rt.errorCode = errorCodeOf(error);
     rt.agent = null;
     this.markProfileDisconnected(profileId);
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
   }
@@ -1304,7 +1401,13 @@ export class Controller extends EventEmitter {
         "反向隧道不可用：服务器可能禁用了 TCP 端口转发，或电脑 A 的 SSH 连接未允许远程转发",
       );
     }
-    const key = ensureSftpKey(this.stateDir);
+    // ensureSftpKey() runs ssh-keygen synchronously; cache its result while the
+    // key file is still present instead of spawning it on every mount.
+    let key = this.sftpKeyCache;
+    if (!key || !key.keyPath || !existsSync(key.keyPath)) {
+      key = ensureSftpKey(this.stateDir);
+      this.sftpKeyCache = key;
+    }
     if (!rt.sftpInstalled) {
       const installed = await agent.request("sftp.installKey", { key: key.privateKey }, 15000);
       if (!installed?.sshfs) {
@@ -1340,13 +1443,37 @@ export class Controller extends EventEmitter {
     if (!targetRt || targetRt.status !== "online" || !targetRt.agent) {
       return { ok: false, error: "目标 Host 未连接，请先连接该服务器" };
     }
-    if (this.runtime.get(conv.id)?.running) {
+    const live = this.runtime.get(conv.id);
+    if (live?.running) {
       return { ok: false, error: "当前回合仍在运行，无法切换 Host" };
+    }
+    if (live?.starting) {
+      return { ok: false, error: "当前会话正在启动，无法切换 Host" };
     }
     const target = this.conversationTargetOnServer(conv, targetRt);
     if (!target.ok) return { ok: false, error: target.reason };
+    // Moving the conversation leaves its harness session (and any sshfs
+    // workspace mount) behind on the old Host. Close them best-effort so the
+    // old server does not keep processes/mounts for a conversation it no
+    // longer owns. An offline old Host is skipped (its sessions died with it).
+    const oldRt = this.connectionFor(conv.profileId);
+    const oldEntry = this.runtime.get(conv.id);
+    const oldHadMount = usesWorkspaceMount(conv);
+    const oldMountPoint = conv.workspaceRemote;
+    if (oldRt?.status === "online" && oldRt.agent) {
+      if (oldEntry?.hostSessionId) {
+        await oldRt.agent
+          .request("session.close", { sessionId: oldEntry.hostSessionId }, 5000)
+          .catch(() => {});
+      }
+      if (oldHadMount) {
+        await oldRt.agent
+          .request("mount.remove", { mountPoint: oldMountPoint }, 8000)
+          .catch(() => {});
+      }
+    }
     this.portConversation(conv, targetRt, target);
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true, id: conv.id };
@@ -1453,7 +1580,7 @@ export class Controller extends EventEmitter {
       );
     }
     this.emitState();
-    this.save();
+    this.flush();
 
     try {
       conv.status = "starting";
@@ -1479,7 +1606,7 @@ export class Controller extends EventEmitter {
         bridgeId: result.bridge?.id || null,
         profileId: conv.profileId,
       });
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerCatalog();
       return { ok: true, id };
@@ -1488,7 +1615,7 @@ export class Controller extends EventEmitter {
       conv.statusText = null;
       setConversationError(conv, error);
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: false, error: conv.error, id };
     }
@@ -1518,7 +1645,7 @@ export class Controller extends EventEmitter {
         ) {
           setNativeSessionEntry(conv, conv.profileId, { nativeSessionId, watermark, harnessKind });
           conv.nativeSessionId = nativeSessionId;
-          this.save();
+          this.flush();
         }
         return state.hostSessionId;
       }
@@ -1527,7 +1654,7 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       throw new Error("Host 未连接，请先重新连接服务器");
     }
-    if (this.syncConversationHarness(conv, rt)) this.save();
+    if (this.syncConversationHarness(conv, rt)) this.flush();
     const profileId = conv.profileId;
     const storedEntry = nativeSessionEntry(conv, profileId);
     const storedWatermark = normalizeWatermark(storedEntry?.watermark, 0);
@@ -1544,7 +1671,7 @@ export class Controller extends EventEmitter {
           result = await rt.agent.request(
             "session.create",
             sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }),
-            120000,
+            SESSION_CREATE_TIMEOUT_MS,
           );
           resumed = true;
         } catch {
@@ -1555,11 +1682,17 @@ export class Controller extends EventEmitter {
         result = await rt.agent.request(
           "session.create",
           sessionCreateParams(conv),
-          120000,
+          SESSION_CREATE_TIMEOUT_MS,
         );
         if (conv.nativeSessionId) {
           this.pushSystemMessage(conv, `旧会话无法恢复，已新建一个远程会话；${CONTEXT_CARRY_ON_SEND_NOTE}。`);
         }
+      }
+      if (!this.findConversation(conv.id)) {
+        // The conversation was deleted while its harness session was starting;
+        // do not leave the session/process behind on the Host.
+        await rt.agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
+        throw new Error("会话已删除");
       }
       // A resumed native session keeps whatever history it already knows; a
       // freshly created one knows nothing, so its profile must re-inject it.
@@ -1578,22 +1711,27 @@ export class Controller extends EventEmitter {
       conv.status = "idle";
       conv.statusText = null;
       clearConversationError(conv);
+      const previousEntry = this.runtime.get(conv.id);
       const entry = {
+        ...(previousEntry || {}),
         hostSessionId: result.sessionId,
         turnId: null,
         running: false,
+        // Keep the startup claim's flags until sendPrompt() consumes them, so
+        // cancelTurn() during startup stays observable across this handoff.
+        starting: Boolean(previousEntry?.starting),
         bridgeId: result.bridge?.id || null,
         profileId,
       };
       this.runtime.set(conv.id, entry);
-      this.save();
+      this.flush();
       this.emitState();
       return result.sessionId;
     } catch (error) {
       conv.status = "error";
       conv.statusText = null;
       setConversationError(conv, error);
-      this.save();
+      this.flush();
       this.emitState();
       throw error;
     }
@@ -1617,10 +1755,43 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: "Host 未连接，请先重新连接服务器" };
     }
-    if (this.runtime.get(conv.id)?.running) return { ok: false, error: "当前回合仍在运行" };
+    const existing = this.runtime.get(conv.id);
+    if (existing?.running) return { ok: false, error: "当前回合仍在运行" };
+    if (existing?.starting) return { ok: false, error: "当前会话正在启动，请稍候" };
+
+    // Claim the conversation before ensureSession()'s first await. Two prompts
+    // arriving together must not each create/resume a remote harness session.
+    // Existing runtime fields (hostSessionId/bridgeId) are kept so ensureSession
+    // can still take its "live session" fast path.
+    const startClaim = {
+      ...(existing || {}),
+      turnId: null,
+      running: false,
+      starting: true,
+      cancelRequested: false,
+      profileId: conv.profileId,
+    };
+    this.runtime.set(conv.id, startClaim);
 
     try {
       const hostSessionId = await this.ensureSession(conv);
+      const claimed = this.runtime.get(conv.id);
+      if (startClaim.cancelRequested || claimed?.cancelRequested) {
+        // cancelTurn() was called while the session was starting: do not send
+        // the prompt. Keep the now-live session idle for the next message.
+        const entry = claimed || startClaim;
+        entry.starting = false;
+        entry.running = false;
+        entry.turnId = null;
+        delete entry.cancelRequested;
+        this.runtime.set(conv.id, entry);
+        conv.cancelling = false;
+        conv.statusText = null;
+        if (conv.status === "starting") conv.status = "idle";
+        this.flush();
+        this.emitState();
+        return { ok: false, error: "已取消启动" };
+      }
       const profileId = conv.profileId;
       const baseCount = conv.messages.length;
       const watermark = currentProfileWatermark(conv);
@@ -1639,14 +1810,16 @@ export class Controller extends EventEmitter {
       conv.cancelling = false;
       conv.status = "running";
       conv.statusText = "正在执行…";
-      const entry = this.runtime.get(conv.id) || {};
+      const entry = this.runtime.get(conv.id) || startClaim;
+      entry.starting = false;
+      delete entry.cancelRequested;
       entry.hostSessionId = hostSessionId;
       entry.turnId = turnId;
       entry.running = true;
       entry.profileId = profileId;
       entry.baseCount = baseCount;
       this.runtime.set(conv.id, entry);
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
 
@@ -1655,11 +1828,21 @@ export class Controller extends EventEmitter {
       const promptPromise = agent.request(
         "session.prompt",
         { sessionId: hostSessionId, text: agentPrompt, turnId },
-        31 * 60 * 1000,
+        PROMPT_TIMEOUT_MS,
       );
       this.runTurn(conv.id, turnId, promptPromise, profile, agent).catch(() => {});
       return { ok: true, turnId };
     } catch (error) {
+      // Release the startup claim so the conversation is not stuck "starting".
+      const entry = this.runtime.get(conv.id);
+      if (entry && (entry === startClaim || entry.starting)) {
+        if (entry.hostSessionId) {
+          entry.starting = false;
+          delete entry.cancelRequested;
+        } else {
+          this.runtime.delete(conv.id);
+        }
+      }
       return { ok: false, error: errorMessage(error) };
     }
   }
@@ -1676,11 +1859,22 @@ export class Controller extends EventEmitter {
       promptErrorCode = errorCodeOf(error);
     }
     const conv = this.findConversation(convId);
-    if (!conv) return;
+    if (!conv) {
+      this.runtime.delete(convId);
+      this.resolvePeerTurnWaiters(convId, { turnId, stopReason, error: null });
+      return;
+    }
     const entry = this.runtime.get(conv.id);
-    if (entry) {
+    if (entry && (entry.starting || (entry.turnId && entry.turnId !== turnId))) {
+      // A newer turn now owns this conversation; the stale turn's result must
+      // not overwrite its status/messages.
+      this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
+      return;
+    }
+    if (entry && entry.turnId === turnId) {
       entry.running = false;
       entry.turnId = null;
+      entry.starting = false;
     }
     const cancelled = stopReason === "cancelled" || stopReason === "canceled";
     conv.pendingPermission = null;
@@ -1719,7 +1913,7 @@ export class Controller extends EventEmitter {
     conv.statusText = null;
     conv.updatedAt = nowIso();
     this.persistLatestAssistant(conv);
-    this.save();
+    this.flush();
     this.emitState();
     this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
     this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
@@ -1834,7 +2028,7 @@ export class Controller extends EventEmitter {
         options: Array.isArray(params.options) ? params.options : [],
       };
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("session.permission", {
         conversationId: conv.id,
@@ -1848,7 +2042,12 @@ export class Controller extends EventEmitter {
     if (msg.method === "session.exited") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) {
+        const entry = this.runtime.get(conv.id);
+        if (entry?.hostSessionId) this.endedHostSessionIds.set(conv.id, entry.hostSessionId);
         this.runtime.delete(conv.id);
+        conv.pendingPermission = null;
+        conv.cancelling = false;
+        conv.statusText = null;
         if (conv.status === "running") {
           if (!conv.error) {
             setConversationError(conv, {
@@ -1856,11 +2055,12 @@ export class Controller extends EventEmitter {
               message: `Harness 进程已退出 (code=${params.code ?? "null"}, signal=${params.signal ?? "null"})`,
             });
           }
-        } else if (conv.status === "idle") {
+          conv.status = "error";
+        } else if (conv.status === "idle" || conv.status === "starting") {
           conv.status = "disconnected";
         }
         this.persistLatestAssistant(conv);
-        this.save();
+        this.flush();
         this.emitState();
         this.broadcastPeerEvent("session.exited", {
           conversationId: conv.id,
@@ -1912,6 +2112,16 @@ export class Controller extends EventEmitter {
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
+    if (entry?.starting) {
+      // The prompt has not been sent yet; sendPrompt() will observe the flag
+      // after ensureSession() returns and abort before starting the turn.
+      entry.cancelRequested = true;
+      conv.cancelling = true;
+      conv.statusText = "正在停止…";
+      this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      return { ok: true };
+    }
     if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "没有正在运行的会话" };
     try {
       await rt.agent.request("session.cancel", { sessionId: entry.hostSessionId }, 10000);
@@ -1978,13 +2188,17 @@ export class Controller extends EventEmitter {
     if (!conv) return { ok: false, error: "会话不存在" };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
-    if (entry?.hostSessionId && rt?.agent) {
-      await rt.agent.request("session.close", { sessionId: entry.hostSessionId }, 10000).catch(() => {});
+    // The harness may already have exited (runtime cleared by session.exited);
+    // remember its host session id so the Host can still be told to drop it.
+    const hostSessionId = entry?.hostSessionId || this.endedHostSessionIds.get(conv.id);
+    if (hostSessionId && rt?.agent) {
+      await rt.agent.request("session.close", { sessionId: hostSessionId }, 10000).catch(() => {});
     }
     if (rt?.agent && usesWorkspaceMount(conv)) {
       await rt.agent.request("mount.remove", { mountPoint: conv.workspaceRemote }, 15000).catch(() => {});
     }
     this.runtime.delete(conv.id);
+    this.endedHostSessionIds.delete(conv.id);
     this.persistedMessages.delete(conv.id);
     this.state.conversations = this.state.conversations.filter((c) => c.id !== conversationId);
     try {
@@ -1992,7 +2206,7 @@ export class Controller extends EventEmitter {
     } catch {
       /* the log may not exist yet */
     }
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true };
@@ -2009,7 +2223,7 @@ export class Controller extends EventEmitter {
     if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
     if (conv.title === next) return { ok: true };
     conv.title = next;
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true };
@@ -2022,18 +2236,26 @@ export class Controller extends EventEmitter {
       .filter(Boolean);
     if (!profiles.length) return { ok: false, error: "没有已保存的服务器" };
     const activeId = this.state.activeProfileId;
+    // Connect saved Hosts in parallel; one slow or failing Host must not delay
+    // or block the others.
+    const results = await Promise.all(
+      profiles.map((profile) =>
+        Promise.resolve()
+          .then(() => this.connectProfile(profile))
+          .catch((error) => ({ ok: false, error: errorMessage(error) })),
+      ),
+    );
     let ok = false;
     let lastError = null;
-    for (const profile of profiles) {
-      const result = await this.connectProfile(profile);
-      if (result.ok) ok = true;
-      else lastError = result.error || lastError;
+    for (const result of results) {
+      if (result?.ok) ok = true;
+      else lastError = result?.error || lastError;
     }
     // Reconnecting each Host must not change which Host is the default for new
     // conversations; keep the user's saved selection.
     if (activeId && this.state.profiles.some((p) => p.id === activeId)) {
       this.state.activeProfileId = activeId;
-      this.save();
+      this.flush();
       this.emitState();
     }
     return ok ? { ok: true } : { ok: false, error: lastError || "连接失败" };
@@ -2044,12 +2266,24 @@ export class Controller extends EventEmitter {
     for (const conv of this.state.conversations) {
       this.persistLatestAssistant(conv);
     }
-    for (const rt of this.connections.values()) {
+    for (const [id, rt] of this.connections) {
+      // Invalidate in-flight connects and make stale results harmless.
+      rt.cancelled = true;
+      this.connectGenerations.set(id, (this.connectGenerations.get(id) || 0) + 1);
       try {
         rt.agent?.stop();
       } catch {
         /* ignore */
       }
+      rt.agent = null;
+    }
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.emitTimer) {
+      clearTimeout(this.emitTimer);
+      this.emitTimer = null;
     }
     this.flush();
   }
