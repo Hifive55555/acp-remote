@@ -1116,6 +1116,10 @@ export function createDemoBridge(): AcpRemoteBridge {
         const harnessText = harness
           ? [harness.id, harness.kind, harness.label].join(" ").toLowerCase()
           : "";
+        const metrics = [{ label: "总费用", value: "¥12.34" }];
+        if (/deepseek|dsh/.test(harnessText)) {
+          metrics.push({ label: "API 余额", value: "¥42.00" });
+        }
         const bars = /deepseek|dsh/.test(harnessText)
           ? [
               { label: "5 小时额度", ratio: 0.72 },
@@ -1136,7 +1140,7 @@ export function createDemoBridge(): AcpRemoteBridge {
           ok: true,
           view: {
             title: "额度公社",
-            metrics: [{ label: "总费用", value: "¥12.34" }],
+            metrics,
             bars,
             headerActions: [
               { id: "details", label: "详情", icon: "info", openPanel: "quota" },
