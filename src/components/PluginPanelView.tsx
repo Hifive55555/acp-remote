@@ -87,6 +87,7 @@ export function PluginPanelView({
   backLabel = "返回插件",
   onActionComplete,
   onConversationOpen,
+  kind = "panel",
 }: {
   pluginId: string;
   panelId: string;
@@ -96,6 +97,7 @@ export function PluginPanelView({
   backLabel?: string;
   onActionComplete?: () => void;
   onConversationOpen?: (conversationId: string) => void;
+  kind?: "panel" | "settings";
 }) {
   const [input, setInput] = useState<Record<string, unknown>>({});
   const [view, setView] = useState<PluginPanelViewModel | null>(null);
@@ -109,7 +111,10 @@ export function PluginPanelView({
       setLoading(true);
       setError(null);
       try {
-        const result = await api.renderPluginPanel(pluginId, panelId, nextInput);
+        const result =
+          kind === "settings"
+            ? await api.renderPluginSettings(pluginId, panelId, nextInput)
+            : await api.renderPluginPanel(pluginId, panelId, nextInput);
         if (result.ok && result.view) {
           setView(result.view);
           const controls = result.view.controls || [];
@@ -131,24 +136,23 @@ export function PluginPanelView({
         setLoading(false);
       }
     },
-    [api, pluginId, panelId],
+    [api, pluginId, panelId, kind],
   );
 
   useEffect(() => {
     void load({});
     // Only load once per opened panel; input changes trigger their own reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pluginId, panelId]);
+  }, [pluginId, panelId, kind]);
 
   const submitForm = useCallback(
     async (section: FormSection, values: Record<string, string>): Promise<string | null> => {
       try {
-        const result = await api.pluginPanelAction(
-          pluginId,
-          panelId,
-          { type: "submit", id: section.id, values },
-          input,
-        );
+        const action = { type: "submit", id: section.id, values };
+        const result =
+          kind === "settings"
+            ? await api.pluginSettingsAction(pluginId, panelId, action, input)
+            : await api.pluginPanelAction(pluginId, panelId, action, input);
         if (!result.ok) return result.error || "保存失败";
         setFormResetKey((key) => key + 1);
         await load(input);
@@ -158,7 +162,7 @@ export function PluginPanelView({
         return err instanceof Error ? err.message : String(err);
       }
     },
-    [api, pluginId, panelId, input, load, onActionComplete],
+    [api, pluginId, panelId, input, load, onActionComplete, kind],
   );
 
   const runPanelAction = useCallback(
@@ -167,12 +171,11 @@ export function PluginPanelView({
       setBusyAction(actionId);
       setError(null);
       try {
-        const result = await api.pluginPanelAction(
-          pluginId,
-          panelId,
-          { type: "submit", id: actionId, values },
-          input,
-        );
+        const action = { type: "submit", id: actionId, values };
+        const result =
+          kind === "settings"
+            ? await api.pluginSettingsAction(pluginId, panelId, action, input)
+            : await api.pluginPanelAction(pluginId, panelId, action, input);
         if (!result.ok) {
           setError(result.error || "插件操作失败");
           return;
@@ -190,7 +193,7 @@ export function PluginPanelView({
         setBusyAction(null);
       }
     },
-    [api, pluginId, panelId, input, load, onActionComplete, onConversationOpen, busyAction],
+    [api, pluginId, panelId, input, load, onActionComplete, onConversationOpen, busyAction, kind],
   );
 
   const renderSection = (section: PluginPanelSection, index: number) => {

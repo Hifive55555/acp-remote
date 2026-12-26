@@ -216,6 +216,16 @@ function registerIpc() {
     const { pluginId, sidebarId, action, input } = validatePluginActionPayload(payload, { kind: "sidebar" });
     return controller.pluginSidebarAction(pluginId, sidebarId, action, input);
   });
+  handle("plugin:settings", (payload) => {
+    const { pluginId, settingsId, input } = validatePluginViewPayload(payload, "settings");
+    return controller.renderPluginSettings(pluginId, settingsId, input);
+  });
+  handle("plugin:settingsAction", (payload) => {
+    const { pluginId, settingsId, action, input } = validatePluginActionPayload(payload, {
+      kind: "settings",
+    });
+    return controller.pluginSettingsAction(pluginId, settingsId, action, input);
+  });
   handle("plugin:marketList", () => controller.listPluginMarket());
   handle("plugin:marketInstall", (payload) =>
     controller.installPluginFromMarket(validatePluginMarketPayload(payload)),

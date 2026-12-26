@@ -9,7 +9,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 
 这个插件做两件事：
 
-1. **只配置 SmartRouter Key**：从插件市场安装后，在左侧栏 SmartRouter 卡片点「配置」，面板里只有 `cf2.` Key 一个输入框；保存后校验 Key。项目、会话、本机文件夹和可用的对话类型（Claude/Codex/Antigravity）都由插件自动拉取，不再让用户填写项目 ID/本机文件夹或选择 Harness。
+1. **只配置 SmartRouter Key**：从插件市场安装后，在「设置 → 插件 → SmartRouter → 设置」中填写 `cf2.` Key（左侧栏卡片的「配置」按钮也会直接打开这里）；保存后校验 Key。项目、会话、本机文件夹和可用的对话类型（Claude/Codex/Antigravity）都由插件自动拉取，不再让用户填写项目 ID/本机文件夹或选择 Harness。
 2. **自动同步并进入会话**：插件把 SmartRouter 的会话自动镜像成 ACP Remote 的关联会话（放在客户端侧栏的 `SmartRouter` 工作区分组下），并导入已有历史；点击侧栏会话或面板里的会话即可进入。侧栏/面板的「新建会话」会在 SmartRouter 自动选择项目与可用对话类型创建会话，然后在客户端打开对应的 ACP Remote 会话。
 
 ## 组成
@@ -17,7 +17,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | 文件 | 作用 |
 | --- | --- |
 | `acp-remote-extensions/plugins/official-smartrouter/plugin.json` | 插件清单（id `official.smartrouter`，API v1） |
-| `acp-remote-extensions/plugins/official-smartrouter/index.mjs` | 插件入口：侧栏与面板、密钥与配置文件同步、Harness 注册 |
+| `acp-remote-extensions/plugins/official-smartrouter/index.mjs` | 插件入口：设置页、侧栏与面板、密钥与配置文件同步、Harness 注册 |
 | `acp-remote-extensions/plugins/official-smartrouter/client.mjs` | 网关客户端：`cf2.` Key 解析、REST、WebSocket 重连与订阅补发 |
 | `acp-remote-extensions/plugins/official-smartrouter/adapter.mjs` | ACP 适配器：stdio JSON-RPC 与 SmartRouter REST/WS 的双向翻译 |
 | `acp-remote-extensions/public/packages/official.smartrouter-0.2.1.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
@@ -46,7 +46,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 ## 使用
 
 1. 启动 ACP Remote，打开「设置 → 插件 → 插件市场」，找到 **SmartRouter** 并点击「安装」（或「更新」；应用本体不再内置插件）。
-2. 左侧栏出现 SmartRouter 卡片；未配置时点「配置」打开面板，粘贴 SmartRouter 管理端签发的 `cf2.` Key 并保存。**只需要 Key**，没有项目、本机文件夹或 Harness/对话类型选项。
+2. 左侧栏出现 SmartRouter 卡片；未配置时点「配置」打开「设置 → 插件 → SmartRouter → 设置」，粘贴 SmartRouter 管理端签发的 `cf2.` Key 并保存。**只需要 Key**，没有项目、本机文件夹或 Harness/对话类型选项。
 3. 保存后插件会校验 Key、写入 `~/.acp-remote/smartrouter/config.json`（0600，只含 Key）、复制适配器、注册 `smartrouter` Harness，并自动拉取项目和会话。插件会自动连接本机 Host、刷新 Harness（无需手动点「刷新 Harness」或新建对话时选择 SmartRouter）。
 4. SmartRouter 会话会自动出现在 ACP Remote 的侧栏会话列表（`SmartRouter` 工作区分组），同时出现在插件面板的「SmartRouter 会话」列表。点击任意会话即可进入对应 ACP Remote 会话，并同步它的历史与新消息。
 5. 点击侧栏卡片或面板的「新建会话」/「新建 SmartRouter 会话」，插件会自动选择最近的 SmartRouter 项目和可用的对话类型，创建 SmartRouter 会话并打开对应的 ACP Remote 会话。
@@ -89,7 +89,7 @@ node --test --test-concurrency=1 tests/smartrouter.test.mjs
 真实 SmartRouter 验收建议：
 
 1. 在 SmartRouter 管理端复制一把 `cf2.` Key（建议用测试 Key，避免影响正式 Key 的并发/排队）。
-2. 在「设置 → 插件 → 插件市场」安装 SmartRouter；在侧栏点「配置」，只粘贴 Key 保存。面板应自动显示当前连接信息、项目、会话与额度；不需要选择 Harness、填写项目 ID 或本机文件夹。
+2. 在「设置 → 插件 → 插件市场」安装 SmartRouter；在侧栏点「配置」或进入「设置 → 插件 → SmartRouter → 设置」，只粘贴 Key 保存。面板应自动显示当前连接信息、项目、会话与额度；不需要选择 Harness、填写项目 ID 或本机文件夹。
 3. 观察 ACP Remote 侧栏出现 `SmartRouter` 工作区分组及 SmartRouter 会话；点击一个会话进入，应看到导入的历史。发送一条消息，应看到流式文本、工具调用和最终回复。
 4. 点击「新建会话」/「新建 SmartRouter 会话」，确认会自动创建 SmartRouter 会话并打开对应的 ACP Remote 会话，发送消息后回复正常；在 SmartRouter 客户端也能看到该对话。
 5. 在 SmartRouter 客户端里向某个已关联会话补充消息后，刷新 SmartRouter 侧栏卡片或重新打开该会话，确认客户端记录同步更新。

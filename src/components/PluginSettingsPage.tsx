@@ -1,7 +1,8 @@
-import { AlertTriangle, Download, Puzzle, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Download, Puzzle, RefreshCw, Settings } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
+import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
 
 const STATUS_LABELS: Record<PluginInfo["status"], string> = {
@@ -23,9 +24,13 @@ function errorMessage(error: unknown): string {
 export function PluginSettingsPage({
   snapshot,
   api,
+  selectedPluginId,
+  onSelectPluginId,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
+  selectedPluginId: string | null;
+  onSelectPluginId: (pluginId: string | null) => void;
 }) {
   const plugins = snapshot.plugins ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -38,6 +43,7 @@ export function PluginSettingsPage({
   const [marketError, setMarketError] = useState<string | null>(null);
   const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
   const [marketMessage, setMarketMessage] = useState<string | null>(null);
+  const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
 
   const toggle = async (plugin: PluginInfo) => {
     if (busyId) return;
@@ -93,6 +99,10 @@ export function PluginSettingsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    setSelectedSettingId(null);
+  }, [selectedPluginId]);
+
   const runMarketAction = async (entry: PluginMarketEntry) => {
     if (marketBusyId) return;
     setMarketBusyId(entry.id);
@@ -121,6 +131,102 @@ export function PluginSettingsPage({
       setMarketBusyId(null);
     }
   };
+
+  const selectedPlugin = selectedPluginId
+    ? (plugins.find((plugin) => plugin.id === selectedPluginId) ?? null)
+    : null;
+  const selectedSettings = selectedPlugin?.settings ?? [];
+  const activeSetting =
+    selectedSettings.find((setting) => setting.id === selectedSettingId) ??
+    selectedSettings[0] ??
+    null;
+  const closePluginSettings = () => {
+    setSelectedSettingId(null);
+    onSelectPluginId(null);
+  };
+
+  if (selectedPluginId) {
+    if (!selectedPlugin) {
+      return (
+        <div className="plugin-panel">
+          <div className="plugin-panel-head">
+            <button type="button" className="btn ghost sm" onClick={closePluginSettings}>
+              <ArrowLeft size={13} />
+              返回插件
+            </button>
+            <div className="plugin-panel-title">插件设置</div>
+          </div>
+          <div className="plugin-notice warn">该插件不存在或已被卸载。</div>
+        </div>
+      );
+    }
+    return (
+      <div className="plugin-settings-detail">
+        {activeSetting && selectedPlugin.status === "active" ? (
+          <>
+            {selectedSettings.length > 1 ? (
+              <div
+                className="segmented"
+                style={{
+                  marginBottom: 12,
+                  gridTemplateColumns: `repeat(${selectedSettings.length}, 1fr)`,
+                }}
+                role="group"
+                aria-label="插件设置"
+              >
+                {selectedSettings.map((setting) => (
+                  <button
+                    type="button"
+                    key={setting.id}
+                    className={setting.id === activeSetting.id ? "active" : ""}
+                    onClick={() => setSelectedSettingId(setting.id)}
+                  >
+                    {setting.title}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <PluginPanelView
+              key={`${selectedPlugin.id}:${activeSetting.id}`}
+              kind="settings"
+              pluginId={selectedPlugin.id}
+              panelId={activeSetting.id}
+              title={activeSetting.title}
+              api={api}
+              backLabel="返回插件"
+              onBack={closePluginSettings}
+              onActionComplete={() => {
+                window.dispatchEvent(new Event("acp-remote:plugin-settings-changed"));
+              }}
+            />
+          </>
+        ) : (
+          <div className="plugin-panel">
+            <div className="plugin-panel-head">
+              <button type="button" className="btn ghost sm" onClick={closePluginSettings}>
+                <ArrowLeft size={13} />
+                返回插件
+              </button>
+              <div className="plugin-panel-title">{selectedPlugin.name}</div>
+            </div>
+            {selectedPlugin.error ? (
+              <div className="plugin-notice error" role="alert">
+                <AlertTriangle size={13} />
+                <span>{selectedPlugin.error}</span>
+              </div>
+            ) : null}
+            <div className="plugin-notice info">
+              {selectedPlugin.status === "active"
+                ? "该插件没有可配置的设置。"
+                : selectedPlugin.enabled
+                  ? "插件尚未加载成功，请重新加载或查看错误信息。"
+                  : "插件已停用，启用后可打开设置。"}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <>
@@ -190,6 +296,17 @@ export function PluginSettingsPage({
                   </div>
                   <div className="plugin-actions">
                     <span className={`plugin-status ${plugin.status}`}>{STATUS_LABELS[plugin.status]}</span>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => {
+                        setSelectedSettingId(null);
+                        onSelectPluginId(plugin.id);
+                      }}
+                    >
+                      <Settings size={12} />
+                      设置
+                    </button>
                     <button
                       type="button"
                       className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}

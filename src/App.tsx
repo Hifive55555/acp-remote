@@ -127,6 +127,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
@@ -658,10 +659,14 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     setPreviewOpen(false);
   }, []);
 
-  const openSettings = useCallback((tab: SettingsTab = "appearance") => {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
+  const openSettings = useCallback(
+    (tab: SettingsTab = "appearance", pluginId: string | null = null) => {
+      setSettingsPluginId(pluginId);
+      setSettingsTab(tab);
+      setSettingsOpen(true);
+    },
+    [],
+  );
 
   if (!loaded) {
     return (
@@ -766,7 +771,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             open={settingsOpen}
             onClose={() => setSettingsOpen(false)}
             tab={settingsTab}
-            onTabChange={setSettingsTab}
+            onTabChange={(nextTab) => {
+              setSettingsPluginId(null);
+              setSettingsTab(nextTab);
+            }}
+            pluginId={settingsPluginId}
+            onPluginIdChange={setSettingsPluginId}
             theme={theme}
             onSetTheme={setTheme}
             snapshot={snapshot}

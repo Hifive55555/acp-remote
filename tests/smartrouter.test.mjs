@@ -19,8 +19,8 @@ const hostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 function resolvePluginDir() {
   const candidates = [
     process.env.ACP_REMOTE_SMARTROUTER_PLUGIN_DIR,
-    join(repoRoot, "..", "acp-remote-extensions-smartrouter", "plugins", "official-smartrouter"),
     join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-smartrouter"),
+    join(repoRoot, "..", "acp-remote-extensions-smartrouter", "plugins", "official-smartrouter"),
   ].filter(Boolean);
   for (const dir of candidates) {
     if (existsSync(join(dir, "plugin.json")) && existsSync(join(dir, "adapter.mjs"))) return dir;
@@ -31,8 +31,8 @@ function resolvePluginDir() {
 function resolveMarketDir() {
   const candidates = [
     process.env.ACP_REMOTE_SMARTROUTER_MARKET_DIR,
-    join(repoRoot, "..", "acp-remote-extensions-smartrouter", "public"),
     join(repoRoot, "..", "acp-remote-extensions", "public"),
+    join(repoRoot, "..", "acp-remote-extensions-smartrouter", "public"),
   ].filter(Boolean);
   for (const dir of candidates) {
     if (existsSync(join(dir, "index.json"))) return dir;
@@ -304,22 +304,31 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
+  assert.ok(plugin.settings.some((item) => item.id === "config"), "SmartRouter exposes its Key form in ACP settings");
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
   const initialSidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(initialSidebar.ok, true, initialSidebar.error);
   assert.equal(initialSidebar.view.title, "SmartRouter");
   assert.ok(JSON.stringify(initialSidebar.view).includes("未配置"));
-  assert.equal(initialSidebar.view.action?.openPanel, "smartrouter");
+  assert.equal(initialSidebar.view.action?.openSettings, true);
   const initial = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(initial.ok, true, initial.error);
-  assert.ok(JSON.stringify(initial.view).includes("SmartRouter Key"));
+  assert.ok(JSON.stringify(initial.view).includes("设置 → 插件 → SmartRouter"));
   assert.equal(initial.view.controls, undefined, "no provider/Harness selector is shown");
-  const initialForm = initial.view.sections.find((section) => section.type === "form" && section.id === "config");
+  assert.ok(
+    !initial.view.sections.some((section) => section.type === "form" && section.id === "config"),
+    "the Key form moved out of the panel",
+  );
+  const initialSettings = await controller.renderPluginSettings("official.smartrouter", "config", {});
+  assert.equal(initialSettings.ok, true, initialSettings.error);
+  const initialForm = initialSettings.view.sections.find(
+    (section) => section.type === "form" && section.id === "config",
+  );
   assert.deepEqual(initialForm.fields.map((field) => field.name), ["ticket"], "only the Key field is required");
 
-  const saved = await controller.pluginPanelAction(
+  const saved = await controller.pluginSettingsAction(
     "official.smartrouter",
-    "smartrouter",
+    "config",
     { type: "submit", id: "config", values: { ticket: gateway.ticket } },
     {},
   );
@@ -352,8 +361,16 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     rendered.view.sections.some((section) => section.type === "list" && JSON.stringify(section).includes("sess-demo-0001")),
     "sessions are rendered as clickable list items",
   );
-  const form = rendered.view.sections.find((section) => section.type === "form" && section.id === "config");
-  assert.deepEqual(form.fields.map((field) => field.name), ["ticket"]);
+  assert.ok(
+    !rendered.view.sections.some((section) => section.type === "form" && section.id === "config"),
+    "the configured panel no longer contains the Key form",
+  );
+  const savedSettings = await controller.renderPluginSettings("official.smartrouter", "config", {});
+  assert.equal(savedSettings.ok, true, savedSettings.error);
+  const savedForm = savedSettings.view.sections.find(
+    (section) => section.type === "form" && section.id === "config",
+  );
+  assert.deepEqual(savedForm.fields.map((field) => field.name), ["ticket"]);
   const linked = controller.getSnapshot().conversations.find((conv) => conv.nativeSessionId === "sess-demo-0001");
   assert.ok(linked, "SmartRouter sessions are automatically mirrored as ACP Remote conversations");
   assert.equal(linked.harnessKind, "smartrouter");
@@ -495,5 +512,6 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.equal(plugin.enabled, true);
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
+  assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 });

@@ -16,11 +16,11 @@
   - `plugin.json` 清单、API 版本校验、宿主版本范围校验、启停状态持久化；
   - 最小 API：事件订阅 `ctx.on`、清理钩子 `ctx.effect`、日志、会话改名动作 `ctx.conversations.rename`；
   - 核心会话/回合/消息事件；
-  - 插件面板贡献（用于详情/登录等展示页）与左侧栏插件位（`ctx.sidebar`），均为声明式视图模型，由宿主统一渲染；
+  - 插件设置页贡献（在 ACP 设置 → 插件中进入）、插件面板贡献（用于详情等展示页）与左侧栏插件位（`ctx.sidebar`），均为声明式视图模型，由宿主统一渲染；
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
   - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到在线且支持 `capabilities.harnessSync` 的 Host（本机或 SSH），Host 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）；
-  - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）与插件市场安装/更新；不在设置页里放插件的展示页。
+  - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）、进入每个插件的设置页与插件市场安装/更新；插件面板（展示页）仍通过侧栏或弹窗打开。
 - 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）和 `official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）。
 - 连接方式插件化、主题插件、统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 描述符与 ACP 适配器包已经可以由插件贡献（见 §4.9）。
 
@@ -115,6 +115,7 @@ export default async function activate(ctx) {
 | `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、状态等），用于插件查找已关联会话 |
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题与导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
+| `ctx.settings.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件设置页；在「设置 → 插件」中点击插件卡片的「设置」进入，`render` 返回与面板相同的声明式视图模型，`action` 处理表单提交 |
 | `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、进度条、提示、按钮） |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
@@ -160,22 +161,23 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - `init`：`{ apiVersion, appVersion, plugins: [{ id, name, version, dir, main }] }`
 - `event`：`{ event, payload }`
 - `result`：插件发起的核心调用的结果
-- `request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action", payload: { pluginId, panelId? / sidebarId?, input?, action? } }`
+- `request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action", payload: { pluginId, panelId? / sidebarId? / settingsId?, input?, action? } }`
 - `shutdown`：停用/重启
 
 宿主 → 主进程：
 
-- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, harnesses? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9）
+- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, settings?, harnesses? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9）
 - `call`：`{ id, pluginId, method, params }`
 - `log`：`{ pluginId, level, message }`
 
 宿主进程会接管 `process.stdout.write`，把插件里的 `console.log` 也变成 `log` 消息，避免污染协议通道；插件抛错或激活失败只影响自己（激活阶段），事件处理器异常由宿主捕获并记录。宿主异常退出时，主进程会有限次自动重启；短时间内连续崩溃会停止并标记失败。事件在宿主启动/重启期间会短暂排队（有上限），启动完成后补发。
 
 - 面板、侧栏与密钥相关协议：
-- 宿主 → 主进程：`ready` 的每个插件结果附带 `panels` 与 `sidebar` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏请求结果。
-- 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action", payload: { pluginId, panelId? / sidebarId?, input?, action? } }`。
+- 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置请求结果。
+- 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action", payload: { pluginId, panelId? / sidebarId? / settingsId?, input?, action? } }`。
 - 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`table`、`notice`、`form`、`list`（可带点击动作的条目）七种，`actions` 是面板顶部的操作按钮；宿主负责渲染，插件不直接接触 DOM 或 React。面板/侧栏动作返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话。
-- 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情/登录弹窗）。
+- 设置页 `render` 返回与面板相同的声明式视图模型，由「设置 → 插件 → 点击插件的设置」打开；插件配置表单应放在设置页中，面板只放展示内容。
+- 侧栏 `render` 返回：`{ title?, subtitle?, metrics?, bars?, notice?, action? }`，其中 `action` 可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页。
 
 ### 4.5 设置页
 
@@ -189,12 +191,13 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 ### 4.7 插件面板、左侧栏插件位与密钥存储
 
-为了让插件能提供可见页面和保存敏感凭据，在最小 API 上增加了两组能力：
+为了让插件能提供可见页面和保存敏感凭据，在最小 API 上增加了几组能力：
 
-- **面板**：插件在 `activate` 中调用 `ctx.panels.register(...)`，用于详情、登录等展示页；主进程通过扩展宿主请求 `panel.render(input)`，把返回的声明式视图模型交给渲染进程的通用 `PluginPanelView` 渲染。表单提交走 `panel.action`，插件处理完由宿主重新拉取视图。当前面板不直接出现在设置页，而是由左侧栏组件的 `action.openPanel` 打开为弹窗。
+- **面板**：插件在 `activate` 中调用 `ctx.panels.register(...)`，用于详情等展示页；主进程通过扩展宿主请求 `panel.render(input)`，把返回的声明式视图模型交给渲染进程的通用 `PluginPanelView` 渲染。表单提交走 `panel.action`，插件处理完由宿主重新拉取视图。面板由左侧栏组件的 `action.openPanel` 打开为弹窗，不直接出现在设置页。
   - 视图模型字段全部是可序列化 JSON，渲染层不认识插件内部逻辑；未来要限制 UI 插件权限或换到沙箱页面时，插件侧接口不用重写。
   - 面板输入（例如时间范围 tabs）由渲染层保存在 `input` 对象中并在重新渲染时原样传回。
-- **左侧栏插件位**：插件在 `activate` 中调用 `ctx.sidebar.register(...)`。渲染进程的 `SidebarPluginWidgets` 把已启用插件的侧栏组件渲染在左侧栏底部（设置按钮上方），支持指标、进度条、提示和单个操作按钮；`action.openPanel` 会打开对应面板弹窗。侧栏视图通常只展示摘要，不调用复杂表单。
+- **设置页**：插件在 `activate` 中调用 `ctx.settings.register(...)`，用于放置登录凭据、密钥等配置表单；主进程通过扩展宿主请求 `settings.render(input)`，由「设置 → 插件」中点击插件卡片的「设置」进入，视图模型和面板相同，提交走 `settings.action`。每个已安装插件的卡片都提供「设置」入口；没有设置贡献的插件会显示空状态提示。
+- **左侧栏插件位**：插件在 `activate` 中调用 `ctx.sidebar.register(...)`。渲染进程的 `SidebarPluginWidgets` 把已启用插件的侧栏组件渲染在左侧栏底部（设置按钮上方），支持指标、进度条、提示和操作按钮；`action.openPanel` 会打开对应面板弹窗，`action.openSettings: true` 会直接打开该插件的设置页。侧栏视图通常只展示摘要，不调用复杂表单。
 - **密钥**：`ctx.secrets` 按插件 id 隔离，存于 `<stateDir>/plugin-secrets.json`。主进程可用时用 Electron `safeStorage` 加密；不可用时以 0600 权限明文保存并在文档中说明。密钥只传回所属插件，不进入 `state.json`、会话日志、事件 payload 或状态快照。
 
 ### 4.8 插件市场上的额度公社插件：`official.quota-commons`
@@ -203,7 +206,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 左侧栏（摘要，位于左侧栏底部）：
 
-- 未登录时显示「请登录」按钮，点击打开登录/详情面板；
+- 未登录时显示「请登录」按钮，点击直接打开「设置 → 插件 → 额度公社」的设置页；
 - 登录后显示今日「我的费用」「请求数」等指标、最多两条个人限额进度条，以及「详情」按钮。
 
 详情面板：
@@ -215,9 +218,10 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 实现要点：
 
+- 服务地址、登录名和密码在「设置 → 插件 → 额度公社」的「设置」中配置；额度面板只展示用量、限额与余额，不再包含登录表单。
 - 登录名、密码和服务地址保存在插件自己的密钥存储；会话 token 只缓存在扩展宿主进程内存中，不落盘。
 - 登录失败、需要 TOTP 两步验证、网络错误都转成侧栏或面板内的提示；TOTP 验证码只在当次登录使用，不保存。
-- 服务地址可在面板表单里修改，默认网关地址也可用环境变量 `ACP_QUOTA_COMMONS_URL` 覆盖（测试用）。
+- 服务地址可在设置页表单里修改，默认网关地址也可用环境变量 `ACP_QUOTA_COMMONS_URL` 覆盖（测试用）。
 - 错误信息和日志不包含密码或 token。
 
 ### 4.9 插件贡献 Harness 与适配器包
@@ -325,10 +329,10 @@ export default async function activate(ctx) {
 
 该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 接入 ACP Remote：
 
-- 面板表单保存并校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；
+- 在「设置 → 插件 → SmartRouter → 设置」中保存并校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；面板只展示连接状态、额度、项目与会话，不再包含 Key 表单；
 - 激活/保存时把 `client.mjs`、`adapter.mjs` 复制到 `~/.acp-remote/smartrouter/`，写入 0600 的 `config.json`，并在 `~/.acp-remote/harnesses.json` 注册 `kind: smartrouter` 的自定义 Harness；
 - **只配置 Key**：表单不要求选择 Harness/对话类型，也不填写项目 ID 和本机文件夹；项目、会话、可用对话类型与额度都自动拉取；
-- 左侧栏插件位展示连接状态、会话数、运行/排队与额度，并提供「新建会话」「详情/配置」；面板提供可点击的会话列表和「新建 SmartRouter 会话」按钮。插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（客户端侧栏可见、可点击进入），新建会话自动选择最近的 SmartRouter 项目和可用的对话类型；打开时返回 `conversationId` 由客户端选中；
+- 左侧栏插件位展示连接状态、会话数、运行/排队与额度，并提供「新建会话」「详情/配置」（未配置或 Key 无效时「配置」直接打开设置页）；面板提供可点击的会话列表和「新建 SmartRouter 会话」按钮。插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（客户端侧栏可见、可点击进入），新建会话自动选择最近的 SmartRouter 项目和可用的对话类型；打开时返回 `conversationId` 由客户端选中；
 - Host 启动 Harness 时运行 `adapter.mjs`（独立 ACP 进程，不是插件宿主内代码），适配器用 `?client=mobile` 连接 SmartRouter 网关，翻译 ACP 的 `session/new`、`session/resume`、`session/load`、`session/prompt`、`session/cancel`、`session/request_permission`、`session/set_config_option` 到网关 REST `/v1/*` 与 WS 帧。
 
 关联会话不会立即启动 Harness，首次发送消息时才按需恢复 SmartRouter 原生会话；插件同步时会导入/刷新历史与标题。限制（仅本机 Host、外部新消息按刷新周期同步、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
@@ -433,8 +437,9 @@ export default async function activate(ctx) {
 1. 在用户插件目录创建应用数据目录下的 `plugins/<id>/plugin.json` 和 `index.mjs`（开发时可在独立市场仓库 `acp-remote-extensions/plugins/` 放插件源码并构建）。
 2. 入口导出 `activate(ctx)`（或 `default` 函数），只使用 `ctx` 提供的 API；不要假设能 import 应用内部模块，不要直接改文件状态。
 3. 用 `ctx.on(event, handler)` 观察事件；需要修改会话时调用 `ctx.conversations.rename` 这类显式动作，由核心校验与持久化。
-4. 如果插件要贡献 Harness：调用 `ctx.harnesses.register(...)`，带适配器时把入口和所有需要的文件放进插件目录并在 `adapter.files` 里列出；密钥用 `secrets` 映射，不要写进 `env`（见 §4.9）。启用后核心会把 Harness 同步到已连接且支持 `harnessSync` 的 Host。
-5. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
+4. 如果插件要提供配置项：调用 `ctx.settings.register(...)`，把登录凭据、Key 等表单放在返回的视图模型里；面板（`ctx.panels.register`）只放展示内容。
+5. 如果插件要贡献 Harness：调用 `ctx.harnesses.register(...)`，带适配器时把入口和所有需要的文件放进插件目录并在 `adapter.files` 里列出；密钥用 `secrets` 映射，不要写进 `env`（见 §4.9）。启用后核心会把 Harness 同步到已连接且支持 `harnessSync` 的 Host。
+6. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
 
 ## 10. 未决问题
 

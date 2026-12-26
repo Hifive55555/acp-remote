@@ -60,7 +60,7 @@ type MenuKind = "server" | "peer";
 type SidebarActions = {
   select: (id: string) => void;
   newConversation: () => void;
-  openSettings: (tab?: SettingsTab) => void;
+  openSettings: (tab?: SettingsTab, pluginId?: string) => void;
   deleteConversation: (id: string) => void;
   renameConversation: (id: string) => void;
   reconnect: (profileId: string) => void;
@@ -345,7 +345,7 @@ export function Sidebar({
   selectedId: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
-  onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string) => void;
   onReconnect: (profileId: string) => void;
@@ -400,7 +400,7 @@ export function Sidebar({
     () => ({
       select: (id) => latestHandlers.current.onSelect(id),
       newConversation: () => latestHandlers.current.onNew(),
-      openSettings: (tab) => latestHandlers.current.onOpenSettings(tab),
+      openSettings: (tab, pluginId) => latestHandlers.current.onOpenSettings(tab, pluginId),
       deleteConversation: (id) => latestHandlers.current.onDelete(id),
       renameConversation: (id) => latestHandlers.current.onRename(id),
       reconnect: (profileId) => latestHandlers.current.onReconnect(profileId),
@@ -634,7 +634,12 @@ export function Sidebar({
         )}
       </div>
 
-      <SidebarPluginWidgets snapshot={snapshot} api={api} onSelect={onSelect} />
+      <SidebarPluginWidgets
+        snapshot={snapshot}
+        api={api}
+        onSelect={onSelect}
+        onOpenPluginSettings={(pluginId) => actions.openSettings("plugins", pluginId)}
+      />
 
       <div className="sidebar-foot">
         <button

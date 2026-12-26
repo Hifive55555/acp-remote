@@ -373,23 +373,33 @@ function validatePluginInput(input, label = "input") {
   return input;
 }
 
-/** Payload for plugin:panel and plugin:sidebar (render a plugin view). */
+const PLUGIN_VIEW_FIELDS = {
+  panel: { idField: "panelId", idLabel: "面板 ID" },
+  sidebar: { idField: "sidebarId", idLabel: "侧栏组件 ID" },
+  settings: { idField: "settingsId", idLabel: "设置页 ID" },
+};
+
+function pluginViewFields(kind) {
+  const fields = PLUGIN_VIEW_FIELDS[kind];
+  if (!fields) throw new Error(`未知的插件页面类型：${String(kind)}`);
+  return fields;
+}
+
+/** Payload for plugin:panel, plugin:sidebar and plugin:settings (render a plugin view). */
 export function validatePluginViewPayload(payload, kind = "panel") {
   const source = requireObject(payload, "插件页面参数");
   const pluginId = requireString(source.pluginId, "插件 ID", { maxLength: MAX_NAME });
-  const idField = kind === "sidebar" ? "sidebarId" : "panelId";
-  const idLabel = kind === "sidebar" ? "侧栏组件 ID" : "面板 ID";
+  const { idField, idLabel } = pluginViewFields(kind);
   const viewId = requireString(source[idField], idLabel, { maxLength: MAX_NAME });
   const input = validatePluginInput(source.input);
   return { pluginId, [idField]: viewId, input };
 }
 
-/** Payload for plugin:panelAction and plugin:sidebarAction. */
+/** Payload for plugin:panelAction, plugin:sidebarAction and plugin:settingsAction. */
 export function validatePluginActionPayload(payload, { kind = "panel" } = {}) {
   const source = requireObject(payload, "插件操作参数");
   const pluginId = requireString(source.pluginId, "插件 ID", { maxLength: MAX_NAME });
-  const idField = kind === "sidebar" ? "sidebarId" : "panelId";
-  const idLabel = kind === "sidebar" ? "侧栏组件 ID" : "面板 ID";
+  const { idField, idLabel } = pluginViewFields(kind);
   const viewId = requireString(source[idField], idLabel, { maxLength: MAX_NAME });
   let action;
   if (source.action !== undefined && source.action !== null) {

@@ -426,6 +426,7 @@ export type PluginInfo = {
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
+  settings?: PluginPanelMeta[];
   harnesses?: {
     id: string;
     kind: string;
@@ -457,8 +458,8 @@ export type PluginSidebarView = {
   metrics?: { label: string; value: string }[];
   bars?: { label: string; ratio: number | null; caption?: string }[];
   notice?: { tone?: "info" | "warn" | "error"; text: string };
-  action?: { id: string; label: string; openPanel?: string };
-  actions?: { id: string; label: string; openPanel?: string }[];
+  action?: { id: string; label: string; openPanel?: string; openSettings?: boolean };
+  actions?: { id: string; label: string; openPanel?: string; openSettings?: boolean }[];
 };
 
 export type PluginMarketEntry = {
