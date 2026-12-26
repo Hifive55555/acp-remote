@@ -1,0 +1,374 @@
+// Cross-branch integration: lifecycle claims and streaming message events
+// must cooperate in the controller, and the hardened Electron main process
+// must still expose (and validate) every IPC the preload calls, including the
+// streaming additions (renderer snapshot, on-demand messages, message events).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeMockHarness } from "./helpers.mjs";
+import { Controller } from "../electron/lib/controller.mjs";
+import { buildContentSecurityPolicy } from "../electron/lib/security-policy.mjs";
+
+const HOST_SCRIPT = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
+
+async function waitFor(fn, { timeoutMs = 30000, intervalMs = 20 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await fn();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error("waitFor timed out");
+}
+
+function isolateHome(t, prefix) {
+  const home = mkdtempSync(join(tmpdir(), prefix));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  return home;
+}
+
+test("integration: concurrent sendPrompt still emits streaming message events", { timeout: 60000 }, async (t) => {
+  const home = isolateHome(t, "acp-remote-int-home-");
+  writeMockHarness(home, { scenario: "basic", supportsOnlyA: true });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-int-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: HOST_SCRIPT,
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: mkdtempSync(join(tmpdir(), "acp-remote-int-ws-")),
+    title: "integration",
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const events = [];
+  const states = [];
+  controller.on("conversation-message", (event) => events.push(event));
+  controller.on("state", (snapshot) => states.push(snapshot));
+
+  const [first, second] = await Promise.all([
+    controller.sendPrompt(created.id, "first message"),
+    controller.sendPrompt(created.id, "second message"),
+  ]);
+  const results = [first, second];
+  assert.equal(results.filter((r) => r.ok).length, 1, "only one concurrent prompt may start");
+  const rejected = results.find((r) => !r.ok);
+  assert.match(rejected.error || "", /正在启动/, "the duplicate prompt is rejected while starting");
+
+  await waitFor(() => {
+    const c = controller.findConversation(created.id);
+    const assistant = (c?.messages || []).find(
+      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text" && b.text.length > 0),
+    );
+    return c && c.status === "idle" && assistant ? c : null;
+  });
+  const conv = controller.findConversation(created.id);
+  const userMessages = conv.messages.filter((m) => m.role === "user");
+  assert.equal(userMessages.length, 1, "the rejected prompt must not add a user message");
+  const assistant = conv.messages.find(
+    (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
+  );
+
+  // Message events are coalesced and flushed on a short timer, so wait for the
+  // streaming event before asserting on them.
+  await waitFor(() =>
+    events.some(
+      (event) =>
+        event.conversationId === created.id && event.message?.id === assistant.id,
+    ),
+  );
+
+  // The winning prompt's user message and the streaming assistant updates
+  // both reached the renderer event channel.
+  assert.ok(
+    events.some((event) => event.conversationId === created.id && event.message?.id === userMessages[0].id),
+    "the user message was emitted as a message event",
+  );
+  assert.ok(
+    events.some(
+      (event) =>
+        event.conversationId === created.id &&
+        event.message?.id === assistant.id &&
+        (event.message.blocks || []).some((b) => b.type === "text"),
+    ),
+    "the assistant message was emitted as it streamed",
+  );
+
+  // The renderer snapshot omits message bodies and carries their count; the
+  // full snapshot / on-demand API still expose the complete history.
+  const renderer = controller.getRendererSnapshot();
+  const rendererConv = renderer.conversations.find((c) => c.id === created.id);
+  assert.equal("messages" in rendererConv, false);
+  assert.equal(rendererConv.messageCount, conv.messages.length);
+  assert.ok(
+    states.every((snapshot) =>
+      snapshot.conversations.every((c) => !Array.isArray(c.messages) || c.messages.length === 0),
+    ),
+    "state events never carry full message histories",
+  );
+  const fetched = controller.getConversationMessages(created.id);
+  assert.equal(fetched.ok, true);
+  assert.equal(fetched.messages.length, conv.messages.length);
+  assert.ok(fetched.revision > 0, "the message revision advanced");
+
+  // Persisted-message cache entries stay compact fingerprints even while the
+  // streaming event path runs (no second copy of full JSON per message).
+  const cache = controller.persistedMessages.get(created.id);
+  assert.ok(cache && cache.size > 0);
+  for (const value of cache.values()) {
+    assert.equal(typeof value, "string");
+    assert.ok(value.length <= 32, `cache entry should be a short fingerprint, got ${value.length} chars`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// main.mjs + preload.cjs: exercise the real IPC wiring with a mocked Electron.
+// ---------------------------------------------------------------------------
+
+test("integration: main.mjs IPC is validated, wired to streaming APIs, and guarded", { timeout: 60000 }, async (t) => {
+  const state = {
+    handlers: new Map(),
+    appListeners: new Map(),
+    windows: [],
+    sent: [],
+    userData: mkdtempSync(join(tmpdir(), "acp-remote-int-userdata-")),
+    locked: false,
+    opened: [],
+    onHeaders: null,
+    windowOptions: null,
+    controller: null,
+    loadedFile: false,
+  };
+  globalThis.__acpTestElectron = state;
+
+  const mockElectron = `
+    const state = globalThis.__acpTestElectron;
+    export const app = {
+      setName() {},
+      getPath() { return state.userData; },
+      get isPackaged() { return false; },
+      requestSingleInstanceLock() { state.locked = true; return true; },
+      whenReady() { return Promise.resolve(); },
+      on(event, fn) {
+        const list = state.appListeners.get(event) || [];
+        list.push(fn);
+        state.appListeners.set(event, list);
+      },
+      quit() {},
+    };
+    export const ipcMain = {
+      handle(channel, fn) { state.handlers.set(channel, fn); },
+    };
+    export const session = {
+      defaultSession: { webRequest: { onHeadersReceived(fn) { state.onHeaders = fn; } } },
+    };
+    export const shell = {
+      openExternal: async (url) => { state.opened.push(url); },
+    };
+    export const dialog = {
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+    };
+    export class BrowserWindow {
+      constructor(options) {
+        state.windowOptions = options;
+        this.webContents = {
+          send(channel, payload) { state.sent.push([channel, payload]); },
+          on() {},
+          setWindowOpenHandler() {},
+          loadFile() {},
+          loadURL() {},
+        };
+        state.windows.push(this);
+      }
+      once() {}
+      on() {}
+      show() {}
+      focus() {}
+      restore() {}
+      loadFile() { state.loadedFile = true; }
+      loadURL() { state.loadedFile = true; }
+      isMinimized() { return false; }
+      isVisible() { return true; }
+      isDestroyed() { return false; }
+      static getAllWindows() { return state.windows; }
+    }
+  `;
+
+  // Capture the Controller instance created by main.mjs while keeping the real
+  // implementation, so the test can verify event forwarding to the window.
+  const realControllerUrl = pathToFileURL(
+    fileURLToPath(new URL("../electron/lib/controller.mjs", import.meta.url)),
+  ).href;
+  const wrapperDir = mkdtempSync(join(tmpdir(), "acp-remote-int-wrapper-"));
+  const wrapperPath = join(wrapperDir, "controller-wrapper.mjs");
+  writeFileSync(
+    wrapperPath,
+    `import { Controller as Base } from ${JSON.stringify(realControllerUrl)};\n` +
+      `export class Controller extends Base {\n` +
+      `  constructor(...args) {\n` +
+      `    super(...args);\n` +
+      `    globalThis.__acpTestElectron.controller = this;\n` +
+      `  }\n` +
+      `}\n`,
+  );
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "electron") return { url: "electron:mock", shortCircuit: true };
+      if (
+        specifier === "./lib/controller.mjs" &&
+        String(context.parentURL || "").endsWith("/electron/main.mjs")
+      ) {
+        return { url: pathToFileURL(wrapperPath).href, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === "electron:mock") {
+        return { format: "module", source: mockElectron, shortCircuit: true };
+      }
+      return nextLoad(url, context);
+    },
+  });
+
+  const previousStateDir = process.env.ACP_REMOTE_STATE_DIR;
+  const previousNoAuto = process.env.ACP_REMOTE_NO_AUTOCONNECT;
+  const previousDevUrl = process.env.VITE_DEV_SERVER_URL;
+  process.env.ACP_REMOTE_STATE_DIR = state.userData;
+  process.env.ACP_REMOTE_NO_AUTOCONNECT = "1";
+  delete process.env.VITE_DEV_SERVER_URL;
+  isolateHome(t, "acp-remote-int-main-home-");
+
+  t.after(() => {
+    hooks.deregister?.();
+    delete globalThis.__acpTestElectron;
+    if (previousStateDir === undefined) delete process.env.ACP_REMOTE_STATE_DIR;
+    else process.env.ACP_REMOTE_STATE_DIR = previousStateDir;
+    if (previousNoAuto === undefined) delete process.env.ACP_REMOTE_NO_AUTOCONNECT;
+    else process.env.ACP_REMOTE_NO_AUTOCONNECT = previousNoAuto;
+    if (previousDevUrl === undefined) delete process.env.VITE_DEV_SERVER_URL;
+    else process.env.VITE_DEV_SERVER_URL = previousDevUrl;
+  });
+
+  await import(pathToFileURL(fileURLToPath(new URL("../electron/main.mjs", import.meta.url))).href);
+  await waitFor(
+    () => state.handlers.size > 0 && state.controller && state.windows.length > 0 && state.loadedFile,
+  );
+
+  // Security policy: single instance lock, CSP header, sandboxed window,
+  // navigation guard registered (will-navigate handler).
+  assert.equal(state.locked, true, "the app takes the single-instance lock");
+  assert.equal(state.windowOptions.webPreferences.sandbox, true, "renderer sandbox stays enabled");
+  assert.equal(state.windowOptions.webPreferences.contextIsolation, true);
+  assert.equal(state.windowOptions.webPreferences.nodeIntegration, false);
+  assert.equal(typeof state.onHeaders, "function", "CSP response hook is installed");
+  let cspResponse = null;
+  state.onHeaders(
+    { resourceType: "mainFrame", responseHeaders: { "Content-Security-Policy": ["old-policy"] } },
+    (result) => {
+      cspResponse = result;
+    },
+  );
+  assert.equal(
+    cspResponse.responseHeaders["Content-Security-Policy"][0],
+    buildContentSecurityPolicy({ devServerUrl: null }),
+    "main frame gets the production CSP header",
+  );
+
+  // Every channel preload invokes must be registered, and every channel
+  // preload listens on must be sent by main.mjs.
+  const preload = readFileSync(fileURLToPath(new URL("../electron/preload.cjs", import.meta.url)), "utf8");
+  const invokeChannels = [...preload.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(invokeChannels.length > 10);
+  for (const channel of invokeChannels) {
+    assert.ok(state.handlers.has(channel), `preload invoke channel ${channel} has a main handler`);
+  }
+  assert.ok(invokeChannels.includes("conversation:getMessages"), "preload exposes the on-demand messages IPC");
+  assert.ok(preload.includes("conversation-message"), "preload listens for message events");
+  const listenChannels = [...preload.matchAll(/ipcRenderer\.on\("([^"]+)"/g)].map((m) => m[1]);
+  const mainSource = readFileSync(
+    fileURLToPath(new URL("../electron/main.mjs", import.meta.url)),
+    "utf8",
+  );
+  for (const channel of listenChannels) {
+    assert.ok(
+      mainSource.includes(`webContents.send("${channel}"`),
+      `main forwards the ${channel} event to the renderer`,
+    );
+  }
+
+  const invoke = async (channel, ...args) => {
+    const handler = state.handlers.get(channel);
+    assert.ok(handler, `handler ${channel} exists`);
+    return handler({}, ...args);
+  };
+
+  // app:state returns the renderer snapshot (no message bodies, counts only).
+  const snapshot = await invoke("app:state");
+  assert.equal(typeof snapshot, "object");
+  assert.ok(Array.isArray(snapshot.conversations));
+  assert.ok(Array.isArray(snapshot.connections));
+  for (const conv of snapshot.conversations) {
+    assert.equal("messages" in conv, false, "renderer snapshot omits message bodies");
+    assert.equal(typeof conv.messageCount, "number");
+  }
+
+  // conversation:getMessages validates its id argument before reaching the
+  // controller, and returns a structured error for unknown ids.
+  const badId = await invoke("conversation:getMessages", "\u0000bad");
+  assert.equal(badId.ok, false);
+  assert.match(badId.error || "", /无效字符/);
+  assert.ok(badId.errorInfo, "validation errors are classified like other IPC errors");
+  const tooLong = await invoke("conversation:getMessages", "x".repeat(600));
+  assert.equal(tooLong.ok, false);
+  assert.match(tooLong.error || "", /过长/);
+  const missing = await invoke("conversation:getMessages", "missing-conversation");
+  assert.equal(missing.ok, false);
+  assert.match(missing.error || "", /会话不存在/);
+
+  // Other validated channels: malformed payloads are rejected with the same
+  // { ok: false, error, errorInfo } contract instead of throwing.
+  const badPrompt = await invoke("conversation:prompt", { conversationId: "@@@", text: 42 });
+  assert.equal(badPrompt.ok, false);
+  assert.ok(badPrompt.errorInfo);
+  const badProfile = await invoke("host:connect", { mode: "manual", host: "bad host", user: "root" });
+  assert.equal(badProfile.ok, false);
+  assert.match(badProfile.error || "", /空白字符|无效/);
+  const badUrl = await invoke("app:openExternal", "javascript:alert(1)");
+  assert.equal(badUrl.ok, false);
+  assert.equal(state.opened.length, 0, "non-http URLs never reach shell.openExternal");
+
+  // The controller's streaming events are forwarded to the window.
+  const event = { conversationId: "conv", message: { id: "m1", role: "user", text: "hi" }, revision: 1 };
+  state.controller.emit("conversation-message", event);
+  state.controller.emit("state", state.controller.getRendererSnapshot());
+  assert.ok(
+    state.sent.some(([channel, payload]) => channel === "conversation-message" && payload === event),
+    "conversation-message events are forwarded to the renderer",
+  );
+  assert.ok(
+    state.sent.some(([channel]) => channel === "state"),
+    "state snapshots are forwarded to the renderer",
+  );
+
+  // Fire before-quit so the controller persists and disposes cleanly.
+  for (const listener of state.appListeners.get("before-quit") || []) listener();
+});
