@@ -29,6 +29,7 @@ import type {
 } from "../lib/types";
 import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
+import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
 
@@ -368,6 +369,8 @@ export function Sidebar({
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
   const [openMenu, setOpenMenu] = useState<{ kind: "server" | "peer"; id: string } | null>(null);
+  const [pluginScope, setPluginScope] = useState<PluginConnectionScope>(null);
+  const [sidebarRefreshToken, setSidebarRefreshToken] = useState(0);
   const connectionBarRef = useRef<HTMLDivElement>(null);
   // The App hands us fresh inline callbacks every render; rows compare
   // content only, so they call through this stable dispatcher that always
@@ -407,10 +410,13 @@ export function Sidebar({
       disconnect: (profileId) => latestHandlers.current.onDisconnect(profileId),
       refresh: (profileId) => latestHandlers.current.onRefresh(profileId),
       toggleTheme: () => latestHandlers.current.onToggleTheme(),
-      toggleMenu: (kind, id) =>
+      toggleMenu: (kind, id) => {
+        setPluginScope(null);
+        setSidebarRefreshToken((token) => token + 1);
         setOpenMenu((current) =>
           current && current.kind === kind && current.id === id ? null : { kind, id },
-        ),
+        );
+      },
       closeMenu: () => setOpenMenu(null),
       openPeerSharing: () => latestHandlers.current.onOpenSettings("peers"),
       toast: (text, error) => latestHandlers.current.onToast(text, error),
@@ -439,9 +445,20 @@ export function Sidebar({
     };
   }, [openMenu]);
 
+  const scopedConversations = useMemo(
+    () =>
+      pluginScope
+        ? conversations.filter(
+            (conv) =>
+              conv.pluginId === pluginScope.pluginId &&
+              conv.pluginConnectionId === pluginScope.itemId,
+          )
+        : conversations,
+    [conversations, pluginScope],
+  );
   const localGroups = useMemo(
-    () => groupConversationsByWorkspace(conversations, profiles),
-    [conversations, profiles],
+    () => groupConversationsByWorkspace(scopedConversations, profiles),
+    [scopedConversations, profiles],
   );
   const profilesById = useMemo(() => {
     const map = new Map<string, ServerProfile>();
@@ -538,6 +555,19 @@ export function Sidebar({
             );
           })}
 
+          <PluginConnectionEntries
+            snapshot={snapshot}
+            api={api}
+            scope={pluginScope}
+            onSelectScope={(next) => {
+              setPluginScope(next);
+              setSidebarRefreshToken((token) => token + 1);
+            }}
+            onRefreshSidebar={() => setSidebarRefreshToken((token) => token + 1)}
+            onToast={actions.toast}
+            refreshToken={sidebarRefreshToken}
+          />
+
           {peers.map((peer) => {
             const menuOpen = openMenu?.kind === "peer" && openMenu.id === peer.id;
             const statusText = peerStatusText(peer);
@@ -586,8 +616,21 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-label">
-        <span>我的工作区</span>
-        <span>{conversations.length}</span>
+        <span>{pluginScope ? pluginScope.label : "我的工作区"}</span>
+        <span>{scopedConversations.length}</span>
+        {pluginScope ? (
+          <button
+            type="button"
+            className="sidebar-label-clear"
+            title="显示全部工作区"
+            onClick={() => {
+              setPluginScope(null);
+              setSidebarRefreshToken((token) => token + 1);
+            }}
+          >
+            全部
+          </button>
+        ) : null}
       </div>
 
       <div className="chat-list">
@@ -634,7 +677,13 @@ export function Sidebar({
         )}
       </div>
 
-      <SidebarPluginWidgets snapshot={snapshot} api={api} onSelect={onSelect} />
+      <SidebarPluginWidgets
+        snapshot={snapshot}
+        api={api}
+        onSelect={onSelect}
+        refreshToken={sidebarRefreshToken}
+        onDataChanged={() => setSidebarRefreshToken((token) => token + 25)}
+      />
 
       <div className="sidebar-foot">
         <button

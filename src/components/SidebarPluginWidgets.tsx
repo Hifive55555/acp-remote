@@ -1,5 +1,5 @@
 import { AlertTriangle, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
 import { PluginPanelView } from "./PluginPanelView";
@@ -28,10 +28,14 @@ export function SidebarPluginWidgets({
   snapshot,
   api,
   onSelect,
+  refreshToken = 0,
+  onDataChanged,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onSelect: (id: string) => void;
+  refreshToken?: number;
+  onDataChanged?: () => void;
 }) {
   const entries = useMemo<SidebarEntry[]>(() => {
     const result: SidebarEntry[] = [];
@@ -97,7 +101,7 @@ export function SidebarPluginWidgets({
     // Refresh only when the set of active sidebar contributions changes; a
     // snapshot update alone should not re-trigger network-backed renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entrySignature, api]);
+  }, [entrySignature, api, refreshToken]);
 
   useEffect(() => {
     if (entries.length === 0) return;
@@ -144,6 +148,7 @@ export function SidebarPluginWidgets({
       }
       if (result.conversationId) onSelect(result.conversationId);
       await refresh();
+      onDataChanged?.();
     } catch (error) {
       setViews((current) => ({
         ...current,
@@ -169,7 +174,11 @@ export function SidebarPluginWidgets({
           const view = state?.view ?? null;
           const title = view?.title || sidebar.title || plugin.name;
           return (
-            <div className="sidebar-plugin-card" key={key}>
+            <div
+              className="sidebar-plugin-card"
+              key={key}
+              style={view?.accent ? ({ "--plugin-accent": view.accent } as CSSProperties) : undefined}
+            >
               <div className="sidebar-plugin-head">
                 <span className="sidebar-plugin-title" title={title}>
                   {title}
@@ -281,6 +290,7 @@ export function SidebarPluginWidgets({
           onClose={() => {
             setOpenPanel(null);
             void refresh();
+            onDataChanged?.();
           }}
         >
           <PluginPanelView
@@ -292,8 +302,12 @@ export function SidebarPluginWidgets({
             onBack={() => {
               setOpenPanel(null);
               void refresh();
+              onDataChanged?.();
             }}
-            onActionComplete={() => void refresh()}
+            onActionComplete={() => {
+              void refresh();
+              onDataChanged?.();
+            }}
             onConversationOpen={(conversationId) => {
               onSelect(conversationId);
               setOpenPanel(null);

@@ -824,6 +824,7 @@ export class PluginManager {
           enabled: false,
           panels: [],
           sidebar: [],
+          connections: [],
           harnesses: [],
           harnessErrors: [],
           harnessFiles: [],
@@ -851,6 +852,7 @@ export class PluginManager {
       enabled: plugin.enabled,
       panels: (plugin.panels || []).map((panel) => ({ ...panel })),
       sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
+      connections: (plugin.connections || []).map((item) => ({ ...item })),
       harnesses: (plugin.harnesses || []).map((harness) => ({
         id: harness.id,
         kind: harness.kind,
@@ -930,6 +932,66 @@ export class PluginManager {
    * restart time. A harness whose adapter file disappeared or changed is
    * skipped and reported in `errors` instead of being synced.
    */
+  updatePluginHarnesses(pluginId, rawHarnesses) {
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin || plugin.status !== "active") return;
+    const others = this.plugins.filter((item) => item.id !== pluginId && item.status === "active");
+    const acceptedIds = new Map();
+    const acceptedKinds = new Map();
+    let acceptedTotal = 0;
+    for (const other of others) {
+      for (const harness of Array.isArray(other.harnesses) ? other.harnesses : []) {
+        if (!harness || typeof harness.id !== "string" || typeof harness.kind !== "string") continue;
+        acceptedIds.set(harness.id, other.id);
+        acceptedKinds.set(harness.kind, other.id);
+        acceptedTotal += 1;
+      }
+    }
+    plugin.harnesses = [];
+    plugin.harnessErrors = [];
+    plugin.harnessFiles = [];
+    const list = Array.isArray(rawHarnesses) ? rawHarnesses : [];
+    for (const raw of list) {
+      const normalized = normalizePluginHarness(plugin, raw);
+      if (!normalized.ok) {
+        plugin.harnessErrors.push(normalized.error);
+        continue;
+      }
+      const { harness, files } = normalized;
+      if (BUILTIN_HARNESS_IDS.has(harness.id) || BUILTIN_HARNESS_IDS.has(harness.kind)) {
+        plugin.harnessErrors.push(
+          `Harness "${harness.id}" 不能使用内置 Harness 的 id 或 kind（${[...BUILTIN_HARNESS_IDS].join(" / ")}）`,
+        );
+        continue;
+      }
+      if (acceptedIds.has(harness.id)) {
+        plugin.harnessErrors.push(
+          `Harness id "${harness.id}" 与插件 "${acceptedIds.get(harness.id)}" 的 Harness 冲突`,
+        );
+        continue;
+      }
+      if (acceptedKinds.has(harness.kind)) {
+        plugin.harnessErrors.push(
+          `Harness kind "${harness.kind}" 与插件 "${acceptedKinds.get(harness.kind)}" 的 Harness 冲突`,
+        );
+        continue;
+      }
+      if (acceptedTotal >= MAX_PLUGIN_HARNESSES) {
+        plugin.harnessErrors.push(
+          `插件 Harness 总数超过上限 ${MAX_PLUGIN_HARNESSES}，已忽略 "${harness.id}"`,
+        );
+        continue;
+      }
+      acceptedIds.set(harness.id, plugin.id);
+      acceptedKinds.set(harness.kind, plugin.id);
+      acceptedTotal += 1;
+      plugin.harnesses.push(harness);
+      plugin.harnessFiles.push({ id: harness.id, files });
+    }
+    this.emitChange();
+    this.emitHarnessChange();
+  }
+
   harnessContributions() {
     const items = [];
     const errors = [];
@@ -1146,6 +1208,53 @@ export class PluginManager {
       const result = await this.requestHost("sidebar.action", {
         pluginId,
         sidebarId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: "插件返回的操作结果无效" };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async renderConnections(pluginId, connectionId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof connectionId !== "string" || !connectionId) {
+      return { ok: false, error: "缺少连接栏组件 id" };
+    }
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const view = await this.requestHost("connections.render", {
+        pluginId,
+        connectionId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: "插件返回的连接栏数据无效" };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async connectionAction(pluginId, connectionId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof connectionId !== "string" || !connectionId) {
+      return { ok: false, error: "缺少连接栏组件 id" };
+    }
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const result = await this.requestHost("connections.action", {
+        pluginId,
+        connectionId,
         action: action && typeof action === "object" ? action : {},
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
@@ -1448,6 +1557,7 @@ export class PluginManager {
       plugin.error = message;
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.connections = [];
       clearHarnessState(plugin);
     }
     this.activeIds = new Set();
@@ -1469,6 +1579,9 @@ export class PluginManager {
       for (const plugin of active) {
         plugin.status = "failed";
         plugin.error = `插件宿主连续崩溃，已停止自动重启。${detail}`;
+        plugin.panels = [];
+        plugin.sidebar = [];
+        plugin.connections = [];
         clearHarnessState(plugin);
       }
       this.activeIds = new Set();
@@ -1533,6 +1646,7 @@ export class PluginManager {
       if (!plugin.valid) continue;
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.connections = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -1594,6 +1708,8 @@ export class PluginManager {
       if (!message || typeof message !== "object") return;
       if (message.op === "ready") {
         settle({ results: Array.isArray(message.results) ? message.results : [] });
+      } else if (message.op === "harnesses") {
+        this.updatePluginHarnesses(message.pluginId, message.harnesses);
       } else if (message.op === "call") {
         void this.handleCall(child, message);
       } else if (message.op === "response") {
@@ -1683,11 +1799,21 @@ export class PluginManager {
                 description: typeof item.description === "string" ? item.description : "",
               }))
           : [];
+        plugin.connections = Array.isArray(result.connections)
+          ? result.connections
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
         plugin.panels = [];
         plugin.sidebar = [];
+        plugin.connections = [];
         clearHarnessState(plugin);
       }
     }

@@ -214,6 +214,45 @@ function normalizeImportedMessages(input) {
   return out;
 }
 
+function normalizePluginConfigOptions(input) {
+  if (!Array.isArray(input)) return null;
+  const out = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.id !== "string" || !raw.id) continue;
+    const choices = [];
+    const rawChoices = Array.isArray(raw.choices) ? raw.choices : Array.isArray(raw.options) ? raw.options : [];
+    for (const choice of rawChoices) {
+      if (!choice || typeof choice !== "object") continue;
+      const value = typeof choice.value === "string" ? choice.value : typeof choice.id === "string" ? choice.id : null;
+      if (value === null) continue;
+      choices.push({
+        value,
+        name: typeof choice.name === "string" && choice.name ? choice.name : value,
+        description: typeof choice.description === "string" ? choice.description : null,
+      });
+    }
+    out.push({
+      id: raw.id,
+      name: typeof raw.name === "string" && raw.name ? raw.name : raw.id,
+      type: typeof raw.type === "string" ? raw.type : "select",
+      currentValue: raw.currentValue ?? null,
+      choices,
+    });
+  }
+  return out;
+}
+
+function mergePluginConfigOptions(existing, incoming) {
+  const previous = Array.isArray(existing) ? existing : [];
+  const byId = new Map(previous.map((option) => [option?.id, option]));
+  return incoming.map((option) => {
+    const old = byId.get(option.id);
+    if (!old || old.currentValue == null) return option;
+    const allowed = option.choices.some((choice) => choice.value === old.currentValue);
+    return allowed ? { ...option, currentValue: old.currentValue } : option;
+  });
+}
+
 /** Normalize a Host `session.question` payload into the stored pending shape. */
 function normalizePendingQuestion(params) {
   if (!params || typeof params !== "object" || typeof params.requestId !== "string" || !params.requestId) return null;
@@ -3095,8 +3134,19 @@ export class Controller extends EventEmitter {
     if (isPeerConversationId(conversationId)) return this.setSharedOption(conversationId, configId, value);
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
-    const entry = this.runtime.get(conv.id);
-    const rt = this.connectionFor(conv.profileId);
+    let entry = this.runtime.get(conv.id);
+    let rt = this.connectionFor(conv.profileId);
+    if (!entry?.hostSessionId || !rt?.agent) {
+      const blocked = this.conversationBlockedReason(conv);
+      if (blocked) return { ok: false, error: blocked };
+      try {
+        await this.ensureSession(conv);
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
+      entry = this.runtime.get(conv.id);
+      rt = this.connectionFor(conv.profileId);
+    }
     if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "会话未连接" };
     try {
       const result = await rt.agent.request(
@@ -3290,6 +3340,9 @@ export class Controller extends EventEmitter {
           harnessId: conv.harnessId,
           harnessKind: conv.harnessKind,
           nativeSessionId: conv.nativeSessionId || null,
+          pluginId: conv.pluginId || null,
+          pluginConnectionId: conv.pluginConnectionId || null,
+          configOptions: Array.isArray(conv.configOptions) ? conv.configOptions : [],
           status: conv.status,
           updatedAt: conv.updatedAt,
           messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0,
@@ -3317,9 +3370,9 @@ export class Controller extends EventEmitter {
 
   /**
    * Create/update conversations linked to sessions that live in an external
-   * service (used by plugins such as SmartRouter). Linked conversations are
-   * stored without eagerly starting a harness; sendPrompt/ensureSession starts
-   * or resumes the native session on demand.
+   * service. Linked conversations are stored without eagerly starting a
+   * harness; sendPrompt/ensureSession starts or resumes the native session on
+   * demand.
    */
   async syncPluginConversations(pluginId, params) {
     const harnessRequested = typeof params.harnessId === "string" ? params.harnessId.trim() : "";
@@ -3336,6 +3389,8 @@ export class Controller extends EventEmitter {
       return { ok: false, error: "关联会话的工作区路径必须是绝对路径" };
     }
     const workspace = workspaceInput || join(homedir(), ".acp-remote", "workspaces", "plugins", pluginId);
+    const connectionId =
+      typeof params.connectionId === "string" ? params.connectionId.trim().slice(0, 200) : "";
     try {
       mkdirSync(workspace, { recursive: true });
     } catch (error) {
@@ -3354,6 +3409,7 @@ export class Controller extends EventEmitter {
       (item) => item.id === harnessRequested || item.kind === harnessRequested,
     );
     if (!harness || !harness.available) {
+      await this.syncPluginHarnesses(profileId);
       await this.refreshHarnesses(profileId);
       rt = this.connectionFor(profileId);
       harness = (rt?.info?.harnesses || []).find(
@@ -3375,14 +3431,15 @@ export class Controller extends EventEmitter {
       const nativeSessionId = typeof item.nativeSessionId === "string" ? item.nativeSessionId.trim() : "";
       if (!nativeSessionId || nativeSessionId.length > 200 || /[\0\r\n]/.test(nativeSessionId)) continue;
       const rawTitle = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
-      const title = rawTitle || "SmartRouter 会话";
+      const title = rawTitle || "未命名会话";
       const hasMessages = Array.isArray(item.messages);
       const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
+      const configOptions = normalizePluginConfigOptions(item.configOptions);
       const existing = this.state.conversations.find(
         (conv) =>
           conv.profileId === profileId &&
-          harnessKindKey(conv.harnessKind || conv.harnessId) === harnessKindKey(harness.kind) &&
-          conv.nativeSessionId === nativeSessionId,
+          conv.nativeSessionId === nativeSessionId &&
+          (conv.pluginId === pluginId || !conv.pluginId),
       );
       if (!existing) {
         const id = randomUUID();
@@ -3422,9 +3479,13 @@ export class Controller extends EventEmitter {
           errorInfo: null,
           lastSyncedAt: null,
           messages: messages || [],
+          pluginId,
+          pluginConnectionId: connectionId || undefined,
         };
+        this.attachConversationHistory(conv, messages || []);
         this.state.conversations.unshift(conv);
-        if (messages && messages.length) this.persistMessages(conv, messages);
+        if (messages && messages.length) this.writeConversationLog(conv, messages);
+        if (configOptions && configOptions.length) conv.configOptions = configOptions;
         changed = true;
         result.push({ nativeSessionId, conversationId: id, created: true });
         continue;
@@ -3440,6 +3501,33 @@ export class Controller extends EventEmitter {
         updated = true;
       }
       if (existing.titleSource === undefined) existing.titleSource = source;
+      if (!existing.pluginId) existing.pluginId = pluginId;
+      if (existing.workspaceLocal !== workspace || existing.workspaceRemote !== workspace) {
+        existing.workspaceLocal = workspace;
+        existing.workspaceRemote = workspace;
+        updated = true;
+      }
+      if (connectionId && existing.pluginConnectionId !== connectionId) {
+        existing.pluginConnectionId = connectionId;
+        updated = true;
+      }
+      if (
+        existing.harnessId !== harness.id ||
+        existing.harnessKind !== harness.kind ||
+        existing.harnessLabel !== harnessLabelOf(harness)
+      ) {
+        existing.harnessId = harness.id;
+        existing.harnessKind = harness.kind;
+        existing.harnessLabel = harnessLabelOf(harness);
+        updated = true;
+      }
+      if (configOptions && configOptions.length) {
+        const merged = mergePluginConfigOptions(existing.configOptions, configOptions);
+        if (JSON.stringify(existing.configOptions || []) !== JSON.stringify(merged)) {
+          existing.configOptions = merged;
+          updated = true;
+        }
+      }
       const running = existing.status === "running" || existing.status === "starting" || this.runtime.get(existing.id)?.running;
       if (hasMessages && messages && !running) {
         if (messages.length === 0 && existing.messages.length === 0) {
@@ -3523,6 +3611,14 @@ export class Controller extends EventEmitter {
 
   async pluginSidebarAction(pluginId, sidebarId, action, input) {
     return this.pluginManager.sidebarAction(pluginId, sidebarId, action, input);
+  }
+
+  async renderPluginConnections(pluginId, connectionId, input) {
+    return this.pluginManager.renderConnections(pluginId, connectionId, input);
+  }
+
+  async pluginConnectionAction(pluginId, connectionId, action, input) {
+    return this.pluginManager.connectionAction(pluginId, connectionId, action, input);
   }
 
   async listPluginMarket() {

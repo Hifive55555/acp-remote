@@ -377,8 +377,8 @@ function validatePluginInput(input, label = "input") {
 export function validatePluginViewPayload(payload, kind = "panel") {
   const source = requireObject(payload, "插件页面参数");
   const pluginId = requireString(source.pluginId, "插件 ID", { maxLength: MAX_NAME });
-  const idField = kind === "sidebar" ? "sidebarId" : "panelId";
-  const idLabel = kind === "sidebar" ? "侧栏组件 ID" : "面板 ID";
+  const idField = kind === "sidebar" ? "sidebarId" : kind === "connection" ? "connectionId" : "panelId";
+  const idLabel = kind === "sidebar" ? "侧栏组件 ID" : kind === "connection" ? "连接栏组件 ID" : "面板 ID";
   const viewId = requireString(source[idField], idLabel, { maxLength: MAX_NAME });
   const input = validatePluginInput(source.input);
   return { pluginId, [idField]: viewId, input };
@@ -388,8 +388,8 @@ export function validatePluginViewPayload(payload, kind = "panel") {
 export function validatePluginActionPayload(payload, { kind = "panel" } = {}) {
   const source = requireObject(payload, "插件操作参数");
   const pluginId = requireString(source.pluginId, "插件 ID", { maxLength: MAX_NAME });
-  const idField = kind === "sidebar" ? "sidebarId" : "panelId";
-  const idLabel = kind === "sidebar" ? "侧栏组件 ID" : "面板 ID";
+  const idField = kind === "sidebar" ? "sidebarId" : kind === "connection" ? "connectionId" : "panelId";
+  const idLabel = kind === "sidebar" ? "侧栏组件 ID" : kind === "connection" ? "连接栏组件 ID" : "面板 ID";
   const viewId = requireString(source[idField], idLabel, { maxLength: MAX_NAME });
   let action;
   if (source.action !== undefined && source.action !== null) {
