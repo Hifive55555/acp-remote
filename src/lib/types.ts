@@ -325,6 +325,34 @@ export type AppSnapshot = {
   peerSettings: PeerSettings;
 };
 
+export type UpdateStatus =
+  | "idle"
+  | "checking"
+  | "available"
+  | "not-available"
+  | "downloading"
+  | "downloaded"
+  | "installing"
+  | "error"
+  | "unsupported";
+
+export type UpdateState = {
+  currentVersion: string;
+  platform: string;
+  supported: boolean;
+  disabled: boolean;
+  reason: string | null;
+  status: UpdateStatus;
+  availableVersion: string | null;
+  releaseDate: string | null;
+  percent: number | null;
+  transferred: number | null;
+  total: number | null;
+  bytesPerSecond: number | null;
+  error: string | null;
+  lastCheckedAt: string | null;
+};
+
 export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };
 
 export const EMPTY_CONNECTION: Connection = {

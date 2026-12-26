@@ -2063,6 +2063,166 @@ textarea {
   font-size: 12px;
   color: var(--muted-foreground);
 }
+.settings-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+/* About / updates ----------------------------------------------------------- */
+.about-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+.about-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 11px;
+  background: color-mix(in oklab, var(--primary) 11%, var(--card));
+  color: var(--primary);
+}
+.about-info {
+  flex: 1;
+  min-width: 0;
+}
+.about-name {
+  font-size: 14px;
+  font-weight: 650;
+}
+.about-version {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.about-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--warn) 35%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--warn) 9%, transparent);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+}
+.about-platform {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+.update-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.update-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.update-icon.busy {
+  background: color-mix(in oklab, var(--info) 12%, var(--card));
+  color: var(--info);
+}
+.update-icon.done {
+  background: color-mix(in oklab, var(--ok) 11%, var(--card));
+  color: var(--ok);
+}
+.update-icon.error {
+  background: color-mix(in oklab, var(--destructive) 10%, var(--card));
+  color: var(--destructive);
+}
+.update-icon.warn {
+  background: color-mix(in oklab, var(--warn) 11%, var(--card));
+  color: var(--warn);
+}
+.update-info {
+  flex: 1;
+  min-width: 0;
+}
+.update-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.update-sub {
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.update-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.update-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--info);
+  transition: width 0.18s ease;
+}
+.update-progress.done .update-progress-fill {
+  background: var(--ok);
+}
+.update-progress-text,
+.update-meta {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.update-card .banner.update-error {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
 .input,
 .select {
   width: 100%;

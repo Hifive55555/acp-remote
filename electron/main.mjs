@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
-import { startAutoUpdater } from "./lib/updater.mjs";
+import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -14,6 +14,7 @@ app.setName("ACP Remote");
 
 let controller = null;
 let mainWindow = null;
+let updateManager = null;
 
 function stateDir() {
   if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
@@ -94,6 +95,10 @@ function registerIpc() {
   handle("conversation:rename", ({ conversationId, title }) =>
     controller.renameConversation(conversationId, title),
   );
+  handle("app:updateState", () => updateManager?.getState() ?? null);
+  handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
+  handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
+  handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: "更新服务不可用" });
   handle("peer:scan", () => controller.scanPeers());
   handle("peer:beginPair", (input) => controller.beginPeerPair(input));
   handle("peer:confirmPair", (input) => controller.confirmPeerPair(input));
@@ -138,17 +143,19 @@ app.whenReady().then(async () => {
   });
   controller.load();
   Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
+  updateManager = createUpdateManager({
+    autoUpdater: updater.autoUpdater,
+    dialog,
+    getWindow: () => mainWindow,
+    app,
+    isPackaged: app.isPackaged,
+  });
+  updateManager.onState((updateState) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send("update-state", updateState);
+  });
   registerIpc();
   createWindow();
-  if (app.isPackaged) {
-    startAutoUpdater({
-      autoUpdater: updater.autoUpdater,
-      dialog,
-      getWindow: () => mainWindow,
-      app,
-      isPackaged: app.isPackaged,
-    });
-  }
 
   if (process.env.ACP_REMOTE_NO_AUTOCONNECT !== "1") {
     controller.autoConnect().catch(() => {});
@@ -158,6 +165,11 @@ app.whenReady().then(async () => {
 app.on("before-quit", () => {
   try {
     controller?.dispose();
+  } catch {
+    /* ignore */
+  }
+  try {
+    updateManager?.dispose();
   } catch {
     /* ignore */
   }

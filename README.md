@@ -292,7 +292,8 @@ node --test tests/vertical.test.mjs
   ```
 
   推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml` 和 `SHA256SUMS.txt`。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）。
-- **自动更新**：应用启动约 4 秒后会自动检查 GitHub Releases。发现新版本时弹窗询问是否下载；下载完成后再次弹窗，可选择立即重启安装，或选“稍后”在下次退出应用时自动安装。当前版本带预发布后缀（如 `-beta.1`）时也会检查预发布版本，正式版只检查正式发布。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，不自动更新。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
+- **版本管理**：应用版本号以 `package.json` 的 `version` 为准，构建时写入安装包和 `app-update.yml`，发布 tag 必须与之一致（`v` 前缀）。目前没有自动递增版本号或自动生成变更日志的工具，发布前手动修改 `version`、提交、打 tag 并推送。版本号中的预发布后缀同时决定 electron-updater 是否检查预发布版本。
+- **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查 GitHub Releases；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。当前版本带预发布后缀（如 `-beta.1`）时也会检查预发布版本，正式版只检查正式发布。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
 - 当前构建未做 Windows 代码签名。
 
 ## 已知边界

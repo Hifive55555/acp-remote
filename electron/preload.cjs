@@ -5,6 +5,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
   getState: () => ipcRenderer.invoke("app:state"),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
+  getUpdateState: () => ipcRenderer.invoke("app:updateState"),
+  checkForUpdates: () => ipcRenderer.invoke("app:updateCheck"),
+  downloadUpdate: () => ipcRenderer.invoke("app:updateDownload"),
+  installUpdate: () => ipcRenderer.invoke("app:updateInstall"),
   connect: (profile) => ipcRenderer.invoke("host:connect", profile),
   disconnect: (profileId) => ipcRenderer.invoke("host:disconnect", profileId),
   refreshHarnesses: (profileId) => ipcRenderer.invoke("host:refresh", profileId),
@@ -37,5 +41,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
     const listener = (_event, snapshot) => callback(snapshot);
     ipcRenderer.on("state", listener);
     return () => ipcRenderer.removeListener("state", listener);
+  },
+  onUpdateState: (callback) => {
+    const listener = (_event, updateState) => callback(updateState);
+    ipcRenderer.on("update-state", listener);
+    return () => ipcRenderer.removeListener("update-state", listener);
   },
 });

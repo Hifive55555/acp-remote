@@ -4,6 +4,7 @@ import type {
   CreateConversationOptions,
   PeerSettings,
   ServerProfile,
+  UpdateState,
 } from "./types";
 import { EMPTY_PEER_SETTINGS } from "./types";
 
@@ -12,6 +13,10 @@ export type AcpRemoteBridge = {
   getState(): Promise<AppSnapshot>;
   pickDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
+  getUpdateState(): Promise<UpdateState>;
+  checkForUpdates(): Promise<ActionResult>;
+  downloadUpdate(): Promise<ActionResult>;
+  installUpdate(): Promise<ActionResult>;
   connect(profile: ServerProfile): Promise<ActionResult & { info?: unknown }>;
   disconnect(profileId?: string): Promise<ActionResult>;
   refreshHarnesses(profileId?: string): Promise<ActionResult>;
@@ -50,6 +55,7 @@ export type AcpRemoteBridge = {
     title?: string;
   }): Promise<ActionResult & { conversationId?: string }>;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
+  onUpdateState(callback: (state: UpdateState) => void): () => void;
 };
 
 declare global {
@@ -323,6 +329,32 @@ export function createDemoBridge(): AcpRemoteBridge {
     peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: "我的电脑" },
   };
   snapshot = { ...base, connections: [base.connection] };
+  let latestDemoVersion = "0.1.0-beta.2";
+  let updateState: UpdateState = {
+    currentVersion: "0.1.0-beta.1",
+    platform: "linux",
+    supported: true,
+    disabled: false,
+    reason: null,
+    status: "idle",
+    availableVersion: null,
+    releaseDate: null,
+    percent: null,
+    transferred: null,
+    total: null,
+    bytesPerSecond: null,
+    error: null,
+    lastCheckedAt: null,
+  };
+  const updateListeners = new Set<(state: UpdateState) => void>();
+  const emitUpdate = () => {
+    for (const listener of updateListeners) listener({ ...updateState });
+  };
+  const patchUpdate = (changes: Partial<UpdateState>) => {
+    updateState = { ...updateState, ...changes };
+    emitUpdate();
+  };
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const reply = (): Promise<ActionResult> => Promise.resolve({ ok: true });
   const demoUnavailable = (): Promise<ActionResult> => Promise.resolve({ ok: false, error: "演示模式：未连接真实附近电脑" });
   return {
@@ -330,6 +362,61 @@ export function createDemoBridge(): AcpRemoteBridge {
     getState: async () => snapshot,
     pickDirectory: async () => "/home/user/Projects/acp-remote",
     openExternal: async () => ({ ok: true }),
+    getUpdateState: async () => ({ ...updateState }),
+    checkForUpdates: async () => {
+      if (updateState.status === "downloading") return { ok: false, error: "更新正在下载中，请稍候。" };
+      if (updateState.status === "downloaded") return { ok: false, error: "更新已下载，请重启应用完成安装。" };
+      patchUpdate({
+        status: "checking",
+        availableVersion: null,
+        percent: null,
+        transferred: null,
+        total: null,
+        bytesPerSecond: null,
+        error: null,
+      });
+      await wait(450);
+      patchUpdate({
+        status: "available",
+        availableVersion: latestDemoVersion,
+        releaseDate: new Date().toISOString(),
+        lastCheckedAt: new Date().toISOString(),
+      });
+      return { ok: true };
+    },
+    downloadUpdate: async () => {
+      if (updateState.status !== "available") return { ok: false, error: "当前没有可下载的更新。" };
+      const total = 127065991;
+      patchUpdate({ status: "downloading", error: null, percent: 0, transferred: 0, total, bytesPerSecond: null });
+      for (const percent of [8, 27, 54, 78, 100]) {
+        await wait(280);
+        patchUpdate({
+          percent,
+          transferred: Math.round((total * percent) / 100),
+          bytesPerSecond: 2_400_000,
+        });
+      }
+      patchUpdate({ status: "downloaded", percent: 100, transferred: total, bytesPerSecond: null });
+      return { ok: true };
+    },
+    installUpdate: async () => {
+      if (updateState.status !== "downloaded") return { ok: false, error: "更新尚未下载完成，无法安装。" };
+      const nextVersion = updateState.availableVersion;
+      patchUpdate({ status: "installing", error: null });
+      await wait(600);
+      patchUpdate({
+        currentVersion: nextVersion ?? updateState.currentVersion,
+        status: "not-available",
+        availableVersion: null,
+        releaseDate: null,
+        percent: null,
+        transferred: null,
+        total: null,
+        bytesPerSecond: null,
+      });
+      latestDemoVersion = "0.1.0-beta.3";
+      return { ok: true };
+    },
     connect: async () => {
       snapshot = { ...snapshot };
       emit();
@@ -401,6 +488,10 @@ export function createDemoBridge(): AcpRemoteBridge {
     onState: (callback) => {
       listeners.add(callback);
       return () => listeners.delete(callback);
+    },
+    onUpdateState: (callback) => {
+      updateListeners.add(callback);
+      return () => updateListeners.delete(callback);
     },
   };
 }
