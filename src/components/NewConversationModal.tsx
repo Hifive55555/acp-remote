@@ -124,7 +124,7 @@ export function NewConversationModal({
         }
       >
         <div className="hint-box">
-          当前没有已连接的 Host。请在左侧或「服务器设置」中连接一个服务器后再新建对话。
+          当前没有已连接的 Host。请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」中连接一个服务器后再新建对话。
         </div>
       </Modal>
     );
@@ -259,7 +259,7 @@ export function NewConversationModal({
           }))}
         />
         <div className="field-hint">
-          只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先在「服务器设置」里连接它。
+          只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」里连接它。
         </div>
       </div>
 

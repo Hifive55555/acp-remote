@@ -9,6 +9,7 @@ export function Modal({
   children,
   footer,
   wide,
+  settings,
 }: {
   title: string;
   subtitle?: string;
@@ -16,6 +17,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  settings?: boolean;
 }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -31,7 +33,12 @@ export function Modal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        className={`modal ${wide ? "wide" : ""} ${settings ? "settings" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
         <div className="modal-head">
           <div>
             <div className="modal-title">{title}</div>

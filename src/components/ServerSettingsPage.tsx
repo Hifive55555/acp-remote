@@ -1,24 +1,18 @@
-import { AlertTriangle, KeyRound, Server, Wifi } from "lucide-react";
+import { KeyRound, Server, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
-import { Modal, Spinner } from "./ui";
+import { Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
 import { Dropdown } from "./Dropdown";
 
 type Mode = "alias" | "manual";
 
-export function ServerModal({
-  open,
+export function ServerSettingsPage({
   snapshot,
-  onClose,
   onConnect,
-  onDisconnect,
 }: {
-  open: boolean;
   snapshot: AppSnapshot;
-  onClose: () => void;
   onConnect: (profile: ServerProfile) => Promise<ActionResult>;
-  onDisconnect: (profileId: string) => Promise<ActionResult>;
 }) {
   const { connections, connection, profiles, sshAliases } = snapshot;
   const [mode, setMode] = useState<Mode>("manual");
@@ -28,14 +22,11 @@ export function ServerModal({
   const [user, setUser] = useState("");
   const [identityFile, setIdentityFile] = useState("");
   const [name, setName] = useState("");
-  const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busy = submittingId !== null;
 
   useEffect(() => {
-    if (!open) return;
     setError(null);
-    setSubmittingId(null);
     if (sshAliases.length > 0) {
       setMode("alias");
       setAlias(sshAliases[0].alias);
@@ -43,35 +34,13 @@ export function ServerModal({
       setMode("manual");
       setAlias("");
     }
+    // Only seed the form when the page opens; later snapshots must not reset edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  if (!open) return null;
-
-  const connectSaved = async (profile: ServerProfile) => {
-    setSubmittingId(profile.id);
-    setError(null);
-    try {
-      const result = await onConnect(profile);
-      if (!result.ok) setError(result.error || "连接失败");
-    } finally {
-      setSubmittingId(null);
-    }
-  };
-
-  const disconnectSaved = async (profile: ServerProfile) => {
-    setSubmittingId(`disconnect-${profile.id}`);
-    setError(null);
-    try {
-      const result = await onDisconnect(profile.id);
-      if (!result.ok) setError(result.error || "断开失败");
-    } finally {
-      setSubmittingId(null);
-    }
-  };
+  }, []);
 
   const connectNew = async () => {
-    setSubmittingId("__new__");
+    if (submitting) return;
+    setSubmitting(true);
     setError(null);
     const profile: ServerProfile = {
       id: "",
@@ -87,30 +56,14 @@ export function ServerModal({
       const result = await onConnect(profile);
       if (!result.ok) setError(result.error || "连接失败");
     } finally {
-      setSubmittingId(null);
+      setSubmitting(false);
     }
   };
 
-  const canSubmit =
-    !busy && (mode === "alias" ? Boolean(alias.trim()) : Boolean(host.trim()));
+  const canSubmit = !submitting && (mode === "alias" ? Boolean(alias.trim()) : Boolean(host.trim()));
 
   return (
-    <Modal
-      title="服务器设置"
-      subtitle="可同时连接多个服务器；对话固定在创建它的 Host 上运行"
-      onClose={busy ? () => {} : onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose} disabled={busy}>
-            取消
-          </button>
-          <button className="btn primary" onClick={() => void connectNew()} disabled={!canSubmit}>
-            {submittingId === "__new__" ? <Spinner size={13} /> : <Server size={13} />}
-            保存并连接
-          </button>
-        </>
-      }
-    >
+    <>
       {profiles.length > 0 ? (
         <div className="field">
           <div className="field-label">已保存的服务器</div>
@@ -123,7 +76,6 @@ export function ServerModal({
               const status = conn?.status || "offline";
               const online = status === "online";
               const connecting = status === "connecting";
-              const disconnecting = submittingId === `disconnect-${profile.id}`;
               return (
                 <div key={profile.id} className={`profile-item ${active ? "active" : ""}`}>
                   <span className="workspace-icon">
@@ -146,28 +98,13 @@ export function ServerModal({
                             : " · 未连接"}
                     </div>
                   </div>
-                  {online ? (
-                    <button
-                      className="btn sm"
-                      disabled={busy}
-                      onClick={() => void disconnectSaved(profile)}
-                    >
-                      {disconnecting ? <Spinner size={12} /> : <Wifi size={12} />}
-                      断开
-                    </button>
-                  ) : (
-                    <button
-                      className="btn sm primary"
-                      disabled={busy || connecting}
-                      onClick={() => void connectSaved(profile)}
-                    >
-                      {submittingId === profile.id || connecting ? <Spinner size={12} /> : null}
-                      {connecting ? "连接中" : status === "error" ? "重试" : "连接"}
-                    </button>
-                  )}
+                  {online ? <Wifi size={13} style={{ color: "var(--ok)", flex: "none" }} /> : null}
                 </div>
               );
             })}
+          </div>
+          <div className="field-hint">
+            连接、断开与刷新 Harness 请点击左侧连接栏中的服务器图标；每个连接的单独设置都在图标的悬浮窗口中。
           </div>
         </div>
       ) : null}
@@ -175,10 +112,10 @@ export function ServerModal({
       <div className="field">
         <div className="field-label">添加服务器</div>
         <div className="segmented">
-          <button className={mode === "alias" ? "active" : ""} onClick={() => setMode("alias")} disabled={busy}>
+          <button className={mode === "alias" ? "active" : ""} onClick={() => setMode("alias")} disabled={submitting}>
             SSH 配置别名
           </button>
-          <button className={mode === "manual" ? "active" : ""} onClick={() => setMode("manual")} disabled={busy}>
+          <button className={mode === "manual" ? "active" : ""} onClick={() => setMode("manual")} disabled={submitting}>
             手动连接
           </button>
         </div>
@@ -195,7 +132,7 @@ export function ServerModal({
               className="select"
               value={alias}
               onChange={setAlias}
-              disabled={busy}
+              disabled={submitting}
               ariaLabel="SSH 别名"
               options={sshAliases.map((item) => ({
                 value: item.alias,
@@ -223,7 +160,7 @@ export function ServerModal({
               value={host}
               onChange={(event) => setHost(event.target.value)}
               placeholder="例如 125.40.95.125 或 server.example.com"
-              disabled={busy}
+              disabled={submitting}
               autoFocus
             />
           </div>
@@ -238,7 +175,7 @@ export function ServerModal({
                 value={user}
                 onChange={(event) => setUser(event.target.value)}
                 placeholder="默认使用 ssh 配置/当前用户"
-                disabled={busy}
+                disabled={submitting}
               />
             </div>
             <div className="field">
@@ -251,7 +188,7 @@ export function ServerModal({
                 value={port}
                 onChange={(event) => setPort(event.target.value.replace(/[^0-9]/g, ""))}
                 placeholder="22"
-                disabled={busy}
+                disabled={submitting}
               />
             </div>
           </div>
@@ -265,7 +202,7 @@ export function ServerModal({
               value={identityFile}
               onChange={(event) => setIdentityFile(event.target.value)}
               placeholder="留空使用 ssh 默认密钥，例如 ~/.ssh/id_ed25519"
-              disabled={busy}
+              disabled={submitting}
             />
             <div className="field-hint">
               <KeyRound size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
@@ -285,13 +222,18 @@ export function ServerModal({
           value={name}
           onChange={(event) => setName(event.target.value)}
           placeholder="例如 我的服务器"
-          disabled={busy}
+          disabled={submitting}
         />
       </div>
 
-      {error ? (
-        <ErrorBanner error={error} />
-      ) : null}
-    </Modal>
+      {error ? <ErrorBanner error={error} /> : null}
+
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <button className="btn primary" onClick={() => void connectNew()} disabled={!canSubmit}>
+          {submitting ? <Spinner size={13} /> : <Server size={13} />}
+          保存并连接
+        </button>
+      </div>
+    </>
   );
 }
