@@ -372,6 +372,7 @@ test("plugin runtime: normalizePluginHarness validates adapter containment, limi
     supportsOnlyA: true,
     onlyA: { args: ["--only-a"], env: { PLUGIN_TEST_ONLY_A: "1" } },
     secrets: { MOCK_SECRET: "mockKey" },
+    pluginConnectionId: "conn-a",
     ignoredUnknownField: { anything: true },
   });
   assert.deepEqual(valid.harness, {
@@ -386,6 +387,7 @@ test("plugin runtime: normalizePluginHarness validates adapter containment, limi
     onlyA: { args: ["--only-a"], env: { PLUGIN_TEST_ONLY_A: "1" } },
     adapter: { entry: "adapter.mjs" },
     secrets: { MOCK_SECRET: "mockKey" },
+    pluginConnectionId: "conn-a",
   });
   assert.equal("ignoredUnknownField" in valid.harness, false);
   assert.deepEqual(valid.files.map((file) => file.path).sort(), ["adapter.mjs", "lib/helper.mjs"]);
@@ -440,6 +442,22 @@ test("plugin runtime: normalizePluginHarness validates adapter containment, limi
   bad({ id: "bad-onlya", kind: "bad-onlya", name: "Bad OnlyA", command: "node", supportsOnlyA: true }, /onlyA/);
   bad({ id: "adapter-cmd", kind: "adapter-cmd", name: "Adapter Cmd", command: "node", adapter: { entry: "adapter.mjs" } }, /使用 adapter 时不能提供 command/);
   bad({ id: "no-source", kind: "no-source", name: "No Source" }, /adapter 或非空 command/);
+  bad(
+    { id: "bad-conn", kind: "bad-conn", name: "Bad Conn", command: "node", pluginConnectionId: "" },
+    /pluginConnectionId/,
+  );
+  bad(
+    { id: "bad-conn-type", kind: "bad-conn-type", name: "Bad Conn Type", command: "node", pluginConnectionId: 7 },
+    /pluginConnectionId/,
+  );
+  bad(
+    { id: "bad-conn-long", kind: "bad-conn-long", name: "Bad Conn Long", command: "node", pluginConnectionId: "x".repeat(201) },
+    /pluginConnectionId/,
+  );
+  bad(
+    { id: "bad-conn-ctrl", kind: "bad-conn-ctrl", name: "Bad Conn Ctrl", command: "node", pluginConnectionId: "a\nb" },
+    /pluginConnectionId/,
+  );
 });
 
 test("plugin manager: contributions, file sha, secrets, change detection and listener lifecycle", async (t) => {

@@ -2416,6 +2416,16 @@ export class Controller extends EventEmitter {
         return { ok: false, error: errorMessage(error) };
       }
     }
+    // Conversations created from the regular “新对话” dialog with a
+    // plugin-contributed harness belong to that plugin's connection scope right
+    // away, so plugin-scoped sidebars show them without waiting for a sync.
+    // Their workspace was chosen by the user and must not be moved later.
+    const pluginId =
+      typeof harness.pluginId === "string" && harness.pluginId ? harness.pluginId : undefined;
+    const pluginConnectionId =
+      typeof harness.pluginConnectionId === "string" && harness.pluginConnectionId
+        ? harness.pluginConnectionId
+        : undefined;
     const conv = {
       id,
       title: (title && title.trim()) || (localDir ? basename(localDir) : basename(remoteDir)) || "新会话",
@@ -2432,6 +2442,9 @@ export class Controller extends EventEmitter {
       envAllow: env,
       workspaceLocal: localDir,
       workspaceRemote: remoteDir,
+      ...(pluginId ? { pluginId } : {}),
+      ...(pluginConnectionId ? { pluginConnectionId } : {}),
+      ...(pluginId ? { pluginWorkspacePinned: true } : {}),
       nativeSessionId: null,
       nativeSessions: {},
       agentInfo: null,
@@ -3282,6 +3295,30 @@ export class Controller extends EventEmitter {
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
+    // Plugins need the linked session identity to clean up external state
+    // (for example archiving a SmartRouter session); capture it before the
+    // conversation object disappears from state.
+    const deletedSnapshot = this.pluginConversationSnapshot(conv);
+    // A native plugin session can have both a user-created conversation and an
+    // older auto-mirrored duplicate. Deleting either one removes the stale
+    // plugin mirrors too, so the deleted session cannot reappear as a mirror
+    // and the plugin's conversation.deleted handler sees that no conversation
+    // for the native session remains.
+    const staleMirrors = conv.nativeSessionId
+      ? this.state.conversations.filter(
+          (item) =>
+            item &&
+            item.id !== conv.id &&
+            item.nativeSessionId === conv.nativeSessionId &&
+            item.pluginId &&
+            item.pluginId === conv.pluginId &&
+            !item.pluginWorkspacePinned &&
+            item.status !== "running" &&
+            item.status !== "starting" &&
+            !this.runtime.get(item.id)?.running &&
+            !this.deletingConversations.has(item),
+        )
+      : [];
     this.deletingConversations.add(conv);
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
@@ -3310,10 +3347,16 @@ export class Controller extends EventEmitter {
     } catch {
       /* the log may not exist yet */
     }
+    for (const mirror of staleMirrors) {
+      await this.removeStalePluginConversation(mirror);
+    }
     this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
-    this.emitPluginEvent("conversation.deleted", { conversationId });
+    this.emitPluginEvent("conversation.deleted", {
+      conversationId,
+      conversation: deletedSnapshot,
+    });
     return { ok: true };
   }
 
@@ -3423,6 +3466,15 @@ export class Controller extends EventEmitter {
       id: conv.id,
       title: conv.title,
       titleSource: conv.titleSource || "manual",
+      profileId: conv.profileId || null,
+      local: Boolean(conv.local),
+      harnessId: conv.harnessId || null,
+      harnessKind: conv.harnessKind || null,
+      nativeSessionId: conv.nativeSessionId || null,
+      pluginId: conv.pluginId || null,
+      pluginConnectionId: conv.pluginConnectionId || null,
+      workspaceLocal: conv.workspaceLocal || null,
+      workspaceRemote: conv.workspaceRemote || null,
     };
   }
 
@@ -3454,11 +3506,16 @@ export class Controller extends EventEmitter {
           profileId: conv.profileId,
           harnessId: conv.harnessId,
           harnessKind: conv.harnessKind,
+          harnessLabel: conv.harnessLabel || null,
           nativeSessionId: conv.nativeSessionId || null,
           pluginId: conv.pluginId || null,
           pluginConnectionId: conv.pluginConnectionId || null,
+          pluginWorkspacePinned: Boolean(conv.pluginWorkspacePinned),
+          workspaceLocal: conv.workspaceLocal || null,
+          workspaceRemote: conv.workspaceRemote || null,
           configOptions: Array.isArray(conv.configOptions) ? conv.configOptions : [],
           status: conv.status,
+          createdAt: conv.createdAt,
           updatedAt: conv.updatedAt,
           messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0,
         })),
@@ -3541,6 +3598,44 @@ export class Controller extends EventEmitter {
     const source = `plugin:${pluginId}`;
     const result = [];
     let changed = false;
+    // Pick the conversation that should represent a native session when more
+    // than one exists (for example a user-created conversation from “新对话”
+    // plus an older auto-mirrored one). User-created/pinned conversations win,
+    // then the one with more imported history, then the most recently updated.
+    const preferExistingConversation = (a, b) => {
+      const aPinned = Boolean(a.pluginWorkspacePinned) || !a.pluginId;
+      const bPinned = Boolean(b.pluginWorkspacePinned) || !b.pluginId;
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+      if (Boolean(a.pluginId) !== Boolean(b.pluginId)) return a.pluginId ? 1 : -1;
+      const aMessages = Number.isInteger(a.messageCount) ? a.messageCount : 0;
+      const bMessages = Number.isInteger(b.messageCount) ? b.messageCount : 0;
+      if (aMessages !== bMessages) return bMessages - aMessages;
+      return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+    };
+    const matchesNativeSession = (conv, nativeSessionId) => {
+      if (!conv || typeof conv.id !== "string" || !conv.id) return false;
+      if (typeof conv.nativeSessionId !== "string" || !conv.nativeSessionId) return false;
+      if (conv.nativeSessionId !== nativeSessionId) return false;
+      if (conv.pluginId) {
+        if (conv.pluginId !== pluginId) return false;
+        if (connectionId && conv.pluginConnectionId && conv.pluginConnectionId !== connectionId) {
+          return false;
+        }
+        return true;
+      }
+      // A conversation created from the regular “新对话” dialog with this
+      // plugin's harness has no pluginId yet. Adopt it instead of creating a
+      // duplicate mirror; require the harness to match so unrelated harnesses
+      // with a colliding native id are never touched.
+      const harnessId = typeof conv.harnessId === "string" ? conv.harnessId : "";
+      const harnessKind = typeof conv.harnessKind === "string" ? conv.harnessKind : "";
+      const harnessMatches =
+        harnessId === harness.id ||
+        harnessId === harness.kind ||
+        harnessKind === harness.id ||
+        harnessKind === harness.kind;
+      return harnessMatches;
+    };
     for (const item of sessions) {
       if (!item || typeof item !== "object") continue;
       const nativeSessionId = typeof item.nativeSessionId === "string" ? item.nativeSessionId.trim() : "";
@@ -3550,12 +3645,10 @@ export class Controller extends EventEmitter {
       const hasMessages = Array.isArray(item.messages);
       const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
       const configOptions = normalizePluginConfigOptions(item.configOptions);
-      const existing = this.state.conversations.find(
-        (conv) =>
-          conv.profileId === profileId &&
-          conv.nativeSessionId === nativeSessionId &&
-          (conv.pluginId === pluginId || !conv.pluginId),
+      const candidates = this.state.conversations.filter((conv) =>
+        matchesNativeSession(conv, nativeSessionId),
       );
+      const existing = candidates.length ? candidates.slice().sort(preferExistingConversation)[0] : null;
       if (!existing) {
         const id = randomUUID();
         const conv = {
@@ -3596,6 +3689,7 @@ export class Controller extends EventEmitter {
           messages: messages || [],
           pluginId,
           pluginConnectionId: connectionId || undefined,
+          pluginWorkspacePinned: false,
         };
         this.attachConversationHistory(conv, messages || []);
         this.state.conversations.unshift(conv);
@@ -3605,6 +3699,8 @@ export class Controller extends EventEmitter {
         result.push({ nativeSessionId, conversationId: id, created: true });
         continue;
       }
+      const wasLinked = existing.pluginId === pluginId;
+      const targetIsLocal = existing.profileId === profileId;
       let updated = false;
       if (
         title &&
@@ -3616,50 +3712,85 @@ export class Controller extends EventEmitter {
         updated = true;
       }
       if (existing.titleSource === undefined) existing.titleSource = source;
-      if (!existing.pluginId) existing.pluginId = pluginId;
-      if (existing.workspaceLocal !== workspace || existing.workspaceRemote !== workspace) {
-        existing.workspaceLocal = workspace;
-        existing.workspaceRemote = workspace;
+      // Adopting a conversation the user created keeps their Host and
+      // workspace choices: the workspace is pinned so later syncs only update
+      // the plugin/connection scope.
+      if (!existing.pluginId) {
+        existing.pluginId = pluginId;
+        existing.pluginWorkspacePinned = true;
         updated = true;
       }
       if (connectionId && existing.pluginConnectionId !== connectionId) {
         existing.pluginConnectionId = connectionId;
         updated = true;
       }
+      // Only the conversations this plugin created (or adopted while local)
+      // follow the SmartRouter project-bound workspace. Remote-host
+      // conversations keep their own local/remote workspace pair.
       if (
-        existing.harnessId !== harness.id ||
-        existing.harnessKind !== harness.kind ||
-        existing.harnessLabel !== harnessLabelOf(harness)
+        targetIsLocal &&
+        wasLinked &&
+        !existing.pluginWorkspacePinned &&
+        (existing.workspaceLocal !== workspace || existing.workspaceRemote !== workspace)
       ) {
-        existing.harnessId = harness.id;
-        existing.harnessKind = harness.kind;
-        existing.harnessLabel = harnessLabelOf(harness);
+        existing.workspaceLocal = workspace;
+        existing.workspaceRemote = workspace;
         updated = true;
       }
-      if (configOptions && configOptions.length) {
-        const merged = mergePluginConfigOptions(existing.configOptions, configOptions);
-        if (JSON.stringify(existing.configOptions || []) !== JSON.stringify(merged)) {
-          existing.configOptions = merged;
+      if (targetIsLocal) {
+        if (
+          existing.harnessId !== harness.id ||
+          existing.harnessKind !== harness.kind ||
+          existing.harnessLabel !== harnessLabelOf(harness)
+        ) {
+          existing.harnessId = harness.id;
+          existing.harnessKind = harness.kind;
+          existing.harnessLabel = harnessLabelOf(harness);
           updated = true;
         }
-      }
-      const running = existing.status === "running" || existing.status === "starting" || this.runtime.get(existing.id)?.running;
-      if (hasMessages && messages && !running) {
-        if (messages.length === 0 && existing.messages.length === 0) {
-          /* nothing to import */
-        } else if (existing.messages.length === 0 || item.replaceMessages === true) {
-          existing.messages = messages;
-          this.writeConversationLog(existing, messages);
-          setNativeSessionEntry(existing, profileId, {
-            nativeSessionId,
-            watermark: messages.length,
-            harnessKind: existing.harnessKind || harness.kind,
-          });
-          existing.updatedAt = nowIso();
-          updated = true;
+        if (configOptions && configOptions.length) {
+          const merged = mergePluginConfigOptions(existing.configOptions, configOptions);
+          if (JSON.stringify(existing.configOptions || []) !== JSON.stringify(merged)) {
+            existing.configOptions = merged;
+            updated = true;
+          }
+        }
+        const running = existing.status === "running" || existing.status === "starting" || this.runtime.get(existing.id)?.running;
+        if (hasMessages && messages && !running) {
+          if (messages.length === 0 && existing.messages.length === 0) {
+            /* nothing to import */
+          } else if (existing.messages.length === 0 || item.replaceMessages === true) {
+            existing.messages = messages;
+            this.writeConversationLog(existing, messages);
+            setNativeSessionEntry(existing, profileId, {
+              nativeSessionId,
+              watermark: messages.length,
+              harnessKind: existing.harnessKind || harness.kind,
+            });
+            existing.updatedAt = nowIso();
+            updated = true;
+          }
         }
       }
       if (updated) changed = true;
+      // A user-created conversation adopted above makes an older plugin-created
+      // local mirror of the same SmartRouter session redundant. Drop that stale
+      // mirror without archiving the gateway session (the adopted conversation
+      // still uses it).
+      for (const other of candidates) {
+        if (other === existing) continue;
+        if (other.pluginId !== pluginId || other.profileId !== profileId) continue;
+        if (
+          other.status === "running" ||
+          other.status === "starting" ||
+          this.runtime.get(other.id)?.running ||
+          this.deletingConversations.has(other)
+        ) {
+          continue;
+        }
+        await this.removeStalePluginConversation(other);
+        changed = true;
+      }
       result.push({ nativeSessionId, conversationId: existing.id, created: false });
     }
     if (changed) {
@@ -3668,6 +3799,31 @@ export class Controller extends EventEmitter {
       this.broadcastPeerCatalog();
     }
     return { ok: true, conversations: result };
+  }
+
+  /** Drop a duplicate plugin-created mirror without emitting core/plugin events. */
+  async removeStalePluginConversation(conv) {
+    const entry = this.runtime.get(conv.id);
+    const rt = this.connectionFor(conv.profileId);
+    if (entry?.hostSessionId && rt?.agent) {
+      await rt.agent.request("session.close", { sessionId: entry.hostSessionId }, 10000).catch(() => {});
+    }
+    this.runtime.delete(conv.id);
+    this.endedHostSessionIds.delete(conv.id);
+    this.persistedMessages.delete(conv.id);
+    this.messageCache.delete(conv.id);
+    this.historyOrder = this.historyOrder.filter((id) => id !== conv.id);
+    this.logStats.delete(conv.id);
+    this.messageRevisions.delete(conv.id);
+    for (const [key, pending] of [...this.pendingMessageEvents]) {
+      if (pending.conversationId === conv.id) this.pendingMessageEvents.delete(key);
+    }
+    this.state.conversations = this.state.conversations.filter((item) => item.id !== conv.id);
+    try {
+      unlinkSync(this.conversationLogPath(conv.id));
+    } catch {
+      /* the log may not exist yet */
+    }
   }
 
   async renameConversationByPlugin(pluginId, conversationId, title) {
@@ -3846,6 +4002,7 @@ function publicHostInfo(info) {
       name: h.name,
       source: h.source,
       pluginId: h.pluginId || null,
+      pluginConnectionId: h.pluginConnectionId || null,
       command: h.command,
       args: h.args,
       available: h.available,

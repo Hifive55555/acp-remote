@@ -337,6 +337,12 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
         return json(res, 200, { sessionId: session.id, summary: session.title });
       }
       if (!m[2] && req.method === "DELETE") {
+        // SmartRouter archives a session: it disappears from the project's
+        // session list (the record itself stays on the server).
+        session.archived = true;
+        session.project.sessions = (session.project.sessions || []).filter(
+          (entry) => entry.id !== session.id,
+        );
         return json(res, 200, { sessionId: session.id, archived: true });
       }
     }

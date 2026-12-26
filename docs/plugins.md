@@ -113,7 +113,7 @@ export default async function activate(ctx) {
 | `ctx.on(event, handler)` | 订阅核心事件，返回取消订阅函数；事件名必须是已声明的事件 |
 | `ctx.effect(fn)` | 立即执行 `fn`（可返回清理函数），清理函数在停用时调用 |
 | `ctx.conversations.rename(id, title)` | 显式动作：请求核心修改会话标题，核心负责校验和持久化 |
-| `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、状态等），用于插件查找已关联会话 |
+| `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、宿主、工作区、插件作用域 `pluginId`/`pluginConnectionId`、是否固定工作区 `pluginWorkspacePinned`、状态等），用于插件查找已关联会话 |
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.settings.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件设置页；在「设置 → 插件」中点击插件卡片的「设置」进入，`render` 返回与面板相同的声明式视图模型，`action` 处理表单提交 |
@@ -129,14 +129,16 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 | 事件 | payload |
 | --- | --- |
-| `conversation.created` | `{ conversation: { id, title, titleSource } }` |
-| `conversation.deleted` | `{ conversationId }` |
+| `conversation.created` | `{ conversation: 会话快照 }` |
+| `conversation.deleted` | `{ conversationId, conversation: 会话快照（删除前） }` |
 | `conversation.renamed` | `{ conversationId, title, titleSource }` |
-| `turn.started` | `{ conversationId, turnId, conversation: { id, title, titleSource } }` |
+| `turn.started` | `{ conversationId, turnId, conversation: 会话快照 }` |
 | `turn.completed` | `{ conversationId, turnId, stopReason, conversation: ... }` |
 | `turn.failed` | `{ conversationId, turnId, error, conversation: ... }` |
 | `turn.cancelled` | `{ conversationId, turnId, stopReason, conversation: ... }` |
 | `message.completed` | `{ conversationId, turnId, conversation: ..., message: { id, role, text, at } }` |
+
+会话快照包含 `id`、`title`、`titleSource`、`profileId`、`local`、`harnessId`、`harnessKind`、`nativeSessionId`、`pluginId`、`pluginConnectionId`、`workspaceLocal`、`workspaceRemote`；`conversation.deleted` 在删除前捕获快照，插件可据此清理外部服务里的对应会话。
 
 说明：v1 的 `message.completed` 只发送用户消息和回合结束后的助手最终文本快照，不发送流式 token 事件；后续如果开放流式事件，会做合并/节流，且只用于显示，不回写消息内容。
 
@@ -282,11 +284,12 @@ export default async function activate(ctx) {
 | `onlyA` | 否 | `{ args?: string[], env?: envObject }`；仅当 `envAllow === "A"` 时由 Host 追加参数并合并环境变量。 |
 | `adapter` | 否 | `{ entry: string, files?: string[] }`；文件路径相对插件目录，见 §4.9.2。 |
 | `secrets` | 否 | `{ ENV_NAME: secretKey }`，把环境变量名映射到该插件自己的密钥 key（`ctx.secrets`）；Host 只保存映射，不保存密钥值，见 §4.9.3。 |
+| `pluginConnectionId` | 否 | 插件自定义的连接/作用域 id（≤200 字符，不含控制字符），随描述符同步到 Host。用该 Harness 新建会话时，核心自动把对话标记为 `pluginId` + `pluginConnectionId`，并设置 `pluginWorkspacePinned: true`（用户在「新对话」中选择的工作区和标题不会被插件同步覆盖）；侧栏插件连接范围据此筛选会话。 |
 
 - 未知字段被忽略；所有已启用插件合计最多贡献 **16** 个 Harness。
 - 校验分两层：
   1. `ctx.harnesses.register` 立即同步抛错：贡献不是普通对象；`id`/`kind` 不匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；缺少/空 `name`；同一插件内 `id` 重复；字段类型不对（`description`/`version` 非字符串，`args`/`versionArgs`/`onlyA.args`/`onlyA.env`/`env`/`onlyA`/`adapter`/`secrets` 的形状不对，`adapter.entry` 为空，`adapter.files` 非数组）；同时提供 `adapter` 与 `command`；既没有 `adapter` 也没有非空 `command`；声明 `supportsOnlyA: true` 却没有非空的 `onlyA.args`/`onlyA.env`。这些错误发生在插件 `activate` 阶段，插件会加载失败并显示原因。
-  2. 插件宿主 `ready` 后由核心 `normalizePluginHarness` 校验：`name` 长度（≤120）、`description` 去空白、`version` 长度（≤200 字符，去除首尾空白，不含 NUL/CR/LF）、`args`/`versionArgs`/`onlyA.args` 的条数与每项长度（≤64 项、每项 ≤1000 字符）、`env`/`onlyA.env` 的键与值（≤100 项、键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`、值为标量）、`secrets` 的键与密钥名（≤100 项、密钥名匹配 `^[A-Za-z0-9_.:-]{1,120}$`）、适配器路径语法/越界/符号链接/存在性/普通文件/大小/文件数/总大小，以及跨插件 `id`/`kind` 冲突、全局 16 个上限。这些失败项记入插件的 `harnessErrors` 且不贡献该 Harness，插件本身仍保持启用；Host 在 `harness.sync` 时还会拒绝本次请求内重复的 `id`/`kind`，错误记录到该连接的 `harnessSyncError`。错误信息为中文并尽量指出具体字段/文件。
+  2. 插件宿主 `ready` 后由核心 `normalizePluginHarness` 校验：`name` 长度（≤120）、`description` 去空白、`version` 长度（≤200 字符，去除首尾空白，不含 NUL/CR/LF）、`pluginConnectionId`（非空字符串，≤200 字符，不含控制字符）、`args`/`versionArgs`/`onlyA.args` 的条数与每项长度（≤64 项、每项 ≤1000 字符）、`env`/`onlyA.env` 的键与值（≤100 项、键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`、值为标量）、`secrets` 的键与密钥名（≤100 项、密钥名匹配 `^[A-Za-z0-9_.:-]{1,120}$`）、适配器路径语法/越界/符号链接/存在性/普通文件/大小/文件数/总大小，以及跨插件 `id`/`kind` 冲突、全局 16 个上限。这些失败项记入插件的 `harnessErrors` 且不贡献该 Harness，插件本身仍保持启用；Host 在 `harness.sync` 时还会拒绝本次请求内重复的 `id`/`kind`，错误记录到该连接的 `harnessSyncError`。错误信息为中文并尽量指出具体字段/文件。
 - `register` 返回取消注册函数；在 `ready` 之前取消注册会把它从 `ready.harnesses` 中移除，取消后可以再次注册相同 `id`。插件停用/重载时由宿主自动清理。
 - 插件的 Harness 元数据（`{ id, kind, name, supportsOnlyA, adapter }`）和 `harnessErrors` 会出现在插件管理接口的列表结果中；「设置 → 插件」的插件卡片会显示贡献的 Harness 与无效条目原因。本版不新增 Harness 专属 UI。
 
@@ -348,8 +351,10 @@ export default async function activate(ctx) {
 
 - 在「设置 → 插件 → SmartRouter → 设置」中添加/校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；面板只展示额度，不包含 Key 表单；项目、会话、可用对话类型与额度自动拉取；
 - 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的香蕉黄图标，点击切换当前连接；工作区、侧栏卡片和额度面板随当前连接切换；
-- 每个连接通过 `ctx.harnesses.register` 贡献独立 Harness（`kind: smartrouter-<id>`），适配器文件与密钥映射由核心随 `harness.sync` 同步到 Host；不再手写 `~/.acp-remote/harnesses.json`，也不把 Key 写入适配器配置文件；
+- 每个连接通过 `ctx.harnesses.register` 贡献独立 Harness（`kind: smartrouter-<id>`，并带 `pluginConnectionId: <连接 id>`），适配器文件与密钥映射由核心随 `harness.sync` 同步到 Host；不再手写 `~/.acp-remote/harnesses.json`，也不把 Key 写入适配器配置文件；
 - 插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（工作区取 SmartRouter 项目绑定的本机文件夹：网关 `project.localFolder` 或 Linux 客户端 `linux-folders.json`；未绑定时回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`，同一连接下不同项目可对应不同工作区），导入历史、标题、模型/思考强度/权限模式选项；
+- 从 ACP Remote「新对话」直接用 SmartRouter Harness 创建的会话，会在同步时按原生会话 ID 收编进对应的 SmartRouter 连接作用域：保留用户选择的 Host、工作区与标题，不再生成重复的 `Untitled Session` 镜像；旧的重复插件镜像会在同步时清理（不会归档 SmartRouter 会话）；
+- 在 ACP Remote 删除关联会话时，插件通过 `conversation.deleted` 事件归档对应的 SmartRouter 会话，并在插件密钥里记录本地删除标记（网关暂时不可达时保留标记并在后续同步重试），因此刷新侧栏或下次同步不会把已删除会话重新导入；若同一原生会话还有另一个未删除的 ACP Remote 会话，则只隐藏/清理被删的那条，不归档网关会话；
 - 左侧栏卡片只展示当前连接的额度，面板只展示额度；侧栏「配置」使用 `openSettings: true` 直接打开设置页；会话的模型、思考强度、权限模式选项会随 `chat.send` 发送；
 - 主题色为香蕉黄（连接栏图标、侧栏卡片与面板 `accent`）。
 

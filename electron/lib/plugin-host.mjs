@@ -131,6 +131,9 @@ function normalizeHarnessContribution(contribution) {
   if (contribution.version !== undefined && contribution.version !== null) {
     normalized.version = cloneTransferable(contribution.version);
   }
+  if (contribution.pluginConnectionId !== undefined && contribution.pluginConnectionId !== null) {
+    normalized.pluginConnectionId = cloneTransferable(contribution.pluginConnectionId);
+  }
   if (contribution.env !== undefined && contribution.env !== null) {
     normalized.env = cloneTransferable(contribution.env);
   }

@@ -20,6 +20,8 @@ export const MAX_HARNESS_ARG_CHARS = 1000;
 export const MAX_HARNESS_NAME_CHARS = 120;
 export const MAX_HARNESS_VERSION_CHARS = 200;
 export const MAX_HARNESS_PATH_CHARS = 200;
+/** Optional plugin-defined connection/scope id carried on a harness descriptor. */
+export const MAX_HARNESS_CONNECTION_ID_CHARS = 200;
 
 // The host validates on registration and the manager repeats the same checks
 // before exposing any command data to the renderer.

@@ -315,6 +315,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `onlyA` | 仅插件 Harness 可能带：`{ args: string[], env?: object }`；仅当 `session.create` 的 `envAllow === "A"` 时由 Host **先展开 `args` 中的 `$HOME` / `${HOME}`** 再追加，并合并 `env`。插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`。 |
 | `secrets` | 仅插件 Harness 可能带：`{ ENV名: 插件密钥key }` 映射。Host 只保存映射名，不含密钥值；客户端在 `session.create` 前解析为 `env` 发送。旧客户端忽略该字段，不会注入对应环境变量。 |
 | `pluginId` | 仅插件 Harness：贡献该 Harness 的插件 id。 |
+| `pluginConnectionId` | 仅插件 Harness 可能带：插件自定义的连接/作用域 id（≤200 字符，不含控制字符）。由 `harness.sync` 的 `harness.pluginConnectionId` 原样保留；客户端创建会话时把它写入对话的 `pluginConnectionId`，用于插件连接范围筛选。旧客户端忽略该字段。 |
 | `versionArgs` | 仅插件 Harness：用于版本探测的参数数组（适配器型为描述符声明的值，可能为空；命令型默认 `["--version"]`）。 |
 | `adapterPath` | 仅适配器型插件 Harness：已部署入口文件在 Host 上的绝对路径（调试用；启动所需的 `command`/`args` 已解析）。 |
 
@@ -328,7 +329,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - `pluginVersion`：可选字符串（≤200 字符），写入注册表；省略或 `null` 时记作 `null`。
   - `harness`：公开归一化描述符：
     - 必填 `id`、`kind`（均匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`）、`name`（非空字符串，≤120 字符）。
-    - 可选 `description`（字符串）、`supportsOnlyA`（布尔）、`env`（≤100 项；键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串）、`onlyA`（`{ args?: string[], env?: object }`）、`secrets`（`{ ENV名: 密钥名 }`，≤100 项；密钥名 1–200 字符，不含 NUL/CR/LF）、`version`（非空字符串，≤200 字符）、`versionArgs`（字符串数组）。
+    - 可选 `description`（字符串）、`supportsOnlyA`（布尔）、`env`（≤100 项；键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串）、`onlyA`（`{ args?: string[], env?: object }`）、`secrets`（`{ ENV名: 密钥名 }`，≤100 项；密钥名 1–200 字符，不含 NUL/CR/LF）、`version`（非空字符串，≤200 字符）、`versionArgs`（字符串数组）、`pluginConnectionId`（非空字符串，≤200 字符，不含 NUL/CR/LF/控制字符）。
     - `args`、`versionArgs`、`onlyA.args`：字符串数组，最多 64 项、每项 ≤1000 字符。
     - `command`：不带 `adapter` 时必填的非空字符串；带 `adapter` 时禁止出现（`EINVAL`）。
     - `adapter`：`{ entry, files? }`；`entry` 与 `files` 内的路径必须是安全相对路径（见下）；适配器型 Harness 的 `files` 必须包含 `entry`；若 `adapter.files` 给出，其中的每一项都必须出现在请求的 `files` 中。控制器实际只发送 `{ entry }`。

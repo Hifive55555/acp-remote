@@ -478,6 +478,282 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.ok(Array.isArray(refreshedSidebar.view.bars) && refreshedSidebar.view.bars.length >= 1, "sidebar shows quota bars");
 });
 
+test("SmartRouter adopts conversations created from ACP Remote and keeps deleted sessions deleted", { timeout: 120000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousInsecure = process.env.ACP_SMARTROUTER_INSECURE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.ACP_SMARTROUTER_INSECURE = "1";
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+    if (previousInsecure === undefined) delete process.env.ACP_SMARTROUTER_INSECURE;
+    else process.env.ACP_SMARTROUTER_INSECURE = previousInsecure;
+  });
+
+  const gateway = await startFakeSmartRouter();
+  t.after(() => gateway.close());
+  const workspaceA = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-bound-"));
+  const workspaceB = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-new-"));
+  const project = { projectId: "p-demo", path: "/srv/projects/demo", displayName: "demo", sessions: [], localFolder: workspaceA };
+  gateway.projects.push(project);
+  gateway.makeSession(project, "claude", "sess-old-0001", "旧镜像", []);
+
+  const codec = {
+    encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
+    decrypt: (text) => Buffer.from(text, "base64").toString("utf8"),
+  };
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-state-"));
+  cpSync(pluginDir, join(stateDir, "plugins", "official-smartrouter"), { recursive: true });
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    appVersion: "0.1.0-beta.2",
+    pluginSecretCodec: codec,
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  await controller.setPluginEnabled("official.smartrouter", true);
+
+  const saved = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "config",
+    { type: "submit", id: "config", values: { ticket: gateway.ticket } },
+    {},
+  );
+  assert.equal(saved.ok, true, saved.error);
+  const sidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(sidebar.ok, true, sidebar.error);
+  const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
+  const harnessId = `smartrouter-${ticketId}`;
+  const oldMirror = controller
+    .getSnapshot()
+    .conversations.find((conv) => conv.nativeSessionId === "sess-old-0001");
+  assert.ok(oldMirror, "registered SmartRouter session is mirrored");
+  assert.equal(oldMirror.pluginConnectionId, ticketId);
+  assert.equal(oldMirror.workspaceLocal, workspaceA);
+
+  const smartrouterHarness = (controller.connectionFor("localhost")?.info?.harnesses || []).find(
+    (item) => item.id === harnessId,
+  );
+  assert.equal(smartrouterHarness?.pluginId, "official.smartrouter");
+  assert.equal(
+    smartrouterHarness?.pluginConnectionId,
+    ticketId,
+    "the SmartRouter harness carries its plugin connection scope to the Host",
+  );
+
+  // The user creates a conversation in their own workspace with the SmartRouter harness.
+  const created = await controller.createConversation({
+    harnessId,
+    profileId: "localhost",
+    localWorkspace: workspaceB,
+    filesSide: "A",
+    envAllow: "A",
+    title: "我的新会话",
+  });
+  assert.equal(created.ok, true, created.error);
+  const createdConv = controller.findConversation(created.id);
+  const newNativeId = createdConv.nativeSessionId;
+  assert.ok(newNativeId, "SmartRouter adapter created a native session");
+  assert.equal(createdConv.pluginId, "official.smartrouter");
+  assert.equal(createdConv.pluginConnectionId, ticketId);
+  assert.equal(createdConv.pluginWorkspacePinned, true);
+  assert.equal(createdConv.workspaceLocal, workspaceB);
+
+  // Simulate a conversation created before this change (no plugin scope fields)
+  // plus an older plugin-created mirror for the same native session.
+  delete createdConv.pluginId;
+  delete createdConv.pluginConnectionId;
+  delete createdConv.pluginWorkspacePinned;
+  const mirror = {
+    ...createdConv,
+    id: "99999999-9999-4999-8999-999999999999",
+    title: "Untitled Session",
+    titleSource: "plugin:official.smartrouter",
+    pluginId: "official.smartrouter",
+    pluginConnectionId: ticketId,
+    workspaceLocal: workspaceA,
+    workspaceRemote: workspaceA,
+    nativeSessionId: newNativeId,
+    nativeSessions: {
+      localhost: { nativeSessionId: newNativeId, watermark: 0, harnessKind: `smartrouter-${ticketId}` },
+    },
+  };
+  controller.state.conversations.unshift(mirror);
+  controller.attachConversationHistory(mirror, []);
+
+  // SmartRouter still reports "Untitled Session" for the freshly created
+  // session; the user's title and chosen workspace must win.
+  const gatewaySession = gateway.sessions.get(newNativeId);
+  assert.ok(gatewaySession, "adapter session is recorded on the gateway");
+  gatewaySession.title = "Untitled Session";
+  const listedSession = project.sessions.find((entry) => entry.id === newNativeId);
+  if (listedSession) listedSession.summary = "Untitled Session";
+
+  const refreshed = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(refreshed.ok, true, refreshed.error);
+  const adopted = controller.findConversation(created.id);
+  assert.ok(adopted, "the user-created conversation is kept");
+  assert.equal(adopted.pluginId, "official.smartrouter");
+  assert.equal(adopted.pluginConnectionId, ticketId);
+  assert.equal(adopted.pluginWorkspacePinned, true);
+  assert.equal(adopted.workspaceLocal, workspaceB, "the user's workspace is not rewritten");
+  assert.equal(adopted.title, "我的新会话", "the user's title is not replaced by Untitled Session");
+  assert.equal(controller.findConversation(mirror.id), null, "the redundant plugin mirror is removed");
+  const sameNative = controller
+    .getSnapshot()
+    .conversations.filter((conv) => conv.nativeSessionId === newNativeId);
+  assert.equal(sameNative.length, 1);
+  assert.equal(
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${newNativeId}`,
+    ),
+    false,
+    "removing a redundant mirror must not archive the SmartRouter session",
+  );
+
+  // A conversation created with the SmartRouter harness on another connected
+  // Host (server B) is adopted too: it keeps its Host/workspace and gets the
+  // SmartRouter scope instead of creating a localhost mirror.
+  gateway.makeSession(project, "claude", "sess-remote-0002", "Untitled Session", []);
+  const remoteConvId = "88888888-8888-4888-8888-888888888888";
+  const remoteConv = {
+    ...createdConv,
+    id: remoteConvId,
+    title: "远端新会话",
+    titleSource: "manual",
+    profileId: "server-b",
+    hostName: "服务器 B",
+    local: false,
+    harnessId,
+    harnessKind: `smartrouter-${ticketId}`,
+    harnessLabel: "SmartRouter · 0.3.3",
+    filesSide: "A",
+    envAllow: "AB",
+    workspaceLocal: workspaceB,
+    workspaceRemote: "/root/.acp-remote/workspaces/remote-conv",
+    nativeSessionId: "sess-remote-0002",
+    nativeSessions: {},
+    pluginId: undefined,
+    pluginConnectionId: undefined,
+    pluginWorkspacePinned: undefined,
+    status: "idle",
+    error: null,
+  };
+  controller.state.conversations.push(remoteConv);
+  controller.attachConversationHistory(remoteConv, []);
+  const remoteSync = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(remoteSync.ok, true, remoteSync.error);
+  const adoptedRemote = controller.findConversation(remoteConvId);
+  assert.ok(adoptedRemote, "remote conversation is kept");
+  assert.equal(adoptedRemote.profileId, "server-b", "the Host chosen by the user is preserved");
+  assert.equal(adoptedRemote.pluginId, "official.smartrouter");
+  assert.equal(adoptedRemote.pluginConnectionId, ticketId);
+  assert.equal(adoptedRemote.pluginWorkspacePinned, true);
+  assert.equal(adoptedRemote.workspaceLocal, workspaceB, "remote conversation workspace is untouched");
+  assert.equal(adoptedRemote.workspaceRemote, "/root/.acp-remote/workspaces/remote-conv");
+  assert.equal(
+    controller.getSnapshot().conversations.some(
+      (conv) => conv.nativeSessionId === "sess-remote-0002" && conv.profileId === "localhost",
+    ),
+    false,
+    "no localhost mirror is created for a remote SmartRouter conversation",
+  );
+
+  // Deleting the conversation archives the SmartRouter session so the next
+  // sidebar refresh cannot bring it back.
+  const deleted = await controller.deleteConversation(created.id);
+  assert.equal(deleted.ok, true, deleted.error);
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${newNativeId}`,
+    ),
+  );
+  const afterDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(afterDelete.ok, true, afterDelete.error);
+  assert.equal(
+    controller.findConversation(created.id),
+    null,
+    "a deleted SmartRouter conversation is not recreated by the next sync",
+  );
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === newNativeId),
+    false,
+  );
+  assert.ok(controller.findConversation(oldMirror.id), "unrelated SmartRouter sessions remain");
+
+  // Deleting the mirrored conversation also archives it on the gateway.
+  const deletedMirror = await controller.deleteConversation(oldMirror.id);
+  assert.equal(deletedMirror.ok, true, deletedMirror.error);
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === "/v1/sessions/sess-old-0001",
+    ),
+  );
+  const afterMirrorDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(afterMirrorDelete.ok, true, afterMirrorDelete.error);
+  assert.equal(controller.findConversation(oldMirror.id), null);
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === "sess-old-0001"),
+    false,
+  );
+
+  // Deleting a user-created conversation before any sync adopts it also removes
+  // a stale plugin mirror for the same native session (cascade) and archives
+  // the SmartRouter session, so a later refresh cannot resurrect it.
+  const second = await controller.createConversation({
+    harnessId,
+    profileId: "localhost",
+    localWorkspace: workspaceB,
+    filesSide: "A",
+    envAllow: "A",
+    title: "删除前先镜像",
+  });
+  assert.equal(second.ok, true, second.error);
+  const secondConv = controller.findConversation(second.id);
+  const secondNative = secondConv.nativeSessionId;
+  const staleMirror = {
+    ...secondConv,
+    id: "77777777-7777-4777-8777-777777777777",
+    title: "Untitled Session",
+    titleSource: "plugin:official.smartrouter",
+    pluginId: "official.smartrouter",
+    pluginConnectionId: ticketId,
+    pluginWorkspacePinned: false,
+    workspaceLocal: workspaceA,
+    workspaceRemote: workspaceA,
+  };
+  controller.state.conversations.unshift(staleMirror);
+  controller.attachConversationHistory(staleMirror, []);
+  const deletedSecond = await controller.deleteConversation(second.id);
+  assert.equal(deletedSecond.ok, true, deletedSecond.error);
+  assert.equal(
+    controller.findConversation(staleMirror.id),
+    null,
+    "the stale plugin mirror is removed together with the deleted conversation",
+  );
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${secondNative}`,
+    ),
+  );
+  const afterSecondDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(afterSecondDelete.ok, true, afterSecondDelete.error);
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === secondNative),
+    false,
+    "the deleted conversation is not resurrected as a plugin mirror",
+  );
+});
+
 test("SmartRouter supports multiple saved servers with one active connection and banana theme", { timeout: 120000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-multi-home-"));
