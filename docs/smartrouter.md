@@ -68,7 +68,7 @@ ACP Remote 的关联会话工作区按以下顺序解析：
 1. 在 ACP Remote 的「设置 → 插件 → 插件市场」安装或更新 **SmartRouter**。
 2. 在「设置 → 插件 → SmartRouter → 设置」或左侧栏 SmartRouter 卡片的「配置」中粘贴 `cf2.` Key 并保存；需要多个 SmartRouter 服务器时继续粘贴另一把 Key。
 3. 左侧服务器连接栏出现 SmartRouter 香蕉黄图标；点击图标切换到对应 SmartRouter 服务器，工作区、侧栏卡片额度与额度面板随连接切换。
-4. 会话自动出现在其 SmartRouter 项目绑定的本机工作区下（未绑定时在 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`）；点击会话进入并同步历史。新建会话使用侧栏卡片或面板的「新建会话」，会建在当前连接最近使用的 SmartRouter 项目里，并沿用该项目的工作区。
+4. 会话自动出现在其 SmartRouter 项目绑定的本机工作区下（未绑定时在 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`）；点击会话进入并同步历史。新建会话使用侧栏卡片或面板的「新建会话」，会建在当前连接项目列表最前面的项目里（SmartRouter 按创建时间从新到旧排列），并沿用该项目的工作区。
 5. 在会话输入框上方切换模型、思考强度、权限模式后发送消息即可。
 6. 面板「刷新额度」查询一次当前连接的额度。
 
@@ -84,7 +84,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 ## 范围与已知限制
 
 - **同一时间连接一个 SmartRouter 网关**：与 SmartRouter 桌面客户端一致（可保存多把 Key，但只连接当前一把）；切换连接时不会迁移已有会话，已有会话仍使用创建它的连接对应的 Harness。
-- **工作区绑定来源**：SmartRouter 的 Linux 绑定保存在本机 SmartRouter 客户端数据目录；如果 ACP Remote 与 SmartRouter 客户端不在同一台电脑（或项目绑定的是另一台电脑的 Windows 路径），无法读取时使用回退工作区。当前没有在 ACP Remote 里新建/改绑 SmartRouter 项目的界面；新建会话复用该连接最近使用的项目。
+- **工作区绑定来源**：SmartRouter 的 Linux 绑定保存在本机 SmartRouter 客户端数据目录；如果 ACP Remote 与 SmartRouter 客户端不在同一台电脑（或项目绑定的是另一台电脑的 Windows 路径），无法读取时使用回退工作区。当前没有在 ACP Remote 里新建/改绑 SmartRouter 项目的界面；新建会话复用该连接项目列表最前面的项目。
 - **工作区与执行目录不同**：ACP Remote 工作区取 SmartRouter 项目绑定的本机文件夹，但 SmartRouter 服务端 Agent 的默认工作目录仍是 VPS 项目目录；本机文件访问依赖 SmartRouter 桌面端自己的本机远程控制。
 - **只支持本机 Host**：插件运行在 ACP Remote 的扩展宿主进程里；通过 `ctx.harnesses.register` 贡献的适配器会随 `harness.sync` 同步到所有已连接的 Host，但关联会话目前只在本机 Host 上创建。
 - **历史与同步**：首次同步/打开会话或刷新侧栏卡片时，插件会导入/刷新 SmartRouter 历史；正在运行的会话不会被历史替换。外部新消息按侧栏刷新/连接切换同步。
