@@ -1,16 +1,18 @@
-import { Laptop, Palette, Server } from "lucide-react";
+import { Info, Laptop, Palette, Server } from "lucide-react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal } from "./ui";
 import { PeerSettingsPage } from "./PeerSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
+import { UpdateSettingsPage } from "./UpdateSettingsPage";
 
-export type SettingsTab = "appearance" | "servers" | "peers";
+export type SettingsTab = "appearance" | "servers" | "peers" | "about";
 
 const SETTINGS_TITLES: Record<SettingsTab, { title: string; subtitle: string }> = {
   appearance: { title: "外观", subtitle: "选择应用的浅色或深色外观" },
   servers: { title: "服务器", subtitle: "添加与管理服务器连接" },
   peers: { title: "附近电脑共享", subtitle: "本机共享、局域网发现与新的电脑配对" },
+  about: { title: "关于与更新", subtitle: "查看当前版本、检查更新并安装新版本" },
 };
 
 export function AppSettingsModal({
@@ -77,6 +79,15 @@ export function AppSettingsModal({
             <Laptop size={14} />
             附近电脑共享
           </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === "about" ? "active" : ""}`}
+            aria-current={tab === "about" ? "page" : undefined}
+            onClick={() => onTabChange("about")}
+          >
+            <Info size={14} />
+            关于与更新
+          </button>
         </nav>
         <div className="settings-pane">
           <div className="settings-pane-head">
@@ -110,6 +121,7 @@ export function AppSettingsModal({
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
             {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} /> : null}
+            {tab === "about" ? <UpdateSettingsPage api={api} /> : null}
           </div>
         </div>
       </div>
