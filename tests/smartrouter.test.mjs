@@ -1,18 +1,55 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { makeTicket, parseTicket } from "../plugins/official-smartrouter/client.mjs";
-import { buildConfigOptions } from "../plugins/official-smartrouter/adapter.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { FakeAcpClient, startFakeSmartRouter } from "./smartrouter-fake.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-const adapterPath = join(repoRoot, "plugins/official-smartrouter/adapter.mjs");
-const officialDir = join(repoRoot, "plugins");
 const hostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
+
+/**
+ * The SmartRouter plugin source lives in the independent acp-remote-extensions
+ * repository. Tests resolve it from ACP_REMOTE_SMARTROUTER_PLUGIN_DIR or a
+ * sibling checkout (development) and skip when it is not available.
+ */
+function resolvePluginDir() {
+  const candidates = [
+    process.env.ACP_REMOTE_SMARTROUTER_PLUGIN_DIR,
+    join(repoRoot, "..", "acp-remote-extensions-smartrouter", "plugins", "official-smartrouter"),
+    join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-smartrouter"),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "plugin.json")) && existsSync(join(dir, "adapter.mjs"))) return dir;
+  }
+  return null;
+}
+
+function resolveMarketDir() {
+  const candidates = [
+    process.env.ACP_REMOTE_SMARTROUTER_MARKET_DIR,
+    join(repoRoot, "..", "acp-remote-extensions-smartrouter", "public"),
+    join(repoRoot, "..", "acp-remote-extensions", "public"),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (existsSync(join(dir, "index.json"))) return dir;
+  }
+  return null;
+}
+
+const pluginDir = resolvePluginDir();
+const adapterPath = pluginDir ? join(pluginDir, "adapter.mjs") : "";
+const pluginModules = pluginDir
+  ? {
+      client: await import(pathToFileURL(join(pluginDir, "client.mjs")).href),
+      adapter: await import(pathToFileURL(join(pluginDir, "adapter.mjs")).href),
+    }
+  : null;
+const { makeTicket, parseTicket } = pluginModules?.client ?? {};
+const { buildConfigOptions } = pluginModules?.adapter ?? {};
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -30,7 +67,8 @@ function writeAdapterConfig(dir, config) {
   return file;
 }
 
-test("SmartRouter cf2 ticket parsing and ACP config options", () => {
+test("SmartRouter cf2 ticket parsing and ACP config options", (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const secret = "A".repeat(43);
   const ticket = parseTicket(makeTicket("https://203.0.113.10", secret, "vps"));
   assert.equal(ticket.origin, "https://203.0.113.10");
@@ -59,6 +97,7 @@ test("SmartRouter cf2 ticket parsing and ACP config options", () => {
 });
 
 test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls and cancel", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
   const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-adapter-"));
@@ -131,6 +170,7 @@ test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls 
 });
 
 test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
   const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-perm-"));
@@ -167,6 +207,7 @@ test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 
 });
 
 test("SmartRouter ACP adapter resumes, loads history, and attaches an existing session", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
   const project = { projectId: "p-existing", path: "/srv/projects/demo", displayName: "demo", sessions: [], localFolder: null };
@@ -212,6 +253,7 @@ test("SmartRouter ACP adapter resumes, loads history, and attaches an existing s
 });
 
 test("official SmartRouter plugin saves the Key, registers the harness, and works end-to-end through Controller", { timeout: 120000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-home-"));
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
@@ -239,10 +281,10 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
     decrypt: (text) => Buffer.from(text, "base64").toString("utf8"),
   };
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-state-"));
+  cpSync(pluginDir, join(stateDir, "plugins", "official-smartrouter"), { recursive: true });
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
-    officialPluginsDir: officialDir,
     pluginHostScriptPath: hostScriptPath,
     appVersion: "0.1.0-beta.1",
     pluginSecretCodec: codec,
@@ -251,10 +293,20 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
 
+  const discovered = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
+  assert.ok(discovered, "SmartRouter plugin is discovered");
+  assert.equal(discovered.status, "disabled");
+  const enabled = await controller.setPluginEnabled("official.smartrouter", true);
+  assert.equal(enabled.ok, true, enabled.error);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.ok(plugin, "SmartRouter plugin is discovered");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
+  assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
+  const initialSidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(initialSidebar.ok, true, initialSidebar.error);
+  assert.equal(initialSidebar.view.title, "SmartRouter");
+  assert.ok(JSON.stringify(initialSidebar.view).includes("未配置"));
+  assert.equal(initialSidebar.view.action?.openPanel, "smartrouter");
   const initial = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(initial.ok, true, initial.error);
   assert.ok(JSON.stringify(initial.view).includes("SmartRouter Key"));
@@ -291,6 +343,12 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
   assert.ok(viewText.includes("sess-demo-0001"), "recent SmartRouter sessions are listed");
   assert.ok(viewText.includes("demo"), "projects are listed");
   assert.ok(!viewText.includes(gateway.ticket), "the Key itself never appears in the panel");
+  const sidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(sidebar.ok, true, sidebar.error);
+  assert.equal(sidebar.view.title, "SmartRouter");
+  assert.ok(sidebar.view.subtitle.includes("test-gw"), "sidebar shows the gateway name");
+  assert.ok(Array.isArray(sidebar.view.metrics) && sidebar.view.metrics.length >= 2);
+  assert.equal(sidebar.view.action?.openPanel, "smartrouter");
 
   const attached = await controller.pluginPanelAction(
     "official.smartrouter",
@@ -334,4 +392,57 @@ test("official SmartRouter plugin saves the Key, registers the harness, and work
     {},
   );
   assert.equal(gateway.quotaRefreshCount(), 1, "the quota refresh form calls the gateway");
+  const refreshedSidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(refreshedSidebar.ok, true, refreshedSidebar.error);
+  assert.ok(Array.isArray(refreshedSidebar.view.bars) && refreshedSidebar.view.bars.length >= 1, "sidebar shows quota bars");
+});
+
+test("SmartRouter is installable from the built acp-remote-extensions market", { timeout: 120000 }, async (t) => {
+  const marketDir = resolveMarketDir();
+  if (!marketDir) return t.skip("acp-remote-extensions market output not found");
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const target = join(marketDir, decodeURIComponent(url.pathname).replace(/^\/+/, ""));
+    if (!target.startsWith(marketDir) || !existsSync(target) || !statSync(target).isFile()) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": target.endsWith(".json") ? "application/json" : "application/octet-stream",
+    });
+    res.end(readFileSync(target));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const address = server.address();
+  const marketUrl = `http://127.0.0.1:${address.port}/index.json`;
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-market-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    pluginMarketUrl: marketUrl,
+    appVersion: "0.1.0-beta.1",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const listed = await controller.listPluginMarket();
+  assert.equal(listed.ok, true, listed.error);
+  const entry = listed.plugins.find((item) => item.id === "official.smartrouter");
+  assert.ok(entry, "market index includes official.smartrouter");
+  assert.equal(entry.installed, false);
+  assert.equal(entry.compatible, true);
+
+  const installed = await controller.installPluginFromMarket("official.smartrouter");
+  assert.equal(installed.ok, true, installed.error);
+  assert.equal(installed.version, "0.1.0");
+  const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
+  assert.equal(plugin.status, "active", plugin.error || "");
+  assert.equal(plugin.enabled, true);
+  assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
+  assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 });

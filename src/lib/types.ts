@@ -367,6 +367,7 @@ export type PluginInfo = {
   permissions: string[];
   enabled: boolean;
   panels: PluginPanelMeta[];
+  sidebar?: PluginSidebarMeta[];
   valid: boolean;
   status: "active" | "disabled" | "loading" | "failed" | "invalid";
   error: string | null;
@@ -376,6 +377,42 @@ export type PluginPanelMeta = {
   id: string;
   title: string;
   description?: string;
+};
+
+export type PluginSidebarMeta = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+export type PluginSidebarView = {
+  title?: string;
+  subtitle?: string;
+  metrics?: { label: string; value: string }[];
+  bars?: { label: string; ratio: number | null; caption?: string }[];
+  notice?: { tone?: "info" | "warn" | "error"; text: string };
+  action?: { id: string; label: string; openPanel?: string };
+};
+
+export type PluginMarketEntry = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  apiVersion: number;
+  permissions: string[];
+  publisher: { id?: string | null; name?: string | null; url?: string | null } | null;
+  homepage: string | null;
+  license: string | null;
+  changelog: string | null;
+  publishedAt: string | null;
+  installed: boolean;
+  installedVersion: string | null;
+  enabled: boolean;
+  installedStatus: string | null;
+  updateAvailable: boolean;
+  compatible: boolean;
+  incompatibleReason: string | null;
 };
 
 export type PluginPanelField = {

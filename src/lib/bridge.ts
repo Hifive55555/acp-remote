@@ -3,7 +3,9 @@ import type {
   AppSnapshot,
   CreateConversationOptions,
   PeerSettings,
+  PluginMarketEntry,
   PluginPanelView,
+  PluginSidebarView,
   ServerProfile,
   UpdateState,
 } from "./types";
@@ -42,6 +44,31 @@ export type AcpRemoteBridge = {
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
+  renderPluginSidebar(
+    pluginId: string,
+    sidebarId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginSidebarView }>;
+  pluginSidebarAction(
+    pluginId: string,
+    sidebarId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
+  listPluginMarket(): Promise<
+    ActionResult & {
+      plugins?: PluginMarketEntry[];
+      marketUrl?: string;
+      updatedAt?: string | null;
+      warnings?: string[];
+    }
+  >;
+  installPluginFromMarket(
+    pluginId: string,
+  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string }>;
+  updatePluginFromMarket(
+    pluginId: string,
+  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string }>;
   // Peer / LAN collaboration -------------------------------------------------
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
@@ -353,6 +380,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         permissions: [],
         enabled: true,
         panels: [],
+        sidebar: [],
         valid: true,
         status: "active",
         error: null,
@@ -368,6 +396,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         permissions: ["network"],
         enabled: true,
         panels: [{ id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" }],
+        sidebar: [{ id: "quota", title: "额度公社", description: "今日用量与个人限额" }],
         valid: true,
         status: "active",
         error: null,
@@ -586,6 +615,71 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, view };
     },
     pluginPanelAction: async () => ({ ok: true }),
+    renderPluginSidebar: async (pluginId, sidebarId) => {
+      if (pluginId === "official.quota-commons" && sidebarId === "quota") {
+        return {
+          ok: true,
+          view: {
+            title: "额度公社",
+            subtitle: "今日 · 演示数据",
+            metrics: [
+              { label: "我的费用", value: "¥1.50" },
+              { label: "请求", value: "3" },
+            ],
+            bars: [
+              {
+                label: "DeepSeek · 个人限额",
+                ratio: 0.25,
+                caption: "剩余 ¥7.50",
+              },
+            ],
+            action: { id: "details", label: "详情", openPanel: "quota" },
+          },
+        };
+      }
+      return {
+        ok: true,
+        view: {
+          title: "侧栏插件",
+          subtitle: "演示模式",
+          action: { id: "login", label: "请登录", openPanel: "quota" },
+        },
+      };
+    },
+    pluginSidebarAction: async () => ({ ok: true }),
+    listPluginMarket: async () => {
+      const plugins: PluginMarketEntry[] = [
+        {
+          id: "official.quota-commons",
+          name: "额度公社",
+          version: "0.1.0",
+          description: "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+          apiVersion: 1,
+          permissions: ["network"],
+          publisher: { id: "acp-remote", name: "ACP Remote", url: null },
+          homepage: null,
+          license: "MIT",
+          changelog: null,
+          publishedAt: null,
+          installed: true,
+          installedVersion: "0.1.0",
+          enabled: true,
+          installedStatus: "active",
+          updateAvailable: false,
+          compatible: true,
+          incompatibleReason: null,
+        },
+      ];
+      return {
+        ok: true,
+        marketUrl: "https://extension.hi55555.cn/index.json",
+        updatedAt: null,
+        warnings: [],
+        plugins,
+      };
+    },
+    installPluginFromMarket: async () => ({ ok: false, error: "演示模式：无法安装插件" }),
+    updatePluginFromMarket: async () => ({ ok: false, error: "演示模式：无法更新插件" }),
     createSharedConversation: async () => ({ ok: false, error: "演示模式：无法创建共享会话" }),
     onState: (callback) => {
       listeners.add(callback);

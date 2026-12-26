@@ -1,0 +1,282 @@
+import { AlertTriangle, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { AcpRemoteBridge } from "../lib/bridge";
+import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
+import { PluginPanelView } from "./PluginPanelView";
+import { Modal, Spinner } from "./ui";
+
+type SidebarEntry = {
+  plugin: PluginInfo;
+  sidebar: PluginSidebarMeta;
+};
+
+type ViewState = {
+  loading: boolean;
+  view: PluginSidebarView | null;
+  error: string | null;
+};
+
+function entryKey(pluginId: string, sidebarId: string): string {
+  return `${pluginId}:${sidebarId}`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function SidebarPluginWidgets({
+  snapshot,
+  api,
+}: {
+  snapshot: AppSnapshot;
+  api: AcpRemoteBridge;
+}) {
+  const entries = useMemo<SidebarEntry[]>(() => {
+    const result: SidebarEntry[] = [];
+    for (const plugin of snapshot.plugins ?? []) {
+      if (plugin.status !== "active") continue;
+      for (const sidebar of plugin.sidebar ?? []) {
+        result.push({ plugin, sidebar });
+      }
+    }
+    return result;
+  }, [snapshot.plugins]);
+
+  const entrySignature = entries
+    .map(({ plugin, sidebar }) => `${plugin.id}:${plugin.version}:${sidebar.id}`)
+    .join("|");
+  const [views, setViews] = useState<Record<string, ViewState>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [openPanel, setOpenPanel] = useState<{
+    pluginId: string;
+    panelId: string;
+    title: string;
+  } | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (entries.length === 0) {
+      setViews({});
+      return;
+    }
+    setViews((current) => {
+      const next: Record<string, ViewState> = {};
+      for (const { plugin, sidebar } of entries) {
+        const key = entryKey(plugin.id, sidebar.id);
+        next[key] = {
+          loading: true,
+          view: current[key]?.view ?? null,
+          error: null,
+        };
+      }
+      return next;
+    });
+    const results = await Promise.all(
+      entries.map(async ({ plugin, sidebar }) => {
+        const key = entryKey(plugin.id, sidebar.id);
+        try {
+          const result = await api.renderPluginSidebar(plugin.id, sidebar.id, {});
+          if (result.ok && result.view) {
+            return [key, { loading: false, view: result.view, error: null }] as const;
+          }
+          return [
+            key,
+            { loading: false, view: null, error: result.error || "加载侧栏组件失败" },
+          ] as const;
+        } catch (error) {
+          return [key, { loading: false, view: null, error: errorMessage(error) }] as const;
+        }
+      }),
+    );
+    setViews(Object.fromEntries(results));
+  }, [api, entries]);
+
+  useEffect(() => {
+    void refresh();
+    // Refresh only when the set of active sidebar contributions changes; a
+    // snapshot update alone should not re-trigger network-backed renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entrySignature, api]);
+
+  useEffect(() => {
+    if (entries.length === 0) return;
+    const timer = setInterval(() => {
+      void refresh();
+    }, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [entrySignature, refresh, entries.length]);
+
+  const runAction = async (pluginId: string, sidebarId: string, view: PluginSidebarView) => {
+    const action = view.action;
+    if (!action) return;
+    if (action.openPanel) {
+      setOpenPanel({
+        pluginId,
+        panelId: action.openPanel,
+        title: view.title || "插件",
+      });
+      return;
+    }
+    const key = entryKey(pluginId, sidebarId);
+    setBusyKey(key);
+    try {
+      const result = await api.pluginSidebarAction(
+        pluginId,
+        sidebarId,
+        { type: "action", id: action.id },
+        {},
+      );
+      if (!result.ok) {
+        setViews((current) => ({
+          ...current,
+          [key]: {
+            loading: false,
+            view: current[key]?.view ?? null,
+            error: result.error || "插件操作失败",
+          },
+        }));
+        return;
+      }
+      await refresh();
+    } catch (error) {
+      setViews((current) => ({
+        ...current,
+        [key]: {
+          loading: false,
+          view: current[key]?.view ?? null,
+          error: errorMessage(error),
+        },
+      }));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  if (entries.length === 0 && !openPanel) return null;
+
+  return (
+    <>
+      <div className="sidebar-plugins" aria-label="插件">
+        {entries.map(({ plugin, sidebar }) => {
+          const key = entryKey(plugin.id, sidebar.id);
+          const state = views[key];
+          const view = state?.view ?? null;
+          const title = view?.title || sidebar.title || plugin.name;
+          return (
+            <div className="sidebar-plugin-card" key={key}>
+              <div className="sidebar-plugin-head">
+                <span className="sidebar-plugin-title" title={title}>
+                  {title}
+                </span>
+                <button
+                  type="button"
+                  className="sidebar-plugin-refresh"
+                  title="刷新"
+                  aria-label="刷新插件信息"
+                  onClick={() => void refresh()}
+                  disabled={state?.loading}
+                >
+                  {state?.loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
+                </button>
+              </div>
+              {view?.subtitle ? <div className="sidebar-plugin-sub">{view.subtitle}</div> : null}
+              {state?.loading && !view ? (
+                <div className="sidebar-plugin-loading">
+                  <Spinner size={11} />
+                  加载中…
+                </div>
+              ) : null}
+              {view?.metrics?.length ? (
+                <div className="sidebar-plugin-metrics">
+                  {view.metrics.map((metric, index) => (
+                    <div className="sidebar-plugin-metric" key={`${metric.label}-${index}`}>
+                      <span className="sidebar-plugin-metric-label">{metric.label}</span>
+                      <span className="sidebar-plugin-metric-value">{metric.value}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {view?.bars?.length ? (
+                <div className="sidebar-plugin-bars">
+                  {view.bars.map((bar, index) => {
+                    const ratio =
+                      typeof bar.ratio === "number" && Number.isFinite(bar.ratio)
+                        ? Math.max(0, Math.min(1, bar.ratio))
+                        : null;
+                    return (
+                      <div className="sidebar-plugin-bar" key={`${bar.label}-${index}`}>
+                        <div className="sidebar-plugin-bar-head">
+                          <span className="sidebar-plugin-bar-label" title={bar.label}>
+                            {bar.label}
+                          </span>
+                          <span className="sidebar-plugin-bar-value">
+                            {ratio == null ? "—" : `${Math.round(ratio * 100)}%`}
+                          </span>
+                        </div>
+                        <div className="sidebar-plugin-bar-track" aria-hidden="true">
+                          <div
+                            className="sidebar-plugin-bar-fill"
+                            style={{ width: `${(ratio ?? 0) * 100}%` }}
+                          />
+                        </div>
+                        {bar.caption ? (
+                          <div className="sidebar-plugin-bar-caption">{bar.caption}</div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {view?.notice ? (
+                <div className={`sidebar-plugin-notice ${view.notice.tone || "info"}`}>
+                  {view.notice.tone === "error" || view.notice.tone === "warn" ? (
+                    <AlertTriangle size={11} />
+                  ) : null}
+                  <span>{view.notice.text}</span>
+                </div>
+              ) : null}
+              {state?.error ? (
+                <div className="sidebar-plugin-notice error" role="alert">
+                  <AlertTriangle size={11} />
+                  <span>{state.error}</span>
+                </div>
+              ) : null}
+              {view?.action ? (
+                <button
+                  type="button"
+                  className="btn sm sidebar-plugin-action"
+                  disabled={busyKey === key}
+                  onClick={() => void runAction(plugin.id, sidebar.id, view)}
+                >
+                  {busyKey === key ? <Spinner size={11} /> : null}
+                  {view.action.label}
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+      {openPanel ? (
+        <Modal
+          title={openPanel.title}
+          onClose={() => {
+            setOpenPanel(null);
+            void refresh();
+          }}
+        >
+          <PluginPanelView
+            pluginId={openPanel.pluginId}
+            panelId={openPanel.panelId}
+            title={openPanel.title}
+            api={api}
+            backLabel="关闭"
+            onBack={() => {
+              setOpenPanel(null);
+              void refresh();
+            }}
+            onActionComplete={() => void refresh()}
+          />
+        </Modal>
+      ) : null}
+    </>
+  );
+}
