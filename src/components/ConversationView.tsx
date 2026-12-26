@@ -258,16 +258,6 @@ export function ConversationView({
           </div>
         </div>
         <div className="header-right">
-          <button
-            type="button"
-            className={`icon-btn preview-toggle-btn ${previewOpen ? "active" : ""}`}
-            title={previewOpen ? "关闭文件预览" : "打开文件预览"}
-            aria-label={previewOpen ? "关闭文件预览" : "打开文件预览"}
-            aria-pressed={previewOpen}
-            onClick={onTogglePreview}
-          >
-            <PanelRight size={16} />
-          </button>
           {shared ? (
             <span className="pill shared-pill">
               <Laptop size={11} />
@@ -275,6 +265,18 @@ export function ConversationView({
             </span>
           ) : null}
           <StatusPill conversation={conversation} connected={connected} blocked={blocked} />
+          {!previewOpen ? (
+            <button
+              type="button"
+              className="icon-btn preview-toggle-btn"
+              title="打开文件预览"
+              aria-label="打开文件预览"
+              aria-expanded={false}
+              onClick={onTogglePreview}
+            >
+              <PanelRight size={16} />
+            </button>
+          ) : null}
         </div>
       </header>
 

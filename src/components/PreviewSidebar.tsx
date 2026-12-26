@@ -8,8 +8,8 @@ import {
   Folder,
   FolderOpen,
   Info,
+  PanelRightClose,
   RefreshCw,
-  X,
 } from "lucide-react";
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -35,6 +35,14 @@ const MIN_WIDTH = 300;
 const MAX_WIDTH = 760;
 const DEFAULT_WIDTH = 460;
 const WIDTH_STORAGE_KEY = "acp-remote-preview-width";
+const TREE_DEFAULT_WIDTH = 260;
+const TREE_MIN_WIDTH = 180;
+const TREE_ROW_REMAINDER = 120;
+const TREE_PUSH_FROM = 560;
+const TREE_FILL_BELOW = 400;
+const TREE_BODY_MIN_WIDTH = 336;
+const TREE_MARGIN = 16;
+const TREE_WIDTH_STORAGE_KEY = "acp-remote-preview-tree-width";
 const CodePreview = lazy(() => import("./CodePreview").then((module) => ({ default: module.CodePreview })));
 const PdfPreview = lazy(() => import("./PdfPreview").then((module) => ({ default: module.PdfPreview })));
 
@@ -45,8 +53,19 @@ type FileState = {
   error?: string | null;
 };
 
+type NavigatorMode = "push" | "overlay" | "fill";
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function readStoredWidth(key: string, fallback: number): number {
+  try {
+    const saved = Number(localStorage.getItem(key));
+    return Number.isFinite(saved) && saved > 0 ? saved : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function fileKindLabel(file: WorkspaceFilePreview): string {
@@ -102,11 +121,12 @@ export function PreviewSidebar({
       ? `服务器 ${conversation.hostName || ""}`.trim()
       : "本机";
 
-  const [width, setWidth] = useState(() => {
-    const saved = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
-    return Number.isFinite(saved) && saved > 0 ? saved : DEFAULT_WIDTH;
-  });
+  const [width, setWidth] = useState(() => readStoredWidth(WIDTH_STORAGE_KEY, DEFAULT_WIDTH));
+  const [treeWidth, setTreeWidth] = useState(() =>
+    readStoredWidth(TREE_WIDTH_STORAGE_KEY, TREE_DEFAULT_WIDTH),
+  );
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
+  const [rowWidth, setRowWidth] = useState(0);
   const leftSidebarWidth = windowWidth <= 960 ? 236 : 272;
   const maxAllowedWidth = Math.max(
     MIN_WIDTH,
@@ -119,6 +139,7 @@ export function PreviewSidebar({
   const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
   const [rootLoading, setRootLoading] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
+  const [treeOpen, setTreeOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileState, setFileState] = useState<FileState | null>(null);
   const [markdownMode, setMarkdownMode] = useState<"preview" | "source">("preview");
@@ -127,11 +148,34 @@ export function PreviewSidebar({
   const treeGeneration = useRef(0);
   const fileGeneration = useRef(0);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const contentRowRef = useRef<HTMLDivElement>(null);
+
+  const navigatorMode: NavigatorMode =
+    windowWidth < 768 || (rowWidth > 0 && rowWidth < TREE_FILL_BELOW)
+      ? "fill"
+      : rowWidth >= TREE_PUSH_FROM
+        ? "push"
+        : "overlay";
+  const maxTreeWidth =
+    navigatorMode === "push"
+      ? Math.max(TREE_MIN_WIDTH, rowWidth - TREE_MARGIN - TREE_BODY_MIN_WIDTH)
+      : Math.max(TREE_MIN_WIDTH, rowWidth - TREE_ROW_REMAINDER);
+  const effectiveTreeWidth = Math.max(TREE_MIN_WIDTH, Math.min(treeWidth, maxTreeWidth));
 
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const element = contentRowRef.current;
+    if (!element) return;
+    const update = () => setRowWidth(element.clientWidth);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
@@ -141,6 +185,14 @@ export function PreviewSidebar({
       /* localStorage can be unavailable in restricted preview contexts */
     }
   }, [width]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TREE_WIDTH_STORAGE_KEY, String(treeWidth));
+    } catch {
+      /* ignore */
+    }
+  }, [treeWidth]);
 
   useEffect(
     () => () => {
@@ -189,6 +241,7 @@ export function PreviewSidebar({
     setExpanded(new Set());
     setLoadingDirs({});
     setTreeError(null);
+    setTreeOpen(false);
     setSelectedFile(null);
     setFileState(null);
     setMarkdownMode("preview");
@@ -202,8 +255,9 @@ export function PreviewSidebar({
   }, [conversation.id, reloadTree]);
 
   const openFile = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, { fromTree = true } = {}) => {
       const generation = ++fileGeneration.current;
+      if (fromTree && navigatorMode === "fill") setTreeOpen(false);
       setSelectedFile(filePath);
       setMarkdownMode("preview");
       setCopied(false);
@@ -229,7 +283,7 @@ export function PreviewSidebar({
         });
       }
     },
-    [api, conversation.id],
+    [api, conversation.id, navigatorMode],
   );
 
   const loadDirectory = useCallback(
@@ -277,7 +331,7 @@ export function PreviewSidebar({
   const refresh = () => {
     setLoadingDirs({});
     void reloadTree(["", ...Array.from(expanded)]);
-    if (selectedFile) void openFile(selectedFile);
+    if (selectedFile) void openFile(selectedFile, { fromTree: false });
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -303,6 +357,43 @@ export function PreviewSidebar({
     event.preventDefault();
     const delta = event.key === "ArrowLeft" ? 24 : -24;
     setWidth((value) => Math.max(MIN_WIDTH, Math.min(maxAllowedWidth, effectiveWidth + delta)));
+  };
+
+  const startTreeResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = effectiveTreeWidth;
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = startWidth + (startX - moveEvent.clientX);
+      setTreeWidth(Math.max(TREE_MIN_WIDTH, Math.min(maxTreeWidth, next)));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.classList.remove("preview-tree-resizing");
+    };
+    document.body.classList.add("preview-tree-resizing");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const onTreeResizerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Home") {
+      event.preventDefault();
+      setTreeWidth(TREE_MIN_WIDTH);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      setTreeWidth(maxTreeWidth);
+      return;
+    }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowLeft" ? 20 : -20;
+    setTreeWidth(
+      Math.max(TREE_MIN_WIDTH, Math.min(maxTreeWidth, effectiveTreeWidth + delta)),
+    );
   };
 
   const copyFileText = async (text: string) => {
@@ -396,20 +487,67 @@ export function PreviewSidebar({
         onPointerDown={startResize}
         onKeyDown={onResizerKeyDown}
       />
-      <div className="preview-sidebar-head">
-        <div className="preview-sidebar-heading">
-          <div className="preview-sidebar-title">文件预览</div>
-          <div className="preview-workspace-line" title={workspacePath}>
-            <span className="preview-source-badge">{workspaceSource}</span>
-            <span className="preview-workspace-path">{shortenPath(workspacePath, 36)}</span>
-          </div>
+      <div className="preview-topbar">
+        <div className="preview-topbar-info">
+          {selectedFile ? (
+            <>
+              <div className="preview-topbar-title">
+                <span className="preview-topbar-name" title={currentPath}>
+                  {file?.name || fileNameOf(currentPath)}
+                </span>
+                {file ? <span className="preview-kind-badge">{fileKindLabel(file)}</span> : null}
+              </div>
+              <div className="preview-topbar-sub" title={currentPath}>
+                {metadata || currentPath}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="preview-topbar-title">文件预览</div>
+              <div className="preview-topbar-sub" title={workspacePath}>
+                <span className="preview-source-badge">{workspaceSource}</span>
+                <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
+              </div>
+            </>
+          )}
         </div>
-        <div className="preview-head-actions">
+        <div className="preview-topbar-actions">
+          {showMarkdown ? (
+            <div className="preview-mode-switch" role="group" aria-label="Markdown 显示方式">
+              <button
+                type="button"
+                className={markdownMode === "preview" ? "active" : ""}
+                aria-pressed={markdownMode === "preview"}
+                onClick={() => setMarkdownMode("preview")}
+              >
+                预览
+              </button>
+              <button
+                type="button"
+                className={markdownMode === "source" ? "active" : ""}
+                aria-pressed={markdownMode === "source"}
+                onClick={() => setMarkdownMode("source")}
+              >
+                源码
+              </button>
+            </div>
+          ) : null}
+          {file?.kind === "text" && !isMarkdownPreview ? (
+            <button
+              type="button"
+              className="icon-btn"
+              title={copied ? "已复制" : "复制内容"}
+              aria-label={copied ? "已复制" : "复制内容"}
+              onClick={() => void copyFileText(file.text)}
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+          ) : null}
           <button
             type="button"
             className="icon-btn"
-            title="刷新文件列表"
-            aria-label="刷新文件列表"
+            title="刷新文件列表和当前文件"
+            aria-label="刷新文件列表和当前文件"
             onClick={refresh}
             disabled={rootLoading}
           >
@@ -417,97 +555,30 @@ export function PreviewSidebar({
           </button>
           <button
             type="button"
-            className="icon-btn"
-            title="关闭文件预览"
-            aria-label="关闭文件预览"
+            className={`icon-btn preview-tree-toggle ${treeOpen ? "active" : ""}`}
+            title={treeOpen ? "隐藏文件列表" : "显示文件列表"}
+            aria-label={treeOpen ? "隐藏文件列表" : "显示文件列表"}
+            aria-expanded={treeOpen}
+            onClick={() => setTreeOpen((open) => !open)}
+          >
+            {treeOpen ? <FolderOpen size={15} /> : <Folder size={15} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn preview-collapse-btn"
+            title="收起右侧栏"
+            aria-label="收起右侧栏"
             onClick={onClose}
           >
-            <X size={15} />
+            <PanelRightClose size={16} />
           </button>
         </div>
       </div>
 
-      {treeError ? (
-        <div className="preview-error" role="alert">
-          <AlertTriangle size={13} />
-          <span>{treeError}</span>
-        </div>
-      ) : null}
-
-      <div className="preview-tree" role="tree" aria-label="工作区文件">
-        {rootLoading && !dirs[""] ? (
-          <div className="preview-tree-state">
-            <Spinner size={14} />
-            正在加载文件…
-          </div>
-        ) : !rootLoading && !dirs[""] && treeError ? (
-          <div className="preview-tree-state">无法加载文件列表</div>
-        ) : !rootLoading && dirs[""] && dirs[""].length === 0 ? (
-          <div className="preview-tree-state">工作区是空的</div>
-        ) : (
-          renderEntries("", 0)
-        )}
-      </div>
-
-      <div className="preview-main">
-        {selectedFile ? (
-          <>
-            <div className="preview-doc-head">
-              <div className="preview-doc-info">
-                <div className="preview-doc-title-row">
-                  <span className="preview-doc-name" title={currentPath}>
-                    {file?.name || fileNameOf(currentPath)}
-                  </span>
-                  {file ? <span className="preview-kind-badge">{fileKindLabel(file)}</span> : null}
-                </div>
-                <div className="preview-doc-meta" title={currentPath}>
-                  {metadata || currentPath}
-                </div>
-              </div>
-              <div className="preview-doc-actions">
-                {showMarkdown ? (
-                  <div className="preview-mode-switch" role="group" aria-label="Markdown 显示方式">
-                    <button
-                      type="button"
-                      className={markdownMode === "preview" ? "active" : ""}
-                      aria-pressed={markdownMode === "preview"}
-                      onClick={() => setMarkdownMode("preview")}
-                    >
-                      预览
-                    </button>
-                    <button
-                      type="button"
-                      className={markdownMode === "source" ? "active" : ""}
-                      aria-pressed={markdownMode === "source"}
-                      onClick={() => setMarkdownMode("source")}
-                    >
-                      源码
-                    </button>
-                  </div>
-                ) : null}
-                {file?.kind === "text" && !isMarkdownPreview ? (
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title={copied ? "已复制" : "复制内容"}
-                    aria-label={copied ? "已复制" : "复制内容"}
-                    onClick={() => void copyFileText(file.text)}
-                  >
-                    {copied ? <Check size={14} /> : <Copy size={14} />}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="重新加载文件"
-                  aria-label="重新加载文件"
-                  onClick={() => void openFile(currentPath)}
-                >
-                  <RefreshCw size={13} />
-                </button>
-              </div>
-            </div>
-            <div className="preview-doc-body" key={currentPath}>
+      <div className="preview-content-row" ref={contentRowRef}>
+        <div className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}>
+          {selectedFile ? (
+            <div className="preview-file-view" key={currentPath}>
               {fileState?.loading ? (
                 <div className="preview-content-state">
                   <Spinner size={16} />
@@ -520,7 +591,7 @@ export function PreviewSidebar({
                   <button
                     type="button"
                     className="btn sm"
-                    onClick={() => void openFile(currentPath)}
+                    onClick={() => void openFile(currentPath, { fromTree: false })}
                   >
                     重试
                   </button>
@@ -574,18 +645,65 @@ export function PreviewSidebar({
                 </div>
               )}
             </div>
-          </>
-        ) : (
-          <div className="preview-placeholder">
-            <div className="preview-placeholder-icon">
-              <FileText size={22} />
+          ) : (
+            <div className="preview-placeholder">
+              <div className="preview-placeholder-icon">
+                <FileText size={22} />
+              </div>
+              <div className="preview-placeholder-title">选择一个文件进行预览</div>
+              <div className="preview-placeholder-sub">
+                支持代码、Markdown 与 PDF 文件。打开文件列表后点击文件即可查看内容。
+              </div>
+              {!treeOpen ? (
+                <button
+                  type="button"
+                  className="btn sm preview-browse-btn"
+                  onClick={() => setTreeOpen(true)}
+                >
+                  <Folder size={13} />
+                  浏览工作区文件
+                </button>
+              ) : null}
             </div>
-            <div className="preview-placeholder-title">选择一个文件进行预览</div>
-            <div className="preview-placeholder-sub">
-              支持代码、Markdown 与 PDF 文件。点击上方文件树里的文件即可查看内容。
+          )}
+        </div>
+
+        {treeOpen ? (
+          <div
+            className={`file-navigator navigator-${navigatorMode}`}
+            style={navigatorMode === "fill" ? undefined : { width: effectiveTreeWidth }}
+          >
+            <div
+              className="file-navigator-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调整文件列表宽度"
+              tabIndex={0}
+              onPointerDown={startTreeResize}
+              onKeyDown={onTreeResizerKeyDown}
+            />
+            {treeError ? (
+              <div className="preview-tree-error" role="alert">
+                <AlertTriangle size={13} />
+                <span>{treeError}</span>
+              </div>
+            ) : null}
+            <div className="file-navigator-body preview-tree" role="tree" aria-label="工作区文件">
+              {rootLoading && !dirs[""] ? (
+                <div className="preview-tree-state">
+                  <Spinner size={14} />
+                  正在加载文件…
+                </div>
+              ) : !rootLoading && !dirs[""] && treeError ? (
+                <div className="preview-tree-state">无法加载文件列表</div>
+              ) : !rootLoading && dirs[""] && dirs[""].length === 0 ? (
+                <div className="preview-tree-state">工作区是空的</div>
+              ) : (
+                renderEntries("", 0)
+              )}
             </div>
           </div>
-        )}
+        ) : null}
       </div>
     </aside>
   );
