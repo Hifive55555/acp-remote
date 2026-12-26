@@ -2,6 +2,7 @@ import type {
   ActionResult,
   AppSnapshot,
   ConversationMessageEvent,
+  ConversationMessagesOptions,
   ConversationMessagesResult,
   CreateConversationOptions,
   PeerSettings,
@@ -13,7 +14,10 @@ import { EMPTY_PEER_SETTINGS } from "./types";
 export type AcpRemoteBridge = {
   platform: string;
   getState(): Promise<AppSnapshot>;
-  getConversationMessages(conversationId: string): Promise<ConversationMessagesResult>;
+  getConversationMessages(
+    conversationId: string,
+    options?: ConversationMessagesOptions,
+  ): Promise<ConversationMessagesResult>;
   pickDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
   getUpdateState(): Promise<UpdateState>;
@@ -383,12 +387,26 @@ export function createDemoBridge(): AcpRemoteBridge {
   return {
     platform: "linux",
     getState: async () => snapshot,
-    getConversationMessages: async (conversationId) => {
+    getConversationMessages: async (conversationId, options) => {
       const conv =
         snapshot.conversations.find((item) => item.id === conversationId) ||
         snapshot.sharedConversations.find((item) => item.id === conversationId);
       if (!conv) return { ok: false, error: "会话不存在" };
-      return { ok: true, messages: conv.messages, revision: 0 };
+      const all = conv.messages;
+      const limit = options?.limit;
+      const end = limit === undefined ? all.length : Math.min(options?.before ?? all.length, all.length);
+      const start = limit === undefined ? 0 : Math.max(0, end - limit);
+      const messages = all.slice(start, end);
+      const hasMore = start > 0;
+      return {
+        ok: true,
+        messages,
+        revision: 0,
+        totalCount: all.length,
+        startIndex: start,
+        hasMore,
+        nextCursor: hasMore ? start : null,
+      };
     },
     pickDirectory: async () => "/home/user/Projects/acp-remote",
     openExternal: async () => ({ ok: true }),

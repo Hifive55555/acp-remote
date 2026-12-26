@@ -3029,3 +3029,13 @@ summary:focus-visible {
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
 }
+
+/* Paged history: button at the top of the transcript to prepend older pages. */
+.load-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 2px;
+}
+.load-older-row .btn {
+  gap: 6px;
+}

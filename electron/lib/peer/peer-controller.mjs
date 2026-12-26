@@ -56,6 +56,20 @@ function normalizeFilesSide(value) {
   return value === "B" ? "B" : "A";
 }
 
+/**
+ * Message count of a conversation as seen by the peer layer. Uses the
+ * controller's lazy count helper (loading the log only when legacy metadata
+ * lacks messageCount) and falls back to the in-memory array for lightweight
+ * objects used in unit tests.
+ */
+function peerConversationMessageCount(owner, conv) {
+  if (owner && typeof owner.conversationMessageCount === "function") {
+    const count = owner.conversationMessageCount(conv, { load: true });
+    if (typeof count === "number") return count;
+  }
+  return Array.isArray(conv?.messages) ? conv.messages.length : 0;
+}
+
 function isPeerConversationId(id) {
   return typeof id === "string" && id.startsWith(PEER_PREFIX);
 }
@@ -245,13 +259,20 @@ const peerMethods = {
   },
 
   peerConversationSummary(conv) {
-    const { messages, ...meta } = conv;
+    // Copy metadata without touching the lazy `messages` getter; the count is
+    // resolved explicitly (loading the history only if the legacy metadata
+    // predates messageCount).
+    const meta = {};
+    for (const key of Object.keys(conv)) {
+      if (key === "messages") continue;
+      meta[key] = conv[key];
+    }
     return {
       ...meta,
       workspaceId: workspaceIdForKey(workspaceKeyForConversation(conv)),
       running: Boolean(this.runtime.get(conv.id)?.running),
       blockedReason: this.conversationBlockedReason(conv),
-      messageCount: Array.isArray(messages) ? messages.length : 0,
+      messageCount: peerConversationMessageCount(this, conv),
     };
   },
 
@@ -342,7 +363,7 @@ const peerMethods = {
       },
       messages: history.messages,
       truncated: history.truncated,
-      messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0,
+      messageCount: peerConversationMessageCount(this, conv),
     };
   },
 

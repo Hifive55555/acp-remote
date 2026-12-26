@@ -1431,12 +1431,15 @@ class AcpSession {
     if (msg.method === "session/update") {
       const params = msg.params || {};
       if (params.sessionId && params.sessionId !== this.acpSessionId) return;
-      const update = params.update;
+      let update = params.update;
       if (update && typeof update === "object") {
         if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
           this.configOptions = normalizeConfigOptions(update.configOptions);
           update.configOptions = this.configOptions;
         }
+        // Bound tool payloads before they cross the SSH/stdio channel; the
+        // client applies the same limits as defense in depth.
+        update = sanitizeUpdateForClient(update);
       }
       send({
         method: "session.event",
@@ -1647,6 +1650,70 @@ function truncateJson(value, limit) {
     return null;
   }
   return text.length > limit ? text.slice(0, limit) + "…" : text;
+}
+
+// Tool payloads are display-only; bound them before forwarding over the Host
+// channel so one huge tool result cannot dominate stdout/JSON parsing.
+const HOST_TOOL_RAW_INPUT_LIMIT = 4000;
+const HOST_TOOL_SUMMARY_LIMIT = 20000;
+const HOST_TOOL_TITLE_LIMIT = 500;
+
+function truncateHostText(value, limit) {
+  if (typeof value !== "string" || value.length <= limit) return value;
+  const note = `\n…（内容过长已截断，原文 ${value.length} 字符）`;
+  if (limit <= note.length) return value.slice(0, Math.max(0, limit));
+  return value.slice(0, limit - note.length) + note;
+}
+
+function stringifyForHost(value) {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function summarizeToolContentForClient(content) {
+  if (!content) return null;
+  if (typeof content === "string") return content.trim() || null;
+  if (!Array.isArray(content)) return null;
+  const parts = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const nested = item.content ?? item;
+    if (typeof nested === "string") parts.push(nested);
+    else if (nested && typeof nested === "object") {
+      if (typeof nested.text === "string") parts.push(nested.text);
+      else if (nested.type === "terminal" && typeof nested.terminalId === "string") {
+        parts.push(`终端 ${nested.terminalId}`);
+      }
+    }
+  }
+  const text = parts.join("\n").trim();
+  return text || null;
+}
+
+/** Bound a harness session/update before forwarding it to the desktop client. */
+export function sanitizeUpdateForClient(update) {
+  if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+    return update;
+  }
+  const copy = { ...update };
+  if (typeof copy.title === "string") copy.title = truncateHostText(copy.title, HOST_TOOL_TITLE_LIMIT);
+  if (copy.rawInput !== undefined) {
+    copy.rawInput = truncateHostText(stringifyForHost(copy.rawInput), HOST_TOOL_RAW_INPUT_LIMIT);
+  }
+  if (copy.rawOutput !== undefined) {
+    copy.rawOutput = truncateHostText(stringifyForHost(copy.rawOutput), HOST_TOOL_SUMMARY_LIMIT);
+  }
+  if (copy.content !== undefined) {
+    const summary = summarizeToolContentForClient(copy.content);
+    copy.content =
+      summary === null ? [] : [{ type: "text", text: truncateHostText(summary, HOST_TOOL_SUMMARY_LIMIT) }];
+  }
+  return copy;
 }
 
 export function normalizeConfigOptions(options) {

@@ -167,6 +167,8 @@ export function ConversationView({
   onRename,
   onToast,
   onSwitchHost,
+  hasOlderMessages = false,
+  onLoadOlder,
 }: {
   conversation: Conversation | SharedConversation;
   connection: Connection;
@@ -178,15 +180,26 @@ export function ConversationView({
   onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
+  /** True when older messages exist before the loaded window. */
+  hasOlderMessages?: boolean;
+  /** Load and prepend the next older page (when hasOlderMessages is true). */
+  onLoadOlder?: () => Promise<void> | void;
 }) {
   const [draft, setDraft] = useState("");
   const [switchTarget, setSwitchTarget] = useState("");
   const [switching, setSwitching] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [hasNewContent, setHasNewContent] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const followFrameRef = useRef<number | null>(null);
+  const prependAnchorRef = useRef<{
+    length: number;
+    firstId: string | null;
+    scrollHeight: number;
+    scrollTop: number;
+  } | null>(null);
   // Scroll events fired by our own programmatic scrolling would otherwise
   // look like the user leaving the bottom (e.g. while `content-visibility`
   // updates row heights); ignore them for a short window.
@@ -293,6 +306,24 @@ export function ConversationView({
   }, []);
 
   useEffect(() => {
+    const anchor = prependAnchorRef.current;
+    if (
+      anchor &&
+      conversation.messages.length > anchor.length &&
+      (conversation.messages[0]?.id ?? null) !== anchor.firstId
+    ) {
+      // Older messages were prepended: keep the viewport anchored on the
+      // message the user was reading instead of jumping or following content.
+      prependAnchorRef.current = null;
+      const el = transcriptRef.current;
+      if (el) {
+        const delta = el.scrollHeight - anchor.scrollHeight;
+        programmaticScrollUntilRef.current = performance.now() + 150;
+        el.scrollTop = anchor.scrollTop + Math.max(0, delta);
+      }
+      lastSignatureRef.current = newestMessageSignature(conversation.messages);
+      return;
+    }
     const signature = newestMessageSignature(conversation.messages);
     const contentChanged = signature !== lastSignatureRef.current;
     lastSignatureRef.current = signature;
@@ -343,6 +374,23 @@ export function ConversationView({
       if (!result.ok) latestCallbacks.current.onToast(result.error || "设置失败", true);
     });
   }, []);
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!onLoadOlder || loadingOlder) return;
+    const el = transcriptRef.current;
+    prependAnchorRef.current = {
+      length: conversation.messages.length,
+      firstId: conversation.messages[0]?.id ?? null,
+      scrollHeight: el?.scrollHeight ?? 0,
+      scrollTop: el?.scrollTop ?? 0,
+    };
+    setLoadingOlder(true);
+    try {
+      await onLoadOlder();
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [onLoadOlder, loadingOlder, conversation.messages]);
 
   const handleSwitchHost = async () => {
     if (!switchTarget || switching) return;
@@ -422,6 +470,19 @@ export function ConversationView({
       <div className="transcript-wrap">
         <div className="transcript" ref={transcriptRef} onScroll={handleTranscriptScroll}>
           <div className="transcript-inner">
+          {hasOlderMessages && onLoadOlder ? (
+            <div className="load-older-row">
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => void handleLoadOlder()}
+                disabled={loadingOlder}
+              >
+                {loadingOlder ? <Spinner size={12} /> : null}
+                {loadingOlder ? "正在加载更早的消息…" : "加载更早的消息"}
+              </button>
+            </div>
+          ) : null}
           {conversation.messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "44px 0 20px" }}>
               <div style={{ fontSize: 15, fontWeight: 620, marginBottom: 4 }}>

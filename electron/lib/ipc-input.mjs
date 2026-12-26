@@ -200,6 +200,29 @@ export function validateRenamePayload(payload) {
   };
 }
 
+/** Optional paging options for conversation:getMessages. */
+export function validateConversationHistoryOptions(options) {
+  if (options === undefined || options === null) return {};
+  const source = requireObject(options, "历史分页参数");
+  const out = {};
+  if (source.limit !== undefined && source.limit !== null) {
+    if (!Number.isInteger(source.limit) || source.limit < 1 || source.limit > 1000) {
+      throw new Error("无效的分页条数");
+    }
+    out.limit = source.limit;
+  }
+  if (source.before !== undefined && source.before !== null) {
+    if (!Number.isInteger(source.before) || source.before < 0 || source.before > 10_000_000) {
+      throw new Error("无效的历史位置");
+    }
+    out.before = source.before;
+  }
+  if (out.before !== undefined && out.limit === undefined) {
+    throw new Error("分页参数缺少 limit");
+  }
+  return out;
+}
+
 export function validateOpenExternalUrl(url) {
   if (!isHttpUrl(url)) throw new Error("只允许打开 http 或 https 链接");
   return url;

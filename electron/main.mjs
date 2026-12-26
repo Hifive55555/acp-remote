@@ -27,6 +27,7 @@ import {
   validatePeerSettingsPatch,
   validateCreateSharedConversationPayload,
   validatePluginTogglePayload,
+  validateConversationHistoryOptions,
 } from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -134,8 +135,11 @@ function registerIpc() {
   };
 
   handle("app:state", () => controller.getRendererSnapshot());
-  handle("conversation:getMessages", (conversationId) =>
-    controller.getConversationMessages(validateId(conversationId, "会话 ID")),
+  handle("conversation:getMessages", (conversationId, options) =>
+    controller.getConversationMessages(
+      validateId(conversationId, "会话 ID"),
+      validateConversationHistoryOptions(options),
+    ),
   );
   handle("host:connect", (profile) => controller.connectProfile(validateProfile(profile)));
   handle("host:disconnect", (profileId) =>

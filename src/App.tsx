@@ -20,10 +20,20 @@ import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
+/** Messages fetched per history page (older pages are loaded on demand). */
+const HISTORY_PAGE_SIZE = 200;
+
 type MessageCache = {
   messages: Record<string, Message[]>;
   loaded: Record<string, boolean>;
+  hasMore: Record<string, boolean>;
+  nextCursor: Record<string, number | null>;
+  totalCount: Record<string, number>;
 };
+
+function emptyMessageCache(): MessageCache {
+  return { messages: {}, loaded: {}, hasMore: {}, nextCursor: {}, totalCount: {} };
+}
 
 /** Loaded on demand so the settings/creation dialogs stay out of the first chunk. */
 const AppSettingsModal = lazy(() =>
@@ -98,9 +108,10 @@ export default function App() {
 function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
-  const [messageCache, setMessageCache] = useState<MessageCache>({ messages: {}, loaded: {} });
+  const [messageCache, setMessageCache] = useState<MessageCache>(emptyMessageCache);
   const messageCacheRef = useRef(messageCache);
   const messageRevisionsRef = useRef<Record<string, number>>({});
+  const loadingOlderRef = useRef<Record<string, boolean>>({});
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
   const [newConvOpen, setNewConvOpen] = useState(false);
@@ -128,8 +139,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     messageRevisionsRef.current[conversationId] = revision;
     const prev = messageCacheRef.current;
     const currentMessages = prev.messages[conversationId] ?? [];
+    const replaced = "messages" in event;
     let nextMessages: Message[];
-    if ("messages" in event) {
+    if (replaced) {
       nextMessages = Array.isArray(event.messages) ? event.messages : [];
     } else if (event.message && typeof event.message.id === "string") {
       const index = currentMessages.findIndex((message) => message.id === event.message.id);
@@ -140,9 +152,19 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     } else {
       return;
     }
+    const eventCount = typeof event.messageCount === "number" ? event.messageCount : undefined;
+    const prevTotal = prev.totalCount[conversationId];
+    let nextTotalCount: number;
+    if (replaced) nextTotalCount = eventCount ?? nextMessages.length;
+    else if (eventCount !== undefined) nextTotalCount = Math.max(eventCount, nextMessages.length);
+    else if (typeof prevTotal === "number") nextTotalCount = Math.max(prevTotal, nextMessages.length);
+    else nextTotalCount = nextMessages.length;
     const next: MessageCache = {
       messages: { ...prev.messages, [conversationId]: nextMessages },
-      loaded: "messages" in event ? { ...prev.loaded, [conversationId]: true } : prev.loaded,
+      loaded: replaced ? { ...prev.loaded, [conversationId]: true } : prev.loaded,
+      hasMore: replaced ? { ...prev.hasMore, [conversationId]: false } : prev.hasMore,
+      nextCursor: replaced ? { ...prev.nextCursor, [conversationId]: null } : prev.nextCursor,
+      totalCount: { ...prev.totalCount, [conversationId]: nextTotalCount },
     };
     messageCacheRef.current = next;
     setMessageCache(next);
@@ -152,7 +174,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     async (conversationId: string) => {
       let result;
       try {
-        result = await api.getConversationMessages(conversationId);
+        result = await api.getConversationMessages(conversationId, { limit: HISTORY_PAGE_SIZE });
       } catch {
         return;
       }
@@ -164,8 +186,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         const prev = messageCacheRef.current;
         if (prev.loaded[conversationId]) return;
         const next: MessageCache = {
+          ...prev,
           messages: { ...prev.messages, [conversationId]: prev.messages[conversationId] ?? [] },
           loaded: { ...prev.loaded, [conversationId]: true },
+          hasMore: { ...prev.hasMore, [conversationId]: false },
+          nextCursor: { ...prev.nextCursor, [conversationId]: null },
+          totalCount: { ...prev.totalCount, [conversationId]: prev.totalCount[conversationId] ?? 0 },
         };
         messageCacheRef.current = next;
         setMessageCache(next);
@@ -179,15 +205,83 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       }
       messageRevisionsRef.current[conversationId] = revision;
       const prev = messageCacheRef.current;
+      const messages = Array.isArray(result.messages) ? result.messages : [];
       const next: MessageCache = {
+        ...prev,
         messages: {
           ...prev.messages,
-          [conversationId]: Array.isArray(result.messages) ? result.messages : [],
+          [conversationId]: messages,
         },
         loaded: { ...prev.loaded, [conversationId]: true },
+        hasMore: { ...prev.hasMore, [conversationId]: Boolean(result.hasMore) },
+        nextCursor: {
+          ...prev.nextCursor,
+          [conversationId]: typeof result.nextCursor === "number" ? result.nextCursor : null,
+        },
+        totalCount: {
+          ...prev.totalCount,
+          [conversationId]: typeof result.totalCount === "number" ? result.totalCount : messages.length,
+        },
       };
       messageCacheRef.current = next;
       setMessageCache(next);
+    },
+    [api],
+  );
+
+  /** Prepend the next older page of a conversation's history. */
+  const loadOlderMessages = useCallback(
+    async (conversationId: string) => {
+      const cache = messageCacheRef.current;
+      if (!cache.loaded[conversationId] || !cache.hasMore[conversationId]) return;
+      const cursor = cache.nextCursor[conversationId];
+      if (typeof cursor !== "number" || cursor <= 0) return;
+      if (loadingOlderRef.current[conversationId]) return;
+      loadingOlderRef.current[conversationId] = true;
+      try {
+        let result;
+        try {
+          result = await api.getConversationMessages(conversationId, {
+            limit: HISTORY_PAGE_SIZE,
+            before: cursor,
+          });
+        } catch {
+          return;
+        }
+        if (!result?.ok) return;
+        const prev = messageCacheRef.current;
+        const existing = prev.messages[conversationId] ?? [];
+        const existingIds = new Set(existing.map((message) => message.id));
+        const older = (Array.isArray(result.messages) ? result.messages : []).filter(
+          (message) => !existingIds.has(message.id),
+        );
+        const merged = [...older, ...existing];
+        const revision = typeof result.revision === "number" ? result.revision : 0;
+        messageRevisionsRef.current[conversationId] = Math.max(
+          messageRevisionsRef.current[conversationId] ?? -1,
+          revision,
+        );
+        const next: MessageCache = {
+          ...prev,
+          messages: { ...prev.messages, [conversationId]: merged },
+          hasMore: { ...prev.hasMore, [conversationId]: Boolean(result.hasMore) },
+          nextCursor: {
+            ...prev.nextCursor,
+            [conversationId]: typeof result.nextCursor === "number" ? result.nextCursor : null,
+          },
+          totalCount: {
+            ...prev.totalCount,
+            [conversationId]:
+              typeof result.totalCount === "number"
+                ? Math.max(result.totalCount, merged.length)
+                : Math.max(prev.totalCount[conversationId] ?? 0, merged.length),
+          },
+        };
+        messageCacheRef.current = next;
+        setMessageCache(next);
+      } finally {
+        loadingOlderRef.current[conversationId] = false;
+      }
     },
     [api],
   );
@@ -272,8 +366,22 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     const count = selectedMeta.messageCount;
     if (typeof count !== "number") return;
     const cached = messageCacheRef.current;
-    const cachedCount = (cached.messages[effectiveSelectedId] || []).length;
-    if (!cached.loaded[effectiveSelectedId] || cachedCount !== count) {
+    if (!cached.loaded[effectiveSelectedId]) return;
+    const cachedTotal = cached.totalCount[effectiveSelectedId];
+    const windowed = Boolean(cached.hasMore[effectiveSelectedId]);
+    // A windowed cache holds only the newest page, so its array length is
+    // smaller than the total by design; compare against totalCount instead.
+    const mismatch =
+      typeof cachedTotal === "number"
+        ? cachedTotal !== count
+        : (cached.messages[effectiveSelectedId] || []).length !== count;
+    if (windowed && mismatch) {
+      // Older pages were loaded; a mismatch here means messages were removed or
+      // replaced. Refetch the latest page (peak memory stays bounded).
+      void fetchMessages(effectiveSelectedId);
+      return;
+    }
+    if (mismatch) {
       void fetchMessages(effectiveSelectedId);
     }
   }, [effectiveSelectedId, selectedMeta, fetchMessages]);
@@ -287,11 +395,17 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     const prev = messageCacheRef.current;
     const nextMessages: Record<string, Message[]> = {};
     const nextLoaded: Record<string, boolean> = {};
+    const nextHasMore: Record<string, boolean> = {};
+    const nextCursor: Record<string, number | null> = {};
+    const nextTotalCount: Record<string, number> = {};
     let changed = false;
     for (const [id, messages] of Object.entries(prev.messages)) {
       if (validIds.has(id)) {
         nextMessages[id] = messages;
         nextLoaded[id] = Boolean(prev.loaded[id]);
+        nextHasMore[id] = Boolean(prev.hasMore[id]);
+        nextCursor[id] = prev.nextCursor[id] ?? null;
+        nextTotalCount[id] = prev.totalCount[id] ?? messages.length;
       } else {
         changed = true;
       }
@@ -300,7 +414,13 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       if (!validIds.has(id)) delete messageRevisionsRef.current[id];
     }
     if (changed) {
-      const next: MessageCache = { messages: nextMessages, loaded: nextLoaded };
+      const next: MessageCache = {
+        messages: nextMessages,
+        loaded: nextLoaded,
+        hasMore: nextHasMore,
+        nextCursor,
+        totalCount: nextTotalCount,
+      };
       messageCacheRef.current = next;
       setMessageCache(next);
     }
@@ -511,6 +631,14 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
               onRename={() => requestRename(selected.id)}
               onToast={showToast}
               onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
+              hasOlderMessages={
+                effectiveSelectedId ? Boolean(messageCache.hasMore[effectiveSelectedId]) : false
+              }
+              onLoadOlder={
+                effectiveSelectedId
+                  ? () => loadOlderMessages(effectiveSelectedId)
+                  : undefined
+              }
             />
           ) : (
             <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>

@@ -126,13 +126,29 @@ export type Message = {
 
 /** High-frequency renderer update: one changed message, or a replaced history. */
 export type ConversationMessageEvent =
-  | { conversationId: string; revision: number; message: Message }
-  | { conversationId: string; revision: number; messages: Message[] };
+  | { conversationId: string; revision: number; message: Message; messageCount?: number }
+  | { conversationId: string; revision: number; messages: Message[]; messageCount?: number };
+
+/** Paging options for a conversation history request. */
+export type ConversationMessagesOptions = {
+  /** Maximum messages to return (1-1000). */
+  limit?: number;
+  /** Exclusive end index in the full message list (defaults to the total). */
+  before?: number;
+};
 
 export type ConversationMessagesResult = {
   ok: boolean;
   messages?: Message[];
   revision?: number;
+  /** Total message count in the full history. */
+  totalCount?: number;
+  /** Index of the first returned message in the full history. */
+  startIndex?: number;
+  /** True when older messages remain before startIndex. */
+  hasMore?: boolean;
+  /** Pass as `before` to fetch the next older page; null when nothing is older. */
+  nextCursor?: number | null;
   error?: string;
 };
 
