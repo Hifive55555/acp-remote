@@ -223,7 +223,16 @@ export type CreateConversationOptions = {
   title?: string;
 };
 
+export type PromptAttachment = {
+  name: string;
+  mimeType: string;
+  /** Base64 bytes from a user-selected file, never persisted in drafts or messages. */
+  data: string;
+};
+
 export type Conversation = {
+  availableCommands?: { name: string; description: string; input?: { hint: string } }[];
+  promptCapabilities?: { attachments?: boolean; image?: boolean; audio?: boolean; embeddedContext?: boolean };
   id: string;
   title: string;
   /** Who last set the title: default = workspace name, manual = user, plugin:<id> = plugin. */

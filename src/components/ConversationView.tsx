@@ -14,9 +14,11 @@ import type {
   Conversation,
   Connection,
   Message,
+  PromptAttachment,
   QuestionReplyAction,
   SharedConversation,
 } from "../lib/types";
+import type { AcpRemoteBridge } from "../lib/bridge";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { loadDraft, saveDraft } from "../lib/drafts";
 import { BlockList, blocksEqual } from "./Blocks";
@@ -161,6 +163,7 @@ function StatusPill({
 }
 
 export function ConversationView({
+  api,
   conversation,
   connection,
   connections,
@@ -181,7 +184,8 @@ export function ConversationView({
   conversation: Conversation | SharedConversation;
   connection: Connection;
   connections: Connection[];
-  onSend: (text: string) => Promise<ActionResult>;
+  api: AcpRemoteBridge;
+  onSend: (text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onReplyQuestion: (
@@ -382,8 +386,8 @@ export function ConversationView({
     [],
   );
 
-  const handleSend = useCallback(async (text: string): Promise<boolean> => {
-    const result = await latestCallbacks.current.onSend(text);
+  const handleSend = useCallback(async (text: string, attachments?: PromptAttachment[]): Promise<boolean> => {
+    const result = await latestCallbacks.current.onSend(text, attachments);
     if (!result.ok) {
       latestCallbacks.current.onToast(result.error || "发送失败", true);
       return false;
@@ -695,6 +699,8 @@ export function ConversationView({
       </div>
 
       <Composer
+        key={conversation.profileId}
+        api={api}
         conversation={conversation}
         disabled={!connected || blocked}
         blockedReason={blockedReason}

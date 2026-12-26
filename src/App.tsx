@@ -854,7 +854,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
               conversation={selected}
               connection={selectedConnection}
               connections={snapshot.connections}
-              onSend={(text) => api.sendPrompt(selected.id, text)}
+              api={api}
+              onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>

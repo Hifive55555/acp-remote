@@ -12,6 +12,7 @@ import type {
   PluginConnectionView,
   PluginPanelView,
   PluginSidebarView,
+  PromptAttachment,
   ServerProfile,
   SystemFontsResult,
   UpdateState,
@@ -42,7 +43,7 @@ export type AcpRemoteBridge = {
   refreshHarnesses(profileId?: string): Promise<ActionResult>;
   createConversation(opts: CreateConversationOptions): Promise<ActionResult>;
   switchConversationHost(conversationId: string, profileId: string): Promise<ActionResult>;
-  sendPrompt(conversationId: string, text: string): Promise<ActionResult & { turnId?: string }>;
+  sendPrompt(conversationId: string, text: string, attachments?: PromptAttachment[]): Promise<ActionResult & { turnId?: string }>;
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
   replyQuestion(
