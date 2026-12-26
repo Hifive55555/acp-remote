@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_SIZE,
+  FONT_FAMILY_OPTIONS,
+  fontFamilyStack,
+  fontSizeScale,
+  normalizeFontFamily,
+  normalizeFontSize,
+} from "../src/lib/appearance.ts";
+
+test("appearance: font family falls back to the default option", () => {
+  assert.equal(normalizeFontFamily("serif"), "serif");
+  assert.equal(normalizeFontFamily("unknown-font"), DEFAULT_FONT_FAMILY);
+  assert.equal(normalizeFontFamily(null), DEFAULT_FONT_FAMILY);
+  assert.equal(fontFamilyStack("serif"), FONT_FAMILY_OPTIONS.find((option) => option.value === "serif").stack);
+  assert.equal(fontFamilyStack("unknown-font"), fontFamilyStack(DEFAULT_FONT_FAMILY));
+});
+
+test("appearance: font size is clamped and converted into a uniform scale", () => {
+  assert.equal(normalizeFontSize(DEFAULT_FONT_SIZE), 14);
+  assert.equal(normalizeFontSize("16"), 16);
+  assert.equal(normalizeFontSize(99), 18);
+  assert.equal(normalizeFontSize(1), 12);
+  assert.equal(normalizeFontSize("not-a-size"), DEFAULT_FONT_SIZE);
+  assert.equal(fontSizeScale(14), 1);
+  assert.equal(fontSizeScale(16), 16 / 14);
+  assert.equal(fontSizeScale(7), 12 / 14);
+});

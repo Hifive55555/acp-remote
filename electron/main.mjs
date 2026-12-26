@@ -6,6 +6,7 @@ import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
 import { DraftStore } from "./lib/drafts.mjs";
+import { zoomActionForInput, zoomLevelForAction } from "./lib/zoom-shortcuts.mjs";
 import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
@@ -106,6 +107,14 @@ function createWindow() {
     },
   });
   guardNavigation(mainWindow.webContents);
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    const action = zoomActionForInput(input);
+    if (!action) return;
+    event.preventDefault();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const contents = mainWindow.webContents;
+    contents.setZoomLevel(zoomLevelForAction(contents.getZoomLevel(), action));
+  });
   mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isHttpUrl(url)) void shell.openExternal(url);

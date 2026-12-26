@@ -534,10 +534,10 @@ export function ConversationView({
           ) : null}
           {conversation.messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "44px 0 20px" }}>
-              <div style={{ fontSize: 15, fontWeight: 620, marginBottom: 4 }}>
+              <div style={{ fontSize: "calc(15px * var(--ui-font-scale, 1))", fontWeight: 620, marginBottom: 4 }}>
                 和 {harnessName} 开始对话
               </div>
-              <div style={{ fontSize: 12.5, color: "var(--muted-foreground)", marginBottom: 16 }}>
+              <div style={{ fontSize: "calc(12.5px * var(--ui-font-scale, 1))", color: "var(--muted-foreground)", marginBottom: 16 }}>
                 本次会话的工作区：<span style={{ fontFamily: "var(--font-mono)" }}>{shortenPath(workspacePath, 48)}</span>
               </div>
               <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
@@ -657,7 +657,7 @@ export function ConversationView({
                       </button>
                     </div>
                   ) : (
-                    <div style={{ marginTop: 6, fontSize: 12.5 }}>
+                    <div style={{ marginTop: 6, fontSize: "calc(12.5px * var(--ui-font-scale, 1))" }}>
                       当前没有其他在线的 Host。请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」中连接一个服务器。
                     </div>
                   )

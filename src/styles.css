@@ -30,6 +30,7 @@
   --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ui-font-scale: 1;
   --radius: 0.625rem;
   --radius-lg: 0.875rem;
 
@@ -104,7 +105,7 @@ body,
 body {
   margin: 0;
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
   line-height: 1.55;
   color: var(--foreground);
   background: var(--background);
@@ -165,14 +166,20 @@ textarea {
 
 /* Sidebar ------------------------------------------------------------------ */
 .sidebar {
+  position: relative;
   width: 272px;
   min-width: 272px;
   height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--sidebar);
   color: var(--sidebar-foreground);
   border-right: 1px solid var(--border);
+  transition:
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    min-width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.12s ease;
 }
 
 .sidebar-head {
@@ -192,12 +199,57 @@ textarea {
   overflow: hidden;
 }
 .sidebar-rail {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
   width: 100%;
   padding: 12px 0;
+  opacity: 0;
+  transform: translateX(8px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0.22s;
+}
+.sidebar.collapsed .sidebar-rail {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.18s ease 0.06s,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s;
+}
+.sidebar-panel {
+  position: absolute;
+  inset: 0;
+  width: 272px;
+  min-width: 272px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sidebar.collapsed .sidebar-panel {
+  opacity: 0;
+  transform: translateX(-10px);
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.12s ease,
+    transform 0.18s ease,
+    visibility 0s linear 0.18s;
 }
 .sidebar-expand-btn {
   width: 32px;
@@ -241,13 +293,13 @@ textarea {
 
 .brand-name {
   font-weight: 650;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
   letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
 .brand-sub {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   line-height: 1.2;
   white-space: nowrap;
@@ -289,7 +341,7 @@ textarea {
   background: var(--card);
   color: var(--foreground);
   font-weight: 550;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   box-shadow: var(--shadow-sm);
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
 }
@@ -406,7 +458,7 @@ textarea {
   flex-direction: column;
   gap: 2px;
   text-align: left;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 .conn-menu-head {
   padding: 4px 7px 6px;
@@ -415,7 +467,7 @@ textarea {
   min-width: 0;
 }
 .conn-menu-name {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -423,7 +475,7 @@ textarea {
 }
 .conn-menu-meta {
   margin-top: 1px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -439,7 +491,7 @@ textarea {
   border-radius: 7px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   text-align: left;
   transition: background 0.12s ease;
 }
@@ -458,7 +510,7 @@ textarea {
   align-items: center;
   gap: 6px;
   padding: 6px 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
@@ -476,7 +528,7 @@ textarea {
 }
 .peer-menu-section-title {
   padding: 1px 6px 2px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 650;
   color: var(--muted-foreground);
 }
@@ -498,7 +550,7 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 .peer-menu-conv {
@@ -513,7 +565,7 @@ textarea {
 }
 .peer-menu-note {
   padding: 3px 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
   color: var(--muted-foreground);
 }
@@ -557,14 +609,14 @@ textarea {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .peer-dir-name svg {
   color: var(--muted-foreground);
 }
 .peer-dir-sub {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   line-height: 1.4;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -597,32 +649,11 @@ textarea {
   align-items: center;
   justify-content: space-between;
   padding: 6px 16px 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 600;
   color: var(--muted-foreground);
   letter-spacing: 0.04em;
   text-transform: uppercase;
-}
-
-.sidebar-label-add {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-.sidebar-label-add:hover:not(:disabled) {
-  background: var(--sidebar-accent);
-  color: var(--foreground);
-}
-.sidebar-label-add:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 .chat-list {
@@ -667,7 +698,6 @@ textarea {
 }
 .chat-item.active {
   background: var(--sidebar-accent);
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 .tone-blue {
   background: oklch(0.56 0.16 250);
@@ -700,7 +730,7 @@ textarea {
 .chat-item-title {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -796,7 +826,7 @@ textarea {
   color: var(--ok);
 }
 .peer-icon-count {
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale, 1));
   font-weight: 650;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
@@ -821,7 +851,7 @@ textarea {
   border-radius: 8px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 500;
   white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
@@ -851,7 +881,7 @@ textarea {
   background: transparent;
   border-radius: 7px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   font-weight: 600;
   text-align: left;
   width: 100%;
@@ -890,7 +920,7 @@ textarea {
 }
 .ws-group-meta {
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 500;
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -928,7 +958,7 @@ textarea {
   border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 550;
   text-align: left;
   cursor: pointer;
@@ -958,7 +988,7 @@ textarea {
   height: 16px;
   padding: 0 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale, 1));
   font-weight: 600;
   border: 1px solid var(--border);
   background: var(--muted);
@@ -1048,7 +1078,7 @@ textarea {
 .header-title {
   margin: 0;
   font-weight: 650;
-  font-size: 14.5px;
+  font-size: calc(14.5px * var(--ui-font-scale, 1));
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1065,7 +1095,7 @@ textarea {
   white-space: nowrap;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
 }
 .header-meta > * {
@@ -1087,7 +1117,7 @@ textarea {
 }
 .header-path {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1110,7 +1140,7 @@ textarea {
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--muted);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -1141,7 +1171,7 @@ textarea {
   border: 1px solid var(--border);
   background: var(--card);
   padding: 0 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--foreground);
   max-width: 190px;
   outline: none;
@@ -1166,7 +1196,7 @@ textarea {
   border: 1px solid var(--border);
   background: var(--card);
   color: var(--foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
   transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
   white-space: nowrap;
@@ -1208,7 +1238,7 @@ textarea {
 .btn.sm {
   height: 28px;
   padding: 0 9px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
 /* Empty state / hero -------------------------------------------------------- */
@@ -1241,7 +1271,7 @@ textarea {
   margin-bottom: 18px;
 }
 .hero h1 {
-  font-size: 23px;
+  font-size: calc(23px * var(--ui-font-scale, 1));
   line-height: 1.25;
   letter-spacing: -0.02em;
   margin: 0 0 8px;
@@ -1250,7 +1280,7 @@ textarea {
 .hero p {
   margin: 0 0 24px;
   color: var(--muted-foreground);
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
   max-width: 520px;
 }
 .hero-flow {
@@ -1260,7 +1290,7 @@ textarea {
   flex-wrap: wrap;
   justify-content: center;
   margin-bottom: 26px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 .flow-chip {
@@ -1310,14 +1340,14 @@ textarea {
   flex: 1;
 }
 .harness-name {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 600;
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .harness-desc {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1328,13 +1358,13 @@ textarea {
   align-items: center;
   gap: 5px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   flex: none;
 }
 
 .hero-tip {
   margin-top: 18px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
@@ -1379,10 +1409,10 @@ textarea {
   padding: 9px 13px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
 }
 .msg.system .sys-text {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   text-align: center;
   width: 100%;
@@ -1392,7 +1422,7 @@ textarea {
   justify-content: center;
 }
 .msg-name {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   display: flex;
   align-items: center;
@@ -1401,11 +1431,11 @@ textarea {
 .msg-name strong {
   color: var(--foreground);
   font-weight: 600;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 
 .markdown {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
   line-height: 1.65;
   word-break: break-word;
 }
@@ -1426,13 +1456,13 @@ textarea {
   letter-spacing: -0.01em;
 }
 .markdown h1 {
-  font-size: 17px;
+  font-size: calc(17px * var(--ui-font-scale, 1));
 }
 .markdown h2 {
-  font-size: 15.5px;
+  font-size: calc(15.5px * var(--ui-font-scale, 1));
 }
 .markdown h3 {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
 }
 .markdown ul,
 .markdown ol {
@@ -1444,7 +1474,7 @@ textarea {
 }
 .markdown code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   background: var(--muted);
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -1462,7 +1492,7 @@ textarea {
   background: transparent;
   border: none;
   padding: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 .markdown a {
   color: var(--info);
@@ -1479,7 +1509,7 @@ textarea {
   border-collapse: collapse;
   width: 100%;
   margin-bottom: 10px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 .markdown th,
 .markdown td {
@@ -1506,7 +1536,7 @@ textarea {
   border: none;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-align: left;
 }
 .disclosure-icon {
@@ -1543,7 +1573,7 @@ textarea {
   margin: 2px 0 0 24px;
   min-width: 0;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 .activity-list {
   display: flex;
@@ -1561,7 +1591,7 @@ textarea {
 }
 
 .tool-status {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   display: inline-flex;
   align-items: center;
@@ -1582,7 +1612,7 @@ textarea {
   margin-top: 2px;
   padding: 7px 2px 2px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1594,7 +1624,7 @@ textarea {
   margin-top: 2px;
   padding: 6px 2px 2px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1607,14 +1637,14 @@ textarea {
   flex-direction: column;
 }
 .plan-count {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 .plan-row {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   padding: 2px 0;
 }
 .plan-mark {
@@ -1638,7 +1668,7 @@ textarea {
   align-items: center;
   gap: 5px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   padding: 2px 0;
 }
 .typing-dot {
@@ -1673,7 +1703,7 @@ textarea {
   gap: 8px;
   padding: 9px 12px;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   border: 1px solid var(--border);
   background: var(--muted);
   color: var(--foreground);
@@ -1710,7 +1740,7 @@ textarea {
   border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border));
   background: color-mix(in oklab, var(--destructive) 6%, var(--card));
   color: var(--foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1734,7 +1764,7 @@ textarea {
   border: 1px solid color-mix(in oklab, var(--destructive) 45%, var(--border));
   background: color-mix(in oklab, var(--destructive) 10%, var(--card));
   color: var(--destructive);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 650;
   white-space: nowrap;
 }
@@ -1752,7 +1782,7 @@ textarea {
   margin: 0;
   padding-left: 18px;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1777,7 +1807,7 @@ textarea {
   background: transparent;
   padding: 0;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
 }
 .error-detail-toggle:hover {
   color: var(--foreground);
@@ -1789,7 +1819,7 @@ textarea {
   background: var(--muted);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
 }
 .error-detail-pre {
   margin: 6px 0 0;
@@ -1799,7 +1829,7 @@ textarea {
   background: var(--background);
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 220px;
@@ -1823,25 +1853,25 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .perm-head .perm-kind {
   margin-left: auto;
   font-weight: 500;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 1px 8px;
 }
 .perm-title {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 .perm-input {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   background: color-mix(in oklab, var(--muted) 70%, var(--card));
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1856,7 +1886,7 @@ textarea {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
   color: var(--warn);
   background: color-mix(in oklab, var(--warn) 8%, transparent);
@@ -1876,7 +1906,7 @@ textarea {
   height: 32px;
   padding: 0 12px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
   border: 1px solid var(--border);
   background: var(--card);
@@ -1921,20 +1951,20 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .question-head .question-kind {
   margin-left: auto;
   font-weight: 500;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 1px 8px;
 }
 .question-message {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 550;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -1944,7 +1974,7 @@ textarea {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
   color: var(--warn);
   background: color-mix(in oklab, var(--warn) 8%, transparent);
@@ -1971,11 +2001,11 @@ textarea {
   gap: 6px;
 }
 .question-field-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .question-required {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 500;
   color: var(--muted-foreground);
   border: 1px solid var(--border);
@@ -1984,7 +2014,7 @@ textarea {
   line-height: 16px;
 }
 .question-field-desc {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
   color: var(--muted-foreground);
   white-space: pre-wrap;
@@ -2050,13 +2080,13 @@ textarea {
   min-width: 0;
 }
 .question-option-label {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
   line-height: 1.4;
   word-break: break-word;
 }
 .question-option-desc {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.4;
   color: var(--muted-foreground);
   white-space: pre-wrap;
@@ -2070,7 +2100,7 @@ textarea {
   color: var(--foreground);
   border-radius: 8px;
   padding: 7px 9px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   line-height: 1.5;
   outline: none;
 }
@@ -2085,11 +2115,11 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   color: var(--foreground);
 }
 .question-error {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--destructive);
 }
 .question-actions {
@@ -2101,7 +2131,7 @@ textarea {
   height: 32px;
   padding: 0 12px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
   border: 1px solid var(--border);
   background: var(--card);
@@ -2159,7 +2189,7 @@ textarea {
   background: transparent;
   outline: none;
   padding: 12px 14px 6px;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
   line-height: 1.55;
   max-height: 200px;
   min-height: 48px;
@@ -2187,7 +2217,7 @@ textarea {
   border: 1px solid transparent;
   background: transparent;
   padding: 0 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   max-width: 170px;
   outline: none;
@@ -2287,7 +2317,7 @@ textarea {
   gap: 2px;
   padding: 10px 10px 12px;
   border-right: 1px solid var(--border);
-  background: color-mix(in oklab, var(--muted) 55%, transparent);
+  background: var(--card);
   overflow-y: auto;
 }
 .settings-nav-item {
@@ -2300,7 +2330,7 @@ textarea {
   border-radius: 8px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 500;
   text-align: left;
   transition: background 0.12s ease, color 0.12s ease;
@@ -2310,14 +2340,14 @@ textarea {
   color: var(--foreground);
 }
 .settings-nav-item.active {
-  background: var(--card);
+  background: var(--muted);
   color: var(--foreground);
   font-weight: 600;
   box-shadow: var(--shadow-sm);
 }
 .settings-nav-count {
   margin-left: auto;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 600;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -2327,19 +2357,15 @@ textarea {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: var(--card);
 }
 .settings-pane-head {
   flex: none;
   padding: 14px 18px 0;
 }
 .settings-pane-title {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
   font-weight: 650;
-}
-.settings-pane-sub {
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--muted-foreground);
 }
 .settings-pane-body {
   flex: 1;
@@ -2369,12 +2395,12 @@ textarea {
 }
 .modal-title {
   margin: 0;
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
   font-weight: 650;
   letter-spacing: -0.01em;
 }
 .modal-sub {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   margin-top: 2px;
 }
@@ -2398,12 +2424,12 @@ textarea {
   gap: 5px;
 }
 .field-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 550;
   color: var(--foreground);
 }
 .field-hint {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 .settings-loading {
@@ -2412,7 +2438,7 @@ textarea {
   gap: 8px;
   padding: 16px 0;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 
 /* About / updates ----------------------------------------------------------- */
@@ -2440,7 +2466,7 @@ textarea {
   min-width: 0;
 }
 .about-name {
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
   font-weight: 650;
 }
 .about-version {
@@ -2450,7 +2476,7 @@ textarea {
   gap: 6px;
   margin-top: 2px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 .about-badge {
@@ -2461,7 +2487,7 @@ textarea {
   border-radius: 999px;
   background: color-mix(in oklab, var(--warn) 9%, transparent);
   color: var(--warn);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .about-platform {
@@ -2471,7 +2497,7 @@ textarea {
   border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 
@@ -2520,13 +2546,13 @@ textarea {
   min-width: 0;
 }
 .update-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .update-sub {
   margin-top: 2px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
 }
 .update-progress {
@@ -2552,7 +2578,7 @@ textarea {
 .update-progress-text,
 .update-meta {
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 .update-actions {
@@ -2574,7 +2600,7 @@ textarea {
   border: 1px solid var(--border);
   background: var(--background);
   padding: 0 10px;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   outline: none;
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
@@ -2585,7 +2611,7 @@ textarea {
 }
 .input.mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 .input-row {
   display: flex;
@@ -2611,7 +2637,7 @@ textarea {
   border-radius: 7px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
   transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
@@ -2691,7 +2717,7 @@ textarea {
   border-radius: 7px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-align: left;
   transition: background 0.1s ease;
 }
@@ -2759,14 +2785,14 @@ textarea {
   min-width: 0;
 }
 .profile-item-name {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .profile-item-sub {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   overflow: hidden;
@@ -2852,18 +2878,18 @@ textarea {
 }
 .workspace-path {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .workspace-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 
 .hint-box {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   background: var(--muted);
   border: 1px solid var(--border);
@@ -2892,11 +2918,11 @@ textarea {
   min-width: 0;
 }
 .toggle-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 .toggle-sub {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   margin-top: 1px;
   line-height: 1.4;
@@ -2940,12 +2966,12 @@ textarea {
   flex-wrap: wrap;
 }
 .pairing-code-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 .pairing-code {
   font-family: var(--font-mono);
-  font-size: 18px;
+  font-size: calc(18px * var(--ui-font-scale, 1));
   font-weight: 700;
   letter-spacing: 0.18em;
   color: var(--foreground);
@@ -2960,7 +2986,7 @@ textarea {
   height: 30px;
   text-align: center;
   letter-spacing: 0.2em;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
 }
 .peer-row-actions {
   display: flex;
@@ -3012,7 +3038,7 @@ textarea {
   align-items: center;
   gap: 4px;
   flex: none;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 650;
   color: var(--foreground);
 }
@@ -3027,7 +3053,7 @@ textarea {
   margin-left: auto;
 }
 .peer-direction-sub {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -3039,7 +3065,7 @@ textarea {
   display: flex;
   align-items: flex-start;
   gap: 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.45;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -3073,7 +3099,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
@@ -3087,7 +3113,7 @@ textarea {
   border-radius: 11px;
   box-shadow: var(--shadow-md);
   padding: 10px 13px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   max-width: 360px;
   display: flex;
   gap: 8px;
@@ -3114,7 +3140,7 @@ textarea {
 .toast-hint {
   margin-top: 4px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.5;
   word-break: break-word;
 }
@@ -3124,7 +3150,7 @@ textarea {
   background: none;
   padding: 0;
   color: var(--info);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -3139,7 +3165,7 @@ textarea {
   border: 1px solid var(--border-strong);
   background: var(--card);
   color: var(--foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-decoration: none;
   transform: translateY(-200%);
 }
@@ -3192,6 +3218,10 @@ summary:focus-visible {
 
 @media (max-width: 960px) {
   .sidebar {
+    width: 236px;
+    min-width: 236px;
+  }
+  .sidebar-panel {
     width: 236px;
     min-width: 236px;
   }
@@ -3251,13 +3281,13 @@ summary:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  font-size: 0.9rem;
+  font-size: calc(14.4px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 
 .plugin-version,
 .plugin-source {
-  font-size: 0.75rem;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 500;
   color: var(--muted-foreground);
   background: var(--muted);
@@ -3267,13 +3297,13 @@ summary:focus-visible {
 
 .plugin-id {
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: calc(11.52px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   word-break: break-all;
 }
 
 .plugin-desc {
-  font-size: 0.8rem;
+  font-size: calc(12.8px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   line-height: 1.45;
   word-break: break-word;
@@ -3284,7 +3314,7 @@ summary:focus-visible {
   align-items: flex-start;
   gap: 6px;
   margin-top: 4px;
-  font-size: 0.8rem;
+  font-size: calc(12.8px * var(--ui-font-scale, 1));
   color: #b45309;
   word-break: break-word;
 }
@@ -3302,7 +3332,7 @@ summary:focus-visible {
 }
 
 .plugin-status {
-  font-size: 0.78rem;
+  font-size: calc(12.48px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -3332,7 +3362,7 @@ summary:focus-visible {
 .plugin-panel-title {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
   font-weight: 650;
   letter-spacing: -0.01em;
 }
@@ -3357,7 +3387,7 @@ summary:focus-visible {
 }
 
 .plugin-section-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
   color: var(--foreground);
 }
@@ -3377,13 +3407,13 @@ summary:focus-visible {
 }
 
 .plugin-metric-label {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
 .plugin-metric-value {
   margin-top: 3px;
-  font-size: 17px;
+  font-size: calc(17px * var(--ui-font-scale, 1));
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   word-break: break-word;
@@ -3391,7 +3421,7 @@ summary:focus-visible {
 
 .plugin-metric-hint {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
@@ -3411,7 +3441,7 @@ summary:focus-visible {
   gap: 12px;
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 
 .plugin-row:last-child {
@@ -3430,7 +3460,7 @@ summary:focus-visible {
 
 .plugin-row-hint {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
@@ -3464,7 +3494,7 @@ summary:focus-visible {
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 
 .plugin-bar-label {
@@ -3492,7 +3522,7 @@ summary:focus-visible {
 }
 
 .plugin-bar-caption {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   word-break: break-word;
 }
@@ -3507,7 +3537,7 @@ summary:focus-visible {
 .plugin-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
 
 .plugin-table th,
@@ -3519,7 +3549,7 @@ summary:focus-visible {
 }
 
 .plugin-table th {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   font-weight: 600;
   color: var(--muted-foreground);
   background: var(--muted);
@@ -3544,7 +3574,7 @@ summary:focus-visible {
   border: 1px solid var(--border);
   background: var(--muted);
   color: var(--foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   line-height: 1.45;
   word-break: break-word;
 }
@@ -3606,7 +3636,7 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-title {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -3638,7 +3668,7 @@ summary:focus-visible {
 
 .sidebar-plugin-sub {
   margin-top: -3px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3649,7 +3679,7 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 
@@ -3667,7 +3697,7 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-metric-label {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3675,7 +3705,7 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-metric-value {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -3701,7 +3731,7 @@ summary:focus-visible {
   align-items: baseline;
   justify-content: space-between;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
 }
 
 .sidebar-plugin-bar-label {
@@ -3732,7 +3762,7 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-bar-caption {
-  font-size: 10px;
+  font-size: calc(10px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3743,7 +3773,7 @@ summary:focus-visible {
   display: flex;
   align-items: flex-start;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   line-height: 1.4;
   color: var(--muted-foreground);
   word-break: break-word;
@@ -3766,7 +3796,7 @@ summary:focus-visible {
   width: 100%;
   justify-content: center;
   height: 26px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
 }
 
 /* Plugin market ------------------------------------------------------------ */
@@ -3779,7 +3809,7 @@ summary:focus-visible {
 
 .plugin-market-url {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   word-break: break-all;
 }
 
@@ -3792,6 +3822,25 @@ body.preview-resizing,
 body.preview-tree-resizing {
   cursor: col-resize;
   user-select: none;
+}
+.preview-shell {
+  flex: none;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.preview-shell.collapsed {
+  pointer-events: none;
+}
+.preview-shell .preview-sidebar {
+  transition:
+    opacity 0.18s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.preview-shell.collapsed .preview-sidebar {
+  opacity: 0;
+  transform: translateX(16px);
 }
 .preview-sidebar {
   position: relative;
@@ -3854,7 +3903,7 @@ body.preview-tree-resizing {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 650;
   letter-spacing: -0.01em;
 }
@@ -3874,7 +3923,7 @@ body.preview-tree-resizing {
   white-space: nowrap;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
 }
 .preview-topbar-actions {
   flex: none;
@@ -3901,7 +3950,7 @@ body.preview-tree-resizing {
   background: var(--muted);
   color: var(--muted-foreground);
   font-family: var(--font-sans);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 550;
   white-space: nowrap;
 }
@@ -3911,7 +3960,7 @@ body.preview-tree-resizing {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
 }
 .preview-kind-badge {
   flex: none;
@@ -3920,7 +3969,7 @@ body.preview-tree-resizing {
   border-radius: 999px;
   background: var(--card);
   color: var(--muted-foreground);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 .preview-content-row {
@@ -3959,7 +4008,7 @@ body.preview-tree-resizing {
   border-bottom: 1px solid color-mix(in oklab, var(--destructive) 25%, var(--border));
   background: color-mix(in oklab, var(--destructive) 6%, var(--background));
   color: var(--destructive);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   line-height: 1.45;
   word-break: break-word;
 }
@@ -4065,7 +4114,7 @@ body.preview-tree-resizing {
   border-radius: 6px;
   background: transparent;
   color: var(--foreground);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   text-align: left;
 }
 .preview-tree-row:hover {
@@ -4081,7 +4130,7 @@ body.preview-tree-resizing {
   display: inline-flex;
   justify-content: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   line-height: 1;
   transition: transform 0.1s ease;
 }
@@ -4105,12 +4154,12 @@ body.preview-tree-resizing {
   gap: 6px;
   padding: 8px 10px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
 }
 .preview-tree-state.inline {
   padding-top: 3px;
   padding-bottom: 3px;
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
 }
 .preview-mode-switch {
   display: inline-flex;
@@ -4125,7 +4174,7 @@ body.preview-tree-resizing {
   border-radius: 5px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 550;
 }
 .preview-mode-switch button.active {
@@ -4155,12 +4204,12 @@ body.preview-tree-resizing {
 .preview-placeholder-title {
   margin-bottom: 4px;
   color: var(--foreground);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
 .preview-placeholder-sub {
   max-width: 280px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.5;
 }
 .preview-browse-btn {
@@ -4175,7 +4224,7 @@ body.preview-tree-resizing {
   gap: 8px;
   padding: 24px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   line-height: 1.5;
   text-align: center;
   word-break: break-word;
@@ -4186,7 +4235,7 @@ body.preview-tree-resizing {
 .preview-binary-hint {
   margin-top: 4px;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
 }
 .preview-markdown-scroll {
   flex: 1;
@@ -4195,7 +4244,7 @@ body.preview-tree-resizing {
   padding: 16px 16px 24px;
 }
 .preview-markdown-scroll .markdown {
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
 }
 .preview-markdown-scroll .markdown img {
   max-width: 100%;
@@ -4215,7 +4264,7 @@ body.preview-tree-resizing {
   align-items: flex-start;
   min-width: max-content;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
   line-height: 1.55;
 }
 .code-gutter {
@@ -4337,7 +4386,7 @@ body.preview-tree-resizing {
   min-width: 38px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 .pdf-canvas-scroll {
@@ -4363,7 +4412,7 @@ body.preview-tree-resizing {
   gap: 8px;
   padding: 24px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-align: center;
 }
 .preview-pdf-error {

@@ -218,7 +218,7 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
         <span className="harness-name">
           {harness.name}
           {harness.source === "custom" ? (
-            <span style={{ fontSize: 10.5, fontWeight: 500, color: "var(--muted-foreground)" }}>自定义</span>
+            <span style={{ fontSize: "calc(10.5px * var(--ui-font-scale, 1))", fontWeight: 500, color: "var(--muted-foreground)" }}>自定义</span>
           ) : null}
         </span>
         <span className="harness-desc">

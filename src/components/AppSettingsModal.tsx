@@ -2,6 +2,8 @@ import { Info, Laptop, Palette, Puzzle, Server } from "lucide-react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal } from "./ui";
+import { Dropdown } from "./Dropdown";
+import { FONT_FAMILY_OPTIONS, FONT_SIZE_OPTIONS } from "../lib/appearance";
 import { PeerSettingsPage } from "./PeerSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
@@ -9,12 +11,12 @@ import { UpdateSettingsPage } from "./UpdateSettingsPage";
 
 export type SettingsTab = "appearance" | "servers" | "peers" | "plugins" | "about";
 
-const SETTINGS_TITLES: Record<SettingsTab, { title: string; subtitle: string }> = {
-  appearance: { title: "外观", subtitle: "选择应用的浅色或深色外观" },
-  servers: { title: "服务器", subtitle: "添加与管理服务器连接" },
-  peers: { title: "附近电脑共享", subtitle: "本机共享、局域网发现与新的电脑配对" },
-  plugins: { title: "插件", subtitle: "管理已安装的插件、启用状态与插件市场" },
-  about: { title: "关于与更新", subtitle: "查看当前版本、检查更新并安装新版本" },
+const SETTINGS_TITLES: Record<SettingsTab, string> = {
+  appearance: "外观",
+  servers: "服务器",
+  peers: "附近电脑共享",
+  plugins: "插件",
+  about: "关于与更新",
 };
 
 export function AppSettingsModal({
@@ -24,6 +26,10 @@ export function AppSettingsModal({
   onTabChange,
   theme,
   onSetTheme,
+  fontFamily,
+  onSetFontFamily,
+  fontSize,
+  onSetFontSize,
   snapshot,
   api,
   onConnectServer,
@@ -34,16 +40,18 @@ export function AppSettingsModal({
   onTabChange: (tab: SettingsTab) => void;
   theme: "light" | "dark";
   onSetTheme: (theme: "light" | "dark") => void;
+  fontFamily: string;
+  onSetFontFamily: (fontFamily: string) => void;
+  fontSize: number;
+  onSetFontSize: (fontSize: number) => void;
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
 }) {
   if (!open) return null;
-  const current = SETTINGS_TITLES[tab];
   return (
     <Modal
       title="ACP Remote 设置"
-      subtitle="应用的全局设置"
       onClose={onClose}
       settings
       footer={
@@ -102,31 +110,60 @@ export function AppSettingsModal({
         </nav>
         <div className="settings-pane">
           <div className="settings-pane-head">
-            <div className="settings-pane-title">{current.title}</div>
-            <div className="settings-pane-sub">{current.subtitle}</div>
+            <div className="settings-pane-title">{SETTINGS_TITLES[tab]}</div>
           </div>
           <div className="settings-pane-body">
             {tab === "appearance" ? (
-              <div className="field">
-                <div className="field-label">主题</div>
-                <div className="segmented">
-                  <button
-                    type="button"
-                    className={theme === "light" ? "active" : ""}
-                    onClick={() => onSetTheme("light")}
-                  >
-                    浅色
-                  </button>
-                  <button
-                    type="button"
-                    className={theme === "dark" ? "active" : ""}
-                    onClick={() => onSetTheme("dark")}
-                  >
-                    深色
-                  </button>
+              <>
+                <div className="field">
+                  <div className="field-label">主题</div>
+                  <div className="segmented">
+                    <button
+                      type="button"
+                      className={theme === "light" ? "active" : ""}
+                      onClick={() => onSetTheme("light")}
+                    >
+                      浅色
+                    </button>
+                    <button
+                      type="button"
+                      className={theme === "dark" ? "active" : ""}
+                      onClick={() => onSetTheme("dark")}
+                    >
+                      深色
+                    </button>
+                  </div>
+                  <div className="field-hint">也可以点击左侧栏右下角的月亮 / 太阳图标快速切换。</div>
                 </div>
-                <div className="field-hint">也可以点击左侧栏右下角的月亮 / 太阳图标快速切换。</div>
-              </div>
+                <div className="field">
+                  <div className="field-label">字体</div>
+                  <Dropdown
+                    className="select"
+                    value={fontFamily}
+                    onChange={onSetFontFamily}
+                    ariaLabel="界面字体"
+                    options={FONT_FAMILY_OPTIONS.map((option) => ({
+                      value: option.value,
+                      label: option.label,
+                    }))}
+                  />
+                  <div className="field-hint">修改整个界面的文字字体；代码和日志仍使用等宽字体。</div>
+                </div>
+                <div className="field">
+                  <div className="field-label">字号</div>
+                  <Dropdown
+                    className="select"
+                    value={String(fontSize)}
+                    onChange={(value) => onSetFontSize(Number(value))}
+                    ariaLabel="界面字号"
+                    options={FONT_SIZE_OPTIONS.map((size) => ({
+                      value: String(size),
+                      label: `${size} px${size === 14 ? "（默认）" : ""}`,
+                    }))}
+                  />
+                  <div className="field-hint">按比例调整界面文字大小，窗口布局宽度保持不变。</div>
+                </div>
+              </>
             ) : null}
             {tab === "servers" ? (
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />

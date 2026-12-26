@@ -24,6 +24,14 @@ import {
 } from "./lib/layout";
 import { resolveWorkspaceLink } from "./lib/preview";
 import { configureDraftPersistence, hydrateDrafts, removeDraft } from "./lib/drafts";
+import {
+  FONT_FAMILY_STORAGE_KEY,
+  FONT_SIZE_STORAGE_KEY,
+  fontFamilyStack,
+  fontSizeScale,
+  normalizeFontFamily,
+  normalizeFontSize,
+} from "./lib/appearance";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -124,6 +132,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const messageRevisionsRef = useRef<Record<string, number>>({});
   const loadingOlderRef = useRef<Record<string, boolean>>({});
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [fontFamily, setFontFamily] = useState(() =>
+    normalizeFontFamily(localStorage.getItem(FONT_FAMILY_STORAGE_KEY)),
+  );
+  const [fontSize, setFontSize] = useState(() =>
+    normalizeFontSize(localStorage.getItem(FONT_SIZE_STORAGE_KEY)),
+  );
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
@@ -137,6 +151,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
+  // Keep the preview mounted after its first open so closing it can animate
+  // its width down to zero instead of disappearing in one frame.
+  const [previewMountedId, setPreviewMountedId] = useState<string | null>(null);
   const [previewFileRequest, setPreviewFileRequest] = useState<{
     conversationId: string;
     path: string;
@@ -327,6 +344,14 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   }, [theme]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--font-sans", fontFamilyStack(fontFamily));
+    root.style.setProperty("--ui-font-scale", String(fontSizeScale(fontSize)));
+    localStorage.setItem(FONT_FAMILY_STORAGE_KEY, fontFamily);
+    localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
+  }, [fontFamily, fontSize]);
+
+  useEffect(() => {
     localStorage.setItem("acp-remote-preview-open", previewOpen ? "1" : "0");
   }, [previewOpen]);
 
@@ -409,6 +434,16 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  useEffect(() => {
+    if (previewOpen && effectiveSelectedId) setPreviewMountedId(effectiveSelectedId);
+  }, [previewOpen, effectiveSelectedId]);
+
+  useEffect(() => {
+    if (!previewOpen && previewMountedId && previewMountedId !== effectiveSelectedId) {
+      setPreviewMountedId(null);
+    }
+  }, [effectiveSelectedId, previewOpen, previewMountedId]);
+
   const selectedMessages = effectiveSelectedId
     ? messageCache.messages[effectiveSelectedId]
     : undefined;
@@ -821,24 +856,31 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         )}
       </main>
 
-      {previewOpen && selected && layout.rightVisible ? (
-        <Suspense fallback={null}>
-          <PreviewSidebar
-            key={selected.id}
-            conversation={selected}
-            api={api}
-            width={layout.rightWidth}
-            maxWidth={layout.rightMaxWidth}
-            onWidthChange={setRightWidth}
-            onClose={collapsePreview}
-            openFileRequest={
-              previewFileRequest && previewFileRequest.conversationId === selected.id
-                ? { path: previewFileRequest.path, token: previewFileRequest.token }
-                : null
-            }
-            onOpenFileRequestHandled={clearPreviewFileRequest}
-          />
-        </Suspense>
+      {selected && (previewOpen || previewMountedId === selected.id) ? (
+        <div
+          className={`preview-shell ${layout.rightVisible ? "open" : "collapsed"}`}
+          style={{ width: layout.rightVisible ? layout.rightWidth : 0 }}
+          aria-hidden={!layout.rightVisible}
+          inert={!layout.rightVisible}
+        >
+          <Suspense fallback={null}>
+            <PreviewSidebar
+              key={selected.id}
+              conversation={selected}
+              api={api}
+              width={layout.rightWidth}
+              maxWidth={layout.rightMaxWidth}
+              onWidthChange={setRightWidth}
+              onClose={collapsePreview}
+              openFileRequest={
+                previewFileRequest && previewFileRequest.conversationId === selected.id
+                  ? { path: previewFileRequest.path, token: previewFileRequest.token }
+                  : null
+              }
+              onOpenFileRequestHandled={clearPreviewFileRequest}
+            />
+          </Suspense>
+        </div>
       ) : null}
 
       {settingsOpen ? (
@@ -850,6 +892,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             onTabChange={setSettingsTab}
             theme={theme}
             onSetTheme={setTheme}
+            fontFamily={fontFamily}
+            onSetFontFamily={setFontFamily}
+            fontSize={fontSize}
+            onSetFontSize={setFontSize}
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
