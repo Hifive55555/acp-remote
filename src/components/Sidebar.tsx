@@ -35,6 +35,7 @@ import {
   workspaceSessionWatermark,
 } from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
+import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
 
@@ -82,7 +83,7 @@ type SidebarActions = {
   disconnect: (profileId: string) => void;
   refresh: (profileId: string) => void;
   toggleTheme: () => void;
-  toggleMenu: (kind: MenuKind, id: string) => void;
+  toggleMenu: (kind: MenuKind, id: string, anchor: HTMLElement) => void;
   closeMenu: () => void;
   openPeerSharing: () => void;
   toast: (text: string, error?: boolean) => void;
@@ -96,6 +97,8 @@ type ConnectionButtonProps = {
   statusText: string;
   hasError: boolean;
   menuOpen: boolean;
+  /** The trigger the menu is anchored to; null unless this menu is open. */
+  menuAnchor: HTMLElement | null;
   busy: boolean;
   actions: SidebarActions;
 };
@@ -114,6 +117,7 @@ const ConnectionButton = memo(
     statusText,
     hasError,
     menuOpen,
+    menuAnchor,
     busy,
     actions,
   }: ConnectionButtonProps) {
@@ -130,13 +134,17 @@ const ConnectionButton = memo(
           aria-label={`${name} · ${statusText}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          onClick={() => actions.toggleMenu("server", profileId)}
+          onClick={(event) => actions.toggleMenu("server", profileId, event.currentTarget)}
         >
           <HostIcon size={15} />
           <span className={`conn-status-dot ${status}`} />
         </button>
-        {menuOpen ? (
-          <div className="conn-menu" role="menu" aria-label={`${name} 连接操作`}>
+        {menuOpen && menuAnchor ? (
+          <FloatingConnectionMenu
+            anchor={menuAnchor}
+            className="conn-menu"
+            label={`${name} 连接操作`}
+          >
             <div className="conn-menu-head">
               <div className="conn-menu-name" title={name}>
                 {name}
@@ -194,7 +202,7 @@ const ConnectionButton = memo(
                 {hasError ? "重试连接" : "连接"}
               </button>
             )}
-          </div>
+          </FloatingConnectionMenu>
         ) : null}
       </div>
     );
@@ -207,6 +215,7 @@ const ConnectionButton = memo(
     previous.statusText === next.statusText &&
     previous.hasError === next.hasError &&
     previous.menuOpen === next.menuOpen &&
+    previous.menuAnchor === next.menuAnchor &&
     previous.busy === next.busy &&
     previous.actions === next.actions,
 );
@@ -214,7 +223,7 @@ const ConnectionButton = memo(
 function connectionButtonView(
   connection: Connection,
   profile: ServerProfile | undefined,
-): Omit<ConnectionButtonProps, "menuOpen" | "busy" | "actions"> {
+): Omit<ConnectionButtonProps, "menuOpen" | "menuAnchor" | "busy" | "actions"> {
   const profileId = connection.profileId as string;
   const online = connection.status === "online";
   const connecting = connection.status === "connecting";
@@ -382,7 +391,11 @@ export function Sidebar({
   onToggle: () => void;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
-  const [openMenu, setOpenMenu] = useState<{ kind: "server" | "peer"; id: string } | null>(null);
+  const [openMenu, setOpenMenu] = useState<{
+    kind: MenuKind;
+    id: string;
+    anchor: HTMLElement;
+  } | null>(null);
   const connectionBarRef = useRef<HTMLDivElement>(null);
   // The App hands us fresh inline callbacks every render; rows compare
   // content only, so they call through this stable dispatcher that always
@@ -422,9 +435,11 @@ export function Sidebar({
       disconnect: (profileId) => latestHandlers.current.onDisconnect(profileId),
       refresh: (profileId) => latestHandlers.current.onRefresh(profileId),
       toggleTheme: () => latestHandlers.current.onToggleTheme(),
-      toggleMenu: (kind, id) =>
+      toggleMenu: (kind, id, anchor) =>
         setOpenMenu((current) =>
-          current && current.kind === kind && current.id === id ? null : { kind, id },
+          current && current.kind === kind && current.id === id
+            ? null
+            : { kind, id, anchor },
         ),
       closeMenu: () => setOpenMenu(null),
       openPeerSharing: () => latestHandlers.current.onOpenSettings("peers"),
@@ -434,13 +449,17 @@ export function Sidebar({
   );
 
   useEffect(() => {
+    if (collapsed) setOpenMenu(null);
+  }, [collapsed]);
+
+  useEffect(() => {
     if (!openMenu) return;
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Element | null;
       if (connectionBarRef.current?.contains(target)) return;
-      // Dropdown menus are portaled to <body>, but choosing one still belongs
-      // to the connection menu that opened it.
-      if (target?.closest?.(".dropdown-menu")) return;
+      // Connection menus and their dropdowns are portaled to <body>, but
+      // interacting with them still belongs to the open connection menu.
+      if (target?.closest?.(".conn-menu, .dropdown-menu")) return;
       setOpenMenu(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -548,6 +567,11 @@ export function Sidebar({
                   key={profileId}
                   {...connectionButtonView(connection, profilesById.get(profileId))}
                   menuOpen={openMenu?.kind === "server" && openMenu.id === profileId}
+                  menuAnchor={
+                    openMenu?.kind === "server" && openMenu.id === profileId
+                      ? openMenu.anchor
+                      : null
+                  }
                   busy={busy}
                   actions={actions}
                 />
@@ -567,7 +591,7 @@ export function Sidebar({
                     aria-label={`${peer.name} · ${statusText}`}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
-                    onClick={() => actions.toggleMenu("peer", peer.id)}
+                    onClick={(event) => actions.toggleMenu("peer", peer.id, event.currentTarget)}
                   >
                     <Monitor size={15} />
                     <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
@@ -575,6 +599,7 @@ export function Sidebar({
                   {menuOpen ? (
                     <Suspense fallback={null}>
                       <PeerConnectionMenu
+                        anchor={openMenu.anchor}
                         peer={peer}
                         peerSettings={peerSettings}
                         sharedConversations={sharedConversations}
@@ -592,7 +617,10 @@ export function Sidebar({
           </div>
           <button
             className="icon-btn conn-settings-btn"
-            onClick={() => actions.openSettings("servers")}
+            onClick={() => {
+              actions.closeMenu();
+              actions.openSettings("servers");
+            }}
             disabled={busy}
             title="服务器设置"
             aria-label="服务器设置"

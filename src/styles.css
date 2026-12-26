@@ -441,12 +441,13 @@ textarea {
   margin-left: auto;
 }
 .conn-menu {
-  position: absolute;
-  top: 0;
-  left: calc(100% + 8px);
-  z-index: 80;
+  /* Portaled to <body> and positioned next to its trigger by
+     FloatingConnectionMenu, so the sidebar's overflow cannot clip it. */
+  position: fixed;
+  z-index: 120;
   min-width: 210px;
-  max-height: min(320px, calc(100vh - 24px));
+  max-width: calc(100vw - 16px);
+  max-height: min(320px, calc(100vh - 16px));
   overflow-y: auto;
   padding: 6px;
   border-radius: 12px;
@@ -516,8 +517,8 @@ textarea {
 
 /* Peer / shared-client connection menu ------------------------------------- */
 .conn-menu.peer-menu {
-  width: 300px;
-  max-height: min(520px, calc(100vh - 24px));
+  width: min(300px, calc(100vw - 16px));
+  max-height: min(520px, calc(100vh - 16px));
 }
 .peer-menu-section {
   display: flex;

@@ -13,6 +13,7 @@ import type { AcpRemoteBridge } from "../lib/bridge";
 import { groupSharedConversations } from "../lib/format";
 import type { ActionResult, PeerInfo, PeerSettings, SharedConversation } from "../lib/types";
 import { Dropdown } from "./Dropdown";
+import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { Spinner } from "./ui";
 
 function peerStatusText(peer: PeerInfo): string {
@@ -27,6 +28,7 @@ function peerStatusText(peer: PeerInfo): string {
 }
 
 export function PeerConnectionMenu({
+  anchor,
   peer,
   peerSettings,
   sharedConversations,
@@ -36,6 +38,8 @@ export function PeerConnectionMenu({
   onToast,
   onOpenSharingSettings,
 }: {
+  /** The peer icon this menu is anchored to. */
+  anchor: HTMLElement;
   peer: PeerInfo;
   peerSettings: PeerSettings;
   sharedConversations: SharedConversation[];
@@ -167,7 +171,11 @@ export function PeerConnectionMenu({
         : "未共享";
 
   return (
-    <div className="conn-menu peer-menu" role="menu" aria-label={`${peer.name} 共享设置`}>
+    <FloatingConnectionMenu
+      anchor={anchor}
+      className="conn-menu peer-menu"
+      label={`${peer.name} 共享设置`}
+    >
       <div className="conn-menu-head">
         <div className="conn-menu-name" title={peer.name}>
           {peer.name}
@@ -425,6 +433,6 @@ export function PeerConnectionMenu({
           取消配对
         </button>
       </div>
-    </div>
+    </FloatingConnectionMenu>
   );
 }
