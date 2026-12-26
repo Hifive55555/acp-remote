@@ -366,13 +366,37 @@ function toolSummary(content) {
   return null;
 }
 
-/** Friendlier labels for the MCP tools that run on the desktop computer A. */
-function prettyToolTitle(title) {
+function parseToolInput(rawInput) {
+  if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)) return rawInput;
+  if (typeof rawInput !== "string") return null;
+  try {
+    const parsed = JSON.parse(rawInput);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Friendlier labels for desktop-A MCP tools and DSH subagent delegations.
+ * DSH's subagent tools return immediately with only their name; the child's
+ * work is not visible over ACP, so the card carries the requested name and
+ * description from the tool arguments instead.
+ */
+export function prettyToolTitle(title, rawInput) {
   if (typeof title !== "string") return title;
   if (/a_shell\b/.test(title)) return "在电脑 A 上执行命令";
   if (/a_read_file\b/.test(title)) return "读取电脑 A 上的文件";
   if (/a_write_file\b/.test(title)) return "写入电脑 A 上的文件";
   if (/a_list_dir\b/.test(title)) return "列出电脑 A 上的目录";
+  if (title === "subagent" || title === "subagent_fork") {
+    const input = parseToolInput(rawInput) || {};
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const description = typeof input.description === "string" ? input.description.trim() : "";
+    const action = title === "subagent_fork" ? "启动分叉子代理" : "启动子代理";
+    const label = name ? `${action} ${name}` : action;
+    return description ? `${label}：${description}` : label;
+  }
   return title;
 }
 
@@ -1749,7 +1773,9 @@ export class Controller extends EventEmitter {
           block = { type: "tool", toolCallId, title: "工具调用", status: "pending", kind: null, summary: null };
           blocks.push(block);
         }
-        if (typeof update.title === "string" && update.title) block.title = prettyToolTitle(update.title);
+        if (typeof update.title === "string" && update.title) {
+          block.title = prettyToolTitle(update.title, update.rawInput ?? block.rawInput);
+        }
         if (typeof update.kind === "string") block.kind = update.kind;
         if (update.status) block.status = normalizeToolStatus(update.status);
         if (update.rawInput !== undefined) block.rawInput = typeof update.rawInput === "string" ? update.rawInput : JSON.stringify(update.rawInput);
