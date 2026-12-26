@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、密钥存储与额度公社插件）。
+> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、密钥存储、额度公社插件与 SmartRouter 接入插件）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs` 和 `plugins/`，对应设计见 §4。
 
@@ -19,6 +19,7 @@
   - 官方示例插件：`official.session-title`（根据第一条用户消息自动设置会话标题，且不覆盖用户手动设置的标题）；
   - 插件面板贡献（声明式视图模型，由宿主统一渲染）与插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 官方额度查看插件：`official.quota-commons`（登录额度公社，查看当前账号的余额、个人限额与用量概览）；
+  - 官方 SmartRouter 接入插件：`official.smartrouter`（适配 `cf2.` Key、面板查看项目/会话/额度，并注册一个由独立 ACP 适配器进程实现的 SmartRouter Harness），详见 [smartrouter.md](smartrouter.md)；
   - 设置页的「插件」分页：查看、启用/停用、重新加载、错误展示。
 - 连接方式插件化、主题插件、完整插件市场、统一供应商管理都在后续阶段，不在这一版里。
 
@@ -204,6 +205,17 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 登录失败、需要 TOTP 两步验证、网络错误都转成面板内的提示；TOTP 验证码只在当次登录使用，不保存。
 - 服务地址可在面板表单里修改，默认网关地址也可用环境变量 `ACP_QUOTA_COMMONS_URL` 覆盖（测试用）。
 - 错误信息和日志不包含密码或 token。
+
+### 4.9 官方 SmartRouter 插件：`official.smartrouter`
+
+该插件把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 接入 ACP Remote：
+
+- 面板表单保存并校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；
+- 激活/保存时把 `client.mjs`、`adapter.mjs` 复制到 `~/.acp-remote/smartrouter/`，写入 0600 的 `config.json`，并在 `~/.acp-remote/harnesses.json` 注册 `kind: smartrouter` 的自定义 Harness；
+- 面板展示项目、最近会话、对话类型可用性与服务器缓存额度，支持刷新额度、设置默认项目/本机文件夹，以及把一次性的 `attachSessionId` 写入配置；
+- Host 启动 Harness 时运行 `adapter.mjs`（独立 ACP 进程，不是插件宿主内代码），适配器用 `?client=mobile` 连接 SmartRouter 网关，翻译 ACP 的 `session/new`、`session/resume`、`session/load`、`session/prompt`、`session/cancel`、`session/request_permission`、`session/set_config_option` 到网关 REST `/v1/*` 与 WS 帧。
+
+它不需要修改 ACP Remote 内核：复用现有“自定义 Harness”接入点与插件密钥存储。限制（仅本机 Host 可一键配置、历史不重放、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
 
 ## 5. 插件类型与内核边界
 

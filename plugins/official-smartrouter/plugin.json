@@ -1,0 +1,10 @@
+{
+  "id": "official.smartrouter",
+  "name": "SmartRouter",
+  "version": "0.1.0",
+  "description": "配置 SmartRouter Key，查看项目、会话与额度，并把 SmartRouter 会话接入为 ACP Remote 的 Harness。",
+  "apiVersion": 1,
+  "engines": { "acpRemote": ">=0.1.0-beta.1" },
+  "main": "index.mjs",
+  "permissions": ["network"]
+}
