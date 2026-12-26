@@ -14,7 +14,7 @@ import {
   Unplug,
   Wifi,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSnapshot, SharedConversation } from "../lib/types";
 import {
   baseName,
@@ -26,6 +26,14 @@ import {
   timeAgo,
 } from "../lib/format";
 import { BrandMark, Spinner } from "./ui";
+
+const CONNECTION_TONES = 4;
+
+function connectionTone(profileId: string): number {
+  let hash = 0;
+  for (const ch of String(profileId)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return hash % CONNECTION_TONES;
+}
 
 export function Sidebar({
   snapshot,
@@ -50,20 +58,36 @@ export function Sidebar({
   onOpenServer: () => void;
   onOpenPeers: () => void;
   onDelete: (id: string) => void;
-  onReconnect: () => void;
-  onDisconnect: () => void;
-  onRefresh: () => void;
+  onReconnect: (profileId: string) => void;
+  onDisconnect: (profileId: string) => void;
+  onRefresh: (profileId: string) => void;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   demo: boolean;
   busy: boolean;
 }) {
-  const { connection, conversations, profiles, sharedConversations, peers, pendingPeerPairings, peerSettings } =
+  const { connections, conversations, profiles, sharedConversations, peers, pendingPeerPairings, peerSettings } =
     snapshot;
-  const online = connection.status === "online";
-  const info = connection.info;
-  const harnesses = info?.harnesses || [];
-  const available = harnesses.filter((h) => h.available).length;
+  const onlineConnections = connections.filter((item) => item.status === "online");
+  const [connectionMenu, setConnectionMenu] = useState<string | null>(null);
+  const connectionBarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!connectionMenu) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (connectionBarRef.current?.contains(event.target as Node)) return;
+      setConnectionMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setConnectionMenu(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [connectionMenu]);
 
   const localGroups = useMemo(
     () => groupConversationsByWorkspace(conversations, profiles),
@@ -126,74 +150,132 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-section">
-        <button className="new-chat-btn" onClick={onNew} disabled={!online || busy}>
+        <button className="new-chat-btn" onClick={onNew} disabled={onlineConnections.length === 0 || busy}>
           <Plus size={15} />
           新对话
         </button>
       </div>
 
-      <div className={`conn-card ${connection.status}`}>
-        <div className="conn-top">
-          <span className={`conn-dot ${connection.status}`} />
-          <span className="conn-name">
-            {online
+      <div className="conn-bar" ref={connectionBarRef}>
+        <div className="conn-bar-icons">
+          {connections.map((connection) => {
+            const profileId = connection.profileId;
+            if (!profileId) return null;
+            const profile = profiles.find((item) => item.id === profileId);
+            const online = connection.status === "online";
+            const connecting = connection.status === "connecting";
+            const info = connection.info;
+            const harnesses = info?.harnesses || [];
+            const available = harnesses.filter((h) => h.available).length;
+            const name = online
               ? connection.local
                 ? connection.label || "本机 (localhost)"
                 : info?.hostname || connection.label || "服务器"
-              : connection.status === "connecting"
-                ? connection.label || "正在连接服务器…"
-                : connection.label || "未连接服务器"}
-          </span>
+              : connecting
+                ? connection.label || profile?.name || "正在连接服务器…"
+                : profile?.name || connection.label || "未连接服务器";
+            const statusText = online
+              ? `${available}/${harnesses.length} 个 Harness 可用${
+                  connection.label && connection.label !== name ? ` · ${connection.label}` : ""
+                }${info?.node ? ` · node ${info.node}` : ""}`
+              : connecting
+                ? connection.local
+                  ? "正在启动本机 Host…"
+                  : "正在通过 SSH 连接并启动 Host…"
+                : connection.error
+                  ? connection.error
+                  : "未连接";
+            const HostIcon = connection.local ? Laptop : Server;
+            const menuOpen = connectionMenu === profileId;
+            return (
+              <div className="conn-icon-wrap" key={profileId}>
+                <button
+                  type="button"
+                  className={`conn-icon-btn ${connection.status} ${menuOpen ? "open" : ""}`}
+                  data-tone={connectionTone(profileId)}
+                  title={`${name} · ${statusText}`}
+                  aria-label={`${name} · ${statusText}`}
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  onClick={() => setConnectionMenu((current) => (current === profileId ? null : profileId))}
+                >
+                  <HostIcon size={15} />
+                  <span className={`conn-status-dot ${connection.status}`} />
+                </button>
+                {menuOpen ? (
+                  <div className="conn-menu" role="menu" aria-label={`${name} 连接操作`}>
+                    <div className="conn-menu-head">
+                      <div className="conn-menu-name" title={name}>
+                        {name}
+                      </div>
+                      <div className="conn-menu-meta" title={statusText}>
+                        {statusText}
+                      </div>
+                    </div>
+                    {online ? (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="conn-menu-item"
+                          disabled={busy}
+                          onClick={() => {
+                            setConnectionMenu(null);
+                            onRefresh(profileId);
+                          }}
+                        >
+                          <RefreshCw size={12} />
+                          刷新 Harness
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="conn-menu-item danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setConnectionMenu(null);
+                            onDisconnect(profileId);
+                          }}
+                        >
+                          <Unplug size={12} />
+                          断开连接
+                        </button>
+                      </>
+                    ) : connecting ? (
+                      <div className="conn-menu-note">
+                        <Spinner size={12} />
+                        {connection.local ? "正在启动本机 Host…" : "正在连接服务器…"}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="conn-menu-item"
+                        disabled={busy}
+                        onClick={() => {
+                          setConnectionMenu(null);
+                          onReconnect(profileId);
+                        }}
+                      >
+                        {connection.error ? <AlertTriangle size={12} /> : <Wifi size={12} />}
+                        {connection.error ? "重试连接" : "连接"}
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
-        {online ? (
-          <div className="conn-meta">
-            <Wifi size={12} />
-            <span>
-              {connection.label ? `${connection.label} · ` : ""}
-              {available}/{harnesses.length} 个 Harness 可用
-              {info?.node ? ` · node ${info.node}` : ""}
-            </span>
-          </div>
-        ) : connection.status === "connecting" ? (
-          <div className="conn-meta">
-            <Spinner size={12} />
-            <span>{connection.local ? "正在启动本机 Host…" : "正在通过 SSH 连接并启动 Host…"}</span>
-          </div>
-        ) : connection.error ? (
-          <div className="conn-meta" style={{ color: "var(--destructive)" }}>
-            <AlertTriangle size={12} />
-            <span title={connection.error}>{connection.error}</span>
-          </div>
-        ) : (
-          <div className="conn-meta">
-            <Unplug size={12} />
-            <span>{connection.local ? "本机工作区与命令环境统一" : "工作区与命令环境由每个会话决定"}</span>
-          </div>
-        )}
-        {online ? (
-          <div className="conn-actions">
-            <button className="btn sm" onClick={onRefresh} disabled={busy}>
-              <RefreshCw size={12} />
-              刷新
-            </button>
-            <button className="btn sm" onClick={onDisconnect} disabled={busy}>
-              <Unplug size={12} />
-              断开
-            </button>
-          </div>
-        ) : connection.status === "connecting" ? null : (
-          <div className="conn-actions">
-            {profiles.length ? (
-              <button className="btn sm primary" onClick={onReconnect} disabled={busy}>
-                重试
-              </button>
-            ) : null}
-            <button className="btn sm" onClick={onOpenServer} disabled={busy}>
-              <Server size={12} />
-              服务器设置
-            </button>
-          </div>
-        )}
+        <button
+          className="icon-btn conn-settings-btn"
+          onClick={onOpenServer}
+          disabled={busy}
+          title="服务器设置"
+          aria-label="服务器设置"
+        >
+          <Settings size={16} />
+        </button>
       </div>
 
       <div className={`peer-entry ${onlinePeers > 0 ? "online" : ""}`}>
@@ -263,7 +345,6 @@ export function Sidebar({
                   ? null
                   : group.conversations.map((conv) => {
                       const active = conv.id === selectedId;
-                      const foreignServer = conv.profileId !== snapshot.activeProfileId;
                       const serverName =
                         profiles.find((p) => p.id === conv.profileId)?.name || conv.hostName || "";
                       return (
@@ -286,7 +367,7 @@ export function Sidebar({
                               <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{conv.title}</span>
                             </span>
                             <span className="chat-item-sub">
-                              {foreignServer && serverName ? `${serverName} · ` : ""}
+                              {serverName ? `${serverName} · ` : ""}
                               {conv.harnessKind.toUpperCase()} · {baseName(filesPathOf(conv)) || "—"} ·{" "}
                               {timeAgo(conv.updatedAt)}
                             </span>

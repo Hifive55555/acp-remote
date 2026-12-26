@@ -10,13 +10,19 @@ import { PeersModal } from "./components/PeersModal";
 import { ServerModal } from "./components/ServerModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
-type Toast = { text: string; error?: boolean };
+type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
 /** Tolerate snapshots from a controller that predates the peer fields. */
 function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
   return {
     ...state,
+    connections: Array.isArray(state.connections) && state.connections.length
+      ? state.connections
+      : state.connection
+        ? [state.connection]
+        : [],
     peers: state.peers ?? [],
     discoveredPeers: state.discoveredPeers ?? [],
     sharedConversations: state.sharedConversations ?? [],
@@ -39,6 +45,7 @@ export default function App() {
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
   const [newConvOpen, setNewConvOpen] = useState(false);
+  const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
   const [serverOpen, setServerOpen] = useState(false);
   const [peersOpen, setPeersOpen] = useState(false);
@@ -48,7 +55,7 @@ export default function App() {
   const autoOpenedServer = useRef(false);
 
   const showToast = useCallback((text: string, error = false) => {
-    setToast({ text, error });
+    setToast({ text, error, info: error ? classifyError(text) : null });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
@@ -106,7 +113,15 @@ export default function App() {
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selected?.id ?? null;
-  const connected = snapshot.connection.status === "online";
+
+  const selectedConnection = useMemo(() => {
+    const profileId = selected?.profileId;
+    if (profileId) {
+      const match = snapshot.connections.find((item) => item.profileId === profileId);
+      if (match) return match;
+    }
+    return snapshot.connection;
+  }, [selected?.profileId, snapshot.connections, snapshot.connection]);
 
   const withBusy = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
     setBusy(true);
@@ -134,13 +149,13 @@ export default function App() {
       const payload: ServerProfile = { ...profile, id: existing?.id || profile.id || "" };
       const result = await withBusy(() => api.connect(payload));
       if (result.ok) {
-        showToast(`已连接到 ${snapshot.connection.label || profile.alias || profile.host || "服务器"}`);
+        showToast(`已连接到 ${existing?.name || profile.name || profile.alias || profile.host || "服务器"}`);
       } else {
         showToast(result.error || "连接失败", true);
       }
       return result;
     },
-    [api, snapshot.profiles, snapshot.connection.label, withBusy, showToast],
+    [api, snapshot.profiles, withBusy, showToast],
   );
 
   const quickConnect = useCallback(
@@ -151,7 +166,8 @@ export default function App() {
     [snapshot.profiles, connectProfile],
   );
 
-  const openNewConversation = useCallback((harnessId?: string | null) => {
+  const openNewConversation = useCallback((harnessId?: string | null, profileId?: string | null) => {
+    setPreselectProfile(profileId ?? null);
     setPreselectHarness(harnessId ?? null);
     setNewConvOpen(true);
   }, []);
@@ -196,23 +212,36 @@ export default function App() {
     [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showToast],
   );
 
-  const refreshHarnesses = useCallback(async () => {
-    const result = await withBusy(() => api.refreshHarnesses());
+  const refreshHarnesses = useCallback(async (profileId?: string) => {
+    const result = await withBusy(() => api.refreshHarnesses(profileId));
     if (result.ok) showToast("已刷新服务器上的 Harness 列表");
     else showToast(result.error || "刷新失败", true);
   }, [api, withBusy, showToast]);
 
-  const reconnect = useCallback(() => {
-    const active = snapshot.profiles.find((p) => p.id === snapshot.activeProfileId);
-    if (active) void connectProfile(active);
+  const reconnect = useCallback((profileId: string) => {
+    const profile = snapshot.profiles.find((p) => p.id === profileId);
+    if (profile) void connectProfile(profile);
     else setServerOpen(true);
-  }, [snapshot.profiles, snapshot.activeProfileId, connectProfile]);
+  }, [snapshot.profiles, connectProfile]);
 
-  const disconnect = useCallback(async () => {
-    const result = await withBusy(() => api.disconnect());
+  const disconnect = useCallback(async (profileId: string) => {
+    const conn = snapshot.connections.find((item) => item.profileId === profileId);
+    const profile = snapshot.profiles.find((item) => item.id === profileId);
+    const result = await withBusy(() => api.disconnect(profileId));
     if (!result.ok) showToast(result.error || "断开失败", true);
-    else showToast("已断开服务器连接");
-  }, [api, withBusy, showToast]);
+    else showToast(`已断开 ${profile?.name || conn?.label || "服务器"} 的连接`);
+    return result;
+  }, [api, snapshot.connections, snapshot.profiles, withBusy, showToast]);
+
+  const switchConversationHost = useCallback(
+    async (conversationId: string, profileId: string): Promise<ActionResult> => {
+      const result = await api.switchConversationHost(conversationId, profileId);
+      if (result.ok) showToast("已切换 Host");
+      else showToast(result.error || "切换 Host 失败", true);
+      return result;
+    },
+    [api, showToast],
+  );
 
   if (!loaded) {
     return (
@@ -228,13 +257,13 @@ export default function App() {
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
         onSelect={selectConversation}
-        onNew={() => openNewConversation(null)}
+        onNew={() => openNewConversation(null, null)}
         onOpenServer={() => setServerOpen(true)}
         onOpenPeers={() => setPeersOpen(true)}
         onDelete={(id) => void deleteConversation(id)}
-        onReconnect={reconnect}
-        onDisconnect={() => void disconnect()}
-        onRefresh={() => void refreshHarnesses()}
+        onReconnect={(profileId) => void reconnect(profileId)}
+        onDisconnect={(profileId) => void disconnect(profileId)}
+        onRefresh={(profileId) => void refreshHarnesses(profileId)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
         demo={demo}
@@ -246,21 +275,23 @@ export default function App() {
           <ConversationView
             key={selected.id}
             conversation={selected}
-            connection={snapshot.connection}
+            connection={selectedConnection}
+            connections={snapshot.connections}
             onSend={(text) => api.sendPrompt(selected.id, text)}
             onCancel={() => api.cancelTurn(selected.id)}
             onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
             onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
             onDelete={() => void deleteConversation(selected.id)}
             onToast={showToast}
+            onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
           />
         ) : (
           <EmptyState
             snapshot={snapshot}
             onOpenServer={() => setServerOpen(true)}
             onQuickConnect={quickConnect}
-            onPickHarness={(harnessId) => openNewConversation(harnessId)}
-            onRefresh={() => void refreshHarnesses()}
+            onPickHarness={(profileId, harnessId) => openNewConversation(harnessId, profileId)}
+            onRefresh={(profileId) => void refreshHarnesses(profileId)}
             busy={busy}
           />
         )}
@@ -271,6 +302,7 @@ export default function App() {
         snapshot={snapshot}
         onClose={() => setServerOpen(false)}
         onConnect={connectProfile}
+        onDisconnect={(profileId) => disconnect(profileId)}
       />
       <PeersModal
         open={peersOpen}
@@ -281,7 +313,9 @@ export default function App() {
       />
       <NewConversationModal
         open={newConvOpen}
-        connection={snapshot.connection}
+        connections={snapshot.connections}
+        activeProfileId={snapshot.activeProfileId}
+        preselectProfileId={preselectProfile}
         preselectHarnessId={preselectHarness}
         onClose={() => setNewConvOpen(false)}
         onCreate={createConversation}
@@ -292,7 +326,21 @@ export default function App() {
       {toast ? (
         <div className={`toast ${toast.error ? "error" : ""}`} role="status">
           {toast.error ? <AlertTriangle size={14} /> : null}
-          <div style={{ flex: 1, wordBreak: "break-word" }}>{toast.text}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            {toast.info &&
+            !["unknown", "input"].includes(toast.info.kind) &&
+            toast.info.title ? (
+              <>
+                <div className="toast-title">
+                  <span className="error-kind-badge">{toast.info.label}</span>
+                  <span>{toast.info.title}</span>
+                </div>
+                {toast.info.hint ? <div className="toast-hint">{toast.info.hint}</div> : null}
+              </>
+            ) : (
+              <div style={{ wordBreak: "break-word" }}>{toast.text}</div>
+            )}
+          </div>
           <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => setToast(null)} aria-label="关闭">
             <X size={13} />
           </button>

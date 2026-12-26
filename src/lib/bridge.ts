@@ -13,9 +13,10 @@ export type AcpRemoteBridge = {
   pickDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
   connect(profile: ServerProfile): Promise<ActionResult & { info?: unknown }>;
-  disconnect(): Promise<ActionResult>;
-  refreshHarnesses(): Promise<ActionResult>;
+  disconnect(profileId?: string): Promise<ActionResult>;
+  refreshHarnesses(profileId?: string): Promise<ActionResult>;
   createConversation(opts: CreateConversationOptions): Promise<ActionResult>;
+  switchConversationHost(conversationId: string, profileId: string): Promise<ActionResult>;
   sendPrompt(conversationId: string, text: string): Promise<ActionResult & { turnId?: string }>;
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
@@ -68,7 +69,7 @@ export function createDemoBridge(): AcpRemoteBridge {
   const listeners = new Set<(s: AppSnapshot) => void>();
   const emit = () => listeners.forEach((listener) => listener(snapshot));
   const now = new Date().toISOString();
-  snapshot = {
+  const base: Omit<AppSnapshot, "connections"> = {
     profiles: [
       {
         id: "demo",
@@ -320,6 +321,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     pendingPeerPairings: [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: "我的电脑" },
   };
+  snapshot = { ...base, connections: [base.connection] };
   const reply = (): Promise<ActionResult> => Promise.resolve({ ok: true });
   const demoUnavailable = (): Promise<ActionResult> => Promise.resolve({ ok: false, error: "演示模式：未连接真实附近电脑" });
   return {
@@ -334,6 +336,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     },
     disconnect: reply,
     refreshHarnesses: reply,
+    switchConversationHost: demoUnavailable,
     createConversation: async () => {
       return { ok: false, error: "演示模式：这是静态界面预览，未连接真实服务器" };
     },

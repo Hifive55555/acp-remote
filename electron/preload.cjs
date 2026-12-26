@@ -6,9 +6,11 @@ contextBridge.exposeInMainWorld("acpRemote", {
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   connect: (profile) => ipcRenderer.invoke("host:connect", profile),
-  disconnect: () => ipcRenderer.invoke("host:disconnect"),
-  refreshHarnesses: () => ipcRenderer.invoke("host:refresh"),
+  disconnect: (profileId) => ipcRenderer.invoke("host:disconnect", profileId),
+  refreshHarnesses: (profileId) => ipcRenderer.invoke("host:refresh", profileId),
   createConversation: (opts) => ipcRenderer.invoke("conversation:create", opts),
+  switchConversationHost: (conversationId, profileId) =>
+    ipcRenderer.invoke("conversation:switchHost", { conversationId, profileId }),
   sendPrompt: (conversationId, text) => ipcRenderer.invoke("conversation:prompt", { conversationId, text }),
   cancelTurn: (conversationId) => ipcRenderer.invoke("conversation:cancel", conversationId),
   replyPermission: (conversationId, requestId, optionId) =>

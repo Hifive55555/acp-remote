@@ -198,16 +198,26 @@ const peerMethods = {
   },
 
   peerActiveInfo() {
-    const active = this.activeConnection();
-    const info = active?.info;
+    const online = [...this.connections.values()].filter((rt) => rt.status === "online" && rt.info);
+    const primary = this.activeConnection() || online[0] || null;
+    const seen = new Set();
+    const harnesses = [];
+    for (const rt of online) {
+      for (const h of rt.info?.harnesses || []) {
+        const key = `${h.id}\u0000${h.kind}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        harnesses.push({
+          id: h.id,
+          kind: h.kind,
+          name: h.name,
+          available: Boolean(h.available),
+        });
+      }
+    }
     return {
-      hostName: info?.hostname || null,
-      harnesses: (info?.harnesses || []).map((h) => ({
-        id: h.id,
-        kind: h.kind,
-        name: h.name,
-        available: Boolean(h.available),
-      })),
+      hostName: primary?.info?.hostname || null,
+      harnesses,
     };
   },
 
@@ -331,19 +341,25 @@ const peerMethods = {
     }
     const ws = this.peerWorkspaces().find((w) => w.id === params.workspaceId);
     if (!ws) throw new PeerError("ENOENT", "共享工作区不存在");
-    if (ws.profileId !== this.state.activeProfileId) {
-      throw new PeerError("EUNSUPPORTED", "共享方当前未连接这个工作区所属的服务器，请让对方先切换服务器");
+    const targetRt = this.connectionFor(ws.profileId);
+    if (!targetRt || targetRt.status !== "online" || !targetRt.agent) {
+      throw new PeerError("EUNSUPPORTED", "共享方当前未连接这个工作区所属的服务器，请让对方先连接该服务器");
     }
     const sibling = this.state.conversations.find(
       (conv) => workspaceIdForKey(workspaceKeyForConversation(conv)) === ws.id,
     );
-    const harnessId = params.harnessId || sibling?.harnessId;
+    const targetHarnesses = targetRt.info?.harnesses || [];
+    const harnessId =
+      [params.harnessId, sibling?.harnessId].find(
+        (id) => id && targetHarnesses.some((h) => h.id === id && h.available),
+      ) || targetHarnesses.find((h) => h.available)?.id;
     if (!harnessId) throw new PeerError("EINVAL", "请选择 Harness");
     const local = ws.profileId === LOCAL_PROFILE_ID;
     let result;
     if (local) {
       result = await this.createConversation({
         harnessId,
+        profileId: ws.profileId,
         localWorkspace: ws.path,
         filesSide: "A",
         envAllow: "A",
@@ -352,6 +368,7 @@ const peerMethods = {
     } else if (sibling && normalizeFilesSide(sibling.filesSide) === "B") {
       result = await this.createConversation({
         harnessId,
+        profileId: ws.profileId,
         remoteWorkspace: ws.path,
         filesSide: "B",
         envAllow: "B",
@@ -360,6 +377,7 @@ const peerMethods = {
     } else {
       result = await this.createConversation({
         harnessId,
+        profileId: ws.profileId,
         localWorkspace: ws.path,
         filesSide: normalizeFilesSide(sibling?.filesSide),
         envAllow: sibling?.envAllow || "AB",
