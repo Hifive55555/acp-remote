@@ -18,6 +18,7 @@ import type {
   SharedConversation,
 } from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
+import { loadDraft, saveDraft } from "../lib/drafts";
 import { BlockList, blocksEqual } from "./Blocks";
 import { Composer } from "./Composer";
 import { Dropdown } from "./Dropdown";
@@ -200,7 +201,10 @@ export function ConversationView({
   /** Load and prepend the next older page (when hasOlderMessages is true). */
   onLoadOlder?: () => Promise<void> | void;
 }) {
-  const [draft, setDraft] = useState("");
+  const shared = "shared" in conversation ? conversation.shared : null;
+  const conversationId = conversation.id;
+  const sharedDraft = Boolean(shared);
+  const [draft, setDraft] = useState(() => loadDraft(conversationId, sharedDraft));
   const [switchTarget, setSwitchTarget] = useState("");
   const [switching, setSwitching] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -225,7 +229,6 @@ export function ConversationView({
   // latest props through this ref instead.
   const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast });
   latestCallbacks.current = { onSend, onCancel, onSetOption, onToast };
-  const shared = "shared" in conversation ? conversation.shared : null;
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -387,6 +390,14 @@ export function ConversationView({
     }
     return true;
   }, []);
+
+  const handleDraftChange = useCallback(
+    (value: string) => {
+      setDraft(value);
+      saveDraft(conversationId, value, sharedDraft);
+    },
+    [conversationId, sharedDraft],
+  );
 
   const handleCancel = useCallback(() => {
     void latestCallbacks.current.onCancel().then((result) => {
@@ -688,7 +699,7 @@ export function ConversationView({
         disabled={!connected || blocked}
         blockedReason={blockedReason}
         draft={draft}
-        onDraftChange={setDraft}
+        onDraftChange={handleDraftChange}
         onSend={handleSend}
         onCancel={handleCancel}
         onSetOption={handleSetOption}

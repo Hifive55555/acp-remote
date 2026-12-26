@@ -5,6 +5,7 @@ import type {
   ConversationMessagesOptions,
   ConversationMessagesResult,
   CreateConversationOptions,
+  DraftsResult,
   QuestionReplyAction,
   PeerSettings,
   PluginMarketEntry,
@@ -21,6 +22,8 @@ import { EMPTY_PEER_SETTINGS } from "./types";
 export type AcpRemoteBridge = {
   platform: string;
   getState(): Promise<AppSnapshot>;
+  getDrafts(): Promise<DraftsResult>;
+  saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
   getConversationMessages(
     conversationId: string,
     options?: ConversationMessagesOptions,
@@ -588,6 +591,22 @@ export function createDemoBridge(): AcpRemoteBridge {
   return {
     platform: "linux",
     getState: async () => snapshot,
+    getDrafts: async () => {
+      try {
+        const raw = localStorage.getItem("acp-remote-drafts");
+        const parsed: unknown = raw ? JSON.parse(raw) : {};
+        const drafts: Record<string, string> = {};
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          for (const [key, value] of Object.entries(parsed)) {
+            if (typeof value === "string" && value.length > 0) drafts[key] = value;
+          }
+        }
+        return { ok: true, drafts };
+      } catch {
+        return { ok: true, drafts: {} };
+      }
+    },
+    saveDraft: reply,
     getConversationMessages: async (conversationId, options) => {
       const conv =
         snapshot.conversations.find((item) => item.id === conversationId) ||

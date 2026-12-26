@@ -23,6 +23,7 @@ import {
   type SidebarFocus,
 } from "./lib/layout";
 import { resolveWorkspaceLink } from "./lib/preview";
+import { configureDraftPersistence, hydrateDrafts, removeDraft } from "./lib/drafts";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -349,19 +350,27 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
 
   useEffect(() => {
     let alive = true;
+    configureDraftPersistence((conversationId, shared, text) => {
+      void api.saveDraft(conversationId, shared, text).catch(() => {});
+    });
     const offState = api.onState((state) => {
       if (alive) setSnapshot(normalizeSnapshot(state));
     });
     const offMessages = api.onConversationMessage((event) => {
       if (alive) applyMessageEvent(event);
     });
-    void api.getState().then((state) => {
+    void Promise.all([
+      api.getState(),
+      api.getDrafts().catch(() => null),
+    ]).then(([state, drafts]) => {
       if (!alive) return;
+      if (drafts?.ok && drafts.drafts) hydrateDrafts(drafts.drafts);
       setSnapshot(normalizeSnapshot(state));
       setLoaded(true);
     });
     return () => {
       alive = false;
+      configureDraftPersistence(null);
       offState();
       offMessages();
     };
@@ -581,6 +590,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         showToast(result.error || "删除失败", true);
         return;
       }
+      removeDraft(id);
       if (selectedId === id) {
         const next =
           snapshot.conversations.find((c) => c.id !== id) ??
@@ -768,7 +778,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         {selected ? (
           selectedMessagesLoaded ? (
             <ConversationView
-              key={selected.id}
+              key={`${"shared" in selected ? "shared" : "local"}:${selected.id}`}
               conversation={selected}
               connection={selectedConnection}
               connections={snapshot.connections}

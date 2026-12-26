@@ -3,6 +3,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("acpRemote", {
   platform: process.platform,
   getState: () => ipcRenderer.invoke("app:state"),
+  getDrafts: () => ipcRenderer.invoke("drafts:get"),
+  saveDraft: (conversationId, shared, text) =>
+    ipcRenderer.invoke("drafts:set", { conversationId, shared, text }),
   getConversationMessages: (conversationId, options) =>
     ipcRenderer.invoke("conversation:getMessages", conversationId, options),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),

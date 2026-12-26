@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
+import { DraftStore } from "./lib/drafts.mjs";
 import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
@@ -34,6 +35,7 @@ import {
   validateConversationHistoryOptions,
   validateWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateDraftPayload,
 } from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -46,6 +48,7 @@ app.setName("ACP Remote");
 let controller = null;
 let mainWindow = null;
 let updateManager = null;
+let draftStore = null;
 
 function stateDir() {
   if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
@@ -141,6 +144,15 @@ function registerIpc() {
   };
 
   handle("app:state", () => controller.getRendererSnapshot());
+  handle("drafts:get", () => {
+    if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
+    return { ok: true, drafts: draftStore.snapshot() };
+  });
+  handle("drafts:set", (payload) => {
+    const draft = validateDraftPayload(payload);
+    if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
+    return draftStore.set(draft.conversationId, draft.shared, draft.text);
+  });
   handle("conversation:getMessages", (conversationId, options) =>
     controller.getConversationMessages(
       validateId(conversationId, "会话 ID"),
@@ -365,6 +377,7 @@ if (!hasSingleInstanceLock) {
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
     });
+    draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     controller.on("state", (snapshot) => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       mainWindow.webContents.send("state", snapshot);

@@ -510,6 +510,9 @@ export type PluginPanelView = {
 
 export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };
 
+/** Per-conversation composer drafts loaded from the main process. */
+export type DraftsResult = ActionResult & { drafts?: Record<string, string> };
+
 export type WorkspaceEntry = {
   name: string;
   path: string;
