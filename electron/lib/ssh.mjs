@@ -3,17 +3,20 @@
 // the remote host agent.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  fstatSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { join, win32 as pathWin32 } from "node:path";
 import { resolveCommand } from "./platform.mjs";
 
@@ -120,6 +123,175 @@ export const SSH_BASE_ARGS = [
   "StrictHostKeyChecking=accept-new",
 ];
 
+// ---------------------------------------------------------------------------
+// Connection multiplexing (ControlMaster)
+//
+// Without multiplexing, every sshExec() spawns its own ssh process and pays a
+// full TCP + SSH handshake. A single connect used to run probe, remote-host
+// checksum and (when changed) the host script upload as three separate
+// handshakes. With ControlMaster=auto the first sshExec() becomes a background
+// master (ControlPersist) and the following execs ride on that connection.
+//
+// The long-lived HostAgent connection deliberately does NOT multiplex: its
+// stderr is parsed for "Allocated port <n> for remote forward" from `-R 0:...`,
+// which a mux client does not reliably reproduce. The agent keeps its own
+// dedicated connection and closes the shared master when it exits.
+//
+// Windows: Win32-OpenSSH cannot be multiplexed (and is not used anyway), so
+// multiplexing is only enabled for MSYS2/Cygwin ssh builds (e.g. the Git for
+// Windows ssh that the app prefers). Anything else falls back to one ssh
+// process per exec without ever spawning a mux control operation.
+// ---------------------------------------------------------------------------
+
+/** How long an idle ControlMaster stays alive after its last session ends. */
+export const SSH_CONTROL_PERSIST = "10s";
+
+function sshUserId() {
+  try {
+    const info = userInfo();
+    const uid = typeof process.getuid === "function" ? process.getuid() : "";
+    return `${info.username}:${uid}`;
+  } catch {
+    return process.env.USER || process.env.USERNAME || "user";
+  }
+}
+
+/**
+ * True when `binaryPath` is a Windows OpenSSH build that supports connection
+ * multiplexing (MSYS2/Cygwin ssh, e.g. Git for Windows). Win32-OpenSSH builds
+ * and bare "ssh" lookups are treated as unsupported so we never emit mux
+ * options for them. Pure so it can be unit-tested on any platform.
+ */
+export function windowsSshSupportsMultiplex(binaryPath) {
+  if (typeof binaryPath !== "string" || !binaryPath) return false;
+  if (!/ssh\.exe$/i.test(binaryPath)) return false;
+  if (isWindowsSystemSsh(binaryPath)) return false;
+  return /[\\/](?:Git[\\/]usr[\\/]bin|msys64[\\/]usr[\\/]bin|cygwin64?[\\/]bin|usr[\\/]bin)[\\/]ssh\.exe$/i.test(
+    binaryPath,
+  );
+}
+
+/**
+ * Whether sshExec-style one-shot connections should use a ControlMaster.
+ * `ACP_REMOTE_SSH_DISABLE_MUX=1` opts out; `ACP_REMOTE_SSH_MUX=1` forces it
+ * (useful for an unusual ssh build); otherwise POSIX always uses it and
+ * Windows only for MSYS2/Cygwin ssh binaries.
+ */
+export function shouldUseSshMultiplex({
+  binary = sshBinary(),
+  platform = process.platform,
+  env = process.env,
+} = {}) {
+  if (env.ACP_REMOTE_SSH_DISABLE_MUX === "1") return false;
+  if (env.ACP_REMOTE_SSH_MUX === "1") return true;
+  if (platform !== "win32") return true;
+  return windowsSshSupportsMultiplex(binary);
+}
+
+/**
+ * Path of the per-profile/per-user ControlPath socket. Kept short because
+ * OpenSSH control sockets are Unix domain sockets with a ~100 byte path limit;
+ * falls back to /tmp when the temp dir path is too long. On Windows (MSYS2)
+ * `/tmp` is the MSYS2 temp directory, and os.tmpdir() is a Windows path that
+ * Cygwin ssh may not treat as a socket path.
+ */
+export function sshControlPath(
+  profile,
+  { platform = process.platform, tmpdir: baseTmp = tmpdir(), user = sshUserId(), maxLength = 100 } = {},
+) {
+  const identity = JSON.stringify([
+    profile?.mode || "",
+    profile?.alias || "",
+    profile?.host || "",
+    profile?.port === undefined || profile?.port === null ? "" : String(profile.port),
+    profile?.user || "",
+    profile?.identityFile || "",
+    profile?.knownHostsFile || "",
+    user,
+  ]);
+  const hash = createHash("sha256").update(identity).digest("hex").slice(0, 16);
+  const name = `acp-remote-ssh-${hash}.sock`;
+  if (platform === "win32") return `/tmp/${name}`;
+  const candidate = join(baseTmp, name);
+  if (Buffer.byteLength(candidate) > maxLength) return `/tmp/${name}`;
+  return candidate;
+}
+
+/** Build the `-o` options enabling multiplexing, or [] when unsupported/disabled. */
+export function sshMultiplexArgs(
+  profile,
+  { binary = sshBinary(), platform = process.platform, env = process.env, tmpdir: baseTmp = tmpdir(), controlPath } = {},
+) {
+  if (!shouldUseSshMultiplex({ binary, platform, env })) return [];
+  const path = controlPath || sshControlPath(profile, { platform, tmpdir: baseTmp });
+  return ["-o", "ControlMaster=auto", "-o", `ControlPath=${path}`, "-o", `ControlPersist=${SSH_CONTROL_PERSIST}`];
+}
+
+/**
+ * Ask the shared master for this profile to exit and remove its socket. Never
+ * rejects; resolves true when a master was actually signalled. The control
+ * socket is only touched when it exists, so this is a cheap no-op for
+ * profiles/transports that never created one.
+ */
+export function closeSshControlMaster(
+  profile,
+  { binary = sshBinary(), platform = process.platform, env = process.env, tmpdir: baseTmp = tmpdir(), timeoutMs = 3000, controlPath } = {},
+) {
+  if (!shouldUseSshMultiplex({ binary, platform, env })) return Promise.resolve(false);
+  const path = controlPath || sshControlPath(profile, { platform, tmpdir: baseTmp });
+  // On Windows (MSYS2/Cygwin) `/tmp` is mapped by the ssh runtime to its own
+  // temp directory, so a Node-side existsSync() check on that POSIX path is
+  // meaningless. Try the control command anyway; it exits quickly when no
+  // master is running, and the master unlinks its own socket.
+  const windowsRuntime = platform === "win32";
+  if (!windowsRuntime && !existsSync(path)) return Promise.resolve(false);
+  let base;
+  try {
+    base = sshArgs(profile, [], { multiplex: false });
+  } catch {
+    return Promise.resolve(false);
+  }
+  const separator = base.indexOf("--");
+  if (separator < 0 || separator + 1 >= base.length) return Promise.resolve(false);
+  const optionArgs = base.slice(0, separator);
+  const target = base[separator + 1];
+  const args = [...optionArgs, "-O", "exit", "-o", `ControlPath=${path}`, "--", target];
+  return new Promise((resolve) => {
+    let settled = false;
+    let child;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!windowsRuntime) {
+        try {
+          rmSync(path, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child?.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      finish(false);
+    }, timeoutMs);
+    timer.unref?.();
+    try {
+      child = spawn(binary, args, { stdio: "ignore", windowsHide: true });
+    } catch {
+      finish(false);
+      return;
+    }
+    child.once("error", () => finish(false));
+    child.once("close", (code) => finish(code === 0));
+  });
+}
+
 /** The client itself is always available as a "localhost" server. */
 export const LOCAL_PROFILE_ID = "localhost";
 
@@ -216,8 +388,12 @@ export function listSshAliases(file = join(homedir(), ".ssh", "config")) {
  *   host?: string, port?: number|string, user?: string, identityFile?: string }} HostProfile
  */
 
-/** Options for the local ssh binary (no target host; used by rsync -e). */
-export function sshOptionArgs(profile, extraOptions = []) {
+/**
+ * Options for the local ssh binary (no target host; used by rsync -e).
+ * Multiplexing is opt-in via `{ multiplex: true }` so sshSpawn (the long-lived
+ * HostAgent connection with `-R`) and rsync keep their own connections.
+ */
+export function sshOptionArgs(profile, extraOptions = [], { multiplex = false, ...muxOptions } = {}) {
   const args = [...SSH_BASE_ARGS];
   if (profile.knownHostsFile) {
     args.push("-o", `UserKnownHostsFile=${profile.knownHostsFile}`);
@@ -227,13 +403,14 @@ export function sshOptionArgs(profile, extraOptions = []) {
     if (port) args.push("-p", String(port));
     if (profile.identityFile) args.push("-i", String(profile.identityFile).replace(/^~(?=\/)/, homedir()));
   }
+  if (multiplex) args.push(...sshMultiplexArgs(profile, muxOptions));
   if (extraOptions.length) args.push(...extraOptions);
   return args;
 }
 
 /** Build the argv passed to the local ssh binary (excluding the command). */
-export function sshArgs(profile, extraOptions = []) {
-  const args = sshOptionArgs(profile, extraOptions);
+export function sshArgs(profile, extraOptions = [], options = {}) {
+  const args = sshOptionArgs(profile, extraOptions, options);
   if (profile.mode !== "manual" && profile.alias) {
     args.push("--", profile.alias);
     return args;
@@ -295,14 +472,94 @@ export function publicProfile(profile) {
 }
 
 /**
- * Collect output from the sshExec fallback that uses temporary files (Windows).
- * Returns the same { code, stdout, stderr } shape as the regular path.
+ * Read at most `maxBytes` from a file without loading the whole thing into
+ * memory (used for the Windows sshExec temp-file fallback and other captured
+ * ssh output).
  */
-function readTempOutput(dir, { outFile, errFile, code, error }) {
+export function readBoundedFile(file, maxBytes = 4 * 1024 * 1024) {
+  if (!existsSync(file)) return { text: "", truncated: false };
+  let fd;
   try {
-    const stdout = existsSync(outFile) ? readFileSync(outFile, "utf8") : "";
-    const stderr = existsSync(errFile) ? readFileSync(errFile, "utf8") : "";
-    return { code: code ?? -1, stdout, stderr: stderr || error || "" };
+    fd = openSync(file, "r");
+    const info = fstatSync(fd);
+    const cap = Math.max(0, Number(maxBytes) || 0);
+    const size = Math.min(info.size, cap);
+    if (size <= 0) return { text: "", truncated: info.size > 0 && cap === 0 };
+    const buffer = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const read = readSync(fd, buffer, offset, size - offset, offset);
+      if (!read) break;
+      offset += read;
+    }
+    return { text: buffer.subarray(0, offset).toString("utf8"), truncated: info.size > offset };
+  } catch {
+    return { text: "", truncated: false };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/**
+ * Collect stream output up to a byte cap. Data beyond the cap is counted as
+ * truncated and dropped immediately so a chatty remote command cannot grow
+ * memory without bound.
+ */
+export function createBoundedCollector(maxBytes = 4 * 1024 * 1024) {
+  const cap = Math.max(0, Number(maxBytes) || 0);
+  const chunks = [];
+  let collected = 0;
+  let truncated = false;
+  return {
+    push(chunk) {
+      if (chunk === undefined || chunk === null) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      if (!buffer.length) return;
+      if (collected >= cap) {
+        truncated = true;
+        return;
+      }
+      const remaining = cap - collected;
+      if (buffer.length > remaining) {
+        chunks.push(buffer.subarray(0, remaining));
+        collected = cap;
+        truncated = true;
+      } else {
+        chunks.push(buffer);
+        collected += buffer.length;
+      }
+    },
+    toString() {
+      return Buffer.concat(chunks).toString("utf8");
+    },
+    get truncated() {
+      return truncated;
+    },
+    get bytes() {
+      return collected;
+    },
+  };
+}
+
+/**
+ * Collect output from the sshExec fallback that uses temporary files (Windows).
+ * Returns the same { code, stdout, stderr } shape as the regular path. The
+ * files are read with the same byte cap as the pipe path so a huge remote
+ * output does not get loaded in full.
+ */
+export function readTempOutput(dir, { outFile, errFile, code, error, maxBytes = 4 * 1024 * 1024 }) {
+  try {
+    const out = readBoundedFile(outFile, maxBytes);
+    const err = readBoundedFile(errFile, maxBytes);
+    const result = { code: code ?? -1, stdout: out.text, stderr: err.text || error || "" };
+    if (out.truncated || err.truncated) result.truncated = true;
+    return result;
   } finally {
     try {
       rmSync(dir, { recursive: true, force: true });
@@ -351,7 +608,7 @@ function sshExecViaTempFiles(binaryName, args, { input, timeoutMs, maxBytes }) {
           /* ignore */
         }
       }
-      resolve(readTempOutput(dir, { outFile, errFile, code: -1, error: sshErrorMessage(error) }));
+      resolve(readTempOutput(dir, { outFile, errFile, code: -1, error: sshErrorMessage(error), maxBytes }));
       return;
     }
     for (const fd of [fdOut, fdErr, fdIn]) {
@@ -380,18 +637,21 @@ function sshExecViaTempFiles(binaryName, args, { input, timeoutMs, maxBytes }) {
       }
       // Wait briefly for the child to release the temp files, then resolve.
       fallbackTimer = setTimeout(() => {
-        const result = readTempOutput(dir, { outFile, errFile, code: -2, error: "timeout" });
+        const result = readTempOutput(dir, { outFile, errFile, code: -2, error: "timeout", maxBytes });
         if (!result.stderr) result.stderr = "timeout";
         finish(result);
       }, 500);
     }, timeoutMs);
-    child.on("error", (error) => finish(readTempOutput(dir, { outFile, errFile, code: -1, error: sshErrorMessage(error) })));
+    child.on("error", (error) =>
+      finish(readTempOutput(dir, { outFile, errFile, code: -1, error: sshErrorMessage(error), maxBytes })),
+    );
     child.on("close", (code) => {
       const result = readTempOutput(dir, {
         outFile,
         errFile,
         code: timedOut ? -2 : code,
         error: timedOut ? "timeout" : undefined,
+        maxBytes,
       });
       if (timedOut && !result.stderr) result.stderr = "timeout";
       finish(result);
@@ -399,14 +659,20 @@ function sshExecViaTempFiles(binaryName, args, { input, timeoutMs, maxBytes }) {
   });
 }
 
-/** Run a command over SSH and collect its output. */
+/**
+ * Run a command over SSH and collect its output.
+ * One-shot execs reuse the per-profile ControlMaster when the ssh build
+ * supports it (see sshMultiplexArgs); pass `multiplex: false` to force a
+ * dedicated connection. stdout/stderr are byte-capped by `maxBytes`.
+ */
 export function sshExec(
   profile,
   command,
-  { input, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024, binary } = {},
+  { input, timeoutMs = 60000, maxBytes = 4 * 1024 * 1024, binary, multiplex } = {},
 ) {
   const binaryName = binary || sshBinary();
-  const args = [...sshArgs(profile), command];
+  const useMultiplex = multiplex === undefined ? shouldUseSshMultiplex({ binary: binaryName }) : Boolean(multiplex);
+  const args = [...sshArgs(profile, [], { multiplex: useMultiplex, binary: binaryName }), command];
   if (process.platform === "win32") {
     return sshExecViaTempFiles(binaryName, args, { input, timeoutMs, maxBytes });
   }
@@ -420,8 +686,13 @@ export function sshExec(
       resolve({ code: -1, stdout: "", stderr: sshErrorMessage(error) });
       return;
     }
-    let stdout = "";
-    let stderr = "";
+    const stdout = createBoundedCollector(maxBytes);
+    const stderr = createBoundedCollector(maxBytes);
+    const resultOf = (code, errorText) => {
+      const result = { code, stdout: stdout.toString(), stderr: stderr.toString() || errorText || "" };
+      if (stdout.truncated || stderr.truncated) result.truncated = true;
+      return result;
+    };
     let settled = false;
     const finish = (result) => {
       if (settled) return;
@@ -435,18 +706,12 @@ export function sshExec(
       } catch {
         /* ignore */
       }
-      finish({ code: -2, stdout, stderr: stderr || "timeout" });
+      finish(resultOf(-2, "timeout"));
     }, timeoutMs);
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      if (stdout.length < maxBytes) stdout += chunk;
-    });
-    child.stderr.on("data", (chunk) => {
-      if (stderr.length < maxBytes) stderr += chunk;
-    });
-    child.on("error", (error) => finish({ code: -1, stdout, stderr: sshErrorMessage(error) }));
-    child.on("close", (code) => finish({ code: code ?? -1, stdout, stderr }));
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.on("error", (error) => finish(resultOf(-1, sshErrorMessage(error))));
+    child.on("close", (code) => finish(resultOf(code ?? -1)));
     if (input !== undefined) {
       child.stdin.on("error", () => {});
       child.stdin.end(typeof input === "string" ? input : input);
@@ -454,7 +719,11 @@ export function sshExec(
   });
 }
 
-/** Start a long-lived command over SSH (used for the remote host agent). */
+/**
+ * Start a long-lived command over SSH (used for the remote host agent).
+ * Never multiplexed: the agent's stderr is parsed for the `-R 0:...` tunnel
+ * port, which stays reliable only on a dedicated connection.
+ */
 export function sshSpawn(profile, command, extraOptions = [], { binary } = {}) {
   const child = spawn(binary || sshBinary(), [...sshArgs(profile, extraOptions), command], {
     stdio: ["pipe", "pipe", "pipe"],
@@ -467,8 +736,49 @@ export function sshSpawn(profile, command, extraOptions = [], { binary } = {}) {
   return child;
 }
 
+/** Minimum Node.js major version required on the remote server. */
+export const MIN_NODE_MAJOR = 18;
+
+/**
+ * Parse a Node.js version string (`v22.12.0`, `18.19.0`, ...). Returns null
+ * when the text does not contain a recognizable version, so callers never
+ * treat unparseable output as a usable Node.js installation.
+ */
+export function parseNodeVersion(raw) {
+  const text = String(raw ?? "").trim();
+  const match = text.match(/^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/);
+  if (!match) return null;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (!Number.isInteger(major) || !Number.isInteger(minor) || !Number.isInteger(patch)) return null;
+  return { major, minor, patch, raw: text };
+}
+
+/**
+ * Validate the server's Node.js version against the minimum major version.
+ * Returns { ok: true, version } or { ok: false, error } with an actionable
+ * Chinese message. Unparseable/missing output is a failure.
+ */
+export function checkNodeVersion(raw, { minimumMajor = MIN_NODE_MAJOR } = {}) {
+  const version = parseNodeVersion(raw);
+  if (!version) {
+    return {
+      ok: false,
+      error: `无法识别服务器上的 Node.js 版本${raw ? `（${String(raw).trim()}）` : ""}：需要 Node.js >= ${minimumMajor}。请确认服务器的 node 可正常运行，或把 Node.js 加入 PATH。`,
+    };
+  }
+  if (version.major < minimumMajor) {
+    return {
+      ok: false,
+      error: `服务器上的 Node.js 版本为 ${version.raw}，低于要求的 ${minimumMajor}。请升级到 Node.js >= ${minimumMajor} 后再连接。`,
+    };
+  }
+  return { ok: true, version };
+}
+
 /** Probe the remote server: shell, node, and sync tools. */
-export async function probeServer(profile) {
+export async function probeServer(profile, { exec = sshExec } = {}) {
   const script = [
     "printf 'ACP_REMOTE_PROBE\\n'",
     "printf 'uname='; uname -sm 2>/dev/null || true",
@@ -479,7 +789,7 @@ export async function probeServer(profile) {
     "printf 'tar=%s\\n' \"$(command -v tar 2>/dev/null || true)\"",
     "printf 'home=%s\\n' \"$HOME\"",
   ].join("; ");
-  const result = await sshExec(profile, script, { timeoutMs: 30000 });
+  const result = await exec(profile, script, { timeoutMs: 30000 });
   if (!result.stdout.includes("ACP_REMOTE_PROBE")) {
     return {
       ok: false,
@@ -498,10 +808,22 @@ export async function probeServer(profile) {
       raw: result.stdout,
     };
   }
+  const nodeVersionRaw = parse("nodeVersion");
+  const versionCheck = checkNodeVersion(nodeVersionRaw);
+  if (!versionCheck.ok) {
+    return {
+      ok: false,
+      error: versionCheck.error,
+      nodePath,
+      nodeVersion: nodeVersionRaw,
+      raw: result.stdout,
+    };
+  }
   return {
     ok: true,
     nodePath,
-    nodeVersion: parse("nodeVersion"),
+    nodeVersion: nodeVersionRaw,
+    nodeMajor: versionCheck.version.major,
     rsync: parse("rsync") || null,
     tar: parse("tar") || null,
     uname: parse("uname") || null,

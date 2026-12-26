@@ -4,7 +4,7 @@
 // implementation without touching conversation/approval logic.
 
 import { spawn } from "node:child_process";
-import { isLocalProfile, sshExec, sshSpawn } from "./ssh.mjs";
+import { closeSshControlMaster, isLocalProfile, sshExec, sshSpawn } from "./ssh.mjs";
 
 /** Connection to a remote server over the local OpenSSH client (system ssh). */
 export class OpenSshConnection {
@@ -26,6 +26,18 @@ export class OpenSshConnection {
   execRemote(script, options = {}) {
     const execOptions = this.sshBinary ? { ...options, binary: this.sshBinary } : options;
     return sshExec(this.profile, script, execOptions);
+  }
+
+  /**
+   * Close the shared ControlMaster created by execRemote(), if any. The
+   * HostAgent calls this when its connection exits; callers that use
+   * execRemote() on their own should call it on teardown as well.
+   */
+  closeControlMaster(options = {}) {
+    return closeSshControlMaster(this.profile, {
+      ...(this.sshBinary ? { binary: this.sshBinary } : {}),
+      ...options,
+    });
   }
 
   /** Compact description for tests/debugging. */
