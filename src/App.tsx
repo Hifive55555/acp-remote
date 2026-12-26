@@ -28,6 +28,7 @@ function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
     sharedConversations: state.sharedConversations ?? [],
     pendingPeerPairings: state.pendingPeerPairings ?? [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, ...(state.peerSettings || {}) },
+    plugins: state.plugins ?? [],
   };
 }
 

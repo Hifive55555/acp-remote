@@ -1,0 +1,10 @@
+{
+  "id": "official.session-title",
+  "name": "会话自动标题",
+  "version": "0.1.0",
+  "description": "根据第一条用户消息自动生成会话标题，不覆盖用户手动设置的标题。",
+  "apiVersion": 1,
+  "engines": { "acpRemote": ">=0.1.0-beta.1" },
+  "main": "index.mjs",
+  "permissions": []
+}

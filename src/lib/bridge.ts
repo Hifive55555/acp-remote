@@ -28,6 +28,8 @@ export type AcpRemoteBridge = {
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
+  setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
+  reloadPlugins(): Promise<ActionResult>;
   // Peer / LAN collaboration -------------------------------------------------
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
@@ -327,6 +329,22 @@ export function createDemoBridge(): AcpRemoteBridge {
     ],
     pendingPeerPairings: [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: "我的电脑" },
+    plugins: [
+      {
+        id: "official.session-title",
+        name: "会话自动标题",
+        version: "0.1.0",
+        description: "根据第一条用户消息自动生成会话标题，不覆盖用户手动设置的标题。",
+        source: "official",
+        dir: "/opt/acp-remote/plugins/official-session-title",
+        apiVersion: 1,
+        permissions: [],
+        enabled: true,
+        valid: true,
+        status: "active",
+        error: null,
+      },
+    ],
   };
   snapshot = { ...base, connections: [base.connection] };
   let latestDemoVersion = "0.1.0-beta.2";
@@ -484,6 +502,19 @@ export function createDemoBridge(): AcpRemoteBridge {
       emit();
       return { ok: true };
     },
+    setPluginEnabled: async (pluginId, enabled) => {
+      snapshot = {
+        ...snapshot,
+        plugins: (snapshot.plugins || []).map((plugin) =>
+          plugin.id === pluginId
+            ? { ...plugin, enabled, status: enabled ? "active" : "disabled", error: null }
+            : plugin,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    reloadPlugins: async () => ({ ok: true }),
     createSharedConversation: async () => ({ ok: false, error: "演示模式：无法创建共享会话" }),
     onState: (callback) => {
       listeners.add(callback);
