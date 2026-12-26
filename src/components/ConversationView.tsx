@@ -1,19 +1,25 @@
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   FolderOpen,
   Laptop,
   Loader2,
   Pencil,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ActionResult, Conversation, Connection, SharedConversation } from "../lib/types";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ActionResult,
+  Conversation,
+  Connection,
+  Message,
+  SharedConversation,
+} from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
-import { BlockList } from "./Blocks";
+import { BlockList, blocksEqual } from "./Blocks";
 import { Composer } from "./Composer";
 import { Dropdown } from "./Dropdown";
 import { ErrorBanner } from "./ErrorBanner";
-import { MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
 import { Spinner } from "./ui";
 
@@ -22,6 +28,67 @@ const SUGGESTIONS = [
   "找出代码里的一个 bug 并修复",
   "为这个目录补一份 README",
 ];
+
+/** Keep following the transcript while the latest content is within this many px of the bottom. */
+const SCROLL_FOLLOW_THRESHOLD = 80;
+
+/**
+ * One transcript row. Memoized by content because every state snapshot hands
+ * us fresh message/block objects; unchanged rows then skip React work (and
+ * their Markdown blocks skip parsing).
+ */
+const MessageRow = memo(
+  function MessageRow({ message, streaming = false }: { message: Message; streaming?: boolean }) {
+    if (message.role === "system") {
+      return (
+        <div className="msg system">
+          <div className="sys-text">{message.text}</div>
+        </div>
+      );
+    }
+    if (message.role === "user") {
+      return (
+        <div className="msg user">
+          <div className="msg-body">
+            <div className="bubble">{message.text}</div>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="msg assistant">
+        <div className="msg-body">
+          <BlockList blocks={message.blocks || []} streaming={streaming} />
+        </div>
+      </div>
+    );
+  },
+  (previous, next) =>
+    previous.streaming === next.streaming &&
+    previous.message.id === next.message.id &&
+    previous.message.role === next.message.role &&
+    previous.message.text === next.message.text &&
+    blocksEqual(previous.message.blocks, next.message.blocks),
+);
+
+/**
+ * Cheap content signature of the newest message. IPC hands us a new messages
+ * array every snapshot even when nothing was said, so compare a signature to
+ * decide whether "new content" really arrived while the user is scrolled up.
+ */
+function newestMessageSignature(messages: Message[]): string {
+  const last = messages[messages.length - 1];
+  if (!last) return "";
+  const blocks = last.blocks || [];
+  const lastBlock = blocks[blocks.length - 1];
+  const textLength =
+    lastBlock && (lastBlock.type === "text" || lastBlock.type === "thought")
+      ? lastBlock.text.length
+      : 0;
+  const toolStatus = lastBlock?.type === "tool" ? lastBlock.status : "";
+  const planEntries = lastBlock?.type === "plan" ? lastBlock.entries.length : 0;
+  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}`;
+}
 
 function StatusPill({
   conversation,
@@ -115,7 +182,21 @@ export function ConversationView({
   const [draft, setDraft] = useState("");
   const [switchTarget, setSwitchTarget] = useState("");
   const [switching, setSwitching] = useState(false);
+  const [showScrollButton, setShowScrollButton] = useState(false);
+  const [hasNewContent, setHasNewContent] = useState(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
+  const followFrameRef = useRef<number | null>(null);
+  // Scroll events fired by our own programmatic scrolling would otherwise
+  // look like the user leaving the bottom (e.g. while `content-visibility`
+  // updates row heights); ignore them for a short window.
+  const programmaticScrollUntilRef = useRef(0);
+  const lastSignatureRef = useRef("");
+  // The App passes fresh inline callbacks every snapshot. The composer is
+  // memoized, so its handlers must stay referentially stable and read the
+  // latest props through this ref instead.
+  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast });
+  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast };
   const shared = "shared" in conversation ? conversation.shared : null;
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
@@ -173,20 +254,95 @@ export function ConversationView({
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
 
-  useEffect(() => {
+  // `lastAssistant` is the message being streamed into when a turn is running.
+  const streamingAssistantId = conversation.status === "running" ? lastAssistant?.id ?? null : null;
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = transcriptRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [conversation.messages, conversation.pendingPermission, conversation.status]);
+    atBottomRef.current = true;
+    setShowScrollButton(false);
+    setHasNewContent(false);
+    programmaticScrollUntilRef.current = performance.now() + (behavior === "smooth" ? 800 : 150);
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
 
-  const handleSend = async (text: string): Promise<boolean> => {
-    const result = await onSend(text);
+  const handleTranscriptScroll = useCallback(() => {
+    if (performance.now() < programmaticScrollUntilRef.current) return;
+    const el = transcriptRef.current;
+    if (!el) return;
+    // Measured in a scroll handler (not during render/effects) to avoid
+    // forcing a synchronous layout on every streamed snapshot.
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distance <= SCROLL_FOLLOW_THRESHOLD;
+    atBottomRef.current = nearBottom;
+    setShowScrollButton((previous) => (previous === !nearBottom ? previous : !nearBottom));
+    if (nearBottom) setHasNewContent((previous) => (previous ? false : previous));
+  }, []);
+
+  const scheduleFollowBottom = useCallback(() => {
+    // Coalesce many streamed updates into one layout read per frame.
+    if (followFrameRef.current !== null) return;
+    followFrameRef.current = requestAnimationFrame(() => {
+      followFrameRef.current = null;
+      const el = transcriptRef.current;
+      if (!el || !atBottomRef.current) return;
+      programmaticScrollUntilRef.current = performance.now() + 150;
+      el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    });
+  }, []);
+
+  useEffect(() => {
+    const signature = newestMessageSignature(conversation.messages);
+    const contentChanged = signature !== lastSignatureRef.current;
+    lastSignatureRef.current = signature;
+    if (!atBottomRef.current) {
+      // The user scrolled up: leave their position alone and let them know.
+      setShowScrollButton(true);
+      if (contentChanged) setHasNewContent(true);
+      return;
+    }
+    scheduleFollowBottom();
+  }, [conversation.messages, scheduleFollowBottom]);
+
+  useEffect(() => {
+    if (atBottomRef.current) {
+      scheduleFollowBottom();
+    } else if (conversation.pendingPermission) {
+      // A permission card is waiting below the fold.
+      setShowScrollButton(true);
+      setHasNewContent(true);
+    }
+  }, [conversation.pendingPermission, conversation.status, scheduleFollowBottom]);
+
+  useEffect(
+    () => () => {
+      if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current);
+      followFrameRef.current = null;
+    },
+    [],
+  );
+
+  const handleSend = useCallback(async (text: string): Promise<boolean> => {
+    const result = await latestCallbacks.current.onSend(text);
     if (!result.ok) {
-      onToast(result.error || "发送失败", true);
+      latestCallbacks.current.onToast(result.error || "发送失败", true);
       return false;
     }
     return true;
-  };
+  }, []);
+
+  const handleCancel = useCallback(() => {
+    void latestCallbacks.current.onCancel().then((result) => {
+      if (!result.ok) latestCallbacks.current.onToast(result.error || "停止失败", true);
+    });
+  }, []);
+
+  const handleSetOption = useCallback((configId: string, value: string) => {
+    void latestCallbacks.current.onSetOption(configId, value).then((result) => {
+      if (!result.ok) latestCallbacks.current.onToast(result.error || "设置失败", true);
+    });
+  }, []);
 
   const handleSwitchHost = async () => {
     if (!switchTarget || switching) return;
@@ -263,8 +419,9 @@ export function ConversationView({
         </div>
       </header>
 
-      <div className="transcript" ref={transcriptRef}>
-        <div className="transcript-inner">
+      <div className="transcript-wrap">
+        <div className="transcript" ref={transcriptRef} onScroll={handleTranscriptScroll}>
+          <div className="transcript-inner">
           {conversation.messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "44px 0 20px" }}>
               <div style={{ fontSize: 15, fontWeight: 620, marginBottom: 4 }}>
@@ -288,31 +445,13 @@ export function ConversationView({
             </div>
           ) : null}
 
-          {conversation.messages.map((message) => {
-            if (message.role === "system") {
-              return (
-                <div className="msg system" key={message.id}>
-                  <div className="sys-text">{message.text}</div>
-                </div>
-              );
-            }
-            if (message.role === "user") {
-              return (
-                <div className="msg user" key={message.id}>
-                  <div className="msg-body">
-                    <div className="bubble">{message.text}</div>
-                  </div>
-                </div>
-              );
-            }
-            return (
-              <div className="msg assistant" key={message.id}>
-                <div className="msg-body">
-                  <BlockList blocks={message.blocks || []} />
-                </div>
-              </div>
-            );
-          })}
+          {conversation.messages.map((message) => (
+            <MessageRow
+              key={message.id}
+              message={message}
+              streaming={message.id === streamingAssistantId}
+            />
+          ))}
 
           {running && lastAssistantEmpty && !conversation.pendingPermission ? (
             <div className="msg assistant">
@@ -417,7 +556,19 @@ export function ConversationView({
               </div>
             </div>
           ) : null}
+          </div>
         </div>
+        {showScrollButton ? (
+          <button
+            type="button"
+            className="btn sm scroll-bottom-btn"
+            onClick={() => scrollToBottom("smooth")}
+            aria-label="回到底部"
+          >
+            <ChevronDown size={13} />
+            {hasNewContent ? "有新内容 · 回到底部" : "回到底部"}
+          </button>
+        ) : null}
       </div>
 
       <Composer
@@ -427,16 +578,8 @@ export function ConversationView({
         draft={draft}
         onDraftChange={setDraft}
         onSend={handleSend}
-        onCancel={() => {
-          void onCancel().then((result) => {
-            if (!result.ok) onToast(result.error || "停止失败", true);
-          });
-        }}
-        onSetOption={(configId, value) => {
-          void onSetOption(configId, value).then((result) => {
-            if (!result.ok) onToast(result.error || "设置失败", true);
-          });
-        }}
+        onCancel={handleCancel}
+        onSetOption={handleSetOption}
         connected={connected}
       />
     </>
