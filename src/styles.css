@@ -259,11 +259,8 @@ details.thought[open] .thought-chevron {
 }
 
 .conn-bar {
-  margin: 0 12px 10px;
-  padding: 5px 6px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--card);
+  margin: 0 12px 8px;
+  padding: 0 2px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -444,9 +441,9 @@ details.thought[open] .thought-chevron {
 .chat-item {
   position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 8px 9px;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
   border-radius: 9px;
   border: none;
   background: transparent;
@@ -489,14 +486,15 @@ details.thought[open] .thought-chevron {
   background: oklch(0.5 0 0);
 }
 
-.chat-item-body {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+.chat-harness-bar {
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  flex: none;
 }
 .chat-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   font-weight: 550;
   overflow: hidden;
@@ -506,15 +504,11 @@ details.thought[open] .thought-chevron {
   align-items: center;
   gap: 6px;
 }
-.chat-item-sub {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
+.chat-item-title-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  display: flex;
-  align-items: center;
-  gap: 5px;
 }
 .mini-dot {
   width: 6px;
@@ -542,8 +536,8 @@ details.thought[open] .thought-chevron {
 
 .chat-delete {
   opacity: 0;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   border: none;
   background: transparent;
   color: var(--muted-foreground);
@@ -706,10 +700,6 @@ details.thought[open] .thought-chevron {
 .chat-item.shared.offline {
   opacity: 0.55;
 }
-.chat-item.shared .chat-item-sub {
-  gap: 4px;
-}
-
 .ws-badge {
   display: inline-flex;
   align-items: center;
@@ -753,22 +743,6 @@ details.thought[open] .thought-chevron {
 .ws-badge.offline,
 .ws-badge.unpaired {
   color: var(--muted-foreground);
-}
-
-.sidebar-foot {
-  border-top: 1px solid var(--border);
-  padding: 9px 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.foot-note {
-  font-size: 11px;
-  color: var(--muted-foreground);
-  display: flex;
-  align-items: center;
-  gap: 5px;
 }
 
 /* Main --------------------------------------------------------------------- */
@@ -1294,24 +1268,24 @@ details.thought[open] .thought-chevron {
 }
 
 .tool-card {
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--card);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  box-shadow: none;
 }
 .tool-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 11px;
+  padding: 4px 2px;
   font-size: 12.5px;
 }
 .tool-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: var(--muted);
+  width: 18px;
+  height: 18px;
+  border-radius: 0;
+  background: transparent;
   display: grid;
   place-items: center;
   color: var(--muted-foreground);
@@ -1344,7 +1318,8 @@ details.thought[open] .thought-chevron {
 }
 .tool-summary {
   border-top: 1px solid var(--border);
-  padding: 8px 11px;
+  margin-top: 2px;
+  padding: 7px 2px 2px 26px;
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--muted-foreground);
@@ -1355,7 +1330,8 @@ details.thought[open] .thought-chevron {
 }
 .tool-input {
   border-top: 1px solid var(--border);
-  padding: 7px 11px;
+  margin-top: 2px;
+  padding: 6px 2px 2px 26px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted-foreground);
@@ -1770,28 +1746,6 @@ details.thought[open] .thought-chevron {
   background: var(--destructive);
   color: white;
 }
-.composer-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 7px;
-  padding: 0 3px;
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-}
-.composer-hint {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-.composer-hint span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Modal --------------------------------------------------------------------- */
 .modal-overlay {
   position: fixed;

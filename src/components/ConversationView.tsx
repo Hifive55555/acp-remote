@@ -4,8 +4,6 @@ import {
   FolderOpen,
   Laptop,
   Loader2,
-  ShieldCheck,
-  Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionResult, Conversation, Connection, SharedConversation } from "../lib/types";
@@ -97,7 +95,6 @@ export function ConversationView({
   onCancel,
   onReplyPermission,
   onSetOption,
-  onDelete,
   onToast,
   onSwitchHost,
 }: {
@@ -108,7 +105,6 @@ export function ConversationView({
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onSetOption: (configId: string, value: string) => Promise<ActionResult>;
-  onDelete: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
 }) {
@@ -248,24 +244,6 @@ export function ConversationView({
             </span>
           ) : null}
           <StatusPill conversation={conversation} connected={connected} blocked={blocked} />
-          {shared ? (
-            <span
-              className="icon-btn"
-              title="共享会话由对方电脑管理，不能在本地删除"
-              style={{ opacity: 0.45, cursor: "default" }}
-            >
-              <ShieldCheck size={15} />
-            </span>
-          ) : (
-            <button
-              className="icon-btn"
-              title="删除对话"
-              onClick={onDelete}
-              disabled={running || busy}
-            >
-              <Trash2 size={15} />
-            </button>
-          )}
         </div>
       </header>
 

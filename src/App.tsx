@@ -266,7 +266,6 @@ export default function App() {
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        demo={demo}
         busy={busy}
       />
 
@@ -281,7 +280,6 @@ export default function App() {
             onCancel={() => api.cancelTurn(selected.id)}
             onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
             onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
-            onDelete={() => void deleteConversation(selected.id)}
             onToast={showToast}
             onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
           />
