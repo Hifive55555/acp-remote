@@ -1,6 +1,8 @@
 import type {
   ActionResult,
   AppSnapshot,
+  ConversationMessageEvent,
+  ConversationMessagesResult,
   CreateConversationOptions,
   PeerSettings,
   ServerProfile,
@@ -11,6 +13,7 @@ import { EMPTY_PEER_SETTINGS } from "./types";
 export type AcpRemoteBridge = {
   platform: string;
   getState(): Promise<AppSnapshot>;
+  getConversationMessages(conversationId: string): Promise<ConversationMessagesResult>;
   pickDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
   getUpdateState(): Promise<UpdateState>;
@@ -58,6 +61,8 @@ export type AcpRemoteBridge = {
   }): Promise<ActionResult & { conversationId?: string }>;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
   onUpdateState(callback: (state: UpdateState) => void): () => void;
+  /** Incremental message updates for the renderer's per-conversation cache. */
+  onConversationMessage(callback: (event: ConversationMessageEvent) => void): () => void;
 };
 
 declare global {
@@ -378,6 +383,13 @@ export function createDemoBridge(): AcpRemoteBridge {
   return {
     platform: "linux",
     getState: async () => snapshot,
+    getConversationMessages: async (conversationId) => {
+      const conv =
+        snapshot.conversations.find((item) => item.id === conversationId) ||
+        snapshot.sharedConversations.find((item) => item.id === conversationId);
+      if (!conv) return { ok: false, error: "会话不存在" };
+      return { ok: true, messages: conv.messages, revision: 0 };
+    },
     pickDirectory: async () => "/home/user/Projects/acp-remote",
     openExternal: async () => ({ ok: true }),
     getUpdateState: async () => ({ ...updateState }),
@@ -524,5 +536,6 @@ export function createDemoBridge(): AcpRemoteBridge {
       updateListeners.add(callback);
       return () => updateListeners.delete(callback);
     },
+    onConversationMessage: () => () => {},
   };
 }

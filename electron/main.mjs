@@ -1,14 +1,38 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import updater from "electron-updater";
+import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
+import {
+  buildContentSecurityPolicy,
+  isAllowedNavigation,
+  isHttpUrl,
+} from "./lib/security-policy.mjs";
+import {
+  validateProfile,
+  validateId,
+  validateOptionalId,
+  validateCreateConversation,
+  validateSwitchHostPayload,
+  validatePromptPayload,
+  validatePermissionPayload,
+  validateSetOptionPayload,
+  validateRenamePayload,
+  validateOpenExternalUrl,
+  validatePeerPairPayload,
+  validateConfirmPairPayload,
+  validatePeerApprovePayload,
+  validatePeerSettingsPatch,
+  validateCreateSharedConversationPayload,
+  validatePluginTogglePayload,
+} from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(__dirname);
+/** Vite dev server URL in development; absent in packaged builds. */
+const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || null;
 
 app.setName("ACP Remote");
 
@@ -19,6 +43,39 @@ let updateManager = null;
 function stateDir() {
   if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
   return app.getPath("userData");
+}
+
+/**
+ * Enforce Content-Security-Policy on the main frame. A response header is used
+ * instead of an index.html meta tag so the dev server and the packaged
+ * file:// build can share the same code with different policies.
+ */
+function installContentSecurityPolicy() {
+  const policy = buildContentSecurityPolicy({ devServerUrl: DEV_SERVER_URL });
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const responseHeaders = { ...(details.responseHeaders || {}) };
+    if (details.resourceType === "mainFrame") {
+      for (const key of Object.keys(responseHeaders)) {
+        if (key.toLowerCase() === "content-security-policy") delete responseHeaders[key];
+      }
+      responseHeaders["Content-Security-Policy"] = [policy];
+    }
+    callback({ responseHeaders });
+  });
+}
+
+function guardNavigation(webContents) {
+  const allow = (url) => isAllowedNavigation(url, { devServerUrl: DEV_SERVER_URL });
+  webContents.on("will-navigate", (event, url) => {
+    if (!allow(url)) event.preventDefault();
+  });
+  webContents.on("will-redirect", (event, url) => {
+    if (!allow(url)) event.preventDefault();
+  });
+  // The renderer never needs webviews.
+  webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
 }
 
 function createWindow() {
@@ -35,16 +92,17 @@ function createWindow() {
       preload: join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
+  guardNavigation(mainWindow.webContents);
   mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
+  if (DEV_SERVER_URL) {
+    mainWindow.loadURL(DEV_SERVER_URL);
   } else {
     mainWindow.loadFile(join(projectRoot, "dist", "index.html"));
   }
@@ -75,48 +133,88 @@ function registerIpc() {
     });
   };
 
-  handle("app:state", () => controller.getSnapshot());
-  handle("host:connect", (profile) => controller.connectProfile(profile));
-  handle("host:disconnect", (profileId) => controller.disconnect(profileId));
-  handle("host:refresh", (profileId) => controller.refreshHarnesses(profileId));
-  handle("conversation:create", (opts) => controller.createConversation(opts));
-  handle("conversation:switchHost", ({ conversationId, profileId }) =>
-    controller.switchConversationHost(conversationId, profileId),
+  handle("app:state", () => controller.getRendererSnapshot());
+  handle("conversation:getMessages", (conversationId) =>
+    controller.getConversationMessages(validateId(conversationId, "会话 ID")),
   );
-  handle("conversation:prompt", ({ conversationId, text }) => controller.sendPrompt(conversationId, text));
-  handle("conversation:cancel", (conversationId) => controller.cancelTurn(conversationId));
-  handle("conversation:permission", ({ conversationId, requestId, optionId }) =>
-    controller.replyPermission(conversationId, requestId, optionId),
+  handle("host:connect", (profile) => controller.connectProfile(validateProfile(profile)));
+  handle("host:disconnect", (profileId) =>
+    controller.disconnect(validateOptionalId(profileId, "服务器 ID")),
   );
-  handle("conversation:setOption", ({ conversationId, configId, value }) =>
-    controller.setOption(conversationId, configId, value),
+  handle("host:refresh", (profileId) =>
+    controller.refreshHarnesses(validateOptionalId(profileId, "服务器 ID")),
   );
-  handle("conversation:delete", (conversationId) => controller.deleteConversation(conversationId));
-  handle("conversation:rename", ({ conversationId, title }) =>
-    controller.renameConversation(conversationId, title),
+  handle("conversation:create", (opts) =>
+    controller.createConversation(validateCreateConversation(opts)),
   );
-  handle("plugin:setEnabled", ({ pluginId, enabled }) =>
-    controller.setPluginEnabled(pluginId, enabled),
+  handle("conversation:switchHost", (payload) => {
+    const { conversationId, profileId } = validateSwitchHostPayload(payload);
+    return controller.switchConversationHost(conversationId, profileId);
+  });
+  handle("conversation:prompt", (payload) => {
+    const { conversationId, text } = validatePromptPayload(payload);
+    return controller.sendPrompt(conversationId, text);
+  });
+  handle("conversation:cancel", (conversationId) =>
+    controller.cancelTurn(validateId(conversationId, "会话 ID")),
   );
+  handle("conversation:permission", (payload) => {
+    const { conversationId, requestId, optionId } = validatePermissionPayload(payload);
+    return controller.replyPermission(conversationId, requestId, optionId);
+  });
+  handle("conversation:setOption", (payload) => {
+    const { conversationId, configId, value } = validateSetOptionPayload(payload);
+    return controller.setOption(conversationId, configId, value);
+  });
+  handle("conversation:delete", (conversationId) =>
+    controller.deleteConversation(validateId(conversationId, "会话 ID")),
+  );
+  handle("conversation:rename", (payload) => {
+    const { conversationId, title } = validateRenamePayload(payload);
+    return controller.renameConversation(conversationId, title);
+  });
+  handle("plugin:setEnabled", (payload) => {
+    const { pluginId, enabled } = validatePluginTogglePayload(payload);
+    return controller.setPluginEnabled(pluginId, enabled);
+  });
   handle("plugin:reload", () => controller.reloadPlugins());
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
   handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
   handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: "更新服务不可用" });
   handle("peer:scan", () => controller.scanPeers());
-  handle("peer:beginPair", (input) => controller.beginPeerPair(input));
-  handle("peer:confirmPair", (input) => controller.confirmPeerPair(input));
-  handle("peer:approvePairing", (pairingId) => controller.approvePeerPairing(pairingId));
-  handle("peer:rejectPairing", (pairingId) => controller.rejectPeerPairing(pairingId));
-  handle("peer:connect", (peerId) => controller.connectPeer(peerId));
-  handle("peer:disconnect", (peerId) => controller.disconnectPeer(peerId));
-  handle("peer:disconnectIncoming", (peerId) => controller.disconnectIncomingPeer(peerId));
-  handle("peer:reconnectIncoming", (peerId) => controller.reconnectIncomingPeer(peerId));
-  handle("peer:unpair", (peerId) => controller.unpairPeer(peerId));
-  handle("peer:setApprove", ({ peerId, approve }) => controller.setPeerApprove(peerId, approve));
-  handle("peer:setSettings", (patch) => controller.setPeerSettings(patch));
-  handle("peer:createConversation", (input) => controller.createSharedConversation(input));
-  ipcMain.handle("app:pickDirectory", async () => {
+  handle("peer:beginPair", (input) =>
+    controller.beginPeerPair(validatePeerPairPayload(input)),
+  );
+  handle("peer:confirmPair", (input) =>
+    controller.confirmPeerPair(validateConfirmPairPayload(input)),
+  );
+  handle("peer:approvePairing", (pairingId) =>
+    controller.approvePeerPairing(validateId(pairingId, "配对 ID")),
+  );
+  handle("peer:rejectPairing", (pairingId) =>
+    controller.rejectPeerPairing(validateId(pairingId, "配对 ID")),
+  );
+  handle("peer:connect", (peerId) => controller.connectPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:disconnect", (peerId) => controller.disconnectPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:disconnectIncoming", (peerId) =>
+    controller.disconnectIncomingPeer(validateId(peerId, "电脑 ID")),
+  );
+  handle("peer:reconnectIncoming", (peerId) =>
+    controller.reconnectIncomingPeer(validateId(peerId, "电脑 ID")),
+  );
+  handle("peer:unpair", (peerId) => controller.unpairPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:setApprove", (payload) => {
+    const { peerId, approve } = validatePeerApprovePayload(payload);
+    return controller.setPeerApprove(peerId, approve);
+  });
+  handle("peer:setSettings", (patch) =>
+    controller.setPeerSettings(validatePeerSettingsPatch(patch)),
+  );
+  handle("peer:createConversation", (input) =>
+    controller.createSharedConversation(validateCreateSharedConversationPayload(input)),
+  );
+  handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
       title: "选择本地工作区",
@@ -124,37 +222,23 @@ function registerIpc() {
     });
     return result.canceled ? null : result.filePaths[0] || null;
   });
-  ipcMain.handle("app:openExternal", async (_event, url) => {
-    if (typeof url === "string" && /^https?:\/\//i.test(url)) await shell.openExternal(url);
+  handle("app:openExternal", async (url) => {
+    const target = validateOpenExternalUrl(url);
+    await shell.openExternal(target);
     return { ok: true };
   });
 }
 
-app.whenReady().then(async () => {
-  mkdirSync(stateDir(), { recursive: true });
-  // In a packaged app the host script is shipped as an extra resource so it
-  // can be executed as a real file (and uploaded over SSH); in development it
-  // lives in the project's host/ directory.
-  controller = new Controller({
-    statePath: join(stateDir(), "state.json"),
-    hostScriptPath: app.isPackaged
-      ? join(process.resourcesPath, "host", "host.mjs")
-      : join(projectRoot, "host", "host.mjs"),
-    officialPluginsDir: app.isPackaged
-      ? join(process.resourcesPath, "plugins")
-      : join(projectRoot, "plugins"),
-    pluginHostScriptPath: app.isPackaged
-      ? join(process.resourcesPath, "plugin-host", "plugin-host.mjs")
-      : join(__dirname, "lib", "plugin-host.mjs"),
-  });
-  controller.on("state", (snapshot) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.webContents.send("state", snapshot);
-  });
-  controller.load();
-  Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
+/**
+ * Create the update manager used by the settings UI. electron-updater is
+ * loaded only when the app is packaged and can actually update itself
+ * (Windows nsis / Linux AppImage), so development and .deb runs never load
+ * the updater dependency; they still get a manager reporting `unsupported`.
+ */
+async function createUpdaterManager() {
+  const autoUpdater = await loadAutoUpdater();
   updateManager = createUpdateManager({
-    autoUpdater: updater.autoUpdater,
+    autoUpdater,
     dialog,
     getWindow: () => mainWindow,
     app,
@@ -164,31 +248,105 @@ app.whenReady().then(async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send("update-state", updateState);
   });
-  registerIpc();
-  createWindow();
+  return updateManager;
+}
 
-  if (process.env.ACP_REMOTE_NO_AUTOCONNECT !== "1") {
-    controller.autoConnect().catch(() => {});
-  }
-});
+function fallbackAutoUpdater() {
+  const unavailable = async () => {
+    throw new Error("electron-updater 不可用");
+  };
+  return {
+    on() {},
+    removeListener() {},
+    checkForUpdates: unavailable,
+    downloadUpdate: unavailable,
+    quitAndInstall() {
+      throw new Error("electron-updater 不可用");
+    },
+  };
+}
 
-app.on("before-quit", () => {
+async function loadAutoUpdater() {
+  if (!app.isPackaged) return fallbackAutoUpdater();
+  if (process.platform === "linux" && !process.env.APPIMAGE) return fallbackAutoUpdater();
+  if (process.env.ACP_REMOTE_DISABLE_UPDATER === "1") return fallbackAutoUpdater();
+  if (process.platform !== "win32" && process.platform !== "linux") return fallbackAutoUpdater();
   try {
-    controller?.dispose();
-  } catch {
-    /* ignore */
+    const { default: updater } = await import("electron-updater");
+    return updater.autoUpdater;
+  } catch (error) {
+    console.error(`[updater] failed to load electron-updater: ${error?.message || error}`);
+    return fallbackAutoUpdater();
   }
-  try {
-    updateManager?.dispose();
-  } catch {
-    /* ignore */
-  }
-});
+}
 
-app.on("window-all-closed", () => {
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+
+if (!hasSingleInstanceLock) {
   app.quit();
-});
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  });
 
-app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
-});
+  app.whenReady().then(async () => {
+    mkdirSync(stateDir(), { recursive: true });
+    installContentSecurityPolicy();
+    // In a packaged app the host script is shipped as an extra resource so it
+    // can be executed as a real file (and uploaded over SSH); in development it
+    // lives in the project's host/ directory.
+    controller = new Controller({
+      statePath: join(stateDir(), "state.json"),
+      hostScriptPath: app.isPackaged
+        ? join(process.resourcesPath, "host", "host.mjs")
+        : join(projectRoot, "host", "host.mjs"),
+      officialPluginsDir: app.isPackaged
+        ? join(process.resourcesPath, "plugins")
+        : join(projectRoot, "plugins"),
+      pluginHostScriptPath: app.isPackaged
+        ? join(process.resourcesPath, "plugin-host", "plugin-host.mjs")
+        : join(__dirname, "lib", "plugin-host.mjs"),
+    });
+    controller.on("state", (snapshot) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send("state", snapshot);
+    });
+    controller.on("conversation-message", (event) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send("conversation-message", event);
+    });
+    controller.load();
+    Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
+    await createUpdaterManager();
+    registerIpc();
+    createWindow();
+
+    if (process.env.ACP_REMOTE_NO_AUTOCONNECT !== "1") {
+      controller.autoConnect().catch(() => {});
+    }
+  });
+
+  app.on("before-quit", () => {
+    try {
+      controller?.dispose();
+    } catch {
+      /* ignore */
+    }
+    try {
+      updateManager?.dispose();
+    } catch {
+      /* ignore */
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    app.quit();
+  });
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+}

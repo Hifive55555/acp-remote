@@ -1,0 +1,504 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { writeMockHarness } from "./helpers.mjs";
+import { Controller } from "../electron/lib/controller.mjs";
+
+const HOST_SCRIPT = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
+
+async function waitFor(fn, { timeoutMs = 30000, intervalMs = 20 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await fn();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error("waitFor timed out");
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Isolate the home directory (HOME on POSIX, USERPROFILE on Windows). */
+function isolateHome(t, prefix) {
+  const home = mkdtempSync(join(tmpdir(), prefix));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  return home;
+}
+
+function makeController(stateDir, hostScriptPath = HOST_SCRIPT) {
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+  });
+  controller.load();
+  return controller;
+}
+
+function assistantReplies(controller, id) {
+  const c = controller.findConversation(id);
+  return (c?.messages || []).filter(
+    (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
+  );
+}
+
+async function connectedLocal(t, { statePrefix = "acp-remote-life-state-", homePrefix = "acp-remote-life-home-" } = {}) {
+  const home = isolateHome(t, homePrefix);
+  writeMockHarness(home, { scenario: "basic", supportsOnlyA: true });
+  const controller = makeController(mkdtempSync(join(tmpdir(), statePrefix)));
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  return controller;
+}
+
+test("lifecycle: concurrent sendPrompt calls create only one remote session", { timeout: 60000 }, async (t) => {
+  const controller = await connectedLocal(t);
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-life-ws-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    filesSide: "A",
+    envAllow: "A",
+    title: "concurrent",
+  });
+  assert.equal(created.ok, true, created.error);
+
+  // Drop the live session (and the native id, so no resume fallback) so the
+  // next prompt must create exactly one remote session.
+  const convBefore = controller.findConversation(created.id);
+  convBefore.nativeSessionId = null;
+  for (const entry of Object.values(convBefore.nativeSessions || {})) entry.nativeSessionId = null;
+  controller.runtime.delete(created.id);
+  const agent = controller.connectionFor("localhost").agent;
+  const originalRequest = agent.request.bind(agent);
+  let createCalls = 0;
+  agent.request = async (method, params, timeoutMs) => {
+    if (method === "session.create") {
+      createCalls += 1;
+      await delay(200);
+    }
+    return originalRequest(method, params, timeoutMs);
+  };
+
+  const [first, second] = await Promise.all([
+    controller.sendPrompt(created.id, "first"),
+    controller.sendPrompt(created.id, "second"),
+  ]);
+  const results = [first, second];
+  assert.equal(results.filter((r) => r.ok).length, 1, "only one prompt may start the session");
+  const rejected = results.find((r) => !r.ok);
+  assert.match(rejected.error || "", /正在启动/, "the duplicate prompt is rejected while starting");
+  assert.equal(createCalls, 1, "the Host receives a single session.create");
+
+  await waitFor(() => {
+    const c = controller.findConversation(created.id);
+    return c && c.status === "idle" && assistantReplies(controller, created.id).length === 1 ? c : null;
+  });
+
+  // Persisted-message cache stores compact fingerprints, not full JSON copies.
+  const cache = controller.persistedMessages.get(created.id);
+  assert.ok(cache && cache.size > 0, "cache is populated");
+  for (const value of cache.values()) {
+    assert.equal(typeof value, "string");
+    assert.ok(value.length <= 32, `cache entry should be a short fingerprint, got ${value.length} chars`);
+  }
+});
+
+test("lifecycle: cancelTurn during startup aborts the send and releases the claim", { timeout: 60000 }, async (t) => {
+  const controller = await connectedLocal(t, { homePrefix: "acp-remote-life-home-cancel-" });
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-life-ws-cancel-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    filesSide: "A",
+    envAllow: "A",
+    title: "cancel starting",
+  });
+  assert.equal(created.ok, true, created.error);
+  controller.runtime.delete(created.id);
+
+  const agent = controller.connectionFor("localhost").agent;
+  const originalRequest = agent.request.bind(agent);
+  agent.request = async (method, params, timeoutMs) => {
+    if (method === "session.create") await delay(300);
+    return originalRequest(method, params, timeoutMs);
+  };
+
+  const pending = controller.sendPrompt(created.id, "should not be sent");
+  await waitFor(() => controller.runtime.get(created.id)?.starting === true, { intervalMs: 5 });
+  const cancelled = await controller.cancelTurn(created.id);
+  assert.equal(cancelled.ok, true, cancelled.error || "cancel during startup must be accepted");
+
+  const sent = await pending;
+  assert.equal(sent.ok, false);
+  assert.match(sent.error || "", /已取消启动/);
+
+  const conv = controller.findConversation(created.id);
+  assert.equal(conv.status, "idle", "the conversation is not left stuck starting");
+  assert.equal(conv.cancelling, false);
+  assert.equal(
+    conv.messages.filter((m) => m.role === "user" || m.role === "assistant").length,
+    0,
+    "the cancelled prompt was never appended",
+  );
+  const entry = controller.runtime.get(created.id);
+  assert.ok(entry?.hostSessionId, "the started session is kept for the next message");
+  assert.equal(entry.starting, false);
+  assert.equal(entry.running, false);
+
+  // A later prompt still works.
+  const next = await controller.sendPrompt(created.id, "next");
+  assert.equal(next.ok, true, next.error);
+  await waitFor(() => {
+    const c = controller.findConversation(created.id);
+    return c && c.status === "idle" && assistantReplies(controller, created.id).length === 1 ? c : null;
+  });
+});
+
+test("lifecycle: disconnect while connecting cancels the in-flight connect", { timeout: 60000 }, async (t) => {
+  isolateHome(t, "acp-remote-life-home-cancelconnect-");
+  const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-life-state-cancelconnect-")));
+  t.after(() => controller.dispose());
+
+  // connectProfile reaches its first await (agent.hello) synchronously in local mode.
+  const connecting = controller.connectProfile({ mode: "local" });
+  const disconnected = await controller.disconnect("localhost");
+  assert.equal(disconnected.ok, true);
+  const result = await connecting;
+  assert.equal(result.ok, false);
+  assert.match(result.error || "", /取消/);
+  const rt = controller.connectionFor("localhost");
+  assert.notEqual(rt?.status, "online", "a cancelled connect must not resurrect the connection");
+  assert.equal(rt?.agent, null);
+  assert.equal(controller.getSnapshot().connection.status, "offline");
+});
+
+test("lifecycle: a failed connect is removed from connectedProfileIds", { timeout: 60000 }, async (t) => {
+  isolateHome(t, "acp-remote-life-home-failed-");
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-failed-"));
+  // Point at a missing host script so the local Host cannot start.
+  const controller = makeController(stateDir, join(stateDir, "missing-host.mjs"));
+  t.after(() => controller.dispose());
+
+  const result = await controller.connectProfile({ mode: "local" });
+  assert.equal(result.ok, false);
+  assert.ok(!controller.state.connectedProfileIds.includes("localhost"), "failed Host is not re-queued");
+  assert.ok(
+    controller.state.profiles.some((p) => p.id === "localhost"),
+    "the profile itself is kept so the user can retry",
+  );
+});
+
+test("lifecycle: autoConnect connects profiles in parallel and isolates failures", { timeout: 60000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-auto-"));
+  const statePath = join(stateDir, "state.json");
+  writeFileSync(
+    statePath,
+    JSON.stringify({
+      version: 3,
+      profiles: [
+        { id: "localhost", name: "本机", mode: "local" },
+        { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" },
+        { id: "p2", name: "two", mode: "manual", alias: "", host: "10.0.0.2", port: 22, user: "u", identityFile: "" },
+        { id: "p3", name: "three", mode: "manual", alias: "", host: "10.0.0.3", port: 22, user: "u", identityFile: "" },
+      ],
+      activeProfileId: "p1",
+      connectedProfileIds: ["p1", "p2", "p3"],
+      conversations: [],
+    }),
+  );
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+
+  let active = 0;
+  let maxActive = 0;
+  const connectedIds = [];
+  controller.connectProfile = async (profile) => {
+    if (profile.id === "p2") return { ok: false, error: "boom" };
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await delay(80);
+    active -= 1;
+    connectedIds.push(profile.id);
+    return { ok: true };
+  };
+
+  const result = await controller.autoConnect();
+  assert.equal(result.ok, true, "one success is enough");
+  assert.deepEqual(connectedIds.sort(), ["p1", "p3"], "the failing Host does not block the others");
+  assert.equal(maxActive, 2, "autoConnect runs profile connections concurrently");
+  assert.equal(controller.state.activeProfileId, "p1", "the saved active Host is preserved");
+});
+
+function fakeHost(profile, { agent, harnesses, home = "/home/tester", capabilities = null } = {}) {
+  return {
+    status: "online",
+    error: null,
+    agent,
+    info: {
+      hostname: profile.name || profile.id,
+      home,
+      harnesses: harnesses || [
+        {
+          id: "mock",
+          kind: "mock",
+          name: "Mock ACP Agent",
+          available: true,
+          supportsOnlyA: true,
+        },
+      ],
+      capabilities,
+    },
+    probe: null,
+    profile,
+  };
+}
+
+function fakeAgent() {
+  const calls = [];
+  return {
+    calls,
+    request: async (method, params) => {
+      calls.push({ method, params });
+      return { ok: true };
+    },
+  };
+}
+
+function addProfile(controller, profile) {
+  controller.state.profiles.push(profile);
+  return profile;
+}
+
+function addFakeConversation(controller, conv) {
+  controller.state.conversations.push({
+    id: conv.id,
+    title: conv.title || conv.id,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    profileId: conv.profileId,
+    hostName: "fake",
+    harnessId: "mock",
+    harnessKind: "mock",
+    harnessLabel: "Mock ACP Agent",
+    filesSide: "A",
+    envAllow: conv.envAllow || "A",
+    workspaceLocal: conv.workspaceLocal,
+    workspaceRemote: conv.workspaceRemote || "/home/tester/.acp-remote/workspaces/" + conv.id,
+    nativeSessionId: conv.nativeSessionId ?? "native-old",
+    nativeSessions: { [conv.profileId]: { nativeSessionId: conv.nativeSessionId ?? "native-old", watermark: 2, harnessKind: "mock" } },
+    agentInfo: null,
+    configOptions: [],
+    usage: null,
+    currentModeId: null,
+    pendingPermission: null,
+    status: conv.status || "idle",
+    statusText: null,
+    error: null,
+    lastSyncedAt: null,
+    messages: conv.messages || [],
+  });
+}
+
+test("lifecycle: switching Host closes the old session and mount, and restores per-profile state", { timeout: 30000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-switch-"));
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const p1 = addProfile(controller, { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" });
+  const p2 = addProfile(controller, { id: "p2", name: "two", mode: "manual", alias: "", host: "10.0.0.2", port: 22, user: "u", identityFile: "" });
+  const oldAgent = fakeAgent();
+  const newAgent = fakeAgent();
+  controller.connections.set(p1.id, fakeHost(p1, { agent: oldAgent }));
+  controller.connections.set(p2.id, fakeHost(p2, { agent: newAgent }));
+
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-switch-ws-"));
+  const convId = "conv-switch";
+  addFakeConversation(controller, {
+    id: convId,
+    profileId: p1.id,
+    workspaceLocal,
+    workspaceRemote: "/home/tester/.acp-remote/workspaces/conv-switch",
+  });
+  controller.runtime.set(convId, { hostSessionId: "s-old", turnId: null, running: false, profileId: p1.id });
+
+  const switched = await controller.switchConversationHost(convId, p2.id);
+  assert.equal(switched.ok, true, switched.error);
+  assert.ok(
+    oldAgent.calls.some((c) => c.method === "session.close" && c.params.sessionId === "s-old"),
+    "the old Host is told to close the session",
+  );
+  assert.equal(controller.runtime.get(convId), undefined, "old runtime state is dropped");
+  const conv = controller.findConversation(convId);
+  assert.equal(conv.profileId, p2.id);
+  assert.equal(conv.workspaceRemote, "/home/tester/.acp-remote/workspaces/conv-switch");
+  assert.equal(conv.nativeSessions[p1.id].nativeSessionId, "native-old", "old profile keeps its native session id");
+  assert.equal(conv.nativeSessionId, null, "target has no native session yet");
+  assert.equal(newAgent.calls.length, 0, "switching does not touch the target Host");
+});
+
+test("lifecycle: switching Host from a shared mount removes the old mount", { timeout: 30000, skip: process.platform === "win32" }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-switch-mount-"));
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const p1 = addProfile(controller, { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" });
+  const p2 = addProfile(controller, { id: "p2", name: "two", mode: "manual", alias: "", host: "10.0.0.2", port: 22, user: "u", identityFile: "" });
+  const oldAgent = fakeAgent();
+  controller.connections.set(p1.id, fakeHost(p1, { agent: oldAgent, capabilities: { mount: true } }));
+  controller.connections.set(p2.id, fakeHost(p2, { agent: fakeAgent(), capabilities: { mount: true } }));
+
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-switch-ws-mount-"));
+  const convId = "conv-switch-mount";
+  addFakeConversation(controller, {
+    id: convId,
+    profileId: p1.id,
+    workspaceLocal,
+    workspaceRemote: "/home/tester/.acp-remote/workspaces/conv-switch-mount",
+    envAllow: "AB",
+  });
+  controller.runtime.set(convId, { hostSessionId: "s-old", turnId: null, running: false, profileId: p1.id });
+
+  const switched = await controller.switchConversationHost(convId, p2.id);
+  assert.equal(switched.ok, true, switched.error);
+  assert.ok(
+    oldAgent.calls.some(
+      (c) =>
+        c.method === "mount.remove" &&
+        c.params.mountPoint === "/home/tester/.acp-remote/workspaces/conv-switch-mount",
+    ),
+    "the old mount is removed before the conversation moves",
+  );
+});
+
+test("lifecycle: session.exited cleans runtime and delete still closes the ended host session", { timeout: 30000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-exit-"));
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const p1 = addProfile(controller, { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" });
+  const agent = fakeAgent();
+  controller.connections.set(p1.id, fakeHost(p1, { agent }));
+
+  const convId = "conv-exit";
+  addFakeConversation(controller, { id: convId, profileId: p1.id, status: "running" });
+  const conv = controller.findConversation(convId);
+  conv.pendingPermission = { requestId: "r1", turnId: "t1", toolCall: {}, options: [] };
+  conv.cancelling = true;
+  controller.runtime.set(convId, { hostSessionId: "s-old", turnId: "t1", running: true, profileId: p1.id });
+
+  controller.onHostNotification(p1.id, {
+    method: "session.exited",
+    params: { sessionId: "s-old", code: 1, signal: null },
+  });
+
+  assert.equal(controller.runtime.get(convId), undefined);
+  assert.equal(conv.status, "error");
+  assert.match(conv.error || "", /Harness 进程已退出/);
+  assert.equal(conv.pendingPermission, null);
+  assert.equal(conv.cancelling, false);
+  assert.equal(conv.statusText, null);
+
+  const deleted = await controller.deleteConversation(convId);
+  assert.equal(deleted.ok, true, deleted.error);
+  assert.ok(
+    agent.calls.some((c) => c.method === "session.close" && c.params.sessionId === "s-old"),
+    "delete tells the Host to drop the already-exited session",
+  );
+  assert.equal(controller.persistedMessages.has(convId), false);
+  assert.equal(controller.findConversation(convId), null);
+
+  // The conversation is gone; no further attempts to close it.
+  const before = agent.calls.length;
+  const again = await controller.deleteConversation(convId);
+  assert.equal(again.ok, false);
+  assert.equal(agent.calls.length, before);
+});
+
+test("lifecycle: critical state changes are flushed to state.json immediately", { timeout: 60000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-durable-"));
+  const statePath = join(stateDir, "state.json");
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const readState = () => JSON.parse(readFileSync(statePath, "utf8"));
+
+  const p1 = addProfile(controller, { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" });
+  const p2 = addProfile(controller, { id: "p2", name: "two", mode: "manual", alias: "", host: "10.0.0.2", port: 22, user: "u", identityFile: "" });
+  controller.connections.set(p1.id, fakeHost(p1, { agent: fakeAgent() }));
+  controller.connections.set(p2.id, fakeHost(p2, { agent: fakeAgent() }));
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-durable-ws-"));
+  const convId = "conv-durable";
+  addFakeConversation(controller, { id: convId, profileId: p1.id, workspaceLocal });
+
+  // Host switch is durable before the promise resolves.
+  const switched = await controller.switchConversationHost(convId, p2.id);
+  assert.equal(switched.ok, true, switched.error);
+  assert.equal(readState().conversations.find((c) => c.id === convId)?.profileId, "p2");
+
+  // A fresh controller loading right after sees the moved conversation.
+  const reloaded = makeController(stateDir);
+  try {
+    assert.equal(reloaded.findConversation(convId)?.profileId, "p2");
+  } finally {
+    reloaded.dispose();
+  }
+
+  // Deletion is durable before the promise resolves.
+  const deleted = await controller.deleteConversation(convId);
+  assert.equal(deleted.ok, true, deleted.error);
+  assert.equal(readState().conversations.find((c) => c.id === convId), undefined);
+});
+
+test("lifecycle: create/send/complete states reach state.json without waiting for debounce", { timeout: 60000 }, async (t) => {
+  const home = isolateHome(t, "acp-remote-life-home-durable-");
+  writeMockHarness(home, {
+    scenario: "cancelable",
+    extraArgs: ["--prompt-delay-ms", "400"],
+    supportsOnlyA: true,
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-durable2-"));
+  const statePath = join(stateDir, "state.json");
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const readState = () => JSON.parse(readFileSync(statePath, "utf8"));
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-life-durable2-ws-"));
+
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    title: "durable",
+  });
+  assert.equal(created.ok, true, created.error);
+  // No sleep: createConversation must already have flushed the metadata.
+  assert.ok(
+    readState().conversations.some((c) => c.id === created.id),
+    "createConversation flushes state.json immediately",
+  );
+
+  const sent = await controller.sendPrompt(created.id, "hello durable");
+  assert.equal(sent.ok, true, sent.error);
+  assert.equal(
+    readState().conversations.find((c) => c.id === created.id)?.status,
+    "running",
+    "sendPrompt flushes the running state immediately",
+  );
+
+  await waitFor(() => {
+    const c = controller.findConversation(created.id);
+    return c && c.status === "idle" && assistantReplies(controller, created.id).length === 1 ? c : null;
+  });
+  const persisted = readState().conversations.find((c) => c.id === created.id);
+  assert.equal(persisted?.status, "idle", "runTurn end is flushed immediately");
+  assert.ok(persisted?.nativeSessionId, "runTurn end persists the native session id");
+});

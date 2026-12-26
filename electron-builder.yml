@@ -11,6 +11,9 @@ files:
   - dist/**
   - electron/**
   - package.json
+  # electron-builder always adds production node_modules, which pull in
+  # dependency source maps that are useless inside the asar.
+  - "!node_modules/**/*.map"
 extraResources:
   - from: host/host.mjs
     to: host/host.mjs
@@ -22,6 +25,11 @@ extraResources:
     to: plugins
 asar: true
 npmRebuild: false
+compression: maximum
+# Ship only the UI locales; the other 50+ Electron locale packs are dead weight.
+electronLanguages:
+  - en-US
+  - zh-CN
 artifactName: ${name}-${version}-${os}-${arch}.${ext}
 win:
   target:

@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("acpRemote", {
   platform: process.platform,
   getState: () => ipcRenderer.invoke("app:state"),
+  getConversationMessages: (conversationId) =>
+    ipcRenderer.invoke("conversation:getMessages", conversationId),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   getUpdateState: () => ipcRenderer.invoke("app:updateState"),
@@ -49,5 +51,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
     const listener = (_event, updateState) => callback(updateState);
     ipcRenderer.on("update-state", listener);
     return () => ipcRenderer.removeListener("update-state", listener);
+  },
+  onConversationMessage: (callback) => {
+    const listener = (_event, event) => callback(event);
+    ipcRenderer.on("conversation-message", listener);
+    return () => ipcRenderer.removeListener("conversation-message", listener);
   },
 });

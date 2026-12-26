@@ -15,6 +15,7 @@ import { hostname as osHostname } from "node:os";
 import {
   PEER_PROTOCOL,
   PeerError,
+  assertMessageSize,
   authProof,
   buildTranscript,
   createLineSplitter,
@@ -43,6 +44,18 @@ import { PeerResponder } from "./peer-discovery.mjs";
 
 const PAIR_TTL_MS = 120000;
 const PAIR_LIMIT = 16;
+const PAIR_LIMIT_PER_IP = 4;
+const PAIR_CODE_ATTEMPTS = 5;
+const MAX_CONNECTIONS = 128;
+const MAX_CONNECTIONS_PER_IP = 32;
+const CONN_RATE_PER_SECOND = 20;
+const CONN_RATE_BURST = 60;
+const MESSAGE_RATE_PER_SECOND = 500;
+const MESSAGE_RATE_BURST = 1000;
+const PREAUTH_IDLE_MS = 20000;
+const HELLO_IDLE_MS = 30000;
+const HEARTBEAT_IDLE_MS = 45000;
+const MAX_FIELD_CHARS = 1024;
 
 export class PeerServer extends EventEmitter {
   /**
@@ -63,6 +76,11 @@ export class PeerServer extends EventEmitter {
     this.boundPort = null;
     this.sessions = new Map(); // peerId -> conn
     this.pending = new Map(); // pairingId -> pending pairing
+    /** Every accepted socket, including pre-auth / pairing connections. */
+    this.sockets = new Set();
+    this.ipCounts = new Map();
+    this.connectionBuckets = new Map();
+    this.stopping = false;
     this.expiryTimer = null;
   }
 
@@ -96,9 +114,9 @@ export class PeerServer extends EventEmitter {
     }
     const address = this.server.address();
     this.boundPort = typeof address === "object" && address ? address.port : requested;
-    if (this.store.settings.port !== this.boundPort) {
-      this.store.setSettings({ port: this.boundPort });
-    }
+    // Keep `settings.port` as the user's preferred port. When it is in use we
+    // fall back to an ephemeral port for this run only; the next start must
+    // try the preferred port again.
     if (this.store.settings.discoverable) await this.startResponder();
     this.expiryTimer = setInterval(() => this.prunePairings(), 5000);
     this.expiryTimer.unref?.();
@@ -108,16 +126,32 @@ export class PeerServer extends EventEmitter {
 
   async startResponder() {
     if (this.responder) return;
-    this.responder = new PeerResponder({
+    const responder = new PeerResponder({
       peerId: this.store.identity.peerId,
       name: this.store.displayName(),
       hostname: osHostname(),
       platform: process.platform,
       tcpPort: this.boundPort,
       discoveryPort: this.store.settings.discoveryPort,
+      identityPriv: this.store.identity.identityPriv,
       log: this.log,
     });
-    await this.responder.start();
+    this.responder = responder;
+    let started = false;
+    try {
+      started = await responder.start();
+    } catch (error) {
+      this.log("peer discovery responder start failed", error?.message);
+    }
+    if (!started) {
+      if (this.responder === responder) this.responder = null;
+      try {
+        responder.stop();
+      } catch {
+        /* ignore */
+      }
+      throw new PeerError("EDISCOVERY", "无法监听局域网发现端口，请检查端口是否被占用或被系统保留");
+    }
   }
 
   stopResponder() {
@@ -138,9 +172,17 @@ export class PeerServer extends EventEmitter {
   }
 
   async stop() {
+    this.stopping = true;
     if (this.expiryTimer) clearInterval(this.expiryTimer);
     this.expiryTimer = null;
     this.stopResponder();
+    for (const pending of this.pending.values()) {
+      try {
+        pending.conn?.socket?.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
     for (const session of this.sessions.values()) {
       try {
         session.socket.destroy();
@@ -150,17 +192,39 @@ export class PeerServer extends EventEmitter {
     }
     this.sessions.clear();
     this.pending.clear();
+    for (const socket of this.sockets) {
+      try {
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.sockets.clear();
+    this.ipCounts.clear();
+    this.connectionBuckets.clear();
     const server = this.server;
     this.server = null;
     if (server) {
       await new Promise((resolve) => {
-        try {
-          server.close(() => resolve());
-        } catch {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           resolve();
+        };
+        const timer = setTimeout(finish, 2000);
+        timer.unref?.();
+        try {
+          server.close(finish);
+          // Node >= 18.2: make sure no half-open socket keeps close() pending.
+          server.closeAllConnections?.();
+        } catch {
+          finish();
         }
       });
     }
+    this.stopping = false;
     this.emit("state");
   }
 
@@ -201,6 +265,9 @@ export class PeerServer extends EventEmitter {
       /* ignore */
     }
     this.pending.delete(pairingId);
+    if (p.conn) p.conn.pair = null;
+    // Close the requester's pairing socket after the error frame has flushed.
+    if (p.conn?.socket) setTimeout(() => p.conn.socket.end(), 50).unref?.();
     this.emit("state");
     return { ok: true };
   }
@@ -211,6 +278,11 @@ export class PeerServer extends EventEmitter {
     for (const [id, p] of this.pending) {
       if (p.expiresAt <= now) {
         this.pending.delete(id);
+        try {
+          p.conn?.socket?.destroy();
+        } catch {
+          /* ignore */
+        }
         changed = true;
       }
     }
@@ -221,24 +293,93 @@ export class PeerServer extends EventEmitter {
   // Connections
   // -------------------------------------------------------------------------
 
+  /** Per-IP connection token bucket (bounds pre-auth connection floods). */
+  allowConnection(address) {
+    const now = Date.now();
+    const key = String(address || "");
+    let bucket = this.connectionBuckets.get(key);
+    if (!bucket) {
+      if (this.connectionBuckets.size > 512) {
+        const oldest = this.connectionBuckets.keys().next().value;
+        this.connectionBuckets.delete(oldest);
+      }
+      bucket = { tokens: CONN_RATE_BURST, last: now };
+      this.connectionBuckets.set(key, bucket);
+    }
+    const elapsed = Math.max(0, now - bucket.last);
+    bucket.tokens = Math.min(CONN_RATE_BURST, bucket.tokens + (elapsed / 1000) * CONN_RATE_PER_SECOND);
+    bucket.last = now;
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
+  }
+
+  allowMessage(conn) {
+    const now = Date.now();
+    const elapsed = Math.max(0, now - conn.msgLast);
+    conn.msgTokens = Math.min(
+      MESSAGE_RATE_BURST,
+      conn.msgTokens + (elapsed / 1000) * MESSAGE_RATE_PER_SECOND,
+    );
+    conn.msgLast = now;
+    if (conn.msgTokens < 1) return false;
+    conn.msgTokens -= 1;
+    return true;
+  }
+
+  /** Arm an idle timeout appropriate for the connection's current phase. */
+  armTimeout(conn) {
+    if (conn.closed) return;
+    let ms = PREAUTH_IDLE_MS;
+    if (conn.mode === "encrypted") ms = conn.heartbeat ? HEARTBEAT_IDLE_MS : 0;
+    else if (conn.hello) ms = HELLO_IDLE_MS;
+    else if (conn.pair) ms = PAIR_TTL_MS;
+    try {
+      conn.socket.setTimeout(ms);
+    } catch {
+      /* ignore */
+    }
+  }
+
   onConnection(socket) {
+    const address = normalizeAddress(socket.remoteAddress);
+    if (this.stopping) {
+      socket.destroy();
+      return;
+    }
+    const perIp = this.ipCounts.get(address) || 0;
+    if (this.sockets.size >= MAX_CONNECTIONS || perIp >= MAX_CONNECTIONS_PER_IP || !this.allowConnection(address)) {
+      this.log("peer connection rejected", address || "unknown");
+      socket.destroy();
+      return;
+    }
+    this.sockets.add(socket);
+    this.ipCounts.set(address, perIp + 1);
     socket.setEncoding("utf8");
     socket.setNoDelay?.(true);
     const conn = {
       socket,
       mode: "plain",
       closed: false,
-      address: normalizeAddress(socket.remoteAddress),
+      address,
       peerId: null,
       pair: null,
       hello: null,
+      heartbeat: false,
       inKey: null,
       outKey: null,
       seqIn: 0,
       seqOut: 0,
+      msgTokens: MESSAGE_RATE_BURST,
+      msgLast: Date.now(),
     };
     const splitter = createLineSplitter((line) => {
       if (line === null) {
+        socket.destroy();
+        return;
+      }
+      if (!this.allowMessage(conn)) {
+        this.log("peer message rate limit exceeded", conn.peerId || conn.address);
         socket.destroy();
         return;
       }
@@ -247,19 +388,34 @@ export class PeerServer extends EventEmitter {
     });
     socket.on("data", (chunk) => splitter(chunk));
     socket.on("error", (error) => this.log("peer socket error", error?.message));
+    socket.on("timeout", () => {
+      // No keepalive/heartbeat within the phase's idle limit: drop the socket.
+      try {
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+    });
     socket.on("close", () => {
       conn.closed = true;
+      this.sockets.delete(socket);
+      const count = this.ipCounts.get(address) || 0;
+      if (count <= 1) this.ipCounts.delete(address);
+      else this.ipCounts.set(address, count - 1);
       if (conn.peerId && this.sessions.get(conn.peerId) === conn) {
         this.sessions.delete(conn.peerId);
         this.emit("disconnected", { peerId: conn.peerId });
       }
       if (conn.pair) {
-        // Keep the pending request visible until approved/expired; the
-        // pairing socket closing simply means the requester went away.
+        // The requester went away: drop its pending pairing request now.
+        const pending = this.pending.get(conn.pair);
+        if (pending && pending.conn === conn) this.pending.delete(conn.pair);
+        conn.pair = null;
         this.emit("state");
       }
       if (conn.hello) conn.hello = null;
     });
+    this.armTimeout(conn);
   }
 
   onMessage(conn, msg) {
@@ -307,13 +463,20 @@ export class PeerServer extends EventEmitter {
   }
 
   sendEncrypted(conn, msg) {
-    if (conn.closed || conn.mode !== "encrypted") return;
+    if (conn.closed || conn.mode !== "encrypted") return false;
     try {
+      // Reject oversized messages before consuming a sequence number, so the
+      // encrypted stream stays in sync and the far side is not disconnected.
+      assertMessageSize(msg, { encrypted: true });
       conn.seqOut += 1;
       const frame = encryptJson(conn.outKey, msg, { seq: conn.seqOut, dir: "s2c" });
-      conn.socket.write(encodeFrame(frame));
+      const line = encodeFrame(frame);
+      conn.socket.write(line);
+      return true;
     } catch (error) {
-      this.log("peer send failed", error?.message);
+      if (error?.code === "ETOOBIG") conn.seqOut -= 1;
+      this.log("peer send failed", error?.code || "", error?.message);
+      return false;
     }
   }
 
@@ -334,6 +497,7 @@ export class PeerServer extends EventEmitter {
     conn.seqIn = frame.n;
     if (msg.t === "req") this.handleRequest(conn, msg);
     else if (msg.t === "bye") conn.socket.end();
+    else if (msg.t === "ping") this.sendEncrypted(conn, { t: "pong" });
     else if (msg.t === "evt") this.emit("peer-event", { peerId: conn.peerId, address: conn.address, method: msg.method, params: msg.params });
   }
 
@@ -343,7 +507,14 @@ export class PeerServer extends EventEmitter {
 
   onPairBegin(conn, msg) {
     const pairingId = typeof msg.pairingId === "string" ? msg.pairingId : "";
-    if (!pairingId || typeof msg.identityPub !== "string" || typeof msg.ephPub !== "string") {
+    if (
+      !pairingId ||
+      pairingId.length > 64 ||
+      !isBoundedString(msg.identityPub, 32, MAX_FIELD_CHARS) ||
+      !isBoundedString(msg.ephPub, 32, MAX_FIELD_CHARS) ||
+      (msg.name !== undefined && !isBoundedString(msg.name, 0, 64)) ||
+      (msg.platform !== undefined && !isBoundedString(msg.platform, 0, 24))
+    ) {
       this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对请求格式无效" });
       return;
     }
@@ -353,6 +524,14 @@ export class PeerServer extends EventEmitter {
     }
     if (this.pending.has(pairingId)) {
       this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对 id 重复" });
+      return;
+    }
+    let pendingFromIp = 0;
+    for (const pending of this.pending.values()) {
+      if (pending.address === conn.address) pendingFromIp += 1;
+    }
+    if (pendingFromIp >= PAIR_LIMIT_PER_IP) {
+      this.sendPlain(conn, { t: "pair.error", code: "EBUSY", message: "待处理的配对请求过多，请稍后再试" });
       return;
     }
     const eph = generateEphemeral();
@@ -371,11 +550,13 @@ export class PeerServer extends EventEmitter {
       address: conn.address,
       listen,
       conn,
+      failedAttempts: 0,
       createdAt: Date.now(),
       expiresAt: Date.now() + PAIR_TTL_MS,
     };
     this.pending.set(pairingId, pending);
     conn.pair = pairingId;
+    this.armTimeout(conn);
     this.sendPlain(conn, {
       t: "pair.challenge",
       v: PEER_PROTOCOL,
@@ -393,10 +574,28 @@ export class PeerServer extends EventEmitter {
 
   onPairConfirm(conn, msg) {
     const pairingId = typeof msg.pairingId === "string" ? msg.pairingId : "";
+    if (!pairingId || pairingId.length > 64) {
+      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对请求格式无效" });
+      return;
+    }
     const pending = this.pending.get(pairingId);
-    if (!pending || pending.expiresAt <= Date.now()) {
+    if (!pending) {
+      this.sendPlain(conn, { t: "pair.error", code: "EPAIR_EXPIRED", message: "配对请求不存在或已过期" });
+      return;
+    }
+    if (pending.expiresAt <= Date.now()) {
       this.pending.delete(pairingId);
       this.sendPlain(conn, { t: "pair.error", code: "EPAIR_EXPIRED", message: "配对请求不存在或已过期" });
+      try {
+        pending.conn?.socket?.destroy();
+      } catch {
+        /* ignore */
+      }
+      this.emit("state");
+      return;
+    }
+    if (pending.conn !== conn) {
+      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对连接与请求不一致" });
       return;
     }
     if (!pending.approved) {
@@ -412,7 +611,21 @@ export class PeerServer extends EventEmitter {
       return;
     }
     const expected = pairConfirmProof(key, pairingId, pending.code);
-    if (!safeEqual(msg.proof, expected)) {
+    if (!isBoundedString(msg.proof, 0, 256) || !safeEqual(msg.proof, expected)) {
+      pending.failedAttempts = (pending.failedAttempts || 0) + 1;
+      if (pending.failedAttempts >= PAIR_CODE_ATTEMPTS) {
+        // Brute forcing the 6-digit code invalidates the whole pairing request.
+        this.pending.delete(pairingId);
+        conn.pair = null;
+        this.sendPlain(conn, {
+          t: "pair.error",
+          code: "EBADCODE",
+          message: "配对码错误次数过多，请重新发起配对",
+        });
+        setTimeout(() => conn.socket.end(), 50).unref?.();
+        this.emit("state");
+        return;
+      }
       this.sendPlain(conn, { t: "pair.error", code: "EBADCODE", message: "配对码不正确" });
       return;
     }
@@ -455,15 +668,24 @@ export class PeerServer extends EventEmitter {
       this.sendPlain(conn, { t: "hello.error", code: "EPROTO", message: `不兼容的对等协议版本: ${msg.v}` });
       return;
     }
-    const trust = typeof msg.peerId === "string" ? this.store.getPeer(msg.peerId) : null;
+    if (
+      !isBoundedString(msg.peerId, 1, 64) ||
+      !isBoundedString(msg.identityPub, 32, MAX_FIELD_CHARS) ||
+      !isBoundedString(msg.ephPub, 32, MAX_FIELD_CHARS) ||
+      !isBoundedString(msg.nonce, 1, 128) ||
+      (msg.listen !== undefined && (msg.listen === null || typeof msg.listen !== "object"))
+    ) {
+      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "握手参数不完整" });
+      return;
+    }
+    const trust = this.store.getPeer(msg.peerId);
     if (!trust || trust.identityPub !== msg.identityPub) {
       this.sendPlain(conn, { t: "hello.error", code: "ENOTRUSTED", message: "尚未与这台电脑配对，请先完成配对" });
       return;
     }
-    if (typeof msg.ephPub !== "string" || typeof msg.nonce !== "string") {
-      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "握手参数不完整" });
-      return;
-    }
+    const clientFeatures = Array.isArray(msg.features)
+      ? msg.features.filter((f) => typeof f === "string" && f.length <= 32).slice(0, 32)
+      : [];
     const eph = generateEphemeral();
     const nonceC = randomBytes(16).toString("base64");
     const transcript = buildTranscript({
@@ -483,7 +705,9 @@ export class PeerServer extends EventEmitter {
       aNonce: msg.nonce,
       bNonce: nonceC,
       transcript,
+      clientFeatures,
     };
+    this.armTimeout(conn);
     this.sendPlain(conn, {
       t: "hello.challenge",
       v: PEER_PROTOCOL,
@@ -502,6 +726,15 @@ export class PeerServer extends EventEmitter {
       return;
     }
     conn.hello = null;
+    if (!isBoundedString(msg.proof, 0, 256) || !isBoundedString(msg.sig, 0, 512)) {
+      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "握手校验参数无效" });
+      try {
+        conn.socket.end();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     let key;
     let keys;
     try {
@@ -535,7 +768,9 @@ export class PeerServer extends EventEmitter {
     conn.outKey = keys.s2c;
     conn.seqIn = 0;
     conn.seqOut = 0;
+    conn.heartbeat = pending.clientFeatures.includes("heartbeat");
     this.sessions.set(pending.peerId, conn);
+    this.armTimeout(conn);
     this.sendEncrypted(conn, {
       t: "hello.ok",
       v: PEER_PROTOCOL,
@@ -546,7 +781,7 @@ export class PeerServer extends EventEmitter {
         platform: process.platform,
         listen: this.listenInfo() || undefined,
       },
-      features: ["catalog", "attach", "host-share", "duplex"],
+      features: ["catalog", "attach", "host-share", "duplex", "heartbeat"],
     });
     this.store.updatePeer(pending.peerId, {
       address: conn.address,
@@ -574,7 +809,15 @@ export class PeerServer extends EventEmitter {
     }
     try {
       const result = await handler(params, { peerId: conn.peerId, address: conn.address });
-      this.sendEncrypted(conn, { t: "res", id, result: result ?? null });
+      const response = { t: "res", id, result: result ?? null };
+      if (!this.sendEncrypted(conn, response)) {
+        // An oversized response must not silently time out the requester.
+        this.sendEncrypted(conn, {
+          t: "res",
+          id,
+          error: { code: "ETOOBIG", message: "响应超过对等协议的最大帧大小，请缩小请求范围" },
+        });
+      }
     } catch (error) {
       const code = typeof error?.code === "string" ? error.code : "EINTERNAL";
       const message = error?.message ? String(error.message) : String(error);
@@ -603,13 +846,14 @@ export class PeerServer extends EventEmitter {
   sendEvent(peerId, method, params) {
     const conn = this.sessions.get(peerId);
     if (!conn) return false;
-    this.sendEncrypted(conn, { t: "evt", method, params });
-    return true;
+    return this.sendEncrypted(conn, { t: "evt", method, params });
   }
 
-  broadcastEvent(method, params) {
+  broadcastEvent(method, params, { peerIds = null } = {}) {
     let sent = 0;
-    for (const peerId of this.sessions.keys()) {
+    const targets = peerIds === null ? [...this.sessions.keys()] : [...peerIds];
+    for (const peerId of targets) {
+      if (!this.sessions.has(peerId)) continue;
       if (this.sendEvent(peerId, method, params)) sent += 1;
     }
     return sent;
@@ -663,4 +907,8 @@ export class PeerServer extends EventEmitter {
 function normalizeAddress(address) {
   if (!address) return "";
   return String(address).replace(/^::ffff:/, "");
+}
+
+function isBoundedString(value, min, max) {
+  return typeof value === "string" && value.length >= min && value.length <= max;
 }

@@ -16,6 +16,14 @@ export const PEER_DEFAULT_PORT = 45872;
 export const PEER_DISCOVERY_PORT = 45871;
 export const PEER_MAGIC = "acp-peer/1";
 export const PEER_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+/**
+ * Maximum size of one encrypted message's plaintext JSON. The ciphertext is
+ * base64 encoded and wrapped in a small `{n,d}` envelope, so the plaintext
+ * budget is roughly 3/4 of PEER_MAX_FRAME_BYTES.
+ */
+export const PEER_MAX_MESSAGE_BYTES = Math.floor(((PEER_MAX_FRAME_BYTES - 64) * 3) / 4) - 64;
+/** Maximum bytes of conversation history returned by one history response. */
+export const PEER_HISTORY_MAX_BYTES = 5 * 1024 * 1024;
 
 /**
  * Normalize a peer's listening-endpoint announcement ("I am listening on
@@ -39,24 +47,60 @@ export class PeerError extends Error {
 }
 
 export function encodeFrame(message) {
-  return JSON.stringify(message) + "\n";
+  const text = JSON.stringify(message) + "\n";
+  if (Buffer.byteLength(text, "utf8") > PEER_MAX_FRAME_BYTES) {
+    throw new PeerError("ETOOBIG", `帧大小超过上限 ${PEER_MAX_FRAME_BYTES} 字节`);
+  }
+  return text;
 }
 
-/** Split an arbitrarily chunked UTF-8 stream into JSON lines. */
-export function createLineSplitter(onLine) {
+/**
+ * Check that a message fits into one peer frame. `encrypted` messages are
+ * base64 wrapped, so they get the smaller plaintext budget. Throws a
+ * PeerError with code ETOOBIG instead of letting the far side drop the
+ * connection on an oversized frame.
+ */
+export function assertMessageSize(message, { encrypted = false } = {}) {
+  let text;
+  try {
+    text = JSON.stringify(message);
+  } catch {
+    throw new PeerError("EINVAL", "消息无法序列化");
+  }
+  const bytes = Buffer.byteLength(text, "utf8");
+  const limit = encrypted ? PEER_MAX_MESSAGE_BYTES : PEER_MAX_FRAME_BYTES;
+  if (bytes > limit) {
+    throw new PeerError("ETOOBIG", `消息大小 ${bytes} 字节，超过上限 ${limit} 字节`);
+  }
+  return bytes;
+}
+
+/**
+ * Split an arbitrarily chunked UTF-8 stream into JSON lines.
+ *
+ * Lines are split FIRST and the size limit is applied per line, so a chunk
+ * carrying many small frames never trips the limit, while an unterminated
+ * oversized line is reported via onLine(null) as soon as its buffered prefix
+ * exceeds the limit.
+ */
+export function createLineSplitter(onLine, { maxFrameBytes = PEER_MAX_FRAME_BYTES } = {}) {
   let buffer = "";
   return (chunk) => {
-    buffer += chunk;
-    if (Buffer.byteLength(buffer) > PEER_MAX_FRAME_BYTES) {
-      buffer = "";
-      onLine(null);
-      return;
-    }
+    buffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     let idx;
     while ((idx = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 1);
+      if (Buffer.byteLength(line, "utf8") > maxFrameBytes) {
+        buffer = "";
+        onLine(null);
+        return;
+      }
       if (line.trim()) onLine(line);
+    }
+    if (Buffer.byteLength(buffer, "utf8") > maxFrameBytes) {
+      buffer = "";
+      onLine(null);
     }
   };
 }
@@ -192,6 +236,7 @@ export function directionKeys(key) {
 // ---------------------------------------------------------------------------
 
 export function encryptJson(key, obj, { seq, dir, aad } = {}) {
+  assertMessageSize(obj, { encrypted: true });
   const nonce = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
   cipher.setAAD(Buffer.from(aad ?? `${dir}:${seq}`));
