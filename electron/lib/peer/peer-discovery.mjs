@@ -6,7 +6,35 @@
 import { createSocket } from "node:dgram";
 import { networkInterfaces } from "node:os";
 import { randomBytes } from "node:crypto";
-import { PEER_PROTOCOL, PEER_DISCOVERY_PORT, encodeFrame, parseFrame } from "./peer-protocol.mjs";
+import {
+  PEER_PROTOCOL,
+  PEER_DISCOVERY_PORT,
+  encodeFrame,
+  parseFrame,
+  signText,
+  verifyText,
+} from "./peer-protocol.mjs";
+
+const ANNOUNCE_TTL_MS = 15000;
+const MAX_ANNOUNCE_AGE_MS = ANNOUNCE_TTL_MS;
+const MAX_NONCE_CHARS = 64;
+const MAX_PEER_ID_CHARS = 64;
+const MAX_SIG_CHARS = 512;
+const MAX_DISCOVERY_DATAGRAM_BYTES = 2048;
+
+/** Text covered by an announce signature (the nonce binds the reply to one probe). */
+export function announceSigningText({ peerId, port, nonce } = {}) {
+  return `acp-peer-announce|${String(peerId || "")}|${Number(port) || 0}|${String(nonce || "")}`;
+}
+
+/** Verify an announcement signature against the paired peer's identity key. */
+export function verifyAnnounceSignature(announce, identityPub) {
+  if (!announce || (announce.t !== undefined && announce.t !== "announce")) return false;
+  if (typeof announce.peerId !== "string" || !announce.peerId) return false;
+  if (typeof announce.sig !== "string" || !announce.sig) return false;
+  if (typeof identityPub !== "string" || !identityPub) return false;
+  return verifyText(identityPub, announceSigningText(announce), announce.sig);
+}
 
 /** Directed broadcast addresses for every non-internal IPv4 interface plus the limited broadcast. */
 export function broadcastTargets(interfaces = networkInterfaces()) {
@@ -74,8 +102,8 @@ export function encodeProbe() {
   return encodeFrame({ t: "probe", v: PEER_PROTOCOL, nonce: randomBytes(8).toString("hex") });
 }
 
-export function encodeAnnounce({ peerId, name, hostname, platform, port, nonce, expiresAt }) {
-  return encodeFrame({
+export function encodeAnnounce({ peerId, name, hostname, platform, port, nonce, expiresAt, identityPriv }) {
+  const msg = {
     t: "announce",
     v: PEER_PROTOCOL,
     peerId,
@@ -85,7 +113,13 @@ export function encodeAnnounce({ peerId, name, hostname, platform, port, nonce, 
     port,
     nonce,
     expiresAt,
-  });
+  };
+  // Optional signature so paired computers can verify an announcement before
+  // trusting an address/port update. Older responders simply omit it.
+  if (typeof identityPriv === "string" && identityPriv) {
+    msg.sig = signText(identityPriv, announceSigningText(msg));
+  }
+  return encodeFrame(msg);
 }
 
 /**
@@ -110,19 +144,37 @@ export function planProbeBatches(jobs, { jobsPerSocket = 64, maxSockets = 8 } = 
 export function parseDiscovery(raw) {
   const msg = parseFrame(String(raw || "").trim());
   if (!msg || msg.v !== PEER_PROTOCOL) return null;
-  if (msg.t === "probe") return { t: "probe", nonce: String(msg.nonce || "") };
+  if (msg.t === "probe") {
+    const nonce = typeof msg.nonce === "string" ? msg.nonce : "";
+    if (!nonce || nonce.length > MAX_NONCE_CHARS) return null;
+    return { t: "probe", nonce };
+  }
   if (msg.t === "announce") {
-    if (typeof msg.peerId !== "string" || !msg.peerId) return null;
+    if (typeof msg.peerId !== "string" || !msg.peerId || msg.peerId.length > MAX_PEER_ID_CHARS) return null;
     if (!Number.isInteger(msg.port) || msg.port <= 0 || msg.port > 65535) return null;
-    return {
+    if (typeof msg.nonce !== "string" || !msg.nonce || msg.nonce.length > MAX_NONCE_CHARS) return null;
+    if (msg.name !== undefined && typeof msg.name !== "string") return null;
+    if (msg.hostname !== undefined && typeof msg.hostname !== "string") return null;
+    if (msg.platform !== undefined && typeof msg.platform !== "string") return null;
+    if (msg.sig !== undefined && (typeof msg.sig !== "string" || msg.sig.length > MAX_SIG_CHARS)) return null;
+    const now = Date.now();
+    const rawExpiry = Number.isFinite(msg.expiresAt) ? Math.max(0, Math.floor(msg.expiresAt)) : now + ANNOUNCE_TTL_MS;
+    // Never trust a far-future expiry from the network.
+    const expiresAt = Math.min(rawExpiry, now + MAX_ANNOUNCE_AGE_MS);
+    const announce = {
       t: "announce",
       peerId: msg.peerId,
       name: typeof msg.name === "string" ? msg.name.slice(0, 80) : "ACP Remote",
       hostname: typeof msg.hostname === "string" ? msg.hostname.slice(0, 120) : "",
-      platform: typeof msg.platform === "string" ? msg.platform : "unknown",
+      platform: typeof msg.platform === "string" ? msg.platform.slice(0, 24) : "unknown",
       port: msg.port,
-      expiresAt: Number.isFinite(msg.expiresAt) ? msg.expiresAt : Date.now() + 15000,
+      expiresAt,
     };
+    if (typeof msg.sig === "string") announce.sig = msg.sig;
+    // Keep the nonce out of enumerable output so existing wire-shape callers
+    // and snapshots stay unchanged, but expose it for signature verification.
+    Object.defineProperty(announce, "nonce", { value: msg.nonce, enumerable: false });
+    return announce;
   }
   return null;
 }
@@ -132,11 +184,51 @@ export function parseDiscovery(raw) {
  * instance per app; started only when the user turns on discovery.
  */
 export class PeerResponder {
-  constructor({ peerId, name, hostname, platform, tcpPort, discoveryPort = PEER_DISCOVERY_PORT, log } = {}) {
+  constructor({
+    peerId,
+    name,
+    hostname,
+    platform,
+    tcpPort,
+    discoveryPort = PEER_DISCOVERY_PORT,
+    identityPriv = null,
+    log,
+    maxProbesPerSecond = 20,
+    maxProbeBurst = 40,
+  } = {}) {
     this.info = { peerId, name, hostname, platform, tcpPort, discoveryPort };
+    this.identityPriv = identityPriv;
     this.log = log || (() => {});
     this.socket = null;
     this.boundPort = null;
+    this.maxProbesPerSecond = maxProbesPerSecond;
+    this.maxProbeBurst = maxProbeBurst;
+    this.probeBuckets = new Map();
+    this.rejectedProbes = 0;
+  }
+
+  /** Per-source token bucket so the responder cannot be used as a UDP amplifier. */
+  allowProbe(address, now = Date.now()) {
+    const key = String(address || "");
+    let bucket = this.probeBuckets.get(key);
+    if (!bucket) {
+      if (this.probeBuckets.size > 1024) {
+        // Drop the oldest entry to keep the table bounded.
+        const oldest = this.probeBuckets.keys().next().value;
+        this.probeBuckets.delete(oldest);
+      }
+      bucket = { tokens: this.maxProbeBurst, last: now };
+      this.probeBuckets.set(key, bucket);
+    }
+    const elapsed = Math.max(0, now - bucket.last);
+    bucket.tokens = Math.min(this.maxProbeBurst, bucket.tokens + (elapsed / 1000) * this.maxProbesPerSecond);
+    bucket.last = now;
+    if (bucket.tokens < 1) {
+      this.rejectedProbes += 1;
+      return false;
+    }
+    bucket.tokens -= 1;
+    return true;
   }
 
   start() {
@@ -167,6 +259,8 @@ export class PeerResponder {
             finish(false);
           });
         socket.on("message", (buf, rinfo) => {
+          if (!buf || buf.length > MAX_DISCOVERY_DATAGRAM_BYTES) return;
+          if (!this.allowProbe(rinfo.address)) return;
           const msg = parseDiscovery(buf.toString("utf8"));
           if (!msg || msg.t !== "probe") return;
           try {
@@ -177,7 +271,8 @@ export class PeerResponder {
               platform: this.info.platform,
               port: this.info.tcpPort,
               nonce: msg.nonce,
-              expiresAt: Date.now() + 15000,
+              expiresAt: Date.now() + ANNOUNCE_TTL_MS,
+              identityPriv: this.identityPriv || undefined,
             });
             socket.send(announce, rinfo.port, rinfo.address, (error) => {
               if (error) this.log("peer announce failed", error?.message);
@@ -211,6 +306,7 @@ export class PeerResponder {
       /* ignore */
     }
     this.socket = null;
+    this.probeBuckets.clear();
   }
 }
 
@@ -301,6 +397,7 @@ export function scanPeers({
             settle();
           });
           socket.on("message", (buf, rinfo) => {
+            if (!buf || buf.length > MAX_DISCOVERY_DATAGRAM_BYTES) return;
             const msg = parseDiscovery(buf.toString("utf8"));
             if (!msg || msg.t !== "announce") return;
             if (msg.peerId === selfPeerId) return;
@@ -312,6 +409,8 @@ export function scanPeers({
               address: rinfo.address,
               port: msg.port,
               expiresAt: msg.expiresAt,
+              ...(typeof msg.sig === "string" ? { sig: msg.sig } : {}),
+              nonce: msg.nonce || "",
             });
           });
           try {

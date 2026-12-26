@@ -1,5 +1,27 @@
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/jetbrains-mono";
+/* Self-hosted variable fonts. Import only the latin subset instead of the
+   packages' index.css (which pulls in cyrillic/greek/vietnamese/latin-ext
+   files the UI never needs): that cuts ~214 KB of woff2 from the bundle.
+   Extended-Latin characters outside this subset fall back to the system UI
+   font, which is an acceptable tradeoff for an English/Chinese UI. */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 /* ---------------------------------------------------------------------------
    Design tokens — neutral oklch palette inspired by Codeg.
@@ -3442,4 +3464,48 @@ summary:focus-visible {
 
 .plugin-card.market {
   background: color-mix(in oklab, var(--muted) 35%, var(--card));
+}
+/* Renderer performance ------------------------------------------------------ */
+/* Scroll container wrapper so the "jump to bottom" button can float above it. */
+.transcript-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.transcript-wrap > .transcript {
+  min-height: 0;
+}
+
+/* Streamed assistant text renders as plain pre-wrapped text until the turn
+   ends, then switches to the Markdown block (same text, same container). */
+.markdown.markdown-streaming {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.scroll-bottom-btn {
+  position: absolute;
+  right: 20px;
+  bottom: 12px;
+  z-index: 5;
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+/* Long transcripts: let Chromium skip layout/paint for offscreen rows. */
+.transcript-inner > .msg {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+
+/* Paged history: button at the top of the transcript to prepend older pages. */
+.load-older-row {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 2px;
+}
+.load-older-row .btn {
+  gap: 6px;
 }

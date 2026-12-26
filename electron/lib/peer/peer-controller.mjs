@@ -15,11 +15,21 @@ import { basename } from "node:path";
 import { PeerStore } from "./peer-store.mjs";
 import { PeerServer } from "./peer-gateway.mjs";
 import { PeerClient } from "./peer-client.mjs";
-import { scanPeers } from "./peer-discovery.mjs";
-import { PEER_DEFAULT_PORT, PeerError, normalizeListen } from "./peer-protocol.mjs";
+import { scanPeers, verifyAnnounceSignature } from "./peer-discovery.mjs";
+import {
+  PEER_DEFAULT_PORT,
+  PEER_HISTORY_MAX_BYTES,
+  PeerError,
+  normalizeListen,
+} from "./peer-protocol.mjs";
 import { LOCAL_PROFILE_ID } from "../ssh.mjs";
 
 const PEER_PREFIX = "peer:";
+const PEER_SCAN_COOLDOWN_MS = 3000;
+const PEER_REVERSE_COOLDOWN_MS = 5000;
+const PEER_RECONNECT_BASE_MS = 2000;
+const PEER_RECONNECT_MAX_MS = 30000;
+const PEER_HISTORY_CONCURRENCY = 4;
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
@@ -46,6 +56,20 @@ function normalizeFilesSide(value) {
   return value === "B" ? "B" : "A";
 }
 
+/**
+ * Message count of a conversation as seen by the peer layer. Uses the
+ * controller's lazy count helper (loading the log only when legacy metadata
+ * lacks messageCount) and falls back to the in-memory array for lightweight
+ * objects used in unit tests.
+ */
+function peerConversationMessageCount(owner, conv) {
+  if (owner && typeof owner.conversationMessageCount === "function") {
+    const count = owner.conversationMessageCount(conv, { load: true });
+    if (typeof count === "number") return count;
+  }
+  return Array.isArray(conv?.messages) ? conv.messages.length : 0;
+}
+
 function isPeerConversationId(id) {
   return typeof id === "string" && id.startsWith(PEER_PREFIX);
 }
@@ -69,6 +93,39 @@ export function workspaceIdForKey(key) {
 
 export function conversationWorkspacePath(conv) {
   return normalizeFilesSide(conv?.filesSide) === "B" ? conv?.workspaceRemote || "" : conv?.workspaceLocal || "";
+}
+
+/**
+ * Bound a conversation history to `maxBytes` of serialized messages, keeping
+ * the most recent messages. Returns the kept messages and whether older ones
+ * were dropped, so a long conversation cannot exceed the peer frame limit.
+ */
+export function boundConversationHistory(messages, maxBytes = PEER_HISTORY_MAX_BYTES) {
+  const list = Array.isArray(messages) ? messages : [];
+  const kept = [];
+  let bytes = 0;
+  let truncated = false;
+  for (let i = list.length - 1; i >= 0; i--) {
+    let size;
+    try {
+      size = Buffer.byteLength(JSON.stringify(list[i]), "utf8");
+    } catch {
+      size = 0;
+    }
+    if (bytes + size > maxBytes) {
+      // Always return at least the newest message so the UI shows something.
+      if (!kept.length) {
+        kept.unshift(list[i]);
+        truncated = i > 0;
+      } else {
+        truncated = true;
+      }
+      break;
+    }
+    kept.unshift(list[i]);
+    bytes += size;
+  }
+  return { messages: kept, truncated };
 }
 
 const peerMethods = {
@@ -104,8 +161,18 @@ const peerMethods = {
     this.peerRefreshTimers = new Map();
     /** A side: peerId -> in-flight refresh promise (coalesces concurrent syncs) */
     this.peerRefreshPromises = new Map();
-    /** C side: conversationId -> Set<peerId> (attachments, informational for MVP) */
+    /**
+     * C side: conversationId -> Set<peerId> of peers that attached (explicitly
+     * or by fetching history). Session events are only broadcast to peers in
+     * this set, so a peer cannot observe conversations it never pulled.
+     */
     this.peerAttachments = new Map();
+    /** peerId -> { attempt, timer } for outgoing reconnect with backoff. */
+    this.peerReconnectStates = new Map();
+    this.peerDisposed = false;
+    /** Scan mutex/cooldown so back-to-back scans cannot flood the LAN. */
+    this.peerScanAt = 0;
+    this.peerScanInFlight = false;
     /** C side: turn completion waiters for peer session.prompt */
     this.turnWaiters = new Map();
     this.turnResults = new Map();
@@ -128,9 +195,14 @@ const peerMethods = {
   },
 
   disposePeer() {
+    this.peerDisposed = true;
     for (const timer of this.peerRefreshTimers.values()) clearTimeout(timer);
     this.peerRefreshTimers.clear();
     this.peerRefreshPromises.clear();
+    for (const state of this.peerReconnectStates?.values() || []) {
+      if (state.timer) clearTimeout(state.timer);
+    }
+    this.peerReconnectStates?.clear();
     this.peerPausedOutgoing?.clear();
     this.peerReverseAttempts?.clear();
     try {
@@ -187,13 +259,20 @@ const peerMethods = {
   },
 
   peerConversationSummary(conv) {
-    const { messages, ...meta } = conv;
+    // Copy metadata without touching the lazy `messages` getter; the count is
+    // resolved explicitly (loading the history only if the legacy metadata
+    // predates messageCount).
+    const meta = {};
+    for (const key of Object.keys(conv)) {
+      if (key === "messages") continue;
+      meta[key] = conv[key];
+    }
     return {
       ...meta,
       workspaceId: workspaceIdForKey(workspaceKeyForConversation(conv)),
       running: Boolean(this.runtime.get(conv.id)?.running),
       blockedReason: this.conversationBlockedReason(conv),
-      messageCount: Array.isArray(messages) ? messages.length : 0,
+      messageCount: peerConversationMessageCount(this, conv),
     };
   },
 
@@ -250,12 +329,30 @@ const peerMethods = {
     };
   },
 
-  peerConversationHistory(params = {}) {
-    const conv = this.findConversation(params.conversationId);
+  /**
+   * Resolve a locally-owned conversation a peer is asking about, enforcing the
+   * share policy on the listener side (not only in the UI). `write` requires
+   * the "continue" share mode; read-only peers are refused here directly.
+   */
+  peerSharedConversation(params = {}, { write = false } = {}) {
+    const conv = this.findConversation(params?.conversationId);
     if (!conv) throw new PeerError("ENOENT", "会话不存在");
-    if (this.peerStore.settings.shareMode === "off") throw new PeerError("EPERM", "对方没有开启共享");
+    const shareMode = this.peerStore.settings.shareMode;
+    if (shareMode === "off") throw new PeerError("EPERM", "对方没有开启共享");
+    if (write && shareMode !== "continue") {
+      throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能执行此操作");
+    }
+    return conv;
+  },
+
+  peerConversationHistory(params = {}, ctx = {}) {
+    const conv = this.peerSharedConversation(params);
     const summary = this.peerConversationSummary(conv);
     const path = conversationWorkspacePath(conv);
+    const history = boundConversationHistory(conv.messages || []);
+    // Fetching history subscribes the peer to this conversation's events; the
+    // guest flow pulls history for every shared conversation after connect.
+    if (ctx?.peerId) this.attachPeerConversation(conv.id, ctx.peerId);
     return {
       conversationId: conv.id,
       conversation: summary,
@@ -264,35 +361,39 @@ const peerMethods = {
         name: basename(path) || conv.title || "工作区",
         path,
       },
-      messages: conv.messages || [],
+      messages: history.messages,
+      truncated: history.truncated,
+      messageCount: peerConversationMessageCount(this, conv),
     };
   },
 
-  peerAttach(params = {}, ctx = {}) {
-    const conv = this.findConversation(params.conversationId);
-    if (!conv) throw new PeerError("ENOENT", "会话不存在");
-    if (this.peerStore.settings.shareMode === "off") throw new PeerError("EPERM", "对方没有开启共享");
-    let set = this.peerAttachments.get(conv.id);
+  attachPeerConversation(conversationId, peerId) {
+    if (!conversationId || !peerId) return;
+    let set = this.peerAttachments.get(conversationId);
     if (!set) {
       set = new Set();
-      this.peerAttachments.set(conv.id, set);
+      this.peerAttachments.set(conversationId, set);
     }
-    set.add(ctx.peerId);
+    set.add(peerId);
+  },
+
+  peerAttach(params = {}, ctx = {}) {
+    const conv = this.peerSharedConversation(params);
+    this.attachPeerConversation(conv.id, ctx?.peerId);
     return { ok: true, conversationId: conv.id, shareMode: this.peerStore.settings.shareMode };
   },
 
   peerDetach(params = {}, ctx = {}) {
     const set = this.peerAttachments.get(params.conversationId);
-    if (set) set.delete(ctx.peerId);
+    if (set) {
+      set.delete(ctx?.peerId);
+      if (!set.size) this.peerAttachments.delete(params.conversationId);
+    }
     return { ok: true };
   },
 
   async peerSessionPrompt(params = {}, ctx = {}) {
-    const conv = this.findConversation(params.conversationId);
-    if (!conv) throw new PeerError("ENOENT", "会话不存在");
-    if (this.peerStore.settings.shareMode !== "continue") {
-      throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能发送消息");
-    }
+    const conv = this.peerSharedConversation(params, { write: true });
     if (typeof params.text !== "string" || !params.text.trim()) throw new PeerError("EINVAL", "消息不能为空");
     const result = await this.sendPrompt(conv.id, params.text);
     if (!result.ok) {
@@ -304,15 +405,17 @@ const peerMethods = {
   },
 
   async peerSessionCancel(params = {}) {
-    if (this.peerStore.settings.shareMode !== "continue") {
-      throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能操作会话");
-    }
-    const result = await this.cancelTurn(params.conversationId);
+    const conv = this.peerSharedConversation(params, { write: true });
+    const result = await this.cancelTurn(conv.id);
     if (!result.ok) throw new PeerError("EINVAL", result.error || "取消失败");
     return { ok: true };
   },
 
   async peerSessionPermissionReply(params = {}, ctx = {}) {
+    // Approval requires the conversation to still be shared for continuation
+    // and the peer to be the delegated approver; read-only shares cannot
+    // approve tool calls even if approval was delegated earlier.
+    const conv = this.peerSharedConversation(params, { write: true });
     const peer = this.peerStore.getPeer(ctx.peerId);
     if (!peer || peer.approve !== "peer") {
       throw new PeerError(
@@ -320,18 +423,15 @@ const peerMethods = {
         "工具审批由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里改为“对方可审批工具”",
       );
     }
-    const result = await this.replyPermission(params.conversationId, params.requestId, params.optionId ?? null);
+    const result = await this.replyPermission(conv.id, params.requestId, params.optionId ?? null);
     if (!result.ok) throw new PeerError("EINVAL", result.error || "审批失败");
     return { ok: true };
   },
 
   async peerSessionSetOption(params = {}) {
-    if (this.peerStore.settings.shareMode !== "continue") {
-      throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能修改会话配置");
-    }
-    const result = await this.setOption(params.conversationId, params.configId, params.value);
+    const conv = this.peerSharedConversation(params, { write: true });
+    const result = await this.setOption(conv.id, params.configId, params.value);
     if (!result.ok) throw new PeerError("EINVAL", result.error || "设置失败");
-    const conv = this.findConversation(params.conversationId);
     return { ok: true, configOptions: conv?.configOptions || [] };
   },
 
@@ -394,7 +494,7 @@ const peerMethods = {
       "peer.endpoint": (params, ctx) => this.peerEndpoint(params, ctx),
       "peer.reconnect": (params, ctx) => this.peerReconnect(params, ctx),
       "catalog.pull": (params, ctx) => this.peerCatalog(ctx),
-      "conversation.history": (params) => this.peerConversationHistory(params),
+      "conversation.history": (params, ctx) => this.peerConversationHistory(params, ctx),
       "conversation.attach": (params, ctx) => this.peerAttach(params, ctx),
       "conversation.detach": (params, ctx) => this.peerDetach(params, ctx),
       "session.prompt": (params, ctx) => this.peerSessionPrompt(params, ctx),
@@ -461,7 +561,7 @@ const peerMethods = {
         this.peerServer = server;
         try {
           await server.start();
-          await server.refresh().catch(() => {});
+          await server.refresh();
         } catch (error) {
           this.peerServer = null;
           try {
@@ -482,7 +582,7 @@ const peerMethods = {
       this.peerServer = null;
       await server.stop();
     } else if (want && this.peerServer) {
-      await this.peerServer.refresh().catch(() => {});
+      await this.peerServer.refresh();
     }
     const lastPort = Number(this.peerServer?.boundPort) || 0;
     if (hadServer !== Boolean(this.peerServer) || beforePort !== lastPort) {
@@ -536,7 +636,13 @@ const peerMethods = {
     const listen = normalizeListen(record.listen);
     if (!listen?.enabled || !listen.port) return;
     if (this.peerClient.isConnected(peerId) || this.peerClient.isConnecting(peerId)) return;
-    this.peerReverseAttempts?.set(peerId, Date.now());
+    const now = Date.now();
+    const lastAttempt = this.peerReverseAttempts?.get(peerId) || 0;
+    // Endpoint announcements can repeat (or be replayed); throttle automatic
+    // reverse dials instead of hammering the peer. An explicit user request
+    // (`force`) bypasses the cooldown.
+    if (!force && now - lastAttempt < PEER_REVERSE_COOLDOWN_MS) return;
+    this.peerReverseAttempts?.set(peerId, now);
     this.peerLog("auto reverse connect", peerId, listen.port);
     void this.connectPeer(peerId, { manual: false });
   },
@@ -579,18 +685,21 @@ const peerMethods = {
    */
   dropPeerTrust(peerId, reason = "对方已取消配对") {
     this.peerPausedOutgoing?.delete(peerId);
+    this.cancelPeerReconnect(peerId);
     this.forgetPeerState(peerId);
+    // Remove trust before tearing down connections so the disconnect event
+    // cannot schedule an automatic reconnect for an unpaired peer.
+    this.peerStore.removePeer(peerId);
     try {
       this.peerServer?.dropPeer(peerId);
     } catch {
       /* ignore */
     }
     try {
-      this.peerClient.disconnect(peerId);
+      this.peerClient.disconnect(peerId, { quiet: true });
     } catch {
       /* ignore */
     }
-    this.peerStore.removePeer(peerId);
     this.onPeerDisconnected({ peerId, error: reason });
   },
 
@@ -608,13 +717,28 @@ const peerMethods = {
       this.sharedConversations.delete(id);
       this.runtime?.delete(id);
     }
+    // Drop this peer from every conversation's attachment set.
+    for (const [id, set] of [...(this.peerAttachments || [])]) {
+      if (!set) continue;
+      set.delete(peerId);
+      if (!set.size) this.peerAttachments.delete(id);
+    }
   },
 
   broadcastPeerEvent(method, params = {}) {
     if (!this.peerServer) return;
     if (this.peerStore.settings.shareMode === "off" && method !== "catalog.changed") return;
     try {
-      this.peerServer.broadcastEvent(method, params);
+      const conversationId = typeof params?.conversationId === "string" ? params.conversationId : null;
+      if (!conversationId) {
+        this.peerServer.broadcastEvent(method, params);
+        return;
+      }
+      // Conversation events go only to peers that attached to (or fetched the
+      // history of) that conversation; others must not learn about it.
+      const attached = this.peerAttachments.get(conversationId);
+      if (!attached || !attached.size) return;
+      this.peerServer.broadcastEvent(method, params, { peerIds: attached });
     } catch (error) {
       this.peerLog("broadcast failed", errorMessage(error));
     }
@@ -785,6 +909,15 @@ const peerMethods = {
   // -------------------------------------------------------------------------
 
   async scanPeers(input = {}) {
+    if (this.peerScanInFlight) {
+      return { ok: false, error: "正在扫描附近的电脑，请稍候" };
+    }
+    const nowAtStart = Date.now();
+    if (nowAtStart - this.peerScanAt < PEER_SCAN_COOLDOWN_MS) {
+      return { ok: false, error: "扫描过于频繁，请稍后再试" };
+    }
+    this.peerScanInFlight = true;
+    this.peerScanAt = nowAtStart;
     try {
       const found = await scanPeers({
         selfPeerId: this.peerStore.identity.peerId,
@@ -801,11 +934,15 @@ const peerMethods = {
         // turned sharing on) so reconnecting targets the right place.
         const paired = this.peerStore.getPeer(entry.peerId);
         if (paired) {
+          // Only an announcement signed by the paired identity may update the
+          // saved endpoint; unsigned/forged announcements stay display-only.
+          const verified = verifyAnnounceSignature(entry, paired.identityPub);
           const listen = { enabled: true, port: Number(entry.port) || 0 };
           if (
-            paired.address !== entry.address ||
-            normalizeListen(paired.listen)?.enabled !== true ||
-            normalizeListen(paired.listen)?.port !== listen.port
+            verified &&
+            (paired.address !== entry.address ||
+              normalizeListen(paired.listen)?.enabled !== true ||
+              normalizeListen(paired.listen)?.port !== listen.port)
           ) {
             this.peerStore.updatePeer(entry.peerId, {
               address: entry.address,
@@ -823,6 +960,8 @@ const peerMethods = {
       return { ok: true, count: found.length };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
+    } finally {
+      this.peerScanInFlight = false;
     }
   },
 
@@ -885,6 +1024,7 @@ const peerMethods = {
 
   async connectPeer(peerId, { manual = true, fallbackPort = manual ? PEER_DEFAULT_PORT : 0 } = {}) {
     if (manual) this.peerPausedOutgoing?.delete(peerId);
+    if (manual) this.cancelPeerReconnect(peerId);
     try {
       if (!this.peerStore.getPeer(peerId)) return { ok: false, error: "尚未与这台电脑配对" };
       // A manual reconnect may try the default port even if the peer's last
@@ -908,8 +1048,12 @@ const peerMethods = {
     // Manual "断开" on "我访问对方": close only our outgoing connection and
     // pause auto-reconnect until the user clicks 重新连接 (or restarts).
     this.peerPausedOutgoing?.set(peerId, "manual");
+    this.cancelPeerReconnect(peerId);
+    const hadConnection = Boolean(this.peerClient.connection(peerId));
     this.peerClient.disconnect(peerId);
-    this.onPeerDisconnected({ peerId, error: null });
+    // `disconnect` emits "disconnected" (which updates state) only when a
+    // live connection existed; when already offline, refresh state directly.
+    if (!hadConnection) this.onPeerDisconnected({ peerId, error: null });
     return { ok: true };
   },
 
@@ -973,6 +1117,7 @@ const peerMethods = {
     // Unpairing ends trust in both directions: tell the peer to revoke us,
     // end its inbound session, and drop our outgoing connection + mirror.
     this.peerPausedOutgoing?.delete(peerId);
+    this.cancelPeerReconnect(peerId);
     this.forgetPeerState(peerId);
     try {
       this.peerServer?.kickPeer(peerId);
@@ -990,12 +1135,15 @@ const peerMethods = {
     } catch {
       /* ignore */
     }
+    // Drop trust before closing our connection so the disconnect cannot
+    // schedule an automatic reconnect for an unpaired peer.
+    this.peerStore.removePeer(peerId);
     try {
-      this.peerClient.disconnect(peerId);
+      this.peerClient.disconnect(peerId, { quiet: true });
     } catch {
       /* ignore */
     }
-    this.peerStore.removePeer(peerId);
+    this.onPeerDisconnected({ peerId, error: null });
     this.emitState();
     return { ok: true };
   },
@@ -1018,18 +1166,27 @@ const peerMethods = {
   },
 
   async setPeerSettings(patch = {}) {
-    if (typeof patch === "object" && patch !== null && ("enabled" in patch || "discoverable" in patch)) {
-      // Turning discovery on also requires the server; keep both flags coherent
-      // only when the caller explicitly sets them.
-    }
     const before = { ...this.peerStore.settings };
     const next = this.peerStore.setSettings(patch || {});
-    if (patch && patch.discoverable === true && !patch.enabled && next.enabled === false) {
-      // The UI may toggle discoverable before enabled; allow it independently.
-    }
     try {
       await this.syncPeerServer();
     } catch (error) {
+      // Starting the listener (or discovery responder) failed: roll the saved
+      // settings back so a failed enable does not leave `enabled: true` with
+      // no actual listener, and the user can retry with the original state.
+      this.peerStore.setSettings({
+        enabled: before.enabled,
+        discoverable: before.discoverable,
+        shareMode: before.shareMode,
+        name: before.name,
+        port: before.port,
+        discoveryPort: before.discoveryPort,
+      });
+      try {
+        await this.syncPeerServer();
+      } catch {
+        /* keep the original error */
+      }
       this.emitState();
       return { ok: false, error: errorMessage(error) };
     }
@@ -1165,8 +1322,12 @@ const peerMethods = {
       if (conv.shared?.peerId !== peerId) continue;
       if (!seen.has(id) && !this.runtime.get(id)?.running) this.sharedConversations.delete(id);
     }
-    await Promise.all(
-      conversations.map(async (item) => {
+    // Limit how many history requests/bytes are in flight at once; a peer with
+    // many shared conversations must not flood the single encrypted stream.
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < conversations.length) {
+        const item = conversations[cursor++];
         try {
           const result = await this.peerClient.request(
             peerId,
@@ -1175,20 +1336,29 @@ const peerMethods = {
             15000,
           );
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
-          if (!conv || this.runtime.get(conv.id)?.running) return;
+          if (!conv || this.runtime.get(conv.id)?.running) continue;
+          let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
           }
-          if (Array.isArray(result?.messages)) conv.messages = result.messages;
+          if (Array.isArray(result?.messages)) {
+            conv.messages = result.messages;
+            messagesReplaced = true;
+          }
           if (result?.workspace) {
             conv.shared.workspaceId = result.workspace.id;
             conv.shared.workspaceName = result.workspace.name;
             conv.shared.workspacePath = result.workspace.path;
           }
+          if (messagesReplaced) this.emitConversationMessagesReset(conv.id);
+          conv.shared.historyTruncated = Boolean(result?.truncated);
         } catch {
           /* a single history failure must not drop the rest of the catalog */
         }
-      }),
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(PEER_HISTORY_CONCURRENCY, conversations.length) }, worker),
     );
   },
 
@@ -1201,17 +1371,23 @@ const peerMethods = {
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
       if (skipIfRunning && this.runtime.get(id)?.running) return;
+      let messagesReplaced = false;
       if (result?.conversation) {
         Object.assign(conv, result.conversation, { id, messages: conv.messages });
       }
-      if (Array.isArray(result?.messages)) conv.messages = result.messages;
+      if (Array.isArray(result?.messages)) {
+        conv.messages = result.messages;
+        messagesReplaced = true;
+      }
       if (result?.workspace) {
         conv.shared.workspaceId = result.workspace.id;
         conv.shared.workspaceName = result.workspace.name;
         conv.shared.workspacePath = result.workspace.path;
       }
+      conv.shared.historyTruncated = Boolean(result?.truncated);
       conv.shared.online = true;
       conv.updatedAt = nowIso();
+      if (messagesReplaced) this.emitConversationMessagesReset(id);
       this.emitState();
     } catch (error) {
       this.peerLog("conversation refresh failed", convId, errorMessage(error));
@@ -1318,6 +1494,8 @@ const peerMethods = {
 
   onPeerConnected({ peerId } = {}) {
     if (!peerId) return;
+    this.cancelPeerReconnect(peerId);
+    this.peerReverseAttempts?.delete(peerId);
     const state = this.peerState.get(peerId) || {};
     state.status = "syncing";
     state.error = null;
@@ -1359,7 +1537,55 @@ const peerMethods = {
         conv.cancelling = false;
       }
     }
+    // Unexpected drops (Wi-Fi switch, sleep, peer restart) retry with
+    // exponential backoff, unless the user paused this direction.
+    this.schedulePeerReconnect(peerId);
     this.emitState();
+  },
+
+  cancelPeerReconnect(peerId) {
+    if (!this.peerReconnectStates || !peerId) return;
+    const state = this.peerReconnectStates.get(peerId);
+    if (state?.timer) clearTimeout(state.timer);
+    this.peerReconnectStates.delete(peerId);
+  },
+
+  /**
+   * Schedule one outgoing reconnect attempt for a peer, doubling the delay on
+   * each failure (up to PEER_RECONNECT_MAX_MS). Respects pauses, unpairing and
+   * controller disposal. A successful connection cancels the schedule.
+   */
+  schedulePeerReconnect(peerId) {
+    if (!peerId || this.peerDisposed) return;
+    if (this.peerPausedOutgoing?.has(peerId)) return;
+    if (!this.peerStore.getPeer(peerId)) return;
+    if (this.peerClient.isConnected(peerId) || this.peerClient.isConnecting(peerId)) return;
+    const record = this.peerStore.getPeer(peerId);
+    const listen = normalizeListen(record?.listen);
+    const port = listen ? (listen.enabled ? listen.port : 0) : Number(record?.port) || 0;
+    if (!record?.address || !port) return;
+    let state = this.peerReconnectStates.get(peerId);
+    if (!state) {
+      state = { attempts: 0, timer: null };
+      this.peerReconnectStates.set(peerId, state);
+    }
+    if (state.timer) return;
+    const base = Math.min(PEER_RECONNECT_MAX_MS, PEER_RECONNECT_BASE_MS * 2 ** state.attempts);
+    // Full-ish jitter (50%-100% of the backoff) avoids reconnecting in lockstep
+    // when both sides drop at the same moment.
+    const delay = Math.max(PEER_RECONNECT_BASE_MS, Math.round(base * (0.5 + Math.random() * 0.5)));
+    state.attempts += 1;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (this.peerDisposed || this.peerPausedOutgoing?.has(peerId) || !this.peerStore.getPeer(peerId)) {
+        this.peerReconnectStates.delete(peerId);
+        return;
+      }
+      void this.connectPeer(peerId, { manual: false }).then((result) => {
+        if (!result.ok) this.schedulePeerReconnect(peerId);
+      });
+    }, delay);
+    state.timer.unref?.();
   },
 
   // -------------------------------------------------------------------------
@@ -1391,6 +1617,7 @@ const peerMethods = {
       at: nowIso(),
     };
     conv.messages.push(userMessage, assistant);
+    this.emitConversationMessages(conversationId, [userMessage, assistant]);
     conv.error = null;
     conv.cancelling = false;
     conv.status = "running";
@@ -1426,17 +1653,21 @@ const peerMethods = {
       conv.pendingPermission = null;
       conv.cancelling = false;
       if (result?.stopReason === "cancelled" || result?.stopReason === "canceled") {
-        conv.messages.push({ id: `s-${Date.now()}`, role: "system", text: "已停止本轮生成。", at: nowIso() });
+        const stopped = { id: `s-${Date.now()}`, role: "system", text: "已停止本轮生成。", at: nowIso() };
+        conv.messages.push(stopped);
+        this.emitConversationMessage(conversationId, stopped);
       }
       if (result?.error) {
         conv.error = result.error;
         conv.status = "error";
-        conv.messages.push({
+        const failed = {
           id: `s-${Date.now()}-err`,
           role: "system",
           text: `远程执行失败：${result.error}`,
           at: nowIso(),
-        });
+        };
+        conv.messages.push(failed);
+        this.emitConversationMessage(conversationId, failed);
       } else {
         conv.status = "idle";
       }
