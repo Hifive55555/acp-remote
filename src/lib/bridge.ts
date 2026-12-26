@@ -927,6 +927,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       const view: PluginPanelView = {
         title: "额度公社",
         description: "演示模式：展示示例额度数据，不会请求真实网关。",
+        actions: [{ id: "api-keys", label: "管理 API 密钥", openPanel: "api-keys" }],
         controls: [
           {
             id: "range",
@@ -1113,28 +1114,13 @@ export function createDemoBridge(): AcpRemoteBridge {
           ok: true,
           view: {
             title: "额度公社",
-            subtitle: "今日 · 演示数据",
-            metrics: [
-              { label: "我的费用", value: "¥12.34" },
-              { label: "请求数", value: "68" },
+            metrics: [{ label: "总费用", value: "¥12.34" }],
+            bars: [
+              { label: "5 小时额度", ratio: 0.64 },
+              { label: "周额度", ratio: 0.81 },
             ],
-            gauges: [
-              {
-                label: "DeepSeek · 24 小时滚动 · 剩余",
-                ratio: 0.25,
-                caption: "已用 75% · 剩余 ¥2.50 / ¥10.00",
-                tone: "warn",
-              },
-              {
-                label: "我的额度当量占比",
-                ratio: 0.15,
-                caption: "我 ¥10.00 / 全局 ¥66.67",
-                tone: "info",
-              },
-            ],
-            actions: [
-              { id: "details", label: "详情", openPanel: "quota" },
-              { id: "keys", label: "API 密钥", openPanel: "api-keys" },
+            headerActions: [
+              { id: "details", label: "详情", icon: "info", openPanel: "quota" },
             ],
           },
         };

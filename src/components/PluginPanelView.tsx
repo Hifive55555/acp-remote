@@ -88,6 +88,7 @@ export function PluginPanelView({
   backLabel = "返回插件",
   onActionComplete,
   onConversationOpen,
+  onOpenPanel,
   kind = "panel",
 }: {
   pluginId: string;
@@ -98,6 +99,7 @@ export function PluginPanelView({
   backLabel?: string;
   onActionComplete?: () => void;
   onConversationOpen?: (conversationId: string) => void;
+  onOpenPanel?: (panelId: string) => void;
   kind?: "panel" | "settings";
 }) {
   const [input, setInput] = useState<Record<string, unknown>>({});
@@ -167,8 +169,12 @@ export function PluginPanelView({
   );
 
   const runPanelAction = useCallback(
-    async (actionId: string, values: Record<string, string> = {}) => {
+    async (actionId: string, values: Record<string, string> = {}, openPanel?: string) => {
       if (busyAction) return;
+      if (openPanel) {
+        onOpenPanel?.(openPanel);
+        return;
+      }
       setBusyAction(actionId);
       setError(null);
       try {
@@ -194,7 +200,18 @@ export function PluginPanelView({
         setBusyAction(null);
       }
     },
-    [api, pluginId, panelId, input, load, onActionComplete, onConversationOpen, busyAction, kind],
+    [
+      api,
+      pluginId,
+      panelId,
+      input,
+      load,
+      onActionComplete,
+      onConversationOpen,
+      onOpenPanel,
+      busyAction,
+      kind,
+    ],
   );
 
   const renderSection = (section: PluginPanelSection, index: number) => {
@@ -396,7 +413,9 @@ export function PluginPanelView({
               className={`btn sm ${action.primary ? "primary" : ""}`}
               key={action.id}
               disabled={Boolean(busyAction) || loading}
-              onClick={() => void runPanelAction(action.id, action.values || {})}
+              onClick={() =>
+                void runPanelAction(action.id, action.values || {}, action.openPanel)
+              }
             >
               {busyAction === action.id ? <Spinner size={12} /> : null}
               {action.label}

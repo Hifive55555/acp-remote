@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, Info, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
@@ -199,16 +199,33 @@ export function SidebarPluginWidgets({
                 <span className="sidebar-plugin-title" title={title}>
                   {title}
                 </span>
-                <button
-                  type="button"
-                  className="sidebar-plugin-refresh"
-                  title="刷新"
-                  aria-label="刷新插件信息"
-                  onClick={() => void refresh()}
-                  disabled={state?.loading}
-                >
-                  {state?.loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
-                </button>
+                <div className="sidebar-plugin-head-actions">
+                  {view?.headerActions
+                    ?.filter((action) => action.icon === "info")
+                    .map((action) => (
+                      <button
+                        type="button"
+                        className="sidebar-plugin-header-action"
+                        key={action.id}
+                        title={action.label}
+                        aria-label={action.label}
+                        disabled={busyKey === key}
+                        onClick={() => void runAction(plugin.id, sidebar.id, view, action)}
+                      >
+                        {busyKey === key ? <Spinner size={11} /> : <Info size={11} />}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    className="sidebar-plugin-refresh"
+                    title="刷新"
+                    aria-label="刷新插件信息"
+                    onClick={() => void refresh()}
+                    disabled={state?.loading}
+                  >
+                    {state?.loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
+                  </button>
+                </div>
               </div>
               {view?.subtitle ? <div className="sidebar-plugin-sub">{view.subtitle}</div> : null}
               {state?.loading && !view ? (
@@ -317,6 +334,7 @@ export function SidebarPluginWidgets({
           }}
         >
           <PluginPanelView
+            key={`${openPanel.pluginId}:${openPanel.panelId}`}
             pluginId={openPanel.pluginId}
             panelId={openPanel.panelId}
             title={openPanel.title}
@@ -335,6 +353,18 @@ export function SidebarPluginWidgets({
               onSelect(conversationId);
               setOpenPanel(null);
               void refresh();
+            }}
+            onOpenPanel={(panelId) => {
+              setOpenPanel((current) => {
+                if (!current) return current;
+                const plugin = snapshot.plugins?.find((item) => item.id === current.pluginId);
+                const panel = plugin?.panels.find((item) => item.id === panelId);
+                return {
+                  ...current,
+                  panelId,
+                  title: panel?.title || current.title,
+                };
+              });
             }}
           />
         </Modal>
