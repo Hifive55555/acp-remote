@@ -9,7 +9,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ActionResult, Conversation, Connection, SharedConversation } from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
-import { BlockView } from "./Blocks";
+import { BlockList } from "./Blocks";
 import { Composer } from "./Composer";
 import { Dropdown } from "./Dropdown";
 import { ErrorBanner } from "./ErrorBanner";
@@ -308,9 +308,7 @@ export function ConversationView({
             return (
               <div className="msg assistant" key={message.id}>
                 <div className="msg-body">
-                  {(message.blocks || []).map((block, index) => (
-                    <BlockView key={index} block={block} />
-                  ))}
+                  <BlockList blocks={message.blocks || []} />
                 </div>
               </div>
             );

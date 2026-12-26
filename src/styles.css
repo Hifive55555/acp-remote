@@ -1427,6 +1427,16 @@ textarea {
   color: var(--muted-foreground);
   font-size: 12.5px;
 }
+.activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.activity-list .disclosure-head {
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
 .thought-body {
   white-space: pre-wrap;
   line-height: 1.6;
