@@ -13,8 +13,18 @@
 // Zero dependencies. Node.js >= 18.
 
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir as mkdirAsync, readFile as readFileAsync } from "node:fs/promises";
 import { createServer } from "node:http";
 import { homedir, hostname } from "node:os";
@@ -22,13 +32,26 @@ import { dirname, join, isAbsolute, posix as pathPosix, relative, resolve, win32
 import { fileURLToPath } from "node:url";
 
 export const HOST_PROTOCOL = 2;
-export const HOST_VERSION = "0.3.0";
+export const HOST_VERSION = "0.4.0";
 
 // Protocol/behavior limits. Keep in sync with docs/protocol.md.
 const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
 const DISCOVERY_TTL_MS = 60_000;
 const MAX_CUSTOM_HARNESSES = 32;
 const MAX_HARNESS_ENV_ENTRIES = 100;
+const MAX_PLUGIN_HARNESSES = 16;
+const MAX_PLUGIN_HARNESS_FILES = 16;
+const MAX_PLUGIN_HARNESS_FILE_BYTES = 1_048_576;
+const MAX_PLUGIN_HARNESS_TOTAL_BYTES = 8_388_608;
+const MAX_HARNESS_ARG_ITEMS = 64;
+const MAX_HARNESS_ARG_CHARS = 1000;
+const MAX_PLUGIN_HARNESS_NAME_CHARS = 120;
+const MAX_PLUGIN_HARNESS_VERSION_CHARS = 200;
+const MAX_PLUGIN_SECRET_KEY_CHARS = 200;
+const MAX_PLUGIN_RELATIVE_PATH_CHARS = 200;
+const HARNESS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_PENDING_PERMISSIONS = 128;
 const MAX_SESSIONS = 64;
 const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -52,6 +75,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     clientBridge: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
+    harnessSync: true,
   };
 }
 
@@ -627,12 +651,234 @@ function normalizeHarnessEnv(raw) {
   let count = 0;
   for (const [key, value] of Object.entries(raw)) {
     if (count >= MAX_HARNESS_ENV_ENTRIES) break;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    if (!ENV_NAME_RE.test(key)) continue;
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") continue;
     out[key] = String(value);
     count += 1;
   }
   return count ? out : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Harness adapter plugins: active plugins contribute harnesses that the
+// Controller syncs to every Host through harness.sync. Adapter files are
+// deployed under ~/.acp-remote/plugin-harnesses/<pluginId>/ and a small
+// registry (no file contents, no secret values) records the active set.
+// ---------------------------------------------------------------------------
+
+const pluginHarnessRootDir = () => join(homedir(), ".acp-remote", "plugin-harnesses");
+const pluginHarnessRegistryFile = () => join(homedir(), ".acp-remote", "plugin-harnesses.json");
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Relative adapter path: non-empty, forward slashes only, no traversal or
+ * drive/absolute prefixes. Used for both adapter.entry and deployed files.
+ */
+function isSafePluginRelativePath(value) {
+  if (typeof value !== "string" || !value || value.length > MAX_PLUGIN_RELATIVE_PATH_CHARS) return false;
+  if (/[\\\0\r\n]/.test(value)) return false;
+  if (value.startsWith("/") || value.endsWith("/")) return false;
+  if (/^[A-Za-z]:/.test(value)) return false;
+  for (const segment of value.split("/")) {
+    if (!segment || segment === "." || segment === "..") return false;
+  }
+  return true;
+}
+
+function pluginHarnessTreePath(baseDir, pluginId, relativePath) {
+  return join(baseDir, pluginId, ...relativePath.split("/"));
+}
+
+function pluginHarnessFilePath(pluginId, relativePath) {
+  return pluginHarnessTreePath(pluginHarnessRootDir(), pluginId, relativePath);
+}
+
+function isRegularFile(file) {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Lenient onlyA strategy parser used for custom harnesses and discovery. */
+function normalizeOnlyAStrategy(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  const args = Array.isArray(raw.args)
+    ? raw.args
+        .filter((item) => typeof item === "string" && item.length <= MAX_HARNESS_ARG_CHARS)
+        .slice(0, MAX_HARNESS_ARG_ITEMS)
+    : [];
+  const env = normalizeHarnessEnv(raw.env);
+  if (!args.length && !env) return undefined;
+  return { args, ...(env ? { env } : {}) };
+}
+
+/** Lenient plugin secret mapping parser ({ ENV_NAME: secretKey }) for discovery. */
+function normalizePluginSecretMapping(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  const out = {};
+  let count = 0;
+  for (const [name, key] of Object.entries(raw)) {
+    if (count >= MAX_HARNESS_ENV_ENTRIES) break;
+    if (!ENV_NAME_RE.test(name)) continue;
+    if (typeof key !== "string" || !key || key.length > MAX_PLUGIN_SECRET_KEY_CHARS || /[\0\r\n]/.test(key)) continue;
+    out[name] = key;
+    count += 1;
+  }
+  return count ? out : undefined;
+}
+
+function customHarnessDefinition(item, index) {
+  const raw = isPlainObject(item) ? item : {};
+  const rawKind = typeof raw.kind === "string" && raw.kind ? raw.kind : "";
+  const kind = rawKind || `custom-${index + 1}`;
+  return {
+    id: typeof raw.id === "string" && raw.id ? raw.id : rawKind || undefined,
+    kind,
+    name: typeof raw.name === "string" && raw.name ? raw.name : rawKind || `Custom ${index + 1}`,
+    command: raw.command,
+    args: Array.isArray(raw.args) ? raw.args.map(String) : [],
+    versionArgs: Array.isArray(raw.versionArgs) ? raw.versionArgs.map(String) : ["--version"],
+    version: typeof raw.version === "string" && raw.version.trim() ? raw.version.trim() : undefined,
+    env: normalizeHarnessEnv(raw.env),
+    onlyA: normalizeOnlyAStrategy(raw.onlyA),
+    supportsOnlyA: raw.supportsOnlyA === true,
+    source: "custom",
+  };
+}
+
+function readPluginHarnessRegistry() {
+  const file = pluginHarnessRegistryFile();
+  if (!existsSync(file)) return { entries: [], warnings: [] };
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    const list = isPlainObject(parsed) && Array.isArray(parsed.harnesses) ? parsed.harnesses : [];
+    const warnings = [];
+    let bounded = list;
+    if (list.length > MAX_PLUGIN_HARNESSES) {
+      bounded = list.slice(0, MAX_PLUGIN_HARNESSES);
+      warnings.push(
+        `插件 Harness 注册表超过 ${MAX_PLUGIN_HARNESSES} 项，已忽略其余 ${list.length - MAX_PLUGIN_HARNESSES} 项`,
+      );
+    }
+    return { entries: bounded, warnings };
+  } catch (error) {
+    return { entries: [], warnings: [`无法解析插件 Harness 注册表 ${file}: ${error.message}`] };
+  }
+}
+
+/**
+ * Append plugin-contributed harnesses after builtin/custom ones. Entries that
+ * are malformed, collide with an existing id/kind, or whose adapter entry is
+ * missing from disk are skipped with a warning instead of failing discovery.
+ */
+function discoverPluginHarnesses({ usedIds, usedKinds }) {
+  const warnings = [];
+  const harnesses = [];
+  const registry = readPluginHarnessRegistry();
+  warnings.push(...registry.warnings);
+  for (const rawEntry of registry.entries) {
+    const pluginId = isPlainObject(rawEntry) ? rawEntry.pluginId : undefined;
+    if (typeof pluginId !== "string" || !PLUGIN_ID_RE.test(pluginId)) {
+      warnings.push("插件 Harness 注册表项无效（pluginId），已跳过");
+      continue;
+    }
+    const rawHarness = rawEntry.harness;
+    if (!isPlainObject(rawHarness)) {
+      warnings.push(`插件 ${pluginId} 的 Harness 项无效，已跳过`);
+      continue;
+    }
+    const id = rawHarness.id;
+    const kind = rawHarness.kind;
+    if (typeof id !== "string" || !HARNESS_ID_RE.test(id) || typeof kind !== "string" || !HARNESS_ID_RE.test(kind)) {
+      warnings.push(`插件 ${pluginId} 的 Harness id/kind 无效，已跳过`);
+      continue;
+    }
+    if (usedIds.has(id) || usedKinds.has(kind)) {
+      warnings.push(`插件 ${pluginId} 的 Harness ${id}（kind=${kind}）与已有 Harness 冲突，已跳过`);
+      continue;
+    }
+    const name = typeof rawHarness.name === "string" && rawHarness.name ? rawHarness.name : id;
+    const declaredArgs = Array.isArray(rawHarness.args)
+      ? rawHarness.args.filter((item) => typeof item === "string")
+      : [];
+    const declaredVersionArgs = Array.isArray(rawHarness.versionArgs)
+      ? rawHarness.versionArgs.filter((item) => typeof item === "string")
+      : [];
+    const declaredVersion =
+      typeof rawHarness.version === "string" && rawHarness.version ? rawHarness.version : null;
+    const env = normalizeHarnessEnv(rawHarness.env);
+    const onlyA = normalizeOnlyAStrategy(rawHarness.onlyA);
+    const secrets = normalizePluginSecretMapping(rawHarness.secrets);
+    let harness;
+    if (rawHarness.adapter !== undefined) {
+      const entry = isPlainObject(rawHarness.adapter) ? rawHarness.adapter.entry : undefined;
+      if (!isSafePluginRelativePath(entry)) {
+        warnings.push(`插件 ${pluginId} 的 Harness ${id} 适配器入口路径无效，已跳过`);
+        continue;
+      }
+      const adapterPath = pluginHarnessFilePath(pluginId, entry);
+      if (!isRegularFile(adapterPath)) {
+        warnings.push(`插件 ${pluginId} 的 Harness ${id} 缺少适配器入口文件 ${entry}，已跳过`);
+        continue;
+      }
+      const node = whichSync(process.execPath) || process.execPath;
+      let version = declaredVersion;
+      if (version === null && declaredVersionArgs.length) {
+        version = versionOf(node, [adapterPath, ...declaredVersionArgs]);
+      }
+      harness = {
+        id,
+        kind,
+        name,
+        source: "plugin",
+        pluginId,
+        command: node,
+        args: [adapterPath, ...declaredArgs],
+        available: true,
+        version,
+        env,
+        supportsOnlyA: Boolean(onlyA),
+        adapterPath,
+        versionArgs: declaredVersionArgs,
+      };
+    } else {
+      if (typeof rawHarness.command !== "string" || !rawHarness.command) {
+        warnings.push(`插件 ${pluginId} 的 Harness ${id} 缺少命令，已跳过`);
+        continue;
+      }
+      const target = whichSync(rawHarness.command);
+      const available = Boolean(target);
+      const versionArgs = declaredVersionArgs.length ? declaredVersionArgs : ["--version"];
+      let version = declaredVersion;
+      if (version === null && available) version = versionOf(target, versionArgs);
+      harness = {
+        id,
+        kind,
+        name,
+        source: "plugin",
+        pluginId,
+        command: target || rawHarness.command,
+        args: [...declaredArgs],
+        available,
+        version,
+        env,
+        supportsOnlyA: Boolean(onlyA),
+        versionArgs,
+      };
+      if (!available) harness.error = `未找到命令 ${rawHarness.command}`;
+    }
+    if (onlyA) harness.onlyA = onlyA;
+    if (secrets) harness.secrets = secrets;
+    usedIds.add(id);
+    usedKinds.add(kind);
+    harnesses.push(harness);
+  }
+  return { harnesses, warnings };
 }
 
 // Probe results (sshfs/fusermount) are cached alongside harness discovery.
@@ -653,29 +899,22 @@ function discoverHarnessesUncached() {
   warnings.push(...custom.warnings);
   const definitions = [
     ...KNOWN_HARNESSES.map((def) => ({ ...def, source: "builtin" })),
-    ...custom.list.map((item, index) => ({
-      id: typeof item.id === "string" && item.id ? item.id : undefined,
-      kind: typeof item.kind === "string" && item.kind ? item.kind : `custom-${index + 1}`,
-      name: typeof item.name === "string" && item.name ? item.name : item.kind || `Custom ${index + 1}`,
-      command: item.command,
-      args: Array.isArray(item.args) ? item.args.map(String) : [],
-      versionArgs: Array.isArray(item.versionArgs) ? item.versionArgs.map(String) : ["--version"],
-      env: normalizeHarnessEnv(item.env),
-      supportsOnlyA: item.supportsOnlyA === true,
-      source: "custom",
-    })),
+    ...custom.list.map((item, index) => customHarnessDefinition(item, index)),
   ];
 
-  const used = new Set();
+  const usedIds = new Set();
+  const usedKinds = new Set();
   const harnesses = [];
   for (const def of definitions) {
     if (typeof def.command !== "string" || !def.command) continue;
     let id = def.id || def.kind;
     let n = 2;
-    while (used.has(id)) id = `${def.kind}-${n++}`;
-    used.add(id);
+    while (usedIds.has(id)) id = `${def.kind}-${n++}`;
+    usedIds.add(id);
+    usedKinds.add(def.kind);
     const target = whichSync(def.command);
     const available = Boolean(target);
+    const declaredVersion = typeof def.version === "string" && def.version ? def.version : null;
     const harness = {
       id,
       kind: def.kind,
@@ -684,15 +923,19 @@ function discoverHarnessesUncached() {
       command: target || def.command,
       args: def.args,
       available,
-      version: available ? versionOf(target, def.versionArgs) : null,
+      version: declaredVersion || (available ? versionOf(target, def.versionArgs) : null),
       env: def.env,
       supportsOnlyA: Boolean(def.supportsOnlyA),
     };
+    if (def.onlyA) harness.onlyA = def.onlyA;
     if (!available) {
       harness.error = `未找到命令 ${def.command}`;
     }
     harnesses.push(harness);
   }
+  const plugin = discoverPluginHarnesses({ usedIds, usedKinds });
+  warnings.push(...plugin.warnings);
+  harnesses.push(...plugin.harnesses);
   return { harnesses, warnings };
 }
 
@@ -700,11 +943,22 @@ let harnessDiscoveryCache = null; // { at, result }
 
 function cloneHarnessResult(result) {
   return {
-    harnesses: result.harnesses.map((harness) => ({
-      ...harness,
-      args: Array.isArray(harness.args) ? [...harness.args] : [],
-      env: harness.env ? { ...harness.env } : undefined,
-    })),
+    harnesses: result.harnesses.map((harness) => {
+      const copy = {
+        ...harness,
+        args: Array.isArray(harness.args) ? [...harness.args] : [],
+        env: harness.env ? { ...harness.env } : undefined,
+      };
+      if (Array.isArray(harness.versionArgs)) copy.versionArgs = [...harness.versionArgs];
+      if (harness.secrets) copy.secrets = { ...harness.secrets };
+      if (harness.onlyA) {
+        copy.onlyA = {
+          args: Array.isArray(harness.onlyA.args) ? [...harness.onlyA.args] : [],
+          ...(harness.onlyA.env ? { env: { ...harness.onlyA.env } } : {}),
+        };
+      }
+      return copy;
+    }),
     warnings: [...result.warnings],
   };
 }
@@ -730,6 +984,379 @@ function acpError(code, message) {
   const error = new Error(message);
   error.code = code;
   return error;
+}
+
+// ---------------------------------------------------------------------------
+// harness.sync: strict validation and atomic-ish deployment
+// ---------------------------------------------------------------------------
+
+function invalidHarnessSync(message) {
+  return acpError("EINVAL", message);
+}
+
+function normalizePluginStringArray(raw, label) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw invalidHarnessSync(`${label} 必须是字符串数组`);
+  if (raw.length > MAX_HARNESS_ARG_ITEMS) {
+    throw invalidHarnessSync(`${label} 最多 ${MAX_HARNESS_ARG_ITEMS} 项`);
+  }
+  return raw.map((item) => {
+    if (typeof item !== "string") throw invalidHarnessSync(`${label} 的每一项必须是字符串`);
+    if (item.length > MAX_HARNESS_ARG_CHARS) {
+      throw invalidHarnessSync(`${label} 的每一项不能超过 ${MAX_HARNESS_ARG_CHARS} 个字符`);
+    }
+    return item;
+  });
+}
+
+function normalizePluginHarnessEnvStrict(raw, label) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw invalidHarnessSync(`${label} 必须是对象`);
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
+    throw invalidHarnessSync(`${label} 最多 ${MAX_HARNESS_ENV_ENTRIES} 项`);
+  }
+  const out = {};
+  for (const [key, value] of entries) {
+    if (!ENV_NAME_RE.test(key)) throw invalidHarnessSync(`${label} 包含无效的环境变量名 ${key}`);
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      throw invalidHarnessSync(`${label}.${key} 的值必须是字符串、数字或布尔值`);
+    }
+    out[key] = String(value);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizePluginOnlyAStrict(raw) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw invalidHarnessSync("harness.onlyA 必须是对象");
+  const args = normalizePluginStringArray(raw.args, "harness.onlyA.args");
+  const env = normalizePluginHarnessEnvStrict(raw.env, "harness.onlyA.env");
+  if (!args.length && !env) return undefined;
+  return { args, ...(env ? { env } : {}) };
+}
+
+function normalizePluginSecretsStrict(raw) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw invalidHarnessSync("harness.secrets 必须是对象");
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
+    throw invalidHarnessSync(`harness.secrets 最多 ${MAX_HARNESS_ENV_ENTRIES} 项`);
+  }
+  const out = {};
+  for (const [name, key] of entries) {
+    if (!ENV_NAME_RE.test(name)) throw invalidHarnessSync(`harness.secrets 包含无效的环境变量名 ${name}`);
+    if (typeof key !== "string" || !key || key.length > MAX_PLUGIN_SECRET_KEY_CHARS || /[\0\r\n]/.test(key)) {
+      throw invalidHarnessSync(`harness.secrets.${name} 必须是有效的密钥名`);
+    }
+    out[name] = key;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizePluginAdapterStrict(raw) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw invalidHarnessSync("harness.adapter 必须是对象");
+  if (!isSafePluginRelativePath(raw.entry)) {
+    throw invalidHarnessSync("harness.adapter.entry 必须是安全的相对路径");
+  }
+  let files;
+  if (raw.files !== undefined) {
+    if (!Array.isArray(raw.files)) throw invalidHarnessSync("harness.adapter.files 必须是路径数组");
+    if (raw.files.length > MAX_PLUGIN_HARNESS_FILES) {
+      throw invalidHarnessSync(`harness.adapter.files 最多 ${MAX_PLUGIN_HARNESS_FILES} 项`);
+    }
+    for (const path of raw.files) {
+      if (!isSafePluginRelativePath(path)) {
+        throw invalidHarnessSync(`harness.adapter.files 包含无效路径 ${String(path)}`);
+      }
+    }
+    files = [...raw.files];
+  }
+  return { entry: raw.entry, files };
+}
+
+function normalizePluginHarnessFilesStrict(rawFiles, adapter) {
+  if (rawFiles === undefined) {
+    if (adapter) throw invalidHarnessSync("adapter Harness 必须提供 files");
+    return [];
+  }
+  if (!Array.isArray(rawFiles)) throw invalidHarnessSync("files 必须是数组");
+  if (rawFiles.length > MAX_PLUGIN_HARNESS_FILES) {
+    throw invalidHarnessSync(`files 最多 ${MAX_PLUGIN_HARNESS_FILES} 个文件`);
+  }
+  const seen = new Set();
+  const files = [];
+  let totalBytes = 0;
+  for (const item of rawFiles) {
+    if (!isPlainObject(item)) throw invalidHarnessSync("files 的每一项必须是对象");
+    const path = item.path;
+    if (!isSafePluginRelativePath(path)) throw invalidHarnessSync(`files 包含无效路径 ${String(path)}`);
+    if (seen.has(path)) throw invalidHarnessSync(`files 包含重复路径 ${path}`);
+    seen.add(path);
+    if (typeof item.content !== "string") throw invalidHarnessSync(`文件 ${path} 的 content 必须是字符串`);
+    if (typeof item.sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(item.sha256)) {
+      throw invalidHarnessSync(`文件 ${path} 的 sha256 无效`);
+    }
+    const content = Buffer.from(item.content, "utf8");
+    if (content.length > MAX_PLUGIN_HARNESS_FILE_BYTES) {
+      throw invalidHarnessSync(`文件 ${path} 超过单文件上限 ${MAX_PLUGIN_HARNESS_FILE_BYTES} 字节`);
+    }
+    totalBytes += content.length;
+    if (totalBytes > MAX_PLUGIN_HARNESS_TOTAL_BYTES) {
+      throw invalidHarnessSync(`Harness 文件总大小超过上限 ${MAX_PLUGIN_HARNESS_TOTAL_BYTES} 字节`);
+    }
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    if (sha256 !== item.sha256.toLowerCase()) {
+      throw invalidHarnessSync(`文件 ${path} 的 sha256 与内容不一致`);
+    }
+    files.push({ path, content, sha256 });
+  }
+  if (adapter) {
+    if (!seen.has(adapter.entry)) {
+      throw invalidHarnessSync(`harness.adapter.entry 必须出现在 files 中: ${adapter.entry}`);
+    }
+    for (const path of adapter.files || []) {
+      if (!seen.has(path)) throw invalidHarnessSync(`harness.adapter.files 中的 ${path} 未在 files 中提供`);
+    }
+  }
+  return files;
+}
+
+function normalizePluginHarnessStrict(raw, reservedIds, reservedKinds, index) {
+  if (!isPlainObject(raw)) throw invalidHarnessSync(`harnesses[${index}].harness 必须是对象`);
+  if (typeof raw.id !== "string" || !HARNESS_ID_RE.test(raw.id)) {
+    throw invalidHarnessSync(`harnesses[${index}].harness.id 无效`);
+  }
+  if (typeof raw.kind !== "string" || !HARNESS_ID_RE.test(raw.kind)) {
+    throw invalidHarnessSync(`harnesses[${index}].harness.kind 无效`);
+  }
+  if (reservedIds.has(raw.id) || reservedKinds.has(raw.kind)) {
+    throw invalidHarnessSync(`harness ${raw.id} 与内置或自定义 Harness 冲突`);
+  }
+  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > MAX_PLUGIN_HARNESS_NAME_CHARS) {
+    throw invalidHarnessSync(
+      `harness ${raw.id} 的 name 必须是非空字符串且不超过 ${MAX_PLUGIN_HARNESS_NAME_CHARS} 个字符`,
+    );
+  }
+  if (raw.description !== undefined && typeof raw.description !== "string") {
+    throw invalidHarnessSync(`harness ${raw.id} 的 description 必须是字符串`);
+  }
+  if (raw.supportsOnlyA !== undefined && typeof raw.supportsOnlyA !== "boolean") {
+    throw invalidHarnessSync(`harness ${raw.id} 的 supportsOnlyA 必须是布尔值`);
+  }
+  const args = normalizePluginStringArray(raw.args, `harness ${raw.id} 的 args`);
+  const versionArgs = normalizePluginStringArray(raw.versionArgs, `harness ${raw.id} 的 versionArgs`);
+  let version;
+  if (raw.version !== undefined) {
+    if (typeof raw.version !== "string" || !raw.version.trim() || raw.version.length > MAX_PLUGIN_HARNESS_VERSION_CHARS) {
+      throw invalidHarnessSync(`harness ${raw.id} 的 version 必须是有效字符串`);
+    }
+    version = raw.version;
+  }
+  const env = normalizePluginHarnessEnvStrict(raw.env, `harness ${raw.id} 的 env`);
+  const onlyA = normalizePluginOnlyAStrict(raw.onlyA);
+  if (raw.supportsOnlyA === true && !onlyA) {
+    throw invalidHarnessSync(`harness ${raw.id} 声明 supportsOnlyA=true 时必须提供非空的 onlyA.args 或 onlyA.env`);
+  }
+  const secrets = normalizePluginSecretsStrict(raw.secrets);
+  const adapter = normalizePluginAdapterStrict(raw.adapter);
+  let command;
+  if (adapter) {
+    if (raw.command !== undefined) throw invalidHarnessSync(`adapter Harness ${raw.id} 不能同时提供 command`);
+  } else {
+    if (typeof raw.command !== "string" || !raw.command.trim()) {
+      throw invalidHarnessSync(`harness ${raw.id} 的 command 必须是非空字符串`);
+    }
+    command = raw.command;
+  }
+  const harness = {
+    id: raw.id,
+    kind: raw.kind,
+    name: raw.name,
+    args,
+    supportsOnlyA: Boolean(onlyA),
+  };
+  if (raw.description !== undefined) harness.description = raw.description;
+  if (command !== undefined) harness.command = command;
+  if (versionArgs.length) harness.versionArgs = versionArgs;
+  if (version !== undefined) harness.version = version;
+  if (env) harness.env = env;
+  if (onlyA) harness.onlyA = onlyA;
+  if (adapter) harness.adapter = { entry: adapter.entry };
+  if (secrets) harness.secrets = secrets;
+  return { harness, adapter };
+}
+
+function validatePluginHarnessSync(params) {
+  const list = params?.harnesses;
+  if (list === undefined) throw invalidHarnessSync("缺少 harnesses 数组");
+  if (!Array.isArray(list)) throw invalidHarnessSync("harnesses 必须是数组");
+  if (list.length > MAX_PLUGIN_HARNESSES) {
+    throw invalidHarnessSync(`插件 Harness 数量超过上限 ${MAX_PLUGIN_HARNESSES}`);
+  }
+  const reservedIds = new Set();
+  const reservedKinds = new Set();
+  for (const def of KNOWN_HARNESSES) {
+    reservedIds.add(def.id || def.kind);
+    reservedKinds.add(def.kind);
+  }
+  const custom = readCustomHarnesses();
+  custom.list.forEach((item, index) => {
+    const def = customHarnessDefinition(item, index);
+    reservedIds.add(def.id || def.kind);
+    reservedKinds.add(def.kind);
+  });
+  const seenIds = new Set();
+  const seenKinds = new Set();
+  const entries = [];
+  for (let index = 0; index < list.length; index++) {
+    const entry = list[index];
+    if (!isPlainObject(entry)) throw invalidHarnessSync(`harnesses[${index}] 必须是对象`);
+    if (typeof entry.pluginId !== "string" || !PLUGIN_ID_RE.test(entry.pluginId)) {
+      throw invalidHarnessSync(`harnesses[${index}].pluginId 无效`);
+    }
+    let pluginVersion = null;
+    if (entry.pluginVersion !== undefined && entry.pluginVersion !== null) {
+      if (typeof entry.pluginVersion !== "string" || entry.pluginVersion.length > MAX_PLUGIN_HARNESS_VERSION_CHARS) {
+        throw invalidHarnessSync(`harnesses[${index}].pluginVersion 无效`);
+      }
+      pluginVersion = entry.pluginVersion;
+    }
+    const { harness, adapter } = normalizePluginHarnessStrict(entry.harness, reservedIds, reservedKinds, index);
+    if (seenIds.has(harness.id)) throw invalidHarnessSync(`harness id 重复: ${harness.id}`);
+    if (seenKinds.has(harness.kind)) throw invalidHarnessSync(`harness kind 重复: ${harness.kind}`);
+    seenIds.add(harness.id);
+    seenKinds.add(harness.kind);
+    const files = normalizePluginHarnessFilesStrict(entry.files, adapter);
+    entries.push({ pluginId: entry.pluginId, pluginVersion, harness, files });
+  }
+  return entries;
+}
+
+/**
+ * Replace the deployed plugin harness tree and registry with the desired set.
+ * Files are staged first, then the old directory and registry are moved aside
+ * and swapped in; any failure restores the previous state. Registry contains
+ * only descriptors (secret mapping names, no values and no file contents).
+ */
+function deployPluginHarnesses(entries) {
+  const root = join(homedir(), ".acp-remote");
+  const baseDir = pluginHarnessRootDir();
+  const registryFile = pluginHarnessRegistryFile();
+  const registryText =
+    entries.length === 0
+      ? null
+      : JSON.stringify(
+          {
+            version: 1,
+            harnesses: entries.map(({ pluginId, pluginVersion, harness }) => ({
+              pluginId,
+              pluginVersion,
+              harness,
+            })),
+          },
+          null,
+          2,
+        ) + "\n";
+  const suffix = randomUUID();
+  const stageDir = join(root, `.plugin-harnesses.stage-${suffix}`);
+  const backupDir = join(root, `.plugin-harnesses.backup-${suffix}`);
+  const registryTemp = join(root, `.plugin-harnesses.json.tmp-${suffix}`);
+  const registryBackup = join(root, `.plugin-harnesses.json.bak-${suffix}`);
+  let stageCreated = false;
+  let baseBackedUp = false;
+  let baseInstalled = false;
+  let registryBackedUp = false;
+  let registryInstalled = false;
+  try {
+    mkdirSync(root, { recursive: true });
+    mkdirSync(stageDir, { recursive: true });
+    stageCreated = true;
+    for (const entry of entries) {
+      for (const file of entry.files) {
+        const target = pluginHarnessTreePath(stageDir, entry.pluginId, file.path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, file.content, { mode: 0o600 });
+        try {
+          chmodSync(target, 0o600);
+        } catch {
+          /* best effort on filesystems without POSIX modes */
+        }
+      }
+    }
+    if (registryText !== null) {
+      writeFileSync(registryTemp, registryText, { mode: 0o600 });
+      try {
+        chmodSync(registryTemp, 0o600);
+      } catch {
+        /* best effort */
+      }
+    }
+    if (existsSync(baseDir)) {
+      renameSync(baseDir, backupDir);
+      baseBackedUp = true;
+    }
+    renameSync(stageDir, baseDir);
+    stageCreated = false;
+    baseInstalled = true;
+    if (existsSync(registryFile)) {
+      renameSync(registryFile, registryBackup);
+      registryBackedUp = true;
+    }
+    if (registryText !== null) {
+      renameSync(registryTemp, registryFile);
+      registryInstalled = true;
+    }
+    if (baseBackedUp) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        /* best effort cleanup */
+      }
+      baseBackedUp = false;
+    }
+    if (registryBackedUp) {
+      try {
+        rmSync(registryBackup, { force: true });
+      } catch {
+        /* best effort cleanup */
+      }
+      registryBackedUp = false;
+    }
+  } catch (error) {
+    try {
+      if (registryInstalled) rmSync(registryFile, { force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (registryBackedUp) renameSync(registryBackup, registryFile);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (baseInstalled) rmSync(baseDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (baseBackedUp) renameSync(backupDir, baseDir);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (stageCreated) rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (existsSync(registryTemp)) rmSync(registryTemp, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw acpError("EINTERNAL", `部署插件 Harness 失败: ${error?.message || error}`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1816,6 +2443,16 @@ async function handleRequest(msg) {
         send({ id, result: { harnesses, warnings } });
         return;
       }
+      case "harness.sync": {
+        // Full desired-state replacement of plugin-contributed harnesses. All
+        // validation happens before touching disk; a failed deployment leaves
+        // the previously synced state in place.
+        const entries = validatePluginHarnessSync(params);
+        deployPluginHarnesses(entries);
+        harnessDiscoveryCache = null;
+        send({ id, result: { ok: true, harnesses: entries.map((entry) => entry.harness.id) } });
+        return;
+      }
       case "sftp.installKey": {
         const { key } = params;
         if (
@@ -1940,6 +2577,11 @@ async function handleRequest(msg) {
         const { harnessId, cwd, resumeNativeId, envAllow } = params;
         if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", "缺少 harnessId");
         if (typeof cwd !== "string" || !cwd) throw acpError("EINVAL", "缺少 cwd");
+        let sessionEnv;
+        if (params.env !== undefined) {
+          if (!isPlainObject(params.env)) throw acpError("EINVAL", "env 必须是对象");
+          sessionEnv = normalizeHarnessEnv(params.env);
+        }
         if (sessions.size >= MAX_SESSIONS) {
           throw acpError("EBUSY", `会话数量已达上限（${MAX_SESSIONS}），请先关闭部分会话`);
         }
@@ -1954,7 +2596,23 @@ async function handleRequest(msg) {
           if (harness.kind === "dsh") {
             sessionHarness.args.push("--patch", onlyAPatchPath());
           }
+          if (harness.onlyA) {
+            if (Array.isArray(harness.onlyA.args) && harness.onlyA.args.length) {
+              sessionHarness.args.push(...harness.onlyA.args);
+            }
+          }
         }
+        // Env precedence: host env (added in AcpSession.start) < harness.env <
+        // onlyA.env (only when envAllow === "A") < per-session env from the
+        // Controller's secret resolution. Never log these values.
+        const onlyAEnv = envAllow === "A" && harness.onlyA?.env ? harness.onlyA.env : undefined;
+        const mergedEnv = {
+          ...(harness.env || {}),
+          ...(onlyAEnv || {}),
+          ...(sessionEnv || {}),
+        };
+        if (Object.keys(mergedEnv).length) sessionHarness.env = mergedEnv;
+        else delete sessionHarness.env;
         // Files-on-B workspaces may not exist yet; create the directory for them.
         try {
           mkdirSync(cwd, { recursive: true });

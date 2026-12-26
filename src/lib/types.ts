@@ -5,12 +5,17 @@ export type HarnessInstance = {
   kind: string;
   name: string;
   source: string;
+  pluginId?: string | null;
   command: string;
   args?: string[];
+  versionArgs?: string[];
   available: boolean;
   version: string | null;
   error?: string | null;
   supportsOnlyA?: boolean;
+  env?: Record<string, string>;
+  onlyA?: { args?: string[]; env?: Record<string, string> };
+  secrets?: Record<string, string>;
 };
 
 export type HostInfo = {
@@ -30,6 +35,7 @@ export type HostInfo = {
     clientBridge?: boolean;
     processTreeKill?: boolean;
     mount?: boolean;
+    harnessSync?: boolean;
   } | null;
 };
 
@@ -66,6 +72,8 @@ export type Connection = {
   errorCode?: string | null;
   /** Structured classification of `error` for the error card. */
   errorInfo?: ErrorInfo | null;
+  /** Last plugin Harness sync failure for this Host, if any. */
+  harnessSyncError?: string | null;
   info: HostInfo | null;
   probe: { nodeVersion: string | null; rsync: boolean; tar: boolean; uname: string | null } | null;
   /** Capabilities of this client machine; absent when the client has not reported them. */
@@ -398,6 +406,14 @@ export type PluginInfo = {
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
+  harnesses?: {
+    id: string;
+    kind: string;
+    name: string;
+    supportsOnlyA?: boolean;
+    adapter?: boolean;
+  }[];
+  harnessErrors?: string[];
   valid: boolean;
   status: "active" | "disabled" | "loading" | "failed" | "invalid";
   error: string | null;

@@ -167,10 +167,24 @@ export function PluginSettingsPage({
                     {plugin.permissions?.length ? (
                       <div className="plugin-desc">权限声明：{plugin.permissions.join("、")}</div>
                     ) : null}
+                    {plugin.harnesses?.length ? (
+                      <div className="plugin-desc">
+                        贡献的 Harness：
+                        {plugin.harnesses
+                          .map((harness) => `${harness.name}${harness.adapter ? "（适配器）" : ""}`)
+                          .join("、")}
+                      </div>
+                    ) : null}
                     {plugin.error ? (
                       <div className="plugin-error" role="alert">
                         <AlertTriangle size={12} />
                         <span>{plugin.error}</span>
+                      </div>
+                    ) : null}
+                    {plugin.harnessErrors?.length ? (
+                      <div className="plugin-error" role="alert">
+                        <AlertTriangle size={12} />
+                        <span>Harness 贡献无效：{plugin.harnessErrors.join("；")}</span>
                       </div>
                     ) : null}
                   </div>
