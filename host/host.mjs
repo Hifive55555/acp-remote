@@ -1146,7 +1146,14 @@ function normalizePluginHarnessStrict(raw, reservedIds, reservedKinds, index) {
     throw invalidHarnessSync(`harnesses[${index}].harness.kind 无效`);
   }
   if (reservedIds.has(raw.id) || reservedKinds.has(raw.kind)) {
-    throw invalidHarnessSync(`harness ${raw.id} 与内置或自定义 Harness 冲突`);
+    // The most common way to hit this after DSH moved to the market is a
+    // legacy hand-written kind=dsh entry in harnesses.json. Point at it so the
+    // connection's harnessSyncError is actionable.
+    const legacyDshHint =
+      raw.id === "dsh" || raw.kind === "dsh"
+        ? "（若 ~/.acp-remote/harnesses.json 中有旧式 kind=\"dsh\" 条目，请先移除后再同步）"
+        : "";
+    throw invalidHarnessSync(`harness ${raw.id} 与内置或自定义 Harness 冲突${legacyDshHint}`);
   }
   if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > MAX_PLUGIN_HARNESS_NAME_CHARS) {
     throw invalidHarnessSync(

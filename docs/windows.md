@@ -233,6 +233,8 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
    ]
    ```
 
+   **注意**：保留这条手工 `kind: "dsh"` 条目时不要再安装 `official.harness-dsh`；两者冲突会让 Host 拒绝整次插件 Harness 同步（服务器设置会显示「Harness 同步失败」），并影响该 Host 上其他插件 Harness 的同步。要改用官方插件，请先删除这条手工条目。
+
 5. 本机模式的 `env` 变量放在 `%USERPROFILE%\.acp-remote\env`；已经存在于应用进程环境的同名变量优先，不会被覆盖。修改后需重启应用（Host 只在启动时加载一次）。
 
 ### 3. Harness 可用但启动失败

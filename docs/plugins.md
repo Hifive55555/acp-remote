@@ -352,10 +352,11 @@ export default async function activate(ctx) {
 - **之前**：Host 的 `KNOWN_HARNESSES` 内置 `kind: "dsh"`；只要 Host 找到 `dsh` 命令就会列出 `source: "builtin"` 的 DSH，`envAllow: "A"` 时由 Host 自动追加 `--patch`。
 - **之后**：内置列表只保留 `codex` / `claude` / `antigravity`；DSH 由插件经 `harness.sync` 注册并以 `source: "plugin"` 出现。插件贡献 `id`/`kind = dsh` 现在被接受（跨插件重复、与内置/自定义冲突仍会被拒绝）。
 - **onlyA 语义**：`harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 由 Host 展开；`kind: "dsh"` 仍确保 patch 文件存在，但仅在展开后的 `onlyA.args` 不含 `--patch` / `--patch=` 时才自动追加 `--patch <path>`。官方插件自带 `--patch`，因此只出现一次；手工 `harnesses.json` 里的旧式 `kind: "dsh"` 仍会自动补 `--patch`。
-- **兼容性**：ACP Remote `0.1.0-beta.1` 及更早版本在插件市场里会看到该条目为“不兼容”并拒绝安装；旧 Host（无 `harnessSync`）看不到插件 DSH，需先升级 Host。
+- **兼容性**：ACP Remote `0.1.0-beta.1` 及更早版本在插件市场里会看到该条目为“不兼容”并拒绝安装；旧 Host（无 `harnessSync`）在客户端上传新版 `host.mjs` 之前看不到插件 DSH（客户端连接时通常会自动上传并更新 Host）。
 - **升级注意**：升级到移出内置 DSH 的版本后，已有 DSH 会话会因找不到 Harness 而被阻塞/标记为无法继续；本版**不会自动从市场安装**该插件，需要用户在「设置 → 插件」中安装并启用 `official.harness-dsh`。启用后同 `kind: "dsh"` 的已有会话继续可用。
+- **与旧自定义 `kind: "dsh"` 条目互斥**：如果 `~/.acp-remote/harnesses.json` 里已有 `kind: "dsh"` 的自定义条目，Host 的 `harness.sync` 会以“harness dsh 与内置或自定义 Harness 冲突”拒绝**整个**插件 Harness 集合（其他插件的 Harness 也无法同步），错误显示在该连接的 `harnessSyncError`（「服务器设置」的「Harness 同步失败」）。要使用官方插件请先删除该自定义条目；保留自定义条目则不要安装 `official.harness-dsh`。手工 `kind: "dsh"` 条目本身仍可单独工作（仅 A 时 Host 会自动补 `--patch`）。
 
-测试：`tests/harness-dsh-market.test.mjs` 从已构建市场安装该插件，覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 DSH，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖 `kind: "dsh"` 的 `$HOME` 展开、唯一 `--patch`、Host patch 文件写出与旧式自动追加。市场构建缺失时该测试会跳过。
+测试：`tests/harness-dsh-market.test.mjs` 从已构建市场安装该插件，覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 DSH，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖 `kind: "dsh"` 的 `$HOME` 展开、唯一 `--patch`、Host patch 文件写出、旧式自动追加，以及旧式自定义 `kind: "dsh"` 与插件冲突时整次 `harness.sync` 被拒绝并出现在 `harnessSyncError`。市场构建缺失时该测试会跳过。
 
 ## 5. 插件类型与内核边界
 

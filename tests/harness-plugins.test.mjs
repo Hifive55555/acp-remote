@@ -1001,6 +1001,116 @@ test("legacy kind=dsh custom harness on a remote Host: Host still auto-appends -
   assert.ok(existsSync(patchPath), "Host writes the only-a patch file for legacy kind=dsh");
 });
 
+test("legacy custom kind=dsh blocks plugin harness sync and surfaces the conflict on the connection", {
+  timeout: 60000,
+}, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-dsh-conflict-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-dsh-conflict-state-"));
+  const pluginId = "test.harness-dsh-conflict";
+  writePlugin(
+    join(stateDir, "plugins"),
+    "dsh-conflict-plugin",
+    {
+      id: pluginId,
+      name: "DSH Conflict Plugin",
+      version: "0.1.0",
+      apiVersion: 1,
+      engines: { acpRemote: ">=0.1.0-beta.2" },
+    },
+    pluginSource([
+      {
+        id: "dsh",
+        kind: "dsh",
+        name: "DeepSeek Harness",
+        command: process.execPath,
+        args: ["--version"],
+        versionArgs: ["--version"],
+        supportsOnlyA: true,
+        onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
+      },
+      {
+        id: "conflict-other",
+        kind: "conflict-other",
+        name: "Other Plugin Harness",
+        command: process.execPath,
+        args: ["--version"],
+        versionArgs: ["--version"],
+      },
+    ]),
+  );
+  writeEnabledState(stateDir, [pluginId]);
+  // A legacy hand-written kind=dsh entry reserves the dsh kind on this Host.
+  mkdirSync(join(home, ".acp-remote"), { recursive: true });
+  writeFileSync(
+    join(home, ".acp-remote", "harnesses.json"),
+    JSON.stringify(
+      {
+        harnesses: [
+          {
+            id: "dsh-legacy",
+            kind: "dsh",
+            name: "Legacy DeepSeek Harness",
+            command: process.execPath,
+            args: ["--version"],
+            supportsOnlyA: true,
+          },
+        ],
+      },
+      null,
+      2,
+    ),
+  );
+
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0-beta.2",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const plugin = controller.getSnapshot().plugins.find((item) => item.id === pluginId);
+  assert.equal(plugin.status, "active", plugin.error || "");
+  assert.deepEqual(plugin.harnesses.map((item) => item.id), ["dsh", "conflict-other"]);
+
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.connection.status, "online");
+  assert.match(snapshot.connection.harnessSyncError, /harness dsh 与内置或自定义 Harness 冲突/);
+  assert.match(snapshot.connection.harnessSyncError, /harnesses\.json/);
+
+  const harnesses = snapshot.connection.info.harnesses;
+  const legacy = harnesses.find((item) => item.id === "dsh-legacy");
+  assert.ok(legacy, "the legacy custom dsh entry still works");
+  assert.equal(legacy.kind, "dsh");
+  assert.equal(legacy.source, "custom");
+  assert.equal(harnesses.some((item) => item.id === "dsh"), false, "the conflicting plugin dsh is not deployed");
+  assert.equal(
+    harnesses.some((item) => item.id === "conflict-other"),
+    false,
+    "a single conflict rejects the full sync, so other plugin harnesses are not deployed either",
+  );
+  assert.equal(
+    existsSync(join(home, ".acp-remote", "plugin-harnesses.json")),
+    false,
+    "no partial plugin registry is written when sync is rejected",
+  );
+});
+
 // ---------------------------------------------------------------------------
 // 3. Remote Host via loopback sshd
 // ---------------------------------------------------------------------------

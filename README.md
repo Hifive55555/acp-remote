@@ -199,6 +199,7 @@ export default async function activate(ctx) {
 - 带 `adapter` 时不能再写 `command`（两者互斥）；Host 用 Host 自己的 Node 启动适配器，参数为 `[适配器入口绝对路径, ...args]`。所有依赖文件都要列进 `adapter.files`，Host 不执行 `npm install`。
 - 密钥不落 Host：`secrets` 只保存“环境变量 ← 插件密钥 key”的映射；创建/恢复会话前客户端按映射从插件密钥存储取值，随 `session.create` 的 `env` 发送。缺少密钥会阻止创建并提示 `插件 Harness 缺少密钥：<ENV>`。会话环境优先级：Host 环境 < `harness.env` < `onlyA.env`（仅 A 环境）< 会话 `env`。
 - 仅 A 环境：插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空的 `onlyA.args` 或 `onlyA.env`；`envAllow: "A"` 时 Host 先展开 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`；`kind: "dsh"` 仍会确保 `only-a.yml` overlay 存在——官方插件已声明 `--patch $HOME/.acp-remote/patches/only-a.yml`，因此不会重复追加，旧式未声明 `--patch` 的 `kind: "dsh"` 才会自动补上。手工 `harnesses.json` 保持旧行为（允许只声明 `supportsOnlyA: true`，由用户自行保证能隐藏原生工具）。
+- 旧式自定义 DSH 与官方插件互斥：如果服务器 `~/.acp-remote/harnesses.json` 里已有 `kind: "dsh"` 的自定义条目，安装并启用 `official.harness-dsh` 后 Host 会以 `harness dsh 与内置或自定义 Harness 冲突` 拒绝**整次** `harness.sync`；该连接会显示 `Harness 同步失败`（`harnessSyncError`），其他插件 Harness 也不会被同步。要使用官方插件请先删除该自定义条目；想保留自定义条目就不要安装官方插件。手工 `kind: "dsh"` 条目本身仍照旧可用。
 - 限制：所有已启用插件合计最多 16 个 Harness；每个 Harness 最多 16 个文件、单文件 ≤1 MiB、合计 ≤8 MiB；`id`/`kind` 不能与内置（`codex`、`claude`、`antigravity`）或 `harnesses.json` 冲突。
 - 旧 Host（`hello` 没有 `capabilities.harnessSync`，包括 0.3.0 及更早）：客户端静默跳过同步，不报错也不阻塞连接；旧 Host 上看不到插件 Harness，内置与手工 `harnesses.json` 照旧可用。
 - 已知限制：适配器只能用 Host 的 Node 运行；插件是可信代码，其 Harness/适配器会被同步到所有已连接且支持 `harnessSync` 的 Host，目前没有按插件选择 Host 的授权/白名单，也没有签名或沙箱；只贡献 Harness，不提供任意 UI；Host 只执行 `onlyA` 策略，无法验证适配器是否真的隐藏了原生工具。
