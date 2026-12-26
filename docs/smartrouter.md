@@ -21,15 +21,17 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | `acp-remote-extensions/plugins/official-smartrouter/client.mjs` | 网关客户端：`cf2.` Key 解析、REST、WebSocket 重连与订阅补发 |
 | `acp-remote-extensions/plugins/official-smartrouter/adapter.mjs` | ACP 适配器：stdio JSON-RPC 与 SmartRouter REST/WS 的双向翻译 |
 | `acp-remote-extensions/public/packages/official.smartrouter-0.2.1.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
-| 插件激活/保存时复制的文件 | 把 `client.mjs`、`adapter.mjs` 复制到 `~/.acp-remote/smartrouter/` |
-| `~/.acp-remote/smartrouter/config.json` | 适配器配置（0600）：只保存 Key（`{ "ticket": "cf2...." }`） |
-| `~/.acp-remote/harnesses.json` | 注册的 `smartrouter` Harness（0600） |
+| Host 的 `~/.acp-remote/plugin-harnesses/` | 插件通过 `ctx.harnesses.register` 贡献的适配器文件（`adapter.mjs`、`client.mjs`），由 ACP Remote 内核在 `harness.sync` 时部署 |
+| 插件密钥存储 | SmartRouter Key 保存在插件密钥存储中，创建会话时通过 `secrets` 映射注入适配器环境变量 `ACP_SMARTROUTER_TICKET`（不写入 Host 注册表） |
+| `~/.acp-remote/plugin-harnesses.json` | 内核同步的插件 Harness 注册表（只保存描述符，不含 Key） |
+
+插件不再手写 `~/.acp-remote/harnesses.json`；SmartRouter Harness 由插件通过 `ctx.harnesses.register` 贡献，并随 `harness.sync` 同步到已连接的 Host。
 
 ## 协议映射
 
 | ACP Remote / ACP | SmartRouter |
 | --- | --- |
-| 自定义 Harness `smartrouter`（命令为当前应用可执行文件，参数是复制出来的 `adapter.mjs`） | 适配器进程由 Host 启动，每个 ACP 对话一个进程 |
+| 插件贡献的适配器型 Harness（命令为 Host 的 Node，参数为已部署的 `adapter.mjs`） | 适配器进程由 Host 启动，每个 ACP 对话一个进程 |
 | `initialize` | 声明 `loadSession`、`sessionCapabilities.resume`、`close` |
 | `session/new` | 读取配置的 Key；自动选择可用且已就绪的对话类型，自动复用最近的 SmartRouter 项目（没有则创建 `SmartRouter`），再 `POST /v1/sessions`（兼容旧的 `attachSessionId` 配置，但新流程不再使用） |
 | `session/resume` | 校验会话（`GET /v1/sessions/:id`），不重放历史 |
@@ -47,7 +49,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 
 1. 启动 ACP Remote，打开「设置 → 插件 → 插件市场」，找到 **SmartRouter** 并点击「安装」（或「更新」；应用本体不再内置插件）。
 2. 左侧栏出现 SmartRouter 卡片；未配置时点「配置」打开「设置 → 插件 → SmartRouter → 设置」，粘贴 SmartRouter 管理端签发的 `cf2.` Key 并保存。**只需要 Key**，没有项目、本机文件夹或 Harness/对话类型选项。
-3. 保存后插件会校验 Key、写入 `~/.acp-remote/smartrouter/config.json`（0600，只含 Key）、复制适配器、注册 `smartrouter` Harness，并自动拉取项目和会话。插件会自动连接本机 Host、刷新 Harness（无需手动点「刷新 Harness」或新建对话时选择 SmartRouter）。
+3. 保存后插件会校验 Key、把 Key 存入插件密钥存储、通过 `ctx.harnesses.register` 贡献适配器型 Harness（内核在 `hello` 后与插件变更时通过 `harness.sync` 将其同步到已连接的 Host），并自动拉取项目和会话。插件会自动连接本机 Host、刷新 Harness（无需手动点「刷新 Harness」或新建对话时选择 SmartRouter）。
 4. SmartRouter 会话会自动出现在 ACP Remote 的侧栏会话列表（`SmartRouter` 工作区分组），同时出现在插件面板的「SmartRouter 会话」列表。点击任意会话即可进入对应 ACP Remote 会话，并同步它的历史与新消息。
 5. 点击侧栏卡片或面板的「新建会话」/「新建 SmartRouter 会话」，插件会自动选择最近的 SmartRouter 项目和可用的对话类型，创建 SmartRouter 会话并打开对应的 ACP Remote 会话。
 6. 面板里的「额度」表单会调用 SmartRouter 的额度刷新（在服务器上查询一次 Claude 额度）；侧栏卡片显示会话数、运行/排队数与 Claude 5 小时/本周额度剩余。
@@ -63,7 +65,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 
 ## 范围与已知限制
 
-- **只支持本机 Host**：插件运行在桌面应用进程里，写入的 `harnesses.json` 和适配器文件在电脑 A 本地。通过 SSH 添加的远程服务器 B 上的 Host 读取的是 B 的 `~/.acp-remote/harnesses.json`；目前插件 API 没有访问 SSH Host 文件系统的能力，远程 Host 需要后续内核扩展（Host 协议/插件 API 增量）才能一键配置。本版不提供远程 Host 的手工部署路径：SmartRouter 的 Claude/Codex 始终在 SmartRouter 自己的 VPS 上运行，这与 ACP Remote 远程 Host B 的文件/环境模型并不一致。
+- **会话镜像只支持本机 Host**：SmartRouter 的适配器型 Harness 会像其他插件 Harness 一样通过 `harness.sync` 同步到所有已连接的 Host（由 Host 的 Node 运行，联网访问 SmartRouter 网关），但插件通过 `ctx.conversations.sync` 镜像/关联的会话只支持本机 Host；在远程 Host 上手动选择 SmartRouter Harness 新建的会话不会出现在本机的关联会话列表里。SmartRouter 的 Claude/Codex 始终在 SmartRouter 自己的 VPS 上运行，这与 ACP Remote 远程 Host B 的文件/环境模型并不一致，因此不提供远程 Host 的一键配置/镜像路径。
 - **历史与同步**：首次同步/打开会话时插件会把 SmartRouter 历史导入关联会话的客户端记录并继续同步标题与新消息；在 SmartRouter 客户端外部产生的新消息要在插件刷新（侧栏卡片刷新、面板刷新或约 5 分钟周期）或再次打开该会话后才会更新到客户端。正在运行的会话不会被历史替换（避免覆盖当前生成）。
 - **工作区语义**：关联会话统一使用插件自动创建的工作区 `~/.acp-remote/workspaces/SmartRouter`，用户无需选择；SmartRouter 的 Claude/Codex 实际在 VPS 运行，文件在服务器项目目录。若 SmartRouter 项目本身已绑定本机文件夹且桌面端在线，网关仍按其自带的本机远程控制说明执行，这与 ACP Remote 的 A 桥接是两套机制。
 - **恢复后的模型选项**：SmartRouter 的 `GET /v1/sessions/:id` 不返回消息级的模型/推理强度/权限模式；`session/resume` 后适配器按 SmartRouter 模型列表默认值重建配置项，不保证与上次发送时的选项一致。
@@ -71,7 +73,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **协议版本依赖**：直接依赖 SmartRouter 2.5.0 的网关 REST/WS 帧格式（`cf_hello`、`chat.send`、`stream_delta`、`complete`、`permission_request` 等）。SmartRouter 网关升级后可能需要同步适配；测试以假网关覆盖协议形状，不保证对未来版本自动兼容。
 - **不支持 `supportsOnlyA`**：适配器只是另一个远程 Harness，无法隐藏 SmartRouter 服务端的原生工具，因此 `supportsOnlyA: false`；选择“仅 A 环境”会被 ACP Remote 明确拒绝。
 - **TLS**：Key 里的网关地址必须是 `https://<IP>`，由 Node 的 TLS 校验；测试时可设置 `ACP_SMARTROUTER_INSECURE=1` 允许 `http://127.0.0.1:<port>`。生产环境不会接受 http。
-- **Key 落盘**：插件密钥存储里是加密保存（系统安全存储可用时）；为了让适配器子进程能读 Key，`~/.acp-remote/smartrouter/config.json` 以 0600 权限保存 Key 明文。这是本地同用户可读的边界，请不要共享该目录。
+- **Key 落盘**：Key 保存在插件密钥存储中（系统安全存储可用时加密），创建会话时通过 `secrets` 映射以环境变量 `ACP_SMARTROUTER_TICKET` 注入适配器子进程；不写入 Host 的注册表或 `plugin-harnesses/`。旧版插件可能遗留明文保存 Key 的 `~/.acp-remote/smartrouter/config.json`（0600），升级后请删除该目录。环境变量对同用户进程可见，请不要共享该用户会话。
 - **许可证**：SmartRouter 是 AGPL-3.0。这里按协议独立实现客户端（未复制 SmartRouter 源码），插件/适配器随 ACP Remote 以 MIT 发布；如需分发修改后的 SmartRouter 或其代码片段，请自行确认 AGPL 义务。
 
 ## 测试与验收
