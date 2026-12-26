@@ -18,6 +18,7 @@ import {
   validateSwitchHostPayload,
   validatePromptPayload,
   validatePermissionPayload,
+  validateQuestionPayload,
   validateSetOptionPayload,
   validateRenamePayload,
   validateOpenExternalUrl,
@@ -168,6 +169,10 @@ function registerIpc() {
   handle("conversation:permission", (payload) => {
     const { conversationId, requestId, optionId } = validatePermissionPayload(payload);
     return controller.replyPermission(conversationId, requestId, optionId);
+  });
+  handle("conversation:question", (payload) => {
+    const { conversationId, requestId, action, content } = validateQuestionPayload(payload);
+    return controller.replyQuestion(conversationId, requestId, action, content);
   });
   handle("conversation:setOption", (payload) => {
     const { conversationId, configId, value } = validateSetOptionPayload(payload);

@@ -297,18 +297,21 @@ test("clientCapabilities reports shell and mount support per platform", () => {
     localExec: { shell: "powershell" },
     mount: false,
     fileService: false,
+    elicitation: { form: true },
   });
   assert.deepEqual(clientCapabilities("linux"), {
     platform: "linux",
     localExec: { shell: "bash" },
     mount: true,
     fileService: false,
+    elicitation: { form: true },
   });
   assert.deepEqual(clientCapabilities("darwin"), {
     platform: "darwin",
     localExec: { shell: "bash" },
     mount: true,
     fileService: false,
+    elicitation: { form: true },
   });
 });
 

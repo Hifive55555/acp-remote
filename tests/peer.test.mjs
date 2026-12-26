@@ -502,6 +502,90 @@ test("peer: continue mode forwards prompts and permission replies after the owne
   assert.equal(c.getSnapshot().conversations.length, 1, "C's state has only its own conversation");
 });
 
+test("peer: question cards reach the guest and delegated answers reach the owner", { timeout: 60000 }, async (t) => {
+  isolateHome(t, "question");
+  const { controller: c } = makeController("c", t);
+  const { controller: a } = makeController("a", t);
+  await connectLocal(c);
+  await connectLocal(a);
+
+  const { conversationId: cConvId } = await createLocalConversation(c, { prompt: null });
+
+  const discoveryPort = await freeUdpPort();
+  const tcpPort = await freePort();
+  await pairAndConnect({ a, c, discoveryPort, tcpPort });
+
+  const updated = await c.setPeerSettings({ shareMode: "continue" });
+  assert.equal(updated.ok, true, updated.error);
+  const shared = await waitFor(() => {
+    const list = a.getSnapshot().sharedConversations;
+    return list.length === 1 && list[0].shared.mode === "continue" && list[0].shared.readOnly === false
+      ? list[0]
+      : null;
+  });
+
+  const sent = await a.sendPrompt(shared.id, "question from A");
+  assert.equal(sent.ok, true, sent.error);
+
+  const aPending = await waitFor(() => {
+    const conv = a.getSnapshot().sharedConversations[0];
+    return conv?.pendingQuestions?.[0] ? conv : null;
+  });
+  const cPending = await waitFor(() => {
+    const conv = c.getSnapshot().conversations.find((item) => item.id === cConvId);
+    return conv?.pendingQuestions?.[0] ? conv : null;
+  });
+  const question = aPending.pendingQuestions[0];
+  assert.equal(question.mode, "form");
+  assert.equal(cPending.pendingQuestions[0].requestId, question.requestId);
+  assert.equal(cPending.pendingQuestions[0].message, question.message);
+  assert.deepEqual(cPending.pendingQuestions[0].requestedSchema, question.requestedSchema);
+
+  // Default policy is owner-only: A's answer is rejected before reaching C.
+  assert.equal(a.getSnapshot().peers[0].outgoing.approve, "owner");
+  const denied = await a.replyQuestion(shared.id, question.requestId, "accept", { choice: "Option A" });
+  assert.equal(denied.ok, false);
+  assert.match(String(denied.error), /对方电脑确认/);
+  assert.equal(a.getSnapshot().sharedConversations[0].pendingQuestions[0].requestId, question.requestId);
+  assert.equal(
+    c.getSnapshot().conversations.find((item) => item.id === cConvId).pendingQuestions[0].requestId,
+    question.requestId,
+    "a rejected guest answer leaves C's pending question intact",
+  );
+
+  // C delegates interaction for A via the same peer policy as tool approval.
+  const cPeers = c.getSnapshot().peers;
+  assert.equal(cPeers.length, 1);
+  const approve = c.setPeerApprove(cPeers[0].id, "peer");
+  assert.equal(approve.ok, true, approve.error);
+  await waitFor(() => a.getSnapshot().peers[0]?.outgoing.approve === "peer");
+  await waitFor(() => a.getSnapshot().sharedConversations[0]?.shared?.canApprove === true);
+
+  const replied = await a.replyQuestion(shared.id, question.requestId, "accept", {
+    choice: "Option B",
+    notes: "from A",
+  });
+  assert.equal(replied.ok, true, replied.error);
+
+  const matchesAnswered = (conv) =>
+    conv &&
+    conv.status === "idle" &&
+    !conv.running &&
+    (conv.pendingQuestions || []).length === 0 &&
+    sharedText(conv.messages).includes("Question answered");
+  const aIdle = await waitFor(() => {
+    const conv = a.getSnapshot().sharedConversations[0];
+    return matchesAnswered(conv) ? conv : null;
+  });
+  const cIdle = await waitFor(() => {
+    const conv = c.getSnapshot().conversations.find((item) => item.id === cConvId);
+    return matchesAnswered(conv) ? conv : null;
+  });
+  assert.match(sharedText(aIdle.messages), /Option B/);
+  assert.match(sharedText(aIdle.messages), /from A/);
+  assert.equal(sharedText(aIdle.messages), sharedText(cIdle.messages));
+});
+
 test("peer: disconnecting keeps cached history offline and unpairing clears both sides", { timeout: 60000 }, async (t) => {
   isolateHome(t, "basic");
   const { controller: c } = makeController("c", t);

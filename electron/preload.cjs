@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   cancelTurn: (conversationId) => ipcRenderer.invoke("conversation:cancel", conversationId),
   replyPermission: (conversationId, requestId, optionId) =>
     ipcRenderer.invoke("conversation:permission", { conversationId, requestId, optionId }),
+  replyQuestion: (conversationId, requestId, action, content) =>
+    ipcRenderer.invoke("conversation:question", { conversationId, requestId, action, content }),
   setOption: (conversationId, configId, value) =>
     ipcRenderer.invoke("conversation:setOption", { conversationId, configId, value }),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),

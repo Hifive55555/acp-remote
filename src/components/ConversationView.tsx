@@ -13,6 +13,7 @@ import type {
   Conversation,
   Connection,
   Message,
+  QuestionReplyAction,
   SharedConversation,
 } from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
@@ -21,6 +22,7 @@ import { Composer } from "./Composer";
 import { Dropdown } from "./Dropdown";
 import { ErrorBanner } from "./ErrorBanner";
 import { PermissionCard } from "./PermissionCard";
+import { QuestionCard } from "./QuestionCard";
 import { Spinner } from "./ui";
 
 const SUGGESTIONS = [
@@ -163,6 +165,7 @@ export function ConversationView({
   onSend,
   onCancel,
   onReplyPermission,
+  onReplyQuestion,
   onSetOption,
   onRename,
   onToast,
@@ -176,6 +179,11 @@ export function ConversationView({
   onSend: (text: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
+  onReplyQuestion: (
+    requestId: string,
+    action: QuestionReplyAction,
+    content?: Record<string, unknown>,
+  ) => Promise<ActionResult>;
   onSetOption: (configId: string, value: string) => Promise<ActionResult>;
   onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
@@ -248,6 +256,7 @@ export function ConversationView({
     shared && shared.canApprove === false && !sharedReadOnly && shared.online,
   );
   const permissionDisabled = Boolean(shared && (sharedReadOnly || !shared.online || peerOwnsApproval));
+  const pendingQuestions = conversation.pendingQuestions ?? [];
   const permissionNote = !shared
     ? null
     : !shared.online
@@ -256,6 +265,15 @@ export function ConversationView({
         ? "该共享工作区为只读模式，不能确认工具请求"
         : peerOwnsApproval
           ? "等待对方电脑确认工具请求（可在对方电脑的「附近电脑」里把本机设为「对方可审批工具」）"
+          : null;
+  const questionNote = !shared
+    ? null
+    : !shared.online
+      ? `对方电脑（${shared.peerName}）离线，暂时无法回答提问`
+      : sharedReadOnly
+        ? "该共享工作区为只读模式，不能回答提问"
+        : peerOwnsApproval
+          ? "等待对方电脑回答提问（可在对方电脑的「附近电脑」里把本机设为「对方可审批工具」）"
           : null;
 
   const lastAssistant = useMemo(() => {
@@ -339,12 +357,12 @@ export function ConversationView({
   useEffect(() => {
     if (atBottomRef.current) {
       scheduleFollowBottom();
-    } else if (conversation.pendingPermission) {
-      // A permission card is waiting below the fold.
+    } else if (conversation.pendingPermission || pendingQuestions.length > 0) {
+      // An interaction card is waiting below the fold.
       setShowScrollButton(true);
       setHasNewContent(true);
     }
-  }, [conversation.pendingPermission, conversation.status, scheduleFollowBottom]);
+  }, [conversation.pendingPermission, conversation.status, pendingQuestions, scheduleFollowBottom]);
 
   useEffect(
     () => () => {
@@ -514,7 +532,7 @@ export function ConversationView({
             />
           ))}
 
-          {running && lastAssistantEmpty && !conversation.pendingPermission ? (
+          {running && lastAssistantEmpty && !conversation.pendingPermission && pendingQuestions.length === 0 ? (
             <div className="msg assistant">
               <div className="msg-body">
                 <div className="typing">
@@ -541,6 +559,19 @@ export function ConversationView({
               }}
             />
           ) : null}
+
+          {pendingQuestions.map((question) => (
+            <QuestionCard
+              key={question.requestId}
+              question={question}
+              disabled={permissionDisabled}
+              note={questionNote}
+              onReply={async (action, content) => {
+                const result = await onReplyQuestion(question.requestId, action, content);
+                if (!result.ok) onToast(result.error || "回答提问失败", true);
+              }}
+            />
+          ))}
 
           {conversation.error ? (
             <ErrorBanner

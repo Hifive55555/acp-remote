@@ -32,6 +32,7 @@ import {
   validatePeerPairPayload,
   validatePeerSettingsPatch,
   validatePermissionPayload,
+  validateQuestionPayload,
   validateProfile,
   validatePromptPayload,
   validateRenamePayload,
@@ -388,6 +389,20 @@ test("IPC validators accept well-formed payloads and reject bad shapes", () => {
     requestId: "r",
     optionId: null,
   });
+  assert.deepEqual(
+    validateQuestionPayload({ conversationId: "c", requestId: "r", action: "accept", content: { a: "x", n: 1, b: true, list: ["y"] } }),
+    { conversationId: "c", requestId: "r", action: "accept", content: { a: "x", n: 1, b: true, list: ["y"] } },
+  );
+  assert.deepEqual(validateQuestionPayload({ conversationId: "c", requestId: "r", action: "decline" }), {
+    conversationId: "c",
+    requestId: "r",
+    action: "decline",
+  });
+  assert.throws(
+    () => validateQuestionPayload({ conversationId: "c", requestId: "r", action: "accept", content: { a: { nested: 1 } } }),
+    /回答内容类型/,
+  );
+  assert.throws(() => validateQuestionPayload({ conversationId: "c", requestId: "r", action: "maybe" }), /回答动作/);
   assert.deepEqual(validateSetOptionPayload({ conversationId: "c", configId: "model", value: "x" }), {
     conversationId: "c",
     configId: "model",

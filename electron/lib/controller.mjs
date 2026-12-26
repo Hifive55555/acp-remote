@@ -146,6 +146,35 @@ function clearConversationError(conv) {
   conv.errorInfo = null;
 }
 
+/** Normalize a Host `session.question` payload into the stored pending shape. */
+function normalizePendingQuestion(params) {
+  if (!params || typeof params !== "object" || typeof params.requestId !== "string" || !params.requestId) return null;
+  const schema = params.requestedSchema;
+  return {
+    requestId: params.requestId,
+    turnId: typeof params.turnId === "string" ? params.turnId : null,
+    mode: "form",
+    message: typeof params.message === "string" && params.message ? params.message : "需要你的回答",
+    requestedSchema:
+      schema && typeof schema === "object" && !Array.isArray(schema)
+        ? schema
+        : { type: "object", properties: {} },
+    toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : null,
+  };
+}
+
+/** Append or replace one pending question, preserving arrival order. */
+function upsertPendingQuestion(conv, question) {
+  if (!Array.isArray(conv.pendingQuestions)) conv.pendingQuestions = [];
+  conv.pendingQuestions = conv.pendingQuestions.filter((item) => item.requestId !== question.requestId);
+  conv.pendingQuestions.push(question);
+}
+
+function clearPendingQuestions(conv) {
+  if (Array.isArray(conv.pendingQuestions) && conv.pendingQuestions.length === 0) return;
+  conv.pendingQuestions = [];
+}
+
 /** Drop bogus version strings (e.g. a `--version` error line) saved by older hosts. */
 function cleanHarnessLabel(label) {
   if (typeof label !== "string") return label;
@@ -766,6 +795,7 @@ export class Controller extends EventEmitter {
         conv.cancelling = false;
       }
       conv.pendingPermission = null;
+      clearPendingQuestions(conv);
     }
     this.loaded = true;
     this.afterPeerLoad();
@@ -1587,6 +1617,7 @@ export class Controller extends EventEmitter {
     conv.usage = null;
     conv.currentModeId = null;
     conv.pendingPermission = null;
+    clearPendingQuestions(conv);
     conv.status = "idle";
     conv.statusText = null;
     clearConversationError(conv);
@@ -1998,6 +2029,7 @@ export class Controller extends EventEmitter {
       }
       conv.cancelling = false;
       conv.pendingPermission = null;
+      clearPendingQuestions(conv);
       if (conv.status === "running") {
         conv.status = "disconnected";
         conv.statusText = null;
@@ -2023,6 +2055,7 @@ export class Controller extends EventEmitter {
       }
       conv.cancelling = false;
       conv.pendingPermission = null;
+      clearPendingQuestions(conv);
     }
   }
 
@@ -2235,6 +2268,7 @@ export class Controller extends EventEmitter {
       usage: null,
       currentModeId: null,
       pendingPermission: null,
+      pendingQuestions: [],
       status: "starting",
       statusText: "正在启动 Harness…",
       error: null,
@@ -2575,6 +2609,7 @@ export class Controller extends EventEmitter {
     }
     const cancelled = stopReason === "cancelled" || stopReason === "canceled";
     conv.pendingPermission = null;
+    clearPendingQuestions(conv);
     conv.cancelling = false;
     conv.updatedAt = nowIso();
     if (cancelled) {
@@ -2793,6 +2828,43 @@ export class Controller extends EventEmitter {
       });
       return;
     }
+    if (msg.method === "session.question") {
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
+      if (!conv) return;
+      const question = normalizePendingQuestion(params);
+      if (!question) return;
+      upsertPendingQuestion(conv, question);
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+      this.broadcastPeerEvent("session.question", { conversationId: conv.id, ...question });
+      return;
+    }
+    if (msg.method === "session.interactionClosed") {
+      const conv = this.conversationForHostSession(params.sessionId, profileId);
+      if (!conv) return;
+      let changed = false;
+      if (conv.pendingPermission?.requestId === params.requestId) {
+        conv.pendingPermission = null;
+        changed = true;
+      }
+      if (
+        Array.isArray(conv.pendingQuestions) &&
+        conv.pendingQuestions.some((item) => item.requestId === params.requestId)
+      ) {
+        conv.pendingQuestions = conv.pendingQuestions.filter((item) => item.requestId !== params.requestId);
+        changed = true;
+      }
+      if (!changed) return;
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+      this.broadcastPeerEvent("session.interactionClosed", {
+        conversationId: conv.id,
+        requestId: params.requestId,
+      });
+      return;
+    }
     if (msg.method === "session.exited") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) {
@@ -2802,6 +2874,7 @@ export class Controller extends EventEmitter {
         conv.pendingPermission = null;
         conv.cancelling = false;
         conv.statusText = null;
+        clearPendingQuestions(conv);
         if (conv.status === "running") {
           if (!conv.error) {
             setConversationError(conv, {
@@ -2905,6 +2978,43 @@ export class Controller extends EventEmitter {
         15000,
       );
       if (conv.pendingPermission?.requestId === requestId) conv.pendingPermission = null;
+      this.emitState();
+      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async replyQuestion(conversationId, requestId, action, content) {
+    if (isPeerConversationId(conversationId)) {
+      return this.replySharedQuestion(conversationId, requestId, action, content);
+    }
+    if (action !== "accept" && action !== "decline" && action !== "cancel") {
+      return { ok: false, error: "无效的回答动作" };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    const entry = this.runtime.get(conv.id);
+    const rt = this.connectionFor(conv.profileId);
+    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "会话未连接" };
+    if (!Array.isArray(conv.pendingQuestions) || !conv.pendingQuestions.some((q) => q.requestId === requestId)) {
+      return { ok: false, error: "提问请求不存在或已结束" };
+    }
+    try {
+      await rt.agent.request(
+        "session.questionReply",
+        {
+          sessionId: entry.hostSessionId,
+          requestId,
+          action,
+          ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
+        },
+        15000,
+      );
+      conv.pendingQuestions = conv.pendingQuestions.filter((q) => q.requestId !== requestId);
+      conv.updatedAt = nowIso();
+      this.save();
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
       return { ok: true };

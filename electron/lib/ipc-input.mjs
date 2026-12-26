@@ -176,6 +176,44 @@ export function validatePermissionPayload(payload) {
   };
 }
 
+export function validateQuestionPayload(payload) {
+  const source = requireObject(payload, "提问回复参数");
+  const action = source.action;
+  if (action !== "accept" && action !== "decline" && action !== "cancel") {
+    throw new Error("无效的参数：回答动作");
+  }
+  let content;
+  if (action === "accept" && source.content !== undefined && source.content !== null) {
+    const raw = requireObject(source.content, "回答内容");
+    content = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (key.length === 0 || key.length > MAX_ID) throw new Error("无效的参数：回答字段名");
+      if (value === null || value === undefined) continue;
+      if (typeof value === "string") {
+        content[key] = requireString(value, "回答内容", { maxLength: 100_000, allowEmpty: true, multiline: true });
+      } else if (typeof value === "boolean") {
+        content[key] = value;
+      } else if (typeof value === "number") {
+        if (!Number.isFinite(value)) throw new Error("无效的参数：回答数字");
+        content[key] = value;
+      } else if (Array.isArray(value)) {
+        if (value.length > 1000) throw new Error("参数过长：回答列表");
+        content[key] = value.map((item) =>
+          requireString(item, "回答列表项", { maxLength: 100_000, allowEmpty: true, multiline: true }),
+        );
+      } else {
+        throw new Error("无效的参数：回答内容类型");
+      }
+    }
+  }
+  return {
+    conversationId: validateId(source.conversationId, "会话 ID"),
+    requestId: validateId(source.requestId, "提问请求 ID"),
+    action,
+    ...(content !== undefined ? { content } : {}),
+  };
+}
+
 export function validateSetOptionPayload(payload) {
   const source = requireObject(payload, "设置选项参数");
   const value = source.value;
