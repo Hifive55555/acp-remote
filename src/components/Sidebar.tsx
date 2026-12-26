@@ -17,13 +17,9 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSnapshot, SharedConversation } from "../lib/types";
 import {
-  baseName,
-  filesPathOf,
   groupConversationsByWorkspace,
   groupSharedConversations,
-  harnessInitial,
   harnessTone,
-  timeAgo,
 } from "../lib/format";
 import { BrandMark, Spinner } from "./ui";
 
@@ -48,7 +44,6 @@ export function Sidebar({
   onRefresh,
   theme,
   onToggleTheme,
-  demo,
   busy,
 }: {
   snapshot: AppSnapshot;
@@ -63,7 +58,6 @@ export function Sidebar({
   onRefresh: (profileId: string) => void;
   theme: "light" | "dark";
   onToggleTheme: () => void;
-  demo: boolean;
   busy: boolean;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, pendingPeerPairings, peerSettings } =
@@ -115,18 +109,13 @@ export function Sidebar({
           if (event.key === "Enter" || event.key === " ") onSelect(conv.id);
         }}
       >
-        <span className={`chat-avatar ${harnessTone(conv.harnessKind)}`}>{harnessInitial(conv.harnessKind)}</span>
-        <span className="chat-item-body">
-          <span className="chat-item-title">
-            {conv.status !== "idle" ? <span className={`mini-dot ${conv.status}`} /> : null}
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{conv.title}</span>
-          </span>
-          <span className="chat-item-sub">
-            {shared.online ? null : <span className="ws-badge offline">离线</span>}
-            <span>{conv.harnessKind.toUpperCase()}</span>
-            <span>·</span>
-            <span>{timeAgo(conv.updatedAt)}</span>
-          </span>
+        <span
+          className={`chat-harness-bar ${harnessTone(conv.harnessKind)}`}
+          title={conv.harnessLabel.split(" · ")[0]}
+        />
+        <span className="chat-item-title">
+          {conv.status !== "idle" ? <span className={`mini-dot ${conv.status}`} /> : null}
+          <span className="chat-item-title-text">{conv.title}</span>
         </span>
       </div>
     );
@@ -345,8 +334,6 @@ export function Sidebar({
                   ? null
                   : group.conversations.map((conv) => {
                       const active = conv.id === selectedId;
-                      const serverName =
-                        profiles.find((p) => p.id === conv.profileId)?.name || conv.hostName || "";
                       return (
                         <div
                           key={conv.id}
@@ -358,19 +345,13 @@ export function Sidebar({
                             if (event.key === "Enter" || event.key === " ") onSelect(conv.id);
                           }}
                         >
-                          <span className={`chat-avatar ${harnessTone(conv.harnessKind)}`}>
-                            {harnessInitial(conv.harnessKind)}
-                          </span>
-                          <span className="chat-item-body">
-                            <span className="chat-item-title">
-                              {conv.status !== "idle" ? <span className={`mini-dot ${conv.status}`} /> : null}
-                              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{conv.title}</span>
-                            </span>
-                            <span className="chat-item-sub">
-                              {serverName ? `${serverName} · ` : ""}
-                              {conv.harnessKind.toUpperCase()} · {baseName(filesPathOf(conv)) || "—"} ·{" "}
-                              {timeAgo(conv.updatedAt)}
-                            </span>
+                          <span
+                            className={`chat-harness-bar ${harnessTone(conv.harnessKind)}`}
+                            title={conv.harnessLabel.split(" · ")[0]}
+                          />
+                          <span className="chat-item-title">
+                            {conv.status !== "idle" ? <span className={`mini-dot ${conv.status}`} /> : null}
+                            <span className="chat-item-title-text">{conv.title}</span>
                           </span>
                           <button
                             className="chat-delete"
@@ -380,7 +361,7 @@ export function Sidebar({
                               onDelete(conv.id);
                             }}
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={12} />
                           </button>
                         </div>
                       );
@@ -426,26 +407,6 @@ export function Sidebar({
         ) : null}
       </div>
 
-      <div className="sidebar-foot">
-        <button className="btn ghost sm" onClick={onOpenServer}>
-          <Settings size={13} />
-          服务器设置
-        </button>
-        <span className="foot-note">
-          {demo ? (
-            <>
-              <SparkleDot />
-              演示模式
-            </>
-          ) : (
-            "本地优先"
-          )}
-        </span>
-      </div>
     </aside>
   );
-}
-
-function SparkleDot() {
-  return <span className="mini-dot running" />;
 }
