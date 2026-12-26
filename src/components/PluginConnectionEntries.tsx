@@ -140,15 +140,14 @@ export function PluginConnectionEntries({
         return view.items.map((item) => {
           const Icon = ICONS[String(item.icon || "").toLowerCase()] || Plug;
           const active = scope?.pluginId === entry.plugin.id && scope.connectionId === entry.connection.id && scope.itemId === item.id;
-          const accent = item.accent || view.accent || "var(--conn-accent, var(--info))";
-          const style = { "--conn-accent": accent } as CSSProperties;
+          const accent = item.accent || view.accent;
           const status = item.status || (item.active ? "online" : "offline");
           return (
             <div className="conn-icon-wrap" key={key + ":" + item.id}>
               <button
                 type="button"
                 className={`conn-icon-btn plugin-conn ${status} ${active ? "active" : ""}`}
-                style={style}
+                style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
                 title={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}${active ? " · 当前工作区" : ""}`}
                 aria-label={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}`}
                 aria-pressed={active}
