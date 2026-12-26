@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -258,9 +258,11 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
   const previousInsecure = process.env.ACP_SMARTROUTER_INSECURE;
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   process.env.ACP_SMARTROUTER_INSECURE = "1";
+  process.env.XDG_CONFIG_HOME = join(home, ".config");
   t.after(() => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
@@ -268,16 +270,31 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     else process.env.USERPROFILE = previousUserProfile;
     if (previousInsecure === undefined) delete process.env.ACP_SMARTROUTER_INSECURE;
     else process.env.ACP_SMARTROUTER_INSECURE = previousInsecure;
+    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
   });
 
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
+  const workspaceA = mkdtempSync(join(tmpdir(), "acp-remote-sr-ws-a-"));
+  const workspaceB = mkdtempSync(join(tmpdir(), "acp-remote-sr-ws-b-"));
   const project = { projectId: "p-demo", path: "/srv/projects/demo", displayName: "demo", sessions: [], localFolder: null };
-  gateway.projects.push(project);
+  const projectB = { projectId: "p-other", path: "/srv/projects/other", displayName: "other", sessions: [], localFolder: null };
+  gateway.projects.push(project, projectB);
   gateway.makeSession(project, "claude", "sess-demo-0001", "旧会话", [
     { id: "m1", kind: "text", role: "user", content: "旧问题" },
     { id: "m2", kind: "text", role: "assistant", content: "旧回答" },
   ]);
+  gateway.makeSession(projectB, "codex", "sess-other-0001", "另一项目会话", []);
+  // SmartRouter's Linux client keeps project -> local folder bindings locally
+  // instead of on the gateway; the plugin must use them as ACP workspaces.
+  const keyId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
+  const smartRouterClientDir = join(home, ".config", "SmartRouter Client");
+  mkdirSync(smartRouterClientDir, { recursive: true });
+  writeFileSync(
+    join(smartRouterClientDir, "linux-folders.json"),
+    JSON.stringify({ [keyId]: { [project.path]: workspaceA, [projectB.path]: workspaceB } }),
+  );
 
   const codec = {
     encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
@@ -353,6 +370,13 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(linked.pluginId, "official.smartrouter");
   assert.equal(linked.pluginConnectionId, ticketId);
   assert.equal(linked.title, "旧会话");
+  assert.equal(linked.workspaceLocal, workspaceA, "workspace follows the project's bound local folder");
+  assert.equal(linked.workspaceRemote, workspaceA);
+  const linkedOther = controller
+    .getSnapshot()
+    .conversations.find((conv) => conv.nativeSessionId === "sess-other-0001");
+  assert.ok(linkedOther, "sessions from another SmartRouter project are synced too");
+  assert.equal(linkedOther.workspaceLocal, workspaceB, "different projects on one connection keep their own workspaces");
   assert.ok(linked.messages.some((message) => message.role === "user" && message.text === "旧问题"));
   assert.ok(JSON.stringify(linked.messages).includes("旧回答"), "session history is imported");
   assert.ok(linked.configOptions.some((option) => option.id === "model"), "linked sessions expose model options");
@@ -421,6 +445,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(createdConversation.nativeSessionId, created.sessionId);
   assert.ok(String(createdConversation.harnessKind).startsWith("smartrouter"));
   assert.equal(createdConversation.status, "idle");
+  assert.equal(createdConversation.workspaceLocal, workspaceA, "new sessions use their project's bound local workspace");
   const publicCreated = controller.getSnapshot().conversations.find((conv) => conv.id === created.conversationId);
   assert.equal(publicCreated.hostSessionActive, false, "linked conversations start the harness on demand");
   assert.equal(gateway.requests.filter((request) => request.method === "POST" && request.path === "/v1/sessions").length, 1, "new session action creates a SmartRouter session");
@@ -475,10 +500,12 @@ test("SmartRouter supports multiple saved servers with one active connection and
   const second = await startFakeSmartRouter({ keyName: "second-gw", secret: "B".repeat(43) });
   t.after(() => first.close());
   t.after(() => second.close());
-  const projectA = { projectId: "p-a", path: "/srv/a", displayName: "alpha", sessions: [], localFolder: null };
+  const workspaceA = mkdtempSync(join(tmpdir(), "acp-remote-sr-bound-"));
+  const missingWorkspace = join(home, "missing-beta-folder");
+  const projectA = { projectId: "p-a", path: "/srv/a", displayName: "alpha", sessions: [], localFolder: workspaceA };
   first.projects.push(projectA);
   first.makeSession(projectA, "claude", "sess-main-a1", "服务器一会话", []);
-  const projectB = { projectId: "p-b", path: "/srv/b", displayName: "beta", sessions: [], localFolder: null };
+  const projectB = { projectId: "p-b", path: "/srv/b", displayName: "beta", sessions: [], localFolder: missingWorkspace };
   second.projects.push(projectB);
   second.makeSession(projectB, "claude", "sess-main-b1", "服务器二会话", []);
 
@@ -527,6 +554,12 @@ test("SmartRouter supports multiple saved servers with one active connection and
   assert.ok(convA && convB, "each connection syncs its own sessions");
   assert.equal(convA.pluginConnectionId, firstId);
   assert.equal(convB.pluginConnectionId, secondId);
+  assert.equal(convA.workspaceLocal, workspaceA, "gateway-bound project.localFolder becomes the ACP workspace");
+  assert.equal(
+    convB.workspaceLocal,
+    join(home, ".acp-remote", "workspaces", "SmartRouter", "second-gw", "beta"),
+    "projects without a usable bound local folder fall back to a per-project workspace",
+  );
 
   const selected = await controller.pluginConnectionAction(
     "official.smartrouter",

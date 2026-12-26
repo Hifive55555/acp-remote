@@ -334,7 +334,7 @@ export default async function activate(ctx) {
 - 在「设置 → 插件 → SmartRouter → 设置」中添加/校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；面板只展示额度，不包含 Key 表单；项目、会话、可用对话类型与额度自动拉取；
 - 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的香蕉黄图标，点击切换当前连接；工作区、侧栏卡片和额度面板随当前连接切换；
 - 每个连接通过 `ctx.harnesses.register` 贡献独立 Harness（`kind: smartrouter-<id>`），适配器文件与密钥映射由核心随 `harness.sync` 同步到 Host；不再手写 `~/.acp-remote/harnesses.json`，也不把 Key 写入适配器配置文件；
-- 插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（按连接分工作区），导入历史、标题、模型/思考强度/权限模式选项；
+- 插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（工作区取 SmartRouter 项目绑定的本机文件夹：网关 `project.localFolder` 或 Linux 客户端 `linux-folders.json`；未绑定时回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`，同一连接下不同项目可对应不同工作区），导入历史、标题、模型/思考强度/权限模式选项；
 - 左侧栏卡片只展示当前连接的额度，面板只展示额度；侧栏「配置」使用 `openSettings: true` 直接打开设置页；会话的模型、思考强度、权限模式选项会随 `chat.send` 发送；
 - 主题色为香蕉黄（连接栏图标、侧栏卡片与面板 `accent`）。
 
