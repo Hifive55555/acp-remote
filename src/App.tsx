@@ -1,18 +1,42 @@
 import { AlertTriangle, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createDemoBridge, type AcpRemoteBridge } from "./lib/bridge";
-import type { ActionResult, AppSnapshot, CreateConversationOptions, ServerProfile } from "./lib/types";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AcpRemoteBridge } from "./lib/bridge";
+import type {
+  ActionResult,
+  AppSnapshot,
+  ConversationMessageEvent,
+  CreateConversationOptions,
+  Message,
+  ServerProfile,
+} from "./lib/types";
 import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
-import { AppSettingsModal, type SettingsTab } from "./components/AppSettingsModal";
-import { NewConversationModal } from "./components/NewConversationModal";
-import { RenameConversationModal, type RenameTarget } from "./components/RenameConversationModal";
+import type { SettingsTab } from "./components/AppSettingsModal";
+import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
+
+type MessageCache = {
+  messages: Record<string, Message[]>;
+  loaded: Record<string, boolean>;
+};
+
+/** Loaded on demand so the settings/creation dialogs stay out of the first chunk. */
+const AppSettingsModal = lazy(() =>
+  import("./components/AppSettingsModal").then((module) => ({ default: module.AppSettingsModal })),
+);
+const NewConversationModal = lazy(() =>
+  import("./components/NewConversationModal").then((module) => ({ default: module.NewConversationModal })),
+);
+const RenameConversationModal = lazy(() =>
+  import("./components/RenameConversationModal").then((module) => ({
+    default: module.RenameConversationModal,
+  })),
+);
 
 /** Tolerate snapshots from a controller that predates the peer fields. */
 function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
@@ -23,9 +47,15 @@ function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
       : state.connection
         ? [state.connection]
         : [],
+    // Renderer snapshots omit message bodies; the message cache owns them.
+    conversations: Array.isArray(state.conversations)
+      ? state.conversations.map((conv) => ({ ...conv, messages: [] }))
+      : [],
+    sharedConversations: Array.isArray(state.sharedConversations)
+      ? state.sharedConversations.map((conv) => ({ ...conv, messages: [] }))
+      : [],
     peers: state.peers ?? [],
     discoveredPeers: state.discoveredPeers ?? [],
-    sharedConversations: state.sharedConversations ?? [],
     pendingPeerPairings: state.pendingPeerPairings ?? [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, ...(state.peerSettings || {}) },
   };
@@ -38,10 +68,38 @@ function initialTheme(): "light" | "dark" {
 }
 
 export default function App() {
-  const demo = !window.acpRemote;
-  const api: AcpRemoteBridge = useMemo(() => window.acpRemote ?? createDemoBridge(), []);
+  const [api, setApi] = useState<AcpRemoteBridge | null>(() => window.acpRemote ?? null);
+  // A plain browser preview has no preload bridge; load the demo bridge as a
+  // separate chunk instead of shipping it in the production entry.
+  useEffect(() => {
+    if (api) return;
+    let alive = true;
+    void import("./lib/bridge")
+      .then((module) => {
+        if (alive) setApi(module.createDemoBridge());
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+
+  if (!api) {
+    return (
+      <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
+        <Spinner size={20} />
+      </div>
+    );
+  }
+  return <AppContent api={api} demo={!window.acpRemote} />;
+}
+
+function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
+  const [messageCache, setMessageCache] = useState<MessageCache>({ messages: {}, loaded: {} });
+  const messageCacheRef = useRef(messageCache);
+  const messageRevisionsRef = useRef<Record<string, number>>({});
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
   const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
   const [newConvOpen, setNewConvOpen] = useState(false);
@@ -61,6 +119,78 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
 
+  const applyMessageEvent = useCallback((event: ConversationMessageEvent) => {
+    const { conversationId, revision } = event;
+    if (typeof conversationId !== "string" || typeof revision !== "number") return;
+    const currentRevision = messageRevisionsRef.current[conversationId] ?? -1;
+    if (revision < currentRevision) return;
+    messageRevisionsRef.current[conversationId] = revision;
+    const prev = messageCacheRef.current;
+    const currentMessages = prev.messages[conversationId] ?? [];
+    let nextMessages: Message[];
+    if ("messages" in event) {
+      nextMessages = Array.isArray(event.messages) ? event.messages : [];
+    } else if (event.message && typeof event.message.id === "string") {
+      const index = currentMessages.findIndex((message) => message.id === event.message.id);
+      nextMessages =
+        index >= 0
+          ? currentMessages.map((message, i) => (i === index ? event.message : message))
+          : [...currentMessages, event.message];
+    } else {
+      return;
+    }
+    const next: MessageCache = {
+      messages: { ...prev.messages, [conversationId]: nextMessages },
+      loaded: "messages" in event ? { ...prev.loaded, [conversationId]: true } : prev.loaded,
+    };
+    messageCacheRef.current = next;
+    setMessageCache(next);
+  }, []);
+
+  const fetchMessages = useCallback(
+    async (conversationId: string) => {
+      let result;
+      try {
+        result = await api.getConversationMessages(conversationId);
+      } catch {
+        return;
+      }
+      const revision = typeof result?.revision === "number" ? result.revision : 0;
+      const currentRevision = messageRevisionsRef.current[conversationId] ?? -1;
+      if (!result?.ok) {
+        if (revision < currentRevision) return;
+        messageRevisionsRef.current[conversationId] = revision;
+        const prev = messageCacheRef.current;
+        if (prev.loaded[conversationId]) return;
+        const next: MessageCache = {
+          messages: { ...prev.messages, [conversationId]: prev.messages[conversationId] ?? [] },
+          loaded: { ...prev.loaded, [conversationId]: true },
+        };
+        messageCacheRef.current = next;
+        setMessageCache(next);
+        return;
+      }
+      if (revision < currentRevision) {
+        // A newer message event arrived while the history was in flight; keep
+        // the incremental cache and only retry if we never had a full history.
+        if (!messageCacheRef.current.loaded[conversationId]) void fetchMessages(conversationId);
+        return;
+      }
+      messageRevisionsRef.current[conversationId] = revision;
+      const prev = messageCacheRef.current;
+      const next: MessageCache = {
+        messages: {
+          ...prev.messages,
+          [conversationId]: Array.isArray(result.messages) ? result.messages : [],
+        },
+        loaded: { ...prev.loaded, [conversationId]: true },
+      };
+      messageCacheRef.current = next;
+      setMessageCache(next);
+    },
+    [api],
+  );
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("acp-remote-theme", theme);
@@ -68,19 +198,23 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
+    const offState = api.onState((state) => {
+      if (alive) setSnapshot(normalizeSnapshot(state));
+    });
+    const offMessages = api.onConversationMessage((event) => {
+      if (alive) applyMessageEvent(event);
+    });
     void api.getState().then((state) => {
       if (!alive) return;
       setSnapshot(normalizeSnapshot(state));
       setLoaded(true);
     });
-    const off = api.onState((state) => {
-      if (alive) setSnapshot(normalizeSnapshot(state));
-    });
     return () => {
       alive = false;
-      off();
+      offState();
+      offMessages();
     };
-  }, [api]);
+  }, [api, applyMessageEvent]);
 
   useEffect(() => {
     if (!loaded || autoOpenedServer.current || demo) return;
@@ -105,7 +239,7 @@ export default function App() {
     localStorage.setItem("acp-remote-selected", id);
   }, []);
 
-  const selected = useMemo(
+  const selectedMeta = useMemo(
     () =>
       snapshot.conversations.find((conv) => conv.id === selectedId) ??
       snapshot.sharedConversations.find((conv) => conv.id === selectedId) ??
@@ -114,7 +248,62 @@ export default function App() {
       null,
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
-  const effectiveSelectedId = selected?.id ?? null;
+  const effectiveSelectedId = selectedMeta?.id ?? null;
+  const selectedMessages = effectiveSelectedId
+    ? messageCache.messages[effectiveSelectedId]
+    : undefined;
+  const selected = useMemo(
+    () => (selectedMeta ? { ...selectedMeta, messages: selectedMessages ?? [] } : null),
+    [selectedMeta, selectedMessages],
+  );
+  const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
+
+  useEffect(() => {
+    if (!effectiveSelectedId) return;
+    if (!messageCache.loaded[effectiveSelectedId]) void fetchMessages(effectiveSelectedId);
+  }, [effectiveSelectedId, messageCache.loaded, fetchMessages]);
+
+  // The snapshot carries only message counts. If the selected conversation's
+  // history changed without an event we received (peer resync, reload), pull
+  // the fresh list.
+  useEffect(() => {
+    if (!effectiveSelectedId || !selectedMeta) return;
+    const count = selectedMeta.messageCount;
+    if (typeof count !== "number") return;
+    const cached = messageCacheRef.current;
+    const cachedCount = (cached.messages[effectiveSelectedId] || []).length;
+    if (!cached.loaded[effectiveSelectedId] || cachedCount !== count) {
+      void fetchMessages(effectiveSelectedId);
+    }
+  }, [effectiveSelectedId, selectedMeta, fetchMessages]);
+
+  // Drop cached histories for conversations that no longer exist.
+  useEffect(() => {
+    if (!loaded) return;
+    const validIds = new Set<string>();
+    for (const conv of snapshot.conversations) validIds.add(conv.id);
+    for (const conv of snapshot.sharedConversations) validIds.add(conv.id);
+    const prev = messageCacheRef.current;
+    const nextMessages: Record<string, Message[]> = {};
+    const nextLoaded: Record<string, boolean> = {};
+    let changed = false;
+    for (const [id, messages] of Object.entries(prev.messages)) {
+      if (validIds.has(id)) {
+        nextMessages[id] = messages;
+        nextLoaded[id] = Boolean(prev.loaded[id]);
+      } else {
+        changed = true;
+      }
+    }
+    for (const id of Object.keys(messageRevisionsRef.current)) {
+      if (!validIds.has(id)) delete messageRevisionsRef.current[id];
+    }
+    if (changed) {
+      const next: MessageCache = { messages: nextMessages, loaded: nextLoaded };
+      messageCacheRef.current = next;
+      setMessageCache(next);
+    }
+  }, [loaded, snapshot.conversations, snapshot.sharedConversations]);
 
   const selectedConnection = useMemo(() => {
     const profileId = selected?.profileId;
@@ -308,19 +497,25 @@ export default function App() {
 
       <main className="main" id="main-content" tabIndex={-1}>
         {selected ? (
-          <ConversationView
-            key={selected.id}
-            conversation={selected}
-            connection={selectedConnection}
-            connections={snapshot.connections}
-            onSend={(text) => api.sendPrompt(selected.id, text)}
-            onCancel={() => api.cancelTurn(selected.id)}
-            onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
-            onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
-            onRename={() => requestRename(selected.id)}
-            onToast={showToast}
-            onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
-          />
+          selectedMessagesLoaded ? (
+            <ConversationView
+              key={selected.id}
+              conversation={selected}
+              connection={selectedConnection}
+              connections={snapshot.connections}
+              onSend={(text) => api.sendPrompt(selected.id, text)}
+              onCancel={() => api.cancelTurn(selected.id)}
+              onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
+              onSetOption={(configId, value) => api.setOption(selected.id, configId, value)}
+              onRename={() => requestRename(selected.id)}
+              onToast={showToast}
+              onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
+            />
+          ) : (
+            <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
+              <Spinner size={20} />
+            </div>
+          )
         ) : (
           <EmptyState
             snapshot={snapshot}
@@ -333,33 +528,45 @@ export default function App() {
         )}
       </main>
 
-      <AppSettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        tab={settingsTab}
-        onTabChange={setSettingsTab}
-        theme={theme}
-        onSetTheme={setTheme}
-        snapshot={snapshot}
-        api={api}
-        onConnectServer={connectProfile}
-      />
-      <RenameConversationModal
-        target={renameTarget}
-        onClose={() => setRenameTarget(null)}
-        onSubmit={renameConversation}
-      />
-      <NewConversationModal
-        open={newConvOpen}
-        connections={snapshot.connections}
-        activeProfileId={snapshot.activeProfileId}
-        preselectProfileId={preselectProfile}
-        preselectHarnessId={preselectHarness}
-        onClose={() => setNewConvOpen(false)}
-        onCreate={createConversation}
-        onPickDirectory={() => api.pickDirectory()}
-        onCreated={selectConversation}
-      />
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <AppSettingsModal
+            open={settingsOpen}
+            onClose={() => setSettingsOpen(false)}
+            tab={settingsTab}
+            onTabChange={setSettingsTab}
+            theme={theme}
+            onSetTheme={setTheme}
+            snapshot={snapshot}
+            api={api}
+            onConnectServer={connectProfile}
+          />
+        </Suspense>
+      ) : null}
+      {renameTarget ? (
+        <Suspense fallback={null}>
+          <RenameConversationModal
+            target={renameTarget}
+            onClose={() => setRenameTarget(null)}
+            onSubmit={renameConversation}
+          />
+        </Suspense>
+      ) : null}
+      {newConvOpen ? (
+        <Suspense fallback={null}>
+          <NewConversationModal
+            open={newConvOpen}
+            connections={snapshot.connections}
+            activeProfileId={snapshot.activeProfileId}
+            preselectProfileId={preselectProfile}
+            preselectHarnessId={preselectHarness}
+            onClose={() => setNewConvOpen(false)}
+            onCreate={createConversation}
+            onPickDirectory={() => api.pickDirectory()}
+            onCreated={selectConversation}
+          />
+        </Suspense>
+      ) : null}
 
       {toast ? (
         <div className={`toast ${toast.error ? "error" : ""}`} role={toast.error ? "alert" : "status"}>

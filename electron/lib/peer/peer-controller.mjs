@@ -1176,15 +1176,20 @@ const peerMethods = {
           );
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
           if (!conv || this.runtime.get(conv.id)?.running) return;
+          let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
           }
-          if (Array.isArray(result?.messages)) conv.messages = result.messages;
+          if (Array.isArray(result?.messages)) {
+            conv.messages = result.messages;
+            messagesReplaced = true;
+          }
           if (result?.workspace) {
             conv.shared.workspaceId = result.workspace.id;
             conv.shared.workspaceName = result.workspace.name;
             conv.shared.workspacePath = result.workspace.path;
           }
+          if (messagesReplaced) this.emitConversationMessagesReset(conv.id);
         } catch {
           /* a single history failure must not drop the rest of the catalog */
         }
@@ -1201,10 +1206,14 @@ const peerMethods = {
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
       if (skipIfRunning && this.runtime.get(id)?.running) return;
+      let messagesReplaced = false;
       if (result?.conversation) {
         Object.assign(conv, result.conversation, { id, messages: conv.messages });
       }
-      if (Array.isArray(result?.messages)) conv.messages = result.messages;
+      if (Array.isArray(result?.messages)) {
+        conv.messages = result.messages;
+        messagesReplaced = true;
+      }
       if (result?.workspace) {
         conv.shared.workspaceId = result.workspace.id;
         conv.shared.workspaceName = result.workspace.name;
@@ -1212,6 +1221,7 @@ const peerMethods = {
       }
       conv.shared.online = true;
       conv.updatedAt = nowIso();
+      if (messagesReplaced) this.emitConversationMessagesReset(id);
       this.emitState();
     } catch (error) {
       this.peerLog("conversation refresh failed", convId, errorMessage(error));
@@ -1391,6 +1401,7 @@ const peerMethods = {
       at: nowIso(),
     };
     conv.messages.push(userMessage, assistant);
+    this.emitConversationMessages(conversationId, [userMessage, assistant]);
     conv.error = null;
     conv.cancelling = false;
     conv.status = "running";
@@ -1426,17 +1437,21 @@ const peerMethods = {
       conv.pendingPermission = null;
       conv.cancelling = false;
       if (result?.stopReason === "cancelled" || result?.stopReason === "canceled") {
-        conv.messages.push({ id: `s-${Date.now()}`, role: "system", text: "已停止本轮生成。", at: nowIso() });
+        const stopped = { id: `s-${Date.now()}`, role: "system", text: "已停止本轮生成。", at: nowIso() };
+        conv.messages.push(stopped);
+        this.emitConversationMessage(conversationId, stopped);
       }
       if (result?.error) {
         conv.error = result.error;
         conv.status = "error";
-        conv.messages.push({
+        const failed = {
           id: `s-${Date.now()}-err`,
           role: "system",
           text: `远程执行失败：${result.error}`,
           at: nowIso(),
-        });
+        };
+        conv.messages.push(failed);
+        this.emitConversationMessage(conversationId, failed);
       } else {
         conv.status = "idle";
       }

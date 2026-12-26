@@ -74,7 +74,10 @@ function registerIpc() {
     });
   };
 
-  handle("app:state", () => controller.getSnapshot());
+  handle("app:state", () => controller.getRendererSnapshot());
+  handle("conversation:getMessages", (conversationId) =>
+    controller.getConversationMessages(conversationId),
+  );
   handle("host:connect", (profile) => controller.connectProfile(profile));
   handle("host:disconnect", (profileId) => controller.disconnect(profileId));
   handle("host:refresh", (profileId) => controller.refreshHarnesses(profileId));
@@ -135,6 +138,10 @@ app.whenReady().then(async () => {
   controller.on("state", (snapshot) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send("state", snapshot);
+  });
+  controller.on("conversation-message", (event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send("conversation-message", event);
   });
   controller.load();
   Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
