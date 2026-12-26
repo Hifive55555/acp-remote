@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -422,4 +422,83 @@ test("lifecycle: session.exited cleans runtime and delete still closes the ended
   const again = await controller.deleteConversation(convId);
   assert.equal(again.ok, false);
   assert.equal(agent.calls.length, before);
+});
+
+test("lifecycle: critical state changes are flushed to state.json immediately", { timeout: 60000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-durable-"));
+  const statePath = join(stateDir, "state.json");
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const readState = () => JSON.parse(readFileSync(statePath, "utf8"));
+
+  const p1 = addProfile(controller, { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" });
+  const p2 = addProfile(controller, { id: "p2", name: "two", mode: "manual", alias: "", host: "10.0.0.2", port: 22, user: "u", identityFile: "" });
+  controller.connections.set(p1.id, fakeHost(p1, { agent: fakeAgent() }));
+  controller.connections.set(p2.id, fakeHost(p2, { agent: fakeAgent() }));
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-durable-ws-"));
+  const convId = "conv-durable";
+  addFakeConversation(controller, { id: convId, profileId: p1.id, workspaceLocal });
+
+  // Host switch is durable before the promise resolves.
+  const switched = await controller.switchConversationHost(convId, p2.id);
+  assert.equal(switched.ok, true, switched.error);
+  assert.equal(readState().conversations.find((c) => c.id === convId)?.profileId, "p2");
+
+  // A fresh controller loading right after sees the moved conversation.
+  const reloaded = makeController(stateDir);
+  try {
+    assert.equal(reloaded.findConversation(convId)?.profileId, "p2");
+  } finally {
+    reloaded.dispose();
+  }
+
+  // Deletion is durable before the promise resolves.
+  const deleted = await controller.deleteConversation(convId);
+  assert.equal(deleted.ok, true, deleted.error);
+  assert.equal(readState().conversations.find((c) => c.id === convId), undefined);
+});
+
+test("lifecycle: create/send/complete states reach state.json without waiting for debounce", { timeout: 60000 }, async (t) => {
+  const home = isolateHome(t, "acp-remote-life-home-durable-");
+  writeMockHarness(home, {
+    scenario: "cancelable",
+    extraArgs: ["--prompt-delay-ms", "400"],
+    supportsOnlyA: true,
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-durable2-"));
+  const statePath = join(stateDir, "state.json");
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const readState = () => JSON.parse(readFileSync(statePath, "utf8"));
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const localDir = mkdtempSync(join(tmpdir(), "acp-remote-life-durable2-ws-"));
+
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: localDir,
+    title: "durable",
+  });
+  assert.equal(created.ok, true, created.error);
+  // No sleep: createConversation must already have flushed the metadata.
+  assert.ok(
+    readState().conversations.some((c) => c.id === created.id),
+    "createConversation flushes state.json immediately",
+  );
+
+  const sent = await controller.sendPrompt(created.id, "hello durable");
+  assert.equal(sent.ok, true, sent.error);
+  assert.equal(
+    readState().conversations.find((c) => c.id === created.id)?.status,
+    "running",
+    "sendPrompt flushes the running state immediately",
+  );
+
+  await waitFor(() => {
+    const c = controller.findConversation(created.id);
+    return c && c.status === "idle" && assistantReplies(controller, created.id).length === 1 ? c : null;
+  });
+  const persisted = readState().conversations.find((c) => c.id === created.id);
+  assert.equal(persisted?.status, "idle", "runTurn end is flushed immediately");
+  assert.ok(persisted?.nativeSessionId, "runTurn end persists the native session id");
 });

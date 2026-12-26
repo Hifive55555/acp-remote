@@ -524,7 +524,7 @@ export class Controller extends EventEmitter {
     }
     this.loaded = true;
     this.afterPeerLoad();
-    this.save();
+    this.flush();
     this.emitState();
   }
 
@@ -942,7 +942,7 @@ export class Controller extends EventEmitter {
       if (conv.profileId !== rt.profile.id) continue;
       if (this.syncConversationHarness(conv, rt)) changed = true;
     }
-    if (changed) this.save();
+    if (changed) this.flush();
     return changed;
   }
 
@@ -1034,7 +1034,7 @@ export class Controller extends EventEmitter {
       this.connectGenerations.get(profile.id) === generation &&
       !rt.cancelled;
     const cancelledResult = () => ({ ok: false, error: "连接已取消" });
-    this.save();
+    this.flush();
     this.emitState();
 
     try {
@@ -1095,7 +1095,7 @@ export class Controller extends EventEmitter {
       rt.error = null;
       this.markProfileConnected(entry.id);
       this.syncServerConversations(rt);
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: true, info: publicHostInfo(info) };
     } catch (error) {
@@ -1128,7 +1128,7 @@ export class Controller extends EventEmitter {
       // otherwise every app launch retries it with no backoff. An explicit
       // retry adds it back through connectProfile().
       this.state.connectedProfileIds = this.state.connectedProfileIds.filter((p) => p !== entry.id);
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: false, error: message };
     }
@@ -1203,7 +1203,7 @@ export class Controller extends EventEmitter {
       );
       if (nextOnline) this.state.activeProfileId = nextOnline.id;
     }
-    this.save();
+    this.flush();
     this.emitState();
     return { ok: true };
   }
@@ -1257,7 +1257,7 @@ export class Controller extends EventEmitter {
     rt.errorCode = errorCodeOf(error);
     rt.agent = null;
     this.markProfileDisconnected(profileId);
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
   }
@@ -1356,7 +1356,7 @@ export class Controller extends EventEmitter {
       }
     }
     this.portConversation(conv, targetRt, target);
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true, id: conv.id };
@@ -1463,7 +1463,7 @@ export class Controller extends EventEmitter {
       );
     }
     this.emitState();
-    this.save();
+    this.flush();
 
     try {
       conv.status = "starting";
@@ -1489,7 +1489,7 @@ export class Controller extends EventEmitter {
         bridgeId: result.bridge?.id || null,
         profileId: conv.profileId,
       });
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerCatalog();
       return { ok: true, id };
@@ -1498,7 +1498,7 @@ export class Controller extends EventEmitter {
       conv.statusText = null;
       setConversationError(conv, error);
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       return { ok: false, error: conv.error, id };
     }
@@ -1528,7 +1528,7 @@ export class Controller extends EventEmitter {
         ) {
           setNativeSessionEntry(conv, conv.profileId, { nativeSessionId, watermark, harnessKind });
           conv.nativeSessionId = nativeSessionId;
-          this.save();
+          this.flush();
         }
         return state.hostSessionId;
       }
@@ -1537,7 +1537,7 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       throw new Error("Host 未连接，请先重新连接服务器");
     }
-    if (this.syncConversationHarness(conv, rt)) this.save();
+    if (this.syncConversationHarness(conv, rt)) this.flush();
     const profileId = conv.profileId;
     const storedEntry = nativeSessionEntry(conv, profileId);
     const storedWatermark = normalizeWatermark(storedEntry?.watermark, 0);
@@ -1607,14 +1607,14 @@ export class Controller extends EventEmitter {
         profileId,
       };
       this.runtime.set(conv.id, entry);
-      this.save();
+      this.flush();
       this.emitState();
       return result.sessionId;
     } catch (error) {
       conv.status = "error";
       conv.statusText = null;
       setConversationError(conv, error);
-      this.save();
+      this.flush();
       this.emitState();
       throw error;
     }
@@ -1670,7 +1670,7 @@ export class Controller extends EventEmitter {
         conv.cancelling = false;
         conv.statusText = null;
         if (conv.status === "starting") conv.status = "idle";
-        this.save();
+        this.flush();
         this.emitState();
         return { ok: false, error: "已取消启动" };
       }
@@ -1700,7 +1700,7 @@ export class Controller extends EventEmitter {
       entry.profileId = profileId;
       entry.baseCount = baseCount;
       this.runtime.set(conv.id, entry);
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
 
@@ -1794,7 +1794,7 @@ export class Controller extends EventEmitter {
     conv.statusText = null;
     conv.updatedAt = nowIso();
     this.persistLatestAssistant(conv);
-    this.save();
+    this.flush();
     this.emitState();
     this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
     this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
@@ -1906,7 +1906,7 @@ export class Controller extends EventEmitter {
         options: Array.isArray(params.options) ? params.options : [],
       };
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("session.permission", {
         conversationId: conv.id,
@@ -1938,7 +1938,7 @@ export class Controller extends EventEmitter {
           conv.status = "disconnected";
         }
         this.persistLatestAssistant(conv);
-        this.save();
+        this.flush();
         this.emitState();
         this.broadcastPeerEvent("session.exited", {
           conversationId: conv.id,
@@ -2084,7 +2084,7 @@ export class Controller extends EventEmitter {
     } catch {
       /* the log may not exist yet */
     }
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true };
@@ -2101,7 +2101,7 @@ export class Controller extends EventEmitter {
     if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
     if (conv.title === next) return { ok: true };
     conv.title = next;
-    this.save();
+    this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
     return { ok: true };
@@ -2133,7 +2133,7 @@ export class Controller extends EventEmitter {
     // conversations; keep the user's saved selection.
     if (activeId && this.state.profiles.some((p) => p.id === activeId)) {
       this.state.activeProfileId = activeId;
-      this.save();
+      this.flush();
       this.emitState();
     }
     return ok ? { ok: true } : { ok: false, error: lastError || "连接失败" };
