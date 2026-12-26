@@ -382,6 +382,7 @@ export class Controller extends EventEmitter {
     hostScriptPath,
     officialPluginsDir,
     pluginHostScriptPath,
+    pluginMarketUrl,
     appVersion,
     pluginSecretCodec,
   }) {
@@ -394,6 +395,7 @@ export class Controller extends EventEmitter {
       stateDir: this.stateDir,
       officialPluginsDir: officialPluginsDir || null,
       hostScriptPath: pluginHostScriptPath || null,
+      marketUrl: pluginMarketUrl || undefined,
       appVersion: appVersion || undefined,
       secretCodec: pluginSecretCodec || null,
       onChange: () => this.emitState(),
@@ -2078,6 +2080,30 @@ export class Controller extends EventEmitter {
 
   async pluginPanelAction(pluginId, panelId, action, input) {
     return this.pluginManager.panelAction(pluginId, panelId, action, input);
+  }
+
+  async renderPluginSidebar(pluginId, sidebarId, input) {
+    return this.pluginManager.renderSidebar(pluginId, sidebarId, input);
+  }
+
+  async pluginSidebarAction(pluginId, sidebarId, action, input) {
+    return this.pluginManager.sidebarAction(pluginId, sidebarId, action, input);
+  }
+
+  async listPluginMarket() {
+    return this.pluginManager.listPluginMarket();
+  }
+
+  async installPluginFromMarket(pluginId) {
+    const result = await this.pluginManager.installMarketPlugin(pluginId);
+    this.emitState();
+    return result;
+  }
+
+  async updatePluginFromMarket(pluginId) {
+    const result = await this.pluginManager.updateMarketPlugin(pluginId);
+    this.emitState();
+    return result;
   }
 
   async autoConnect() {

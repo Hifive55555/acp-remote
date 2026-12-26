@@ -105,6 +105,15 @@ function registerIpc() {
   handle("plugin:panelAction", ({ pluginId, panelId, action, input }) =>
     controller.pluginPanelAction(pluginId, panelId, action, input),
   );
+  handle("plugin:sidebar", ({ pluginId, sidebarId, input }) =>
+    controller.renderPluginSidebar(pluginId, sidebarId, input),
+  );
+  handle("plugin:sidebarAction", ({ pluginId, sidebarId, action, input }) =>
+    controller.pluginSidebarAction(pluginId, sidebarId, action, input),
+  );
+  handle("plugin:marketList", () => controller.listPluginMarket());
+  handle("plugin:marketInstall", ({ pluginId }) => controller.installPluginFromMarket(pluginId));
+  handle("plugin:marketUpdate", ({ pluginId }) => controller.updatePluginFromMarket(pluginId));
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
   handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
@@ -157,12 +166,10 @@ app.whenReady().then(async () => {
     hostScriptPath: app.isPackaged
       ? join(process.resourcesPath, "host", "host.mjs")
       : join(projectRoot, "host", "host.mjs"),
-    officialPluginsDir: app.isPackaged
-      ? join(process.resourcesPath, "plugins")
-      : join(projectRoot, "plugins"),
     pluginHostScriptPath: app.isPackaged
       ? join(process.resourcesPath, "plugin-host", "plugin-host.mjs")
       : join(__dirname, "lib", "plugin-host.mjs"),
+    pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
     pluginSecretCodec,
   });
   controller.on("state", (snapshot) => {

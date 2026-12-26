@@ -22,6 +22,7 @@ import type { AppSnapshot, PeerInfo } from "../lib/types";
 import { groupConversationsByWorkspace, harnessTone, statusLabel } from "../lib/format";
 import type { SettingsTab } from "./AppSettingsModal";
 import { PeerConnectionMenu } from "./PeerConnectionMenu";
+import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
 
 const CONNECTION_TONES = 4;
@@ -385,6 +386,8 @@ export function Sidebar({
           })
         )}
       </div>
+
+      <SidebarPluginWidgets snapshot={snapshot} api={api} />
 
       <div className="sidebar-foot">
         <button

@@ -84,12 +84,16 @@ export function PluginPanelView({
   title,
   api,
   onBack,
+  backLabel = "返回插件",
+  onActionComplete,
 }: {
   pluginId: string;
   panelId: string;
   title: string;
   api: AcpRemoteBridge;
   onBack: () => void;
+  backLabel?: string;
+  onActionComplete?: () => void;
 }) {
   const [input, setInput] = useState<Record<string, unknown>>({});
   const [view, setView] = useState<PluginPanelViewModel | null>(null);
@@ -145,12 +149,13 @@ export function PluginPanelView({
         if (!result.ok) return result.error || "保存失败";
         setFormResetKey((key) => key + 1);
         await load(input);
+        onActionComplete?.();
         return null;
       } catch (err) {
         return err instanceof Error ? err.message : String(err);
       }
     },
-    [api, pluginId, panelId, input, load],
+    [api, pluginId, panelId, input, load, onActionComplete],
   );
 
   const renderSection = (section: PluginPanelSection, index: number) => {
@@ -268,7 +273,7 @@ export function PluginPanelView({
       <div className="plugin-panel-head">
         <button type="button" className="btn ghost sm" onClick={onBack}>
           <ArrowLeft size={13} />
-          返回插件
+          {backLabel}
         </button>
         <div className="plugin-panel-title">{view?.title || title}</div>
         <button

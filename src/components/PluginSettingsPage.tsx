@@ -1,8 +1,7 @@
-import { AlertTriangle, Puzzle, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Download, Puzzle, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { AppSnapshot, PluginInfo } from "../lib/types";
-import { PluginPanelView } from "./PluginPanelView";
+import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
 import { Spinner } from "./ui";
 
 const STATUS_LABELS: Record<PluginInfo["status"], string> = {
@@ -17,6 +16,10 @@ function sourceLabel(source: string): string {
   return source === "official" ? "官方" : "本地";
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function PluginSettingsPage({
   snapshot,
   api,
@@ -28,11 +31,13 @@ export function PluginSettingsPage({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [openPanel, setOpenPanel] = useState<{
-    pluginId: string;
-    panelId: string;
-    title: string;
-  } | null>(null);
+  const [marketPlugins, setMarketPlugins] = useState<PluginMarketEntry[]>([]);
+  const [marketUrl, setMarketUrl] = useState("");
+  const [marketWarnings, setMarketWarnings] = useState<string[]>([]);
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [marketError, setMarketError] = useState<string | null>(null);
+  const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
+  const [marketMessage, setMarketMessage] = useState<string | null>(null);
 
   const toggle = async (plugin: PluginInfo) => {
     if (busyId) return;
@@ -42,7 +47,7 @@ export function PluginSettingsPage({
       const result = await api.setPluginEnabled(plugin.id, !plugin.enabled);
       if (!result.ok) setError(result.error || "操作失败");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusyId(null);
     }
@@ -56,23 +61,66 @@ export function PluginSettingsPage({
       const result = await api.reloadPlugins();
       if (!result.ok) setError(result.error || "重新加载失败");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setReloading(false);
     }
   };
 
-  if (openPanel) {
-    return (
-      <PluginPanelView
-        pluginId={openPanel.pluginId}
-        panelId={openPanel.panelId}
-        title={openPanel.title}
-        api={api}
-        onBack={() => setOpenPanel(null)}
-      />
-    );
-  }
+  const refreshMarket = useCallback(async () => {
+    if (marketLoading) return;
+    setMarketLoading(true);
+    setMarketError(null);
+    try {
+      const result = await api.listPluginMarket();
+      if (result.ok && result.plugins) {
+        setMarketPlugins(result.plugins);
+        setMarketUrl(result.marketUrl || "");
+        setMarketWarnings(result.warnings || []);
+      } else {
+        setMarketError(result.error || "获取插件市场失败");
+      }
+    } catch (err) {
+      setMarketError(errorMessage(err));
+    } finally {
+      setMarketLoading(false);
+    }
+  }, [api, marketLoading]);
+
+  useEffect(() => {
+    void refreshMarket();
+    // Load the catalog once when the settings page mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const runMarketAction = async (entry: PluginMarketEntry) => {
+    if (marketBusyId) return;
+    setMarketBusyId(entry.id);
+    setMarketError(null);
+    setMarketMessage(null);
+    try {
+      const result = entry.installed
+        ? await api.updatePluginFromMarket(entry.id)
+        : await api.installPluginFromMarket(entry.id);
+      if (!result.ok) {
+        setMarketError(result.error || "操作失败");
+      } else {
+        setMarketMessage(
+          result.message ||
+            (result.updated
+              ? `已更新到 v${result.version}`
+              : result.version
+                ? `已安装 v${result.version}`
+                : "操作完成"),
+        );
+        await refreshMarket();
+      }
+    } catch (err) {
+      setMarketError(errorMessage(err));
+    } finally {
+      setMarketBusyId(null);
+    }
+  };
 
   return (
     <>
@@ -96,70 +144,160 @@ export function PluginSettingsPage({
         ) : null}
       </div>
 
-      {plugins.length === 0 ? (
-        <div className="field-hint">未发现插件。将插件目录放到应用数据目录的 plugins 文件夹后重新加载。</div>
-      ) : (
-        <div className="plugin-list">
-          {plugins.map((plugin) => (
-            <div className={`plugin-card ${plugin.status}`} key={plugin.id}>
-              <div className="plugin-main">
-                <span className="plugin-icon">
-                  <Puzzle size={16} />
-                </span>
-                <div className="plugin-info">
-                  <div className="plugin-title">
-                    <span>{plugin.name}</span>
-                    <span className="plugin-version">v{plugin.version}</span>
-                    <span className="plugin-source">{sourceLabel(plugin.source)}</span>
-                  </div>
-                  <div className="plugin-id">{plugin.id}</div>
-                  {plugin.description ? <div className="plugin-desc">{plugin.description}</div> : null}
-                  {plugin.permissions?.length ? (
-                    <div className="plugin-desc">权限声明：{plugin.permissions.join("、")}</div>
-                  ) : null}
-                  {plugin.error ? (
-                    <div className="plugin-error" role="alert">
-                      <AlertTriangle size={12} />
-                      <span>{plugin.error}</span>
+      <div className="field">
+        <div className="field-label">已安装的插件</div>
+        {plugins.length === 0 ? (
+          <div className="field-hint">尚未安装插件。可以从下方插件市场安装。</div>
+        ) : (
+          <div className="plugin-list">
+            {plugins.map((plugin) => (
+              <div className={`plugin-card ${plugin.status}`} key={plugin.id}>
+                <div className="plugin-main">
+                  <span className="plugin-icon">
+                    <Puzzle size={16} />
+                  </span>
+                  <div className="plugin-info">
+                    <div className="plugin-title">
+                      <span>{plugin.name}</span>
+                      <span className="plugin-version">v{plugin.version}</span>
+                      <span className="plugin-source">{sourceLabel(plugin.source)}</span>
                     </div>
-                  ) : null}
-                </div>
-                <div className="plugin-actions">
-                  <span className={`plugin-status ${plugin.status}`}>{STATUS_LABELS[plugin.status]}</span>
-                  {plugin.status === "active"
-                    ? (plugin.panels || []).map((panel) => (
-                        <button
-                          type="button"
-                          className="btn sm"
-                          key={panel.id}
-                          onClick={() =>
-                            setOpenPanel({
-                              pluginId: plugin.id,
-                              panelId: panel.id,
-                              title: panel.title || plugin.name,
-                            })
-                          }
-                        >
-                          {panel.title || "打开"}
-                        </button>
-                      ))
-                    : null}
-                  <button
-                    type="button"
-                    className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
-                    disabled={!plugin.valid || busyId === plugin.id}
-                    onClick={() => void toggle(plugin)}
-                    aria-pressed={plugin.enabled}
-                  >
-                    {busyId === plugin.id ? <Spinner size={12} /> : null}
-                    {plugin.enabled ? "停用" : "启用"}
-                  </button>
+                    <div className="plugin-id">{plugin.id}</div>
+                    {plugin.description ? <div className="plugin-desc">{plugin.description}</div> : null}
+                    {plugin.permissions?.length ? (
+                      <div className="plugin-desc">权限声明：{plugin.permissions.join("、")}</div>
+                    ) : null}
+                    {plugin.error ? (
+                      <div className="plugin-error" role="alert">
+                        <AlertTriangle size={12} />
+                        <span>{plugin.error}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="plugin-actions">
+                    <span className={`plugin-status ${plugin.status}`}>{STATUS_LABELS[plugin.status]}</span>
+                    <button
+                      type="button"
+                      className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
+                      disabled={!plugin.valid || busyId === plugin.id}
+                      onClick={() => void toggle(plugin)}
+                      aria-pressed={plugin.enabled}
+                    >
+                      {busyId === plugin.id ? <Spinner size={12} /> : null}
+                      {plugin.enabled ? "停用" : "启用"}
+                    </button>
+                  </div>
                 </div>
               </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="field">
+        <div className="plugin-market-head">
+          <div>
+            <div className="field-label">插件市场</div>
+            <div className="field-hint">
+              从扩展源下载和更新插件。
+              {marketUrl ? (
+                <>
+                  {" "}
+                  扩展源：<span className="plugin-market-url">{marketUrl}</span>
+                </>
+              ) : null}
             </div>
-          ))}
+          </div>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => void refreshMarket()}
+            disabled={marketLoading || marketBusyId !== null}
+          >
+            {marketLoading ? <Spinner size={12} /> : <RefreshCw size={12} />}
+            刷新
+          </button>
         </div>
-      )}
+        {marketError ? (
+          <div className="banner error" role="alert">
+            <AlertTriangle size={14} />
+            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{marketError}</div>
+          </div>
+        ) : null}
+        {marketMessage ? <div className="field-hint">{marketMessage}</div> : null}
+        {marketWarnings.length ? (
+          <div className="field-hint">市场提示：{marketWarnings.join("；")}</div>
+        ) : null}
+        {marketLoading && marketPlugins.length === 0 ? (
+          <div className="settings-loading">
+            <Spinner size={16} />
+            正在获取插件市场…
+          </div>
+        ) : null}
+        {!marketLoading && !marketError && marketPlugins.length === 0 ? (
+          <div className="field-hint">插件市场暂时没有可用插件。</div>
+        ) : null}
+        {marketPlugins.length ? (
+          <div className="plugin-list">
+            {marketPlugins.map((entry) => {
+              const actionLabel = entry.installed ? "更新" : "安装";
+              const showAction = !entry.installed || entry.updateAvailable;
+              const busy = marketBusyId === entry.id;
+              return (
+                <div className={`plugin-card market ${entry.compatible ? "" : "invalid"}`} key={entry.id}>
+                  <div className="plugin-main">
+                    <span className="plugin-icon">
+                      <Download size={16} />
+                    </span>
+                    <div className="plugin-info">
+                      <div className="plugin-title">
+                        <span>{entry.name}</span>
+                        <span className="plugin-version">v{entry.version}</span>
+                        {entry.publisher?.name ? (
+                          <span className="plugin-source">{entry.publisher.name}</span>
+                        ) : null}
+                      </div>
+                      <div className="plugin-id">{entry.id}</div>
+                      {entry.description ? <div className="plugin-desc">{entry.description}</div> : null}
+                      {entry.permissions.length ? (
+                        <div className="plugin-desc">权限声明：{entry.permissions.join("、")}</div>
+                      ) : null}
+                      {entry.installed ? (
+                        <div className="plugin-desc">
+                          已安装 v{entry.installedVersion}
+                          {entry.installedStatus === "active" ? " · 运行中" : ""}
+                          {entry.installedStatus === "disabled" ? " · 已停用" : ""}
+                        </div>
+                      ) : null}
+                      {!entry.compatible ? (
+                        <div className="plugin-error" role="alert">
+                          <AlertTriangle size={12} />
+                          <span>{entry.incompatibleReason || "当前版本不兼容"}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="plugin-actions">
+                      {showAction ? (
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          disabled={!entry.compatible || busy}
+                          onClick={() => void runMarketAction(entry)}
+                        >
+                          {busy ? <Spinner size={12} /> : null}
+                          {actionLabel}
+                        </button>
+                      ) : (
+                        <span className="plugin-status active">已是最新</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
     </>
   );
 }

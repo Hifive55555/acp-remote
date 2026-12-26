@@ -12,6 +12,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -21,6 +22,12 @@ import {
   PLUGIN_EVENT_SET,
 } from "./plugin-protocol.mjs";
 import { SecretStore } from "./plugin-secrets.mjs";
+import {
+  DEFAULT_PLUGIN_MARKET_URL,
+  downloadPluginPackage,
+  extractPluginPackage,
+  fetchMarketIndex,
+} from "./plugin-market.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
@@ -220,6 +227,8 @@ export class PluginManager {
     hostScriptPath,
     appVersion,
     secretCodec,
+    marketUrl,
+    fetchImpl,
     log,
     onChange,
   } = {}) {
@@ -229,6 +238,9 @@ export class PluginManager {
     this.officialPluginsDir = officialPluginsDir || null;
     this.hostScriptPath = hostScriptPath || join(__dirname, "plugin-host.mjs");
     this.appVersion = appVersion || readDefaultAppVersion();
+    this.marketUrl = marketUrl || DEFAULT_PLUGIN_MARKET_URL;
+    this.fetchImpl = typeof fetchImpl === "function" ? fetchImpl : null;
+    this.marketBusy = new Set();
     this.statePath = join(stateDir, "plugins.json");
     this.log = typeof log === "function" ? log : (level, pluginId, message) => {
       if (level === "error") console.error(`[plugin${pluginId ? ` ${pluginId}` : ""}] ${message}`);
@@ -386,6 +398,7 @@ export class PluginManager {
           warnings: validated.warnings || [],
           enabled: false,
           panels: [],
+          sidebar: [],
           status: valid ? "disabled" : "invalid",
           error: valid ? null : errors.join("; "),
         };
@@ -409,6 +422,7 @@ export class PluginManager {
       permissions: [...(plugin.permissions || [])],
       enabled: plugin.enabled,
       panels: (plugin.panels || []).map((panel) => ({ ...panel })),
+      sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
       valid: plugin.valid,
       status: plugin.status,
       error: plugin.error,
@@ -533,6 +547,259 @@ export class PluginManager {
     }
   }
 
+  async renderSidebar(pluginId, sidebarId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: "缺少侧栏组件 id" };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const view = await this.requestHost("sidebar.render", {
+        pluginId,
+        sidebarId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: "插件返回的侧栏数据无效" };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async sidebarAction(pluginId, sidebarId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: "缺少侧栏组件 id" };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: "插件不存在" };
+    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    try {
+      const result = await this.requestHost("sidebar.action", {
+        pluginId,
+        sidebarId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: "插件返回的操作结果无效" };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  marketFetchOptions() {
+    return this.fetchImpl ? { fetchImpl: this.fetchImpl } : {};
+  }
+
+  async listPluginMarket() {
+    try {
+      const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      const plugins = index.plugins.map((entry) => {
+        const installed = this.plugins.find((item) => item.id === entry.id) || null;
+        const installedParsed = installed ? parseSemver(installed.version) : null;
+        const entryParsed = parseSemver(entry.version);
+        const updateAvailable = Boolean(
+          installedParsed && entryParsed && compareSemver(installedParsed, entryParsed) < 0,
+        );
+        let compatible = true;
+        let incompatibleReason = null;
+        if (entry.apiVersion !== PLUGIN_API_VERSION) {
+          compatible = false;
+          incompatibleReason = `需要插件 API 版本 ${entry.apiVersion}，当前支持 ${PLUGIN_API_VERSION}`;
+        } else if (entry.engines?.acpRemote && !satisfiesVersion(this.appVersion, entry.engines.acpRemote)) {
+          compatible = false;
+          incompatibleReason = `需要 ACP Remote ${entry.engines.acpRemote}，当前为 ${this.appVersion}`;
+        }
+        return {
+          id: entry.id,
+          name: entry.name,
+          version: entry.version,
+          description: entry.description,
+          apiVersion: entry.apiVersion,
+          permissions: [...entry.permissions],
+          publisher: entry.publisher,
+          homepage: entry.homepage,
+          license: entry.license,
+          changelog: entry.changelog,
+          publishedAt: entry.publishedAt,
+          installed: Boolean(installed),
+          installedVersion: installed?.version || null,
+          enabled: Boolean(installed?.enabled),
+          installedStatus: installed?.status || null,
+          updateAvailable,
+          compatible,
+          incompatibleReason,
+        };
+      });
+      return {
+        ok: true,
+        marketUrl: this.marketUrl,
+        updatedAt: index.updatedAt,
+        warnings: index.warnings,
+        plugins,
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async installMarketPlugin(pluginId, { enable = true } = {}) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (this.marketBusy.has(pluginId)) {
+      return { ok: false, error: "该插件正在安装或更新中" };
+    }
+    this.marketBusy.add(pluginId);
+    let stagingDir = null;
+    try {
+      const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      const entry = index.plugins.find((item) => item.id === pluginId);
+      if (!entry) return { ok: false, error: "插件市场中不存在该插件" };
+      if (entry.apiVersion !== PLUGIN_API_VERSION) {
+        return {
+          ok: false,
+          error: `插件需要 API 版本 ${entry.apiVersion}，当前支持 ${PLUGIN_API_VERSION}`,
+        };
+      }
+      if (
+        entry.engines?.acpRemote &&
+        !satisfiesVersion(this.appVersion, entry.engines.acpRemote)
+      ) {
+        return {
+          ok: false,
+          error: `插件需要 ACP Remote ${entry.engines.acpRemote}，当前为 ${this.appVersion}`,
+        };
+      }
+      const existing = this.plugins.find((item) => item.id === pluginId) || null;
+      if (existing) {
+        const installedParsed = parseSemver(existing.version);
+        const entryParsed = parseSemver(entry.version);
+        if (installedParsed && entryParsed) {
+          const cmp = compareSemver(installedParsed, entryParsed);
+          if (cmp > 0) {
+            return { ok: false, error: `已安装更高版本 ${existing.version}` };
+          }
+          if (cmp === 0) {
+            return {
+              ok: true,
+              installed: false,
+              updated: false,
+              version: existing.version,
+              message: "已是最新版本",
+            };
+          }
+        }
+      }
+      mkdirSync(this.userPluginsDir, { recursive: true });
+      stagingDir = join(
+        this.userPluginsDir,
+        ".staging",
+        `${entry.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      );
+      mkdirSync(stagingDir, { recursive: true });
+      const archivePath = join(stagingDir, "package.tar.gz");
+      const downloaded = await downloadPluginPackage(
+        entry,
+        archivePath,
+        this.marketFetchOptions(),
+      );
+      const packageRoot = extractPluginPackage(archivePath, join(stagingDir, "extract"));
+      let manifestRaw;
+      try {
+        manifestRaw = JSON.parse(readFileSync(join(packageRoot, "plugin.json"), "utf8"));
+      } catch (error) {
+        throw new Error(
+          `插件包内 plugin.json 无效：${error?.message ? String(error.message) : String(error)}`,
+        );
+      }
+      const validated = validatePluginManifest(manifestRaw, {
+        dir: packageRoot,
+        appVersion: this.appVersion,
+      });
+      if (validated.errors.length) {
+        throw new Error(`插件包清单无效：${validated.errors.join("; ")}`);
+      }
+      const manifest = validated.manifest;
+      if (manifest.id !== entry.id) {
+        throw new Error(`插件包 id (${manifest.id}) 与市场条目 (${entry.id}) 不一致`);
+      }
+      if (manifest.version !== entry.version) {
+        throw new Error(`插件包版本 (${manifest.version}) 与市场条目 (${entry.version}) 不一致`);
+      }
+      let targetDir = join(this.userPluginsDir, entry.id);
+      if (existing) {
+        if (!isInside(this.userPluginsDir, existing.dir)) {
+          throw new Error(`同名插件已存在于其他目录：${existing.dir}`);
+        }
+        targetDir = existing.dir;
+      }
+      if (!isInside(this.userPluginsDir, targetDir)) {
+        throw new Error("插件安装路径超出用户插件目录");
+      }
+      let backupDir = null;
+      if (existsSync(targetDir)) {
+        backupDir = join(stagingDir, "previous");
+        renameSync(targetDir, backupDir);
+      }
+      try {
+        renameSync(packageRoot, targetDir);
+      } catch (error) {
+        if (backupDir && existsSync(backupDir) && !existsSync(targetDir)) {
+          try {
+            renameSync(backupDir, targetDir);
+          } catch {
+            /* keep the original error */
+          }
+        }
+        throw new Error(`安装插件失败：${error?.message ? String(error.message) : String(error)}`);
+      }
+      if (!Object.prototype.hasOwnProperty.call(this.enabled, entry.id) && enable) {
+        this.enabled[entry.id] = true;
+        this.saveState();
+      }
+      this.scan();
+      await this.restart();
+      return {
+        ok: true,
+        installed: true,
+        updated: Boolean(existing),
+        version: entry.version,
+        sha256: downloaded.sha256,
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    } finally {
+      this.marketBusy.delete(pluginId);
+      if (stagingDir) {
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+    }
+  }
+
+  async updateMarketPlugin(pluginId) {
+    const existing = this.plugins.find((item) => item.id === pluginId);
+    if (!existing) return { ok: false, error: "插件尚未安装" };
+    try {
+      const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      const entry = index.plugins.find((item) => item.id === pluginId);
+      if (!entry) return { ok: false, error: "插件市场中不存在该插件" };
+      const installedParsed = parseSemver(existing.version);
+      const entryParsed = parseSemver(entry.version);
+      if (installedParsed && entryParsed && compareSemver(installedParsed, entryParsed) >= 0) {
+        return { ok: true, updated: false, version: existing.version, message: "已是最新版本" };
+      }
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+    return this.installMarketPlugin(pluginId);
+  }
+
   emitEvent(name, payload) {
     if (this.disposed) return;
     if (!PLUGIN_EVENT_SET.has(name)) {
@@ -612,6 +879,7 @@ export class PluginManager {
       plugin.status = "failed";
       plugin.error = message;
       plugin.panels = [];
+      plugin.sidebar = [];
     }
     this.activeIds = new Set();
     this.pendingEvents = [];
@@ -688,6 +956,7 @@ export class PluginManager {
     for (const plugin of this.plugins) {
       if (!plugin.valid) continue;
       plugin.panels = [];
+      plugin.sidebar = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -828,10 +1097,20 @@ export class PluginManager {
                 description: typeof panel.description === "string" ? panel.description : "",
               }))
           : [];
+        plugin.sidebar = Array.isArray(result.sidebar)
+          ? result.sidebar
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
         plugin.panels = [];
+        plugin.sidebar = [];
       }
     }
     this.ready = true;

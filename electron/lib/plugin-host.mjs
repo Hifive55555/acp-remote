@@ -92,6 +92,36 @@ function makeContext(state) {
     warn: (...args) => emitLog(id, "warn", args),
     error: (...args) => emitLog(id, "error", args),
   });
+  const registerContribution = (kind, contribution) => {
+    if (!contribution || typeof contribution !== "object") {
+      throw new Error(`ctx.${kind}.register 需要一个${kind === "panels" ? "面板" : "侧栏组件"}对象`);
+    }
+    const contributionId =
+      typeof contribution.id === "string" && contribution.id ? contribution.id : "default";
+    const store = state[kind];
+    if (store.has(contributionId)) {
+      throw new Error(`${kind === "panels" ? "面板" : "侧栏组件"} id 重复：${contributionId}`);
+    }
+    if (typeof contribution.render !== "function") {
+      throw new Error(`${kind === "panels" ? "面板" : "侧栏组件"}必须提供 render 函数`);
+    }
+    const record = {
+      id: contributionId,
+      title:
+        typeof contribution.title === "string" && contribution.title
+          ? contribution.title
+          : contributionId,
+      description:
+        typeof contribution.description === "string" ? contribution.description : "",
+      render: contribution.render.bind(contribution),
+      action:
+        typeof contribution.action === "function" ? contribution.action.bind(contribution) : null,
+    };
+    store.set(contributionId, record);
+    return () => {
+      store.delete(contributionId);
+    };
+  };
   return Object.freeze({
     plugin: meta,
     logger,
@@ -129,24 +159,10 @@ function makeContext(state) {
         callCore(id, "conversations.rename", { conversationId, title }),
     }),
     panels: Object.freeze({
-      register(panel) {
-        if (!panel || typeof panel !== "object") throw new Error("ctx.panels.register 需要一个面板对象");
-        const panelId = typeof panel.id === "string" && panel.id ? panel.id : "default";
-        if (state.panels.has(panelId)) throw new Error(`面板 id 重复：${panelId}`);
-        if (typeof panel.render !== "function") throw new Error("面板必须提供 render 函数");
-        const record = {
-          id: panelId,
-          title: typeof panel.title === "string" && panel.title ? panel.title : panelId,
-          description: typeof panel.description === "string" ? panel.description : "",
-          render: panel.render.bind(panel),
-          action:
-            typeof panel.action === "function" ? panel.action.bind(panel) : null,
-        };
-        state.panels.set(panelId, record);
-        return () => {
-          state.panels.delete(panelId);
-        };
-      },
+      register: (panel) => registerContribution("panels", panel),
+    }),
+    sidebar: Object.freeze({
+      register: (contribution) => registerContribution("sidebar", contribution),
     }),
     secrets: Object.freeze({
       get: (key) => callCore(id, "secrets.get", { key }),
@@ -167,6 +183,7 @@ async function disposeState(state) {
   }
   state.handlers.clear();
   state.panels.clear();
+  state.sidebar.clear();
   state.active = false;
 }
 
@@ -182,6 +199,7 @@ async function loadPlugin(entry) {
     entry,
     handlers: new Map(),
     panels: new Map(),
+    sidebar: new Map(),
     cleanups: [],
     active: false,
   };
@@ -216,16 +234,17 @@ async function handleInit(msg) {
     try {
       await loadPlugin(entry);
       const loaded = plugins.get(entry.id);
+      const summarize = (map) =>
+        [...map.values()].map((item) => ({
+          id: item.id,
+          title: item.title,
+          description: item.description,
+        }));
       results.push({
         id,
         ok: true,
-        panels: loaded
-          ? [...loaded.panels.values()].map((panel) => ({
-              id: panel.id,
-              title: panel.title,
-              description: panel.description,
-            }))
-          : [],
+        panels: loaded ? summarize(loaded.panels) : [],
+        sidebar: loaded ? summarize(loaded.sidebar) : [],
       });
     } catch (error) {
       results.push({
@@ -243,17 +262,34 @@ async function handleRequest(msg) {
   const payload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
   try {
     const pluginId = typeof payload.pluginId === "string" ? payload.pluginId : "";
-    const panelId = typeof payload.panelId === "string" && payload.panelId ? payload.panelId : "default";
+    const kind =
+      msg.method === "sidebar.render" || msg.method === "sidebar.action" ? "sidebar" : "panels";
+    const itemId =
+      kind === "sidebar"
+        ? typeof payload.sidebarId === "string" && payload.sidebarId
+          ? payload.sidebarId
+          : "default"
+        : typeof payload.panelId === "string" && payload.panelId
+          ? payload.panelId
+          : "default";
     const state = plugins.get(pluginId);
     if (!state || !state.active) throw new Error(`插件未运行：${pluginId}`);
-    const panel = state.panels.get(panelId);
-    if (!panel) throw new Error(`插件面板不存在：${pluginId}/${panelId}`);
+    const item = state[kind].get(itemId);
+    if (!item) {
+      throw new Error(
+        `${kind === "sidebar" ? "侧栏组件" : "面板"}不存在：${pluginId}/${itemId}`,
+      );
+    }
     let result;
-    if (msg.method === "panel.render") {
-      result = await panel.render(payload.input && typeof payload.input === "object" ? payload.input : {});
-    } else if (msg.method === "panel.action") {
-      if (!panel.action) throw new Error(`面板不支持操作：${pluginId}/${panelId}`);
-      result = await panel.action(
+    if (msg.method === "panel.render" || msg.method === "sidebar.render") {
+      result = await item.render(payload.input && typeof payload.input === "object" ? payload.input : {});
+    } else if (msg.method === "panel.action" || msg.method === "sidebar.action") {
+      if (!item.action) {
+        throw new Error(
+          `${kind === "sidebar" ? "侧栏组件" : "面板"}不支持操作：${pluginId}/${itemId}`,
+        );
+      }
+      result = await item.action(
         payload.action && typeof payload.action === "object" ? payload.action : {},
         payload.input && typeof payload.input === "object" ? payload.input : {},
       );
