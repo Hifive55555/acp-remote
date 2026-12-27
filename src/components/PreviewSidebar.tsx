@@ -10,6 +10,7 @@ import {
   Info,
   PanelRightClose,
   RefreshCw,
+  X,
 } from "lucide-react";
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -44,11 +45,12 @@ const TREE_WIDTH_STORAGE_KEY = "acp-remote-preview-tree-width";
 const CodePreview = lazy(() => import("./CodePreview").then((module) => ({ default: module.CodePreview })));
 const PdfPreview = lazy(() => import("./PdfPreview").then((module) => ({ default: module.PdfPreview })));
 
-type FileState = {
+type PreviewTab = {
   path: string;
   loading: boolean;
   file?: WorkspaceFilePreview;
   error?: string | null;
+  markdownMode: "preview" | "source";
 };
 
 type NavigatorMode = "push" | "overlay" | "fill";
@@ -147,15 +149,22 @@ export function PreviewSidebar({
   const [rootLoading, setRootLoading] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [treeOpen, setTreeOpen] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [fileState, setFileState] = useState<FileState | null>(null);
-  const [markdownMode, setMarkdownMode] = useState<"preview" | "source">("preview");
+  const [tabs, setTabs] = useState<PreviewTab[]>([]);
+  const [activePath, setActivePath] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const treeGeneration = useRef(0);
   const fileGeneration = useRef(0);
+  const fileRequests = useRef<Record<string, number>>({});
+  const tabsRef = useRef<PreviewTab[]>([]);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const contentRowRef = useRef<HTMLDivElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const setTabsSynced = useCallback((updater: (previous: PreviewTab[]) => PreviewTab[]) => {
+    const next = updater(tabsRef.current);
+    tabsRef.current = next;
+    setTabs(next);
+  }, []);
 
   const navigatorMode: NavigatorMode =
     windowWidth < 768 || (rowWidth > 0 && rowWidth < TREE_FILL_BELOW)
@@ -192,6 +201,20 @@ export function PreviewSidebar({
       /* ignore */
     }
   }, [treeWidth]);
+
+  useEffect(() => {
+    const bar = tabBarRef.current;
+    if (!bar || !activePath) return;
+    const activeTab = Array.from(bar.querySelectorAll<HTMLElement>(".preview-tab")).find(
+      (element) =>
+        element.querySelector(".preview-tab-main")?.getAttribute("title") === activePath,
+    );
+    if (!activeTab) return;
+    const barRect = bar.getBoundingClientRect();
+    const tabRect = activeTab.getBoundingClientRect();
+    if (tabRect.left < barRect.left) bar.scrollLeft -= barRect.left - tabRect.left;
+    else if (tabRect.right > barRect.right) bar.scrollLeft += tabRect.right - barRect.right;
+  }, [activePath, tabs.length]);
 
   useEffect(
     () => () => {
@@ -241,48 +264,103 @@ export function PreviewSidebar({
     setLoadingDirs({});
     setTreeError(null);
     setTreeOpen(false);
-    setSelectedFile(null);
-    setFileState(null);
-    setMarkdownMode("preview");
+    setTabsSynced(() => []);
+    setActivePath(null);
     setCopied(false);
+    fileRequests.current = {};
     fileGeneration.current += 1;
     void reloadTree([""]);
     return () => {
       treeGeneration.current += 1;
       fileGeneration.current += 1;
     };
-  }, [conversation.id, reloadTree]);
+  }, [conversation.id, reloadTree, setTabsSynced]);
 
-  const openFile = useCallback(
-    async (filePath: string, { fromTree = true } = {}) => {
-      const generation = ++fileGeneration.current;
-      if (fromTree && navigatorMode === "fill") setTreeOpen(false);
-      setSelectedFile(filePath);
-      setMarkdownMode("preview");
-      setCopied(false);
-      setFileState({ path: filePath, loading: true, error: null });
+  const loadTabFile = useCallback(
+    async (filePath: string) => {
+      const generation = fileGeneration.current;
+      const requestId = (fileRequests.current[filePath] ?? 0) + 1;
+      fileRequests.current[filePath] = requestId;
+      setTabsSynced((previous) =>
+        previous.map((tab) =>
+          tab.path === filePath ? { ...tab, loading: true, error: null } : tab,
+        ),
+      );
       try {
         const result = await api.readWorkspaceFile(conversation.id, filePath);
         if (generation !== fileGeneration.current) return;
-        if (result.ok && result.file) {
-          setFileState({ path: filePath, loading: false, file: result.file, error: null });
-        } else {
-          setFileState({
-            path: filePath,
-            loading: false,
-            error: result.error || t("Failed to read file"),
-          });
-        }
+        if (fileRequests.current[filePath] !== requestId) return;
+        setTabsSynced((previous) =>
+          previous.map((tab) => {
+            if (tab.path !== filePath) return tab;
+            if (result.ok && result.file) {
+              return { ...tab, loading: false, file: result.file, error: null };
+            }
+            return {
+              ...tab,
+              loading: false,
+              file: undefined,
+              error: result.error || t("Failed to read file"),
+            };
+          }),
+        );
       } catch (error) {
         if (generation !== fileGeneration.current) return;
-        setFileState({
-          path: filePath,
-          loading: false,
-          error: errorText(error) || t("Failed to read file"),
-        });
+        if (fileRequests.current[filePath] !== requestId) return;
+        setTabsSynced((previous) =>
+          previous.map((tab) =>
+            tab.path === filePath
+              ? {
+                  ...tab,
+                  loading: false,
+                  file: undefined,
+                  error: errorText(error) || t("Failed to read file"),
+                }
+              : tab,
+          ),
+        );
       }
     },
-    [api, conversation.id, navigatorMode],
+    [api, conversation.id, setTabsSynced],
+  );
+
+  const openFile = useCallback(
+    (filePath: string, { fromTree = true } = {}) => {
+      if (fromTree && navigatorMode === "fill") setTreeOpen(false);
+      const existing = tabsRef.current.some((tab) => tab.path === filePath);
+      if (!existing) {
+        setTabsSynced((previous) => [
+          ...previous,
+          { path: filePath, loading: true, error: null, markdownMode: "preview" },
+        ]);
+      }
+      setActivePath(filePath);
+      setCopied(false);
+      if (!existing) void loadTabFile(filePath);
+    },
+    [loadTabFile, navigatorMode, setTabsSynced],
+  );
+
+  const activateTab = useCallback((filePath: string) => {
+    setActivePath(filePath);
+    setCopied(false);
+  }, []);
+
+  const closeTab = useCallback(
+    (filePath: string) => {
+      const current = tabsRef.current;
+      const index = current.findIndex((tab) => tab.path === filePath);
+      if (index < 0) return;
+      const remaining = current.filter((tab) => tab.path !== filePath);
+      setTabsSynced(() => remaining);
+      // Invalidate any in-flight read without reusing its request id later.
+      fileRequests.current[filePath] = (fileRequests.current[filePath] ?? 0) + 1;
+      setActivePath((active) => {
+        if (active !== filePath) return active;
+        return remaining[index]?.path ?? remaining[index - 1]?.path ?? null;
+      });
+    },
+    [setTabsSynced],
   );
 
   const openFileRef = useRef(openFile);
@@ -343,7 +421,7 @@ export function PreviewSidebar({
   const refresh = () => {
     setLoadingDirs({});
     void reloadTree(["", ...Array.from(expanded)]);
-    if (selectedFile) void openFile(selectedFile, { fromTree: false });
+    for (const tab of tabsRef.current) void loadTabFile(tab.path);
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -447,11 +525,11 @@ export function PreviewSidebar({
             type="button"
             role="treeitem"
             aria-level={depth + 1}
-            aria-selected={selectedFile === entry.path}
-            className={`preview-tree-row ${selectedFile === entry.path ? "selected" : ""}`}
+            aria-selected={activePath === entry.path}
+            className={`preview-tree-row ${activePath === entry.path ? "selected" : ""}`}
             style={{ paddingLeft: 10 + depth * 14 }}
             aria-expanded={isDirectory ? isOpen : undefined}
-            aria-current={selectedFile === entry.path ? "true" : undefined}
+            aria-current={activePath === entry.path ? "true" : undefined}
             title={entry.path}
             onClick={() => {
               if (isDirectory) toggleDirectory(entry);
@@ -477,14 +555,26 @@ export function PreviewSidebar({
       );
     });
 
-  const file = fileState?.file;
+  const activeTab = activePath
+    ? tabs.find((tab) => tab.path === activePath) ?? null
+    : null;
+  const file = activeTab?.file;
   const showMarkdown = Boolean(file?.kind === "text" && isMarkdownPath(file.path));
+  const markdownMode = activeTab?.markdownMode ?? "preview";
   const isMarkdownPreview = showMarkdown && markdownMode === "preview";
-  const currentPath = file?.path || selectedFile || "";
+  const currentPath = activeTab?.path ?? "";
   const metadata = useMemo(() => {
     if (!file) return "";
     return `${file.path} · ${formatFileSize(file.size)}`;
   }, [file]);
+  const setActiveMarkdownMode = (mode: "preview" | "source") => {
+    if (!activePath) return;
+    setTabsSynced((previous) =>
+      previous.map((tab) =>
+        tab.path === activePath ? { ...tab, markdownMode: mode } : tab,
+      ),
+    );
+  };
 
   return (
     <aside
@@ -505,7 +595,7 @@ export function PreviewSidebar({
       ) : null}
       <div className="preview-topbar">
         <div className="preview-topbar-info">
-          {selectedFile ? (
+          {activeTab ? (
             <>
               <div className="preview-topbar-title">
                 <span className="preview-topbar-name" title={currentPath}>
@@ -538,7 +628,7 @@ export function PreviewSidebar({
                 type="button"
                 className={markdownMode === "preview" ? "active" : ""}
                 aria-pressed={markdownMode === "preview"}
-                onClick={() => setMarkdownMode("preview")}
+                onClick={() => setActiveMarkdownMode("preview")}
               >
                 {t("Preview")}
               </button>
@@ -546,7 +636,7 @@ export function PreviewSidebar({
                 type="button"
                 className={markdownMode === "source" ? "active" : ""}
                 aria-pressed={markdownMode === "source"}
-                onClick={() => setMarkdownMode("source")}
+                onClick={() => setActiveMarkdownMode("source")}
               >
                 {t("Source")}
               </button>
@@ -566,8 +656,8 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn"
-            title={t("Refresh file list and current file")}
-            aria-label={t("Refresh file list and current file")}
+            title={t("Refresh file list and open files")}
+            aria-label={t("Refresh file list and open files")}
             onClick={refresh}
             disabled={rootLoading}
           >
@@ -595,23 +685,68 @@ export function PreviewSidebar({
         </div>
       </div>
 
+      {tabs.length > 0 ? (
+        <div
+          ref={tabBarRef}
+          className="preview-tabbar"
+          role="tablist"
+          aria-label={t("Open files")}
+        >
+          {tabs.map((tab) => {
+            const active = tab.path === activePath;
+            const name = tab.file?.name || fileNameOf(tab.path);
+            return (
+              <div
+                key={tab.path}
+                role="presentation"
+                className={`preview-tab ${active ? "active" : ""}`}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  className="preview-tab-main"
+                  aria-selected={active}
+                  aria-busy={tab.loading || undefined}
+                  title={tab.path}
+                  onClick={() => activateTab(tab.path)}
+                >
+                  <span className="preview-tab-name">{name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="preview-tab-close"
+                  title={t("Close tab")}
+                  aria-label={t("Close {name}", { name })}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    closeTab(tab.path);
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
       <div className="preview-content-row" ref={contentRowRef}>
         <div className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}>
-          {selectedFile ? (
+          {activeTab ? (
             <div className="preview-file-view" key={currentPath}>
-              {fileState?.loading ? (
+              {activeTab.loading ? (
                 <div className="preview-content-state">
                   <Spinner size={16} />
                   {t("Reading file…")}
                 </div>
-              ) : fileState?.error ? (
+              ) : activeTab.error ? (
                 <div className="preview-content-state error" role="alert">
                   <AlertTriangle size={16} />
-                  <div>{fileState.error}</div>
+                  <div>{activeTab.error}</div>
                   <button
                     type="button"
                     className="btn sm"
-                    onClick={() => void openFile(currentPath, { fromTree: false })}
+                    onClick={() => void loadTabFile(currentPath)}
                   >
                     {t("Retry")}
                   </button>
