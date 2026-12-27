@@ -642,15 +642,22 @@ export type PluginMarketEntry = {
   incompatibleReason: string | null;
 };
 
+export type PluginPanelFieldOption = {
+  value: string;
+  label: string;
+};
+
 export type PluginPanelField = {
   name: string;
   label: string;
-  type?: "text" | "password" | "textarea";
+  type?: "text" | "password" | "textarea" | "select";
   placeholder?: string;
   value?: string;
   required?: boolean;
   hint?: string;
   rows?: number;
+  /** Choices for `type: "select"`; values are plain strings. */
+  options?: PluginPanelFieldOption[];
 };
 
 export type PluginPanelControl = {

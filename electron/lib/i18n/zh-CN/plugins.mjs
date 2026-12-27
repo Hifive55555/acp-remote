@@ -298,6 +298,18 @@ export default {
   "Failed to encrypt plugin secret; storing it in plaintext locally instead: {error}":
     "加密插件密钥失败，改为本地明文存储：{error}",
 
+  // Per-plugin storage (ctx.storage)
+  "PluginStorage requires dir": "PluginStorage 需要 dir",
+  "Invalid plugin id: {pluginId}": "插件 id 无效：{pluginId}",
+  "Invalid plugin storage key: {key} (must be 1-120 characters without control characters)":
+    "插件存储 key 无效：{key}（必须为 1–120 个字符且不含控制字符）",
+  "Plugin storage value must be JSON-serializable": "插件存储值必须可 JSON 序列化",
+  'Plugin storage for "{pluginId}" exceeds the 1 MiB limit ({bytes} bytes)':
+    "插件「{pluginId}」的存储超过 1 MiB 上限（{bytes} 字节）",
+  "Unable to read plugin storage for {pluginId}: {error}": "无法读取插件「{pluginId}」的存储：{error}",
+  "Invalid plugin storage file format": "插件存储文件格式无效",
+  "Failed to save plugin storage for {pluginId}: {error}": "保存插件「{pluginId}」的存储失败：{error}",
+
   // Theme contributions
   "ctx.themes.register requires a plain object": "ctx.themes.register 需要一个普通对象",
   "Invalid theme pack id: {id} (must match {pattern})":
