@@ -236,6 +236,12 @@ test("session/load replay updates are forwarded before the create response", { t
   });
   assert.equal(created.nativeSessionId, "hs-session-1");
   assert.equal(created.configOptions[0].currentValue, "stability-model");
+  assert.equal(created.availableCommandsVersion, 0);
+  assert.equal(created.availableCommands.length, 256);
+  assert.deepEqual(created.availableCommands[0], {
+    name: "review:$plan", description: "d".repeat(512), input: { hint: "h".repeat(256) },
+  });
+  assert.equal(created.availableCommands[1].name, "cmd0");
   const replayed = host.notifications.find(
     (n) =>
       n.method === "session.event" &&

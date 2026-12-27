@@ -56,9 +56,7 @@
   --warn: oklch(0.53 0.15 70);
   --info: oklch(0.52 0.14 250);
   --violet: oklch(0.54 0.17 295);
-  /* Banana yellow accent used by plugin-contributed connections. */
-  --banana: oklch(0.82 0.17 96);
-  --banana-foreground: oklch(0.24 0.04 90);
+  --plugin-accent-lightness: 0.52;
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 5%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 9%), 0 1px 3px oklch(0 0 0 / 6%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 18%), 0 4px 12px oklch(0 0 0 / 8%);
@@ -88,8 +86,7 @@
   --warn: oklch(0.78 0.15 75);
   --info: oklch(0.72 0.13 250);
   --violet: oklch(0.74 0.15 295);
-  --banana: oklch(0.88 0.16 98);
-  --banana-foreground: oklch(0.2 0.04 90);
+  --plugin-accent-lightness: 0.75;
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 30%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 45%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 60%);
@@ -405,7 +402,16 @@ textarea {
 .conn-icon-btn[data-tone="3"] {
   --conn-accent: var(--warn);
 }
+.conn-icon-btn.plugin-conn,
+.sidebar-plugin-card {
+  /* Keep each plugin's hue at the same lightness as native connection icons. */
+  --plugin-foreground: oklch(from var(--plugin-accent, var(--info)) var(--plugin-accent-lightness) min(c, 0.16) h);
+}
+.conn-icon-btn.plugin-conn {
+  --conn-accent: var(--plugin-foreground);
+}
 .conn-icon-btn:hover:not(:disabled),
+.conn-icon-btn.active,
 .conn-icon-btn.open {
   filter: brightness(1.04);
   border-color: var(--conn-accent, var(--border-strong));
@@ -417,20 +423,6 @@ textarea {
 }
 .conn-icon-btn.connecting {
   opacity: 0.85;
-}
-.conn-icon-btn.plugin-conn {
-  --conn-accent: var(--banana);
-  color: var(--banana-foreground);
-  border-color: color-mix(in oklab, var(--banana) 55%, var(--border));
-  background: color-mix(in oklab, var(--banana) 28%, var(--card));
-}
-.conn-icon-btn.plugin-conn.active {
-  border-color: var(--banana);
-  background: color-mix(in oklab, var(--banana) 50%, var(--card));
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--banana) 35%, transparent);
-}
-.conn-icon-btn.plugin-conn .conn-status-dot.online {
-  background: var(--banana);
 }
 .conn-status-dot {
   position: absolute;
@@ -4033,10 +4025,6 @@ summary:focus-visible {
   min-width: 0;
 }
 
-.sidebar-plugin-card .sidebar-plugin-title {
-  color: color-mix(in oklab, var(--plugin-accent) 75%, var(--foreground));
-}
-
 .sidebar-plugin-head {
   display: flex;
   align-items: center;
@@ -4044,7 +4032,26 @@ summary:focus-visible {
   gap: 6px;
 }
 
+.sidebar-plugin-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  min-height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.sidebar-plugin-toggle svg {
+  flex: none;
+}
+
 .sidebar-plugin-title {
+  color: var(--plugin-foreground);
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 600;
   min-width: 0;
@@ -4066,6 +4073,7 @@ summary:focus-visible {
   color: var(--muted-foreground);
 }
 
+.sidebar-plugin-toggle:hover,
 .sidebar-plugin-refresh:hover:not(:disabled) {
   background: var(--sidebar-accent, var(--muted));
   color: var(--foreground);

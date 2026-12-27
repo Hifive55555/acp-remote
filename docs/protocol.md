@@ -84,7 +84,7 @@
 
 | 通知 | params | 说明 |
 | --- | --- | --- |
-| `session.event` | `{sessionId, turnId, update}` | Harness 的 ACP 会话事件。`sessionId` 是 `session.create` 返回的 Host 会话 id；`turnId` 是当前回合 id，回合外可能为 `null`；`update` 是 ACP `session/update` 的载荷。客户端已处理的 `sessionUpdate`：`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`、`usage_update`、`config_option_update`、`current_mode_update`；另会把 `quota/status_update`、`auth/status_update` 作为 `{sessionUpdate:"quota/status_update", ...}` 透传。不认识的 `sessionUpdate` 客户端忽略。 |
+| `session.event` | `{sessionId, turnId, update}` | Harness 的 ACP 会话事件。`sessionId` 是 `session.create` 返回的 Host 会话 id；`turnId` 是当前回合 id，回合外可能为 `null`；`update` 是 ACP `session/update` 的载荷。客户端已处理的 `sessionUpdate`：`agent_message_chunk`、`agent_thought_chunk`、`tool_call`、`tool_call_update`、`plan`、`usage_update`、`config_option_update`、`current_mode_update`、`available_commands_update`；另会把 `quota/status_update`、`auth/status_update` 作为 `{sessionUpdate:"quota/status_update", ...}` 透传。不认识的 `sessionUpdate` 客户端忽略。 |
 | `session.permission` | `{sessionId, turnId, requestId, toolCall, options}` | Harness 通过 ACP `session/request_permission` 请求工具审批。`requestId` 是 Host 生成的 UUID，客户端回复 `session.permissionReply` 时使用。`toolCall` 为 `{toolCallId, title, kind, status, rawInput}`（`rawInput` 是截断到 4000 字符的 JSON 字符串或 `null`；缺省 `title: "请求权限"`、`kind: "other"`）；`options` 为 `[{optionId, name, kind}]`，只保留带字符串 `optionId` 的项。 |
 | `session.question` | `{sessionId, turnId, requestId, mode, message, requestedSchema, toolCallId}` | Harness 通过 ACP `elicitation/create`（`mode: "form"`）请求用户填写/选择答案。`requestId` 是 Host 生成的 UUID，客户端回复 `session.questionReply` 时使用；`requestedSchema` 是校验过的 ACP `ElicitationSchema`（`type: "object"` 且带 `properties`，JSON 长度上限 256 KB）；`toolCallId` 可关联到工具调用。仅当客户端在 `hello` 里声明 `elicitation.form` 时才发给 Harness（见 §3.5）。 |
 | `session.interactionClosed` | `{sessionId, requestId}` | 一个尚未回复的 `session.permission` 或 `session.question` 被撤销：Harness 用 `$/cancel_request` 收回请求、回合结束/失败时 Host 清理，或 Harness 退出。客户端应移除对应卡片；之后再用同一 `requestId` 回复会得到 `ENOENT`。 |
@@ -176,6 +176,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
     "capabilities": {
       "localExec": { "shell": "bash" },
       "clientBridge": true,
+      "promptAttachments": true,
       "processTreeKill": true,
       "mount": true
     },
@@ -229,10 +230,11 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | --- | --- | --- |
 | `localExec.shell` | string | Host 本机默认 shell 名：`bash`（非 Windows）或 `powershell`（Windows）。目前仅声明，不代表 Host 会代客户端执行命令。 |
 | `clientBridge` | boolean | Host 是否支持 `acp_remote_a` 桥接工具（向客户端发 `bridge.*` RPC）。本版本恒为 `true`。 |
+| `promptAttachments` | boolean | 仅当 Host 明确返回 `true`，客户端才能发送 `session.prompt.attachments`。可用的附件类型还取决于会话所用的 Harness（见 §4.9）。 |
 | `processTreeKill` | boolean | Host 是否能结束整棵进程树。本版本恒为 `true`：POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`、宽限期后 `SIGKILL`；Windows 上用 `taskkill /pid <pid> /T /F`（异步执行，不阻塞事件循环）。 |
 | `mount` | boolean | Host 是否能作为 B 端挂载 A 的工作区。**只有 `platform === "linux"` 且 `PATH` 上找到 `sshfs` 时为 `true`**；Windows / macOS 或缺少 `sshfs` 的 Linux 主机为 `false`。 |
 
-规范要求（v2 Host，0.5.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（四个字段齐全，布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
+规范要求（v2 Host，0.5.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
 
 ### 3.5 能力协商当前如何生效
 
@@ -396,6 +398,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   "nativeSessionId": "ACP 会话 id",
   "agentInfo": { "...": "ACP initialize 返回的 agentInfo" },
   "capabilities": { "...": "ACP initialize 返回的 agentCapabilities" },
+  "availableCommands": [{ "name": "review", "description": "审查代码", "input": { "hint": "文件路径" } }],
+  "availableCommandsVersion": 0,
   "configOptions": [{ "id": "model", "name": "模型", "type": "select", "currentValue": "...", "choices": [] }],
   "initResult": { "...": "ACP initialize 原始结果" },
   "bridge": { "id": "b-<uuid>", "tools": ["a_shell", "a_read_file", "a_write_file", "a_list_dir"] }
@@ -404,16 +408,23 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - `bridge` 在 `clientBridge: false` 或 MCP 端点启动失败时为 `null`；MCP 端点启动失败不会留下无效 URL，下次 `session.create` 会重试监听。
 - `configOptions` 已由 Host 归一化：`id/name/type/currentValue/choices[{value,name,description}]`，分组选项会展平成 `组名 · 项名`。
+- `availableCommands` 是新建或恢复会话时收到的最后一份命令列表。若尚无通知，使用建会响应中的同名字段。两者都没有时省略该字段，显式空数组表示清空命令。Host 最多按 4 个原生会话 id 暂存命令，只返回与当前会话匹配的列表。每份列表最多 256 条，按名称去重。名称不可为空或含空白、控制字符，最多 128 字符。描述和可选的 `input.hint` 分别截取前 512 和 256 字符。
+- 会话建立后，Host 通过 `session.event` 转发 `{sessionUpdate:"available_commands_update", availableCommands, availableCommandsVersion}`。版本号从创建结果的 0 开始，每次更新加 1，仅在同一 Host 会话内比较。即使 `turnId` 为 `null`，也应按新版本替换整个列表，空列表即清空。
 - **环境变量合并**（低 → 高）：Host 进程环境（含启动时加载的 `~/.acp-remote/env`） < Harness 的 `env` < `onlyA.env`（仅 `envAllow === "A"`） < 本次请求的 `env`。Harness 进程启动后环境不可变；Host 不把这些值写入日志或落盘。
 - **only-A patch 副作用**：每次 `envAllow === "A"` 的会话启动前，Host 都会创建/刷新 `~/.acp-remote/patches/only-a.yml`（禁用 DSH 原生工具插件的 profile overlay）；该文件由 Host 维护，不随插件同步，也不写入插件目录。Host 不按 Harness `kind` 判断，也不会自动向 Harness 参数追加 `--patch`；需要该 overlay 的 Harness 应在 `onlyA.args` 中用 `$HOME` 引用它（官方 `official.harness-dsh` 即如此）。
 - **错误**：`EINVAL`（缺参数、cwd 无法创建、`env` 非对象）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
 
 ### 4.9 `session.prompt`
 
-- **params**：`{sessionId, text, turnId?}`。`text` 去空白后不能为空；`turnId` 可省略，Host 生成 UUID。
+- **params** 为 `{sessionId, text?, attachments?, turnId?}`。至少提供一段非空白文本或一个附件。省略 `turnId` 时由 Host 生成 UUID。
+- **附件**为 `{name, mimeType, data}[]`。仅传文件名，最长 255 字符，禁止路径分隔符、控制字符和 `.`、`..`。所有文件的 `data` 均为非空标准 base64，包含必要的尾部填充。每次最多 4 个文件，解码后合计不超过 2 MiB，其中文本合计不超过 256 KiB。
+- **ACP 内容块**按正文、附件的顺序发送。正文非空时，原样放在第一个 `text` 块，保留斜杠命令。Host 根据 `session.create` 结果里的 `capabilities.promptCapabilities` 选择附件块，只有布尔值 `true` 表示支持。
+  - `text/plain` 必须为 UTF-8 且无 NUL。支持 `embeddedContext` 时发送 `resource.text`，否则将文件名、正文及结束标记放在单独的 `text` 块。
+  - `application/pdf` 需要 `embeddedContext`，发送 `resource.blob`。内嵌资源使用 `acp-attachment://<uuid>/<编码后的文件名>`，Host 不在工作区写入附件。
+  - PNG、JPEG、GIF、WebP 图片需要 `image` 能力。WAV、MPEG、Ogg、MP4 音频需要 `audio` 能力。图片和音频块均携带 `mimeType` 和 `data`。
 - **result**：`{turnId, stopReason}`；`stopReason` 来自 ACP 回合结果（如 `end_turn`、`cancelled`），可能为 `null`。
 - **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时（成功、失败或取消）把该回合残留的权限与提问请求以 `cancelled` 回复给 Harness，并给客户端发 `session.interactionClosed`。Host 等 ACP 结果的上限为 30 分钟（`ACP_REMOTE_PROMPT_TIMEOUT_MS`）：超时后先向 Harness 发 ACP `session/cancel`，再最多等 30 秒（`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`）让 Harness 回复；Harness 确认回复 `EACP_TIMEOUT`，仍未回复也返回 `EACP_TIMEOUT`，但该会话保持占用（返回 `EBUSY`）直到 Harness 真正回复或进程退出，避免旧回合与新回合重叠。Harness 中途退出返回 `EACP_DISCONNECTED`。
-- **错误**：`ENOENT`（会话不存在）、`EINVAL`（空消息）、`EBUSY`、`EACP_TIMEOUT`、`EACP_DISCONNECTED`、`EACP_RPC`、`EACP`。
+- **错误**包括 `ENOENT`（会话不存在）、`EINVAL`（消息为空或附件无效、超限）、`EUNSUPPORTED`（Harness 未声明所需能力）、`EBUSY`、`EACP_TIMEOUT`、`EACP_DISCONNECTED`、`EACP_RPC`、`EACP`。
 
 ### 4.10 `session.cancel`
 
@@ -491,7 +502,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - **客户端 → Host 的 `clientCapabilities`**：缺失、`null`、数组或非对象 → Host 忽略（`null`/数组/非对象会写一条 stderr 诊断），`hello` 仍成功；对象中的未知字段被静默忽略；Host 只读取 `elicitation.form`（缺失/非对象按不支持提问处理）。
 - **Host → 客户端的 `protocol`**：缺失或不是整数 → 视为 `null`（按 legacy 处理）；任何整数（包括 `0`、`1`、`>2`）都原样保留，不报错。
-- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，也不会新增限制。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount` 四个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
+- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments` 五个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
 - **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。
 - **Harness 项的新增字段**：`source: "plugin"`、`pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等对旧客户端是未知字段，按未知字段忽略（`onlyA` 由 Host 应用，不依赖客户端理解）；`secrets` 只有新客户端会解析并转为 `session.create.env`。
 - **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 16 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
@@ -527,7 +538,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
   - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}}, elicitation?:{form:{}}}`（仅当客户端在 `hello` 声明 `elicitation.form` 时带 `elicitation`），`clientInfo: {name:"acp-remote", version:"0.5.0"}`；
   - `session/new`：`{cwd, mcpServers}`（`mcpServers` 里是本会话的 `acp_remote_a` HTTP 端点）；
   - `session/resume` 或 `session/load`（按 Harness 在 `agentCapabilities` 里声明的能力选择）。Host 在发请求前就设置 ACP 会话 id，`session/load` 在响应前重放的 `session/update` 历史事件会正常转发为 `session.event`；
-  - `session/prompt`：`{sessionId, prompt:[{type:"text", text}]}`；
+  - `session/prompt` 发送 `{sessionId, prompt:[...]}`，内容块见 §4.9。
   - `session/set_config_option`：`{sessionId, configId, value, type?}`；
   - `session/close`（关闭会话时发送并等待响应，3 秒超时；超时后继续终止进程树）。
 - Host 发出的 ACP 通知：`session/cancel`。

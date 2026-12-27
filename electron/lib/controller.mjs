@@ -398,7 +398,7 @@ const CONTEXT_INJECTION_OMITTED = "（更早的记录已省略）";
 const CONTEXT_CARRY_ON_SEND_NOTE = "发送消息时会把此前的对话记录作为背景上下文带入";
 
 function contextEntryForMessage(message) {
-  if (!message || typeof message !== "object") return null;
+  if (!message || typeof message !== "object" || message.slashCommand) return null;
   if (message.role === "user") {
     const text = typeof message.text === "string" ? message.text.trim() : "";
     return text ? { label: "用户", text } : null;
@@ -723,6 +723,52 @@ function appendBoundedText(block, field, chunk, limit) {
   block[field] = combined.length > limit ? truncateDisplayText(combined, limit) : combined;
 }
 
+// A Host can publish command changes in the same read as the create
+// response, before its awaiting continuation has registered the session.
+function commandSnapshot(source) {
+  const availableCommands = [];
+  if (Array.isArray(source.availableCommands)) {
+    for (const command of source.availableCommands.slice(0, 256)) {
+      const name = command?.name;
+      if (typeof name !== "string" || !name || name.length > 128 || /[\s\x00-\x1f\x7f]/.test(name)) continue;
+      const description = typeof command.description === "string" ? command.description.slice(0, 512) : "";
+      const hint = command.input?.hint;
+      availableCommands.push({ name, description, ...(typeof hint === "string" && { input: { hint: hint.slice(0, 256) } }) });
+    }
+  }
+  return {
+    availableCommands,
+    availableCommandsVersion: Number.isSafeInteger(source.availableCommandsVersion) ? source.availableCommandsVersion : 0,
+  };
+}
+
+function sessionComposerState(rt, result) {
+  const early = rt.pendingCommands?.get(result.sessionId);
+  rt.pendingCommands?.delete(result.sessionId);
+  const initial = commandSnapshot(result);
+  if (!Array.isArray(result.availableCommands)) initial.availableCommands = undefined;
+  const caps = result.capabilities?.promptCapabilities;
+  return {
+    ...(early && early.availableCommandsVersion >= initial.availableCommandsVersion ? early : initial),
+    promptCapabilities: {
+      attachments: rt.info?.capabilities?.promptAttachments === true,
+      image: caps?.image === true,
+      audio: caps?.audio === true,
+      embeddedContext: caps?.embeddedContext === true,
+    },
+  };
+}
+
+function checkPromptCapabilities(caps, attachments) {
+  if (!attachments.length) return;
+  if (!caps?.attachments) throw new Error("当前 Host 不支持附件，请重新连接并更新 Host");
+  for (const { mimeType } of attachments) {
+    if (mimeType.startsWith("image/") && !caps.image) throw new Error("当前会话不支持图片附件");
+    if (mimeType.startsWith("audio/") && !caps.audio) throw new Error("当前会话不支持音频附件");
+    if (mimeType === "application/pdf" && !caps.embeddedContext) throw new Error("当前会话不支持 PDF 附件");
+  }
+}
+
 export class Controller extends EventEmitter {
   constructor({
     statePath,
@@ -781,6 +827,7 @@ export class Controller extends EventEmitter {
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
+    this.deletingConversations = new WeakSet();
     /** profileId -> monotonic counter invalidating in-flight connectProfile calls. */
     this.connectGenerations = new Map();
     /** convId -> host session id whose harness exited; remembered for a later delete. */
@@ -1376,6 +1423,8 @@ export class Controller extends EventEmitter {
         : classifyError(conv.error, conv.errorCode || null)
       : null;
     copy.hostSessionActive = Boolean(rt?.hostSessionId);
+    copy.availableCommands = rt?.availableCommands;
+    copy.promptCapabilities = rt?.promptCapabilities;
     copy.running = Boolean(rt?.running);
     copy.blockedReason = this.conversationBlockedReason(conv);
     const count = this.conversationMessageCount(conv);
@@ -1524,6 +1573,8 @@ export class Controller extends EventEmitter {
           : classifyError(conv.error, conv.errorCode || null)
         : null,
       hostSessionActive: Boolean(rt?.hostSessionId),
+      availableCommands: rt?.availableCommands,
+      promptCapabilities: rt?.promptCapabilities,
       running: Boolean(rt?.running),
       blockedReason: this.conversationBlockedReason(conv),
       messageCount: messages.length,
@@ -1900,7 +1951,9 @@ export class Controller extends EventEmitter {
         return cancelledResult();
       }
       rt.agent = agent;
-      agent.on("notification", (msg) => this.onHostNotification(entry.id, msg));
+      agent.on("notification", (msg) => {
+        if (isCurrent() && rt.agent === agent) this.onHostNotification(entry.id, msg);
+      });
       agent.on("rpc", (msg) => this.onHostRpc(agent, entry.id, msg));
       agent.on("exit", (info) => this.onAgentExit(entry.id, info, agent));
       agent.start();
@@ -2431,6 +2484,7 @@ export class Controller extends EventEmitter {
       conv.statusText = null;
       conv.updatedAt = nowIso();
       this.runtime.set(id, {
+        ...sessionComposerState(rt, result),
         hostSessionId: result.sessionId,
         turnId: null,
         running: false,
@@ -2487,6 +2541,12 @@ export class Controller extends EventEmitter {
     }
     if (this.syncConversationHarness(conv, rt)) this.flush();
     const profileId = conv.profileId;
+    const agent = rt.agent;
+    const startupError = () => {
+      if (this.deletingConversations.has(conv) || this.findConversation(conv.id) !== conv) return "会话已删除";
+      if (this.runtime.get(conv.id) !== state || this.connectionFor(profileId)?.agent !== agent) return "会话已断开";
+      return null;
+    };
     const storedEntry = nativeSessionEntry(conv, profileId);
     const storedWatermark = normalizeWatermark(storedEntry?.watermark, 0);
     conv.nativeSessionId = conv.nativeSessionId || storedEntry?.nativeSessionId || null;
@@ -2498,33 +2558,36 @@ export class Controller extends EventEmitter {
       if (usesWorkspaceMount(conv)) await this.ensureWorkspaceMount(rt, conv);
       let result;
       let resumed = false;
+      const interrupted = startupError();
+      if (interrupted) throw new Error(interrupted);
       if (conv.nativeSessionId) {
         try {
-          result = await rt.agent.request(
+          result = await agent.request(
             "session.create",
             sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }, sessionEnv),
             SESSION_CREATE_TIMEOUT_MS,
           );
           resumed = true;
-        } catch {
+        } catch (error) {
+          if (startupError()) throw error;
           result = null;
         }
       }
       if (!result) {
-        result = await rt.agent.request(
+        result = await agent.request(
           "session.create",
           sessionCreateParams(conv, {}, sessionEnv),
           SESSION_CREATE_TIMEOUT_MS,
         );
-        if (conv.nativeSessionId) {
-          this.pushSystemMessage(conv, `旧会话无法恢复，已新建一个远程会话；${CONTEXT_CARRY_ON_SEND_NOTE}。`);
-        }
       }
-      if (!this.findConversation(conv.id)) {
-        // The conversation was deleted while its harness session was starting;
-        // do not leave the session/process behind on the Host.
-        await rt.agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
-        throw new Error("会话已删除");
+      const aborted = startupError();
+      if (aborted) {
+        // A deleted or disconnected conversation must not be resurrected.
+        await agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
+        throw new Error(aborted);
+      }
+      if (!resumed && conv.nativeSessionId) {
+        this.pushSystemMessage(conv, `旧会话无法恢复，已新建一个远程会话；${CONTEXT_CARRY_ON_SEND_NOTE}。`);
       }
       // A resumed native session keeps whatever history it already knows; a
       // freshly created one knows nothing, so its profile must re-inject it.
@@ -2536,30 +2599,28 @@ export class Controller extends EventEmitter {
         watermark: resumed ? storedWatermark : 0,
         harnessKind: conv.harnessKind || storedEntry?.harnessKind || null,
       });
-      if (Array.isArray(result.configOptions) && result.configOptions.length) {
+      if (Array.isArray(result.configOptions)) {
         conv.configOptions = result.configOptions;
       }
-      if (result.agentInfo) conv.agentInfo = result.agentInfo;
+      conv.agentInfo = result.agentInfo || null;
       conv.status = "idle";
       conv.statusText = null;
       clearConversationError(conv);
-      const previousEntry = this.runtime.get(conv.id);
-      const entry = {
-        ...(previousEntry || {}),
+      // Preserve the startup claim, including a cancellation while awaiting the Host.
+      const entry = Object.assign(state || {}, {
+        ...sessionComposerState(rt, result),
         hostSessionId: result.sessionId,
         turnId: null,
         running: false,
-        // Keep the startup claim's flags until sendPrompt() consumes them, so
-        // cancelTurn() during startup stays observable across this handoff.
-        starting: Boolean(previousEntry?.starting),
         bridgeId: result.bridge?.id || null,
         profileId,
-      };
+      });
       this.runtime.set(conv.id, entry);
       this.flush();
       this.emitState();
       return result.sessionId;
     } catch (error) {
+      if (startupError()) throw error;
       conv.status = "error";
       conv.statusText = null;
       setConversationError(conv, error);
@@ -2577,11 +2638,27 @@ export class Controller extends EventEmitter {
     this.emitConversationMessage(conv.id, message);
   }
 
-  async sendPrompt(conversationId, text) {
-    if (isPeerConversationId(conversationId)) return this.sendSharedPrompt(conversationId, text);
+  async connectSession(conversationId) {
+    if (isPeerConversationId(conversationId)) return { ok: false, error: "共享会话由对方电脑管理" };
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
-    if (typeof text !== "string" || !text.trim()) return { ok: false, error: "消息不能为空" };
+    return this.startConversationSession(conv);
+  }
+
+  async sendPrompt(conversationId, text, attachments = []) {
+    if (isPeerConversationId(conversationId)) {
+      if (attachments.length) return { ok: false, error: "共享会话暂不支持附件" };
+      return this.sendSharedPrompt(conversationId, text);
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: "会话不存在" };
+    if (typeof text !== "string" || (!text.trim() && !attachments.length)) return { ok: false, error: "消息不能为空" };
+    return this.startConversationSession(conv, { text, attachments });
+  }
+
+  /** A connect-only startup discovers commands and options without beginning a turn. */
+  async startConversationSession(conv, prompt = null) {
+    if (this.deletingConversations.has(conv)) return { ok: false, error: "会话正在删除" };
     const blocked = this.conversationBlockedReason(conv);
     if (blocked) return { ok: false, error: blocked };
     const rt = this.connectionFor(conv.profileId);
@@ -2590,10 +2667,10 @@ export class Controller extends EventEmitter {
     }
     const existing = this.runtime.get(conv.id);
     if (existing?.running) return { ok: false, error: "当前回合仍在运行" };
-    if (existing?.starting) return { ok: false, error: "当前会话正在启动，请稍候" };
+    if (existing?.starting || conv.status === "starting") return { ok: false, error: "当前会话正在启动，请稍候" };
 
-    // Claim the conversation before ensureSession()'s first await. Two prompts
-    // arriving together must not each create/resume a remote harness session.
+    // Claim the conversation before ensureSession()'s first await so concurrent
+    // connects, prompts and option changes cannot start duplicate sessions.
     // Existing runtime fields (hostSessionId/bridgeId) are kept so ensureSession
     // can still take its "live session" fast path.
     const startClaim = {
@@ -2609,15 +2686,12 @@ export class Controller extends EventEmitter {
     try {
       const hostSessionId = await this.ensureSession(conv);
       const claimed = this.runtime.get(conv.id);
-      if (startClaim.cancelRequested || claimed?.cancelRequested) {
+      if (claimed !== startClaim || this.deletingConversations.has(conv)) return { ok: false, error: "会话已断开" };
+      if (claimed.cancelRequested) {
         // cancelTurn() was called while the session was starting: do not send
         // the prompt. Keep the now-live session idle for the next message.
-        const entry = claimed || startClaim;
-        entry.starting = false;
-        entry.running = false;
-        entry.turnId = null;
-        delete entry.cancelRequested;
-        this.runtime.set(conv.id, entry);
+        claimed.starting = false;
+        delete claimed.cancelRequested;
         conv.cancelling = false;
         conv.statusText = null;
         if (conv.status === "starting") conv.status = "idle";
@@ -2625,14 +2699,34 @@ export class Controller extends EventEmitter {
         this.emitState();
         return { ok: false, error: "已取消启动" };
       }
+      if (!prompt) {
+        claimed.starting = false;
+        delete claimed.cancelRequested;
+        return { ok: true };
+      }
+      const { text, attachments } = prompt;
+      const operation = /^\/(compact|goal)(?=\s|$)/i.exec(text)?.[1];
+      if (operation && conv.agentInfo?.name === "deepseek-harness-acp" &&
+          !claimed.availableCommands?.some(({ name }) => name === operation)) {
+        throw new Error(`当前 DSH 会话未提供 /${operation}，已保留草稿，未发送给模型。`);
+      }
       const profileId = conv.profileId;
+      checkPromptCapabilities(claimed?.promptCapabilities, attachments);
       const baseCount = conv.messages.length;
       const watermark = currentProfileWatermark(conv);
-      const historyContext = buildContextInjection(conv.messages, watermark);
+      // Harness commands must stay at the start of the first ACP text block.
+      // Delay any pending history until the next ordinary prompt.
+      const commandName = /^\/([^\s/]+)(?:\s|$)/.exec(text)?.[1];
+      const slashCommand = Boolean(commandName) || Boolean(claimed?.availableCommands?.some(
+        ({ name }) => text === "/" + name || text.startsWith("/" + name + " "),
+      ));
+      const historyContext = slashCommand ? "" : buildContextInjection(conv.messages, watermark);
       const agentPrompt = historyContext ? `${historyContext}\n\n${text}` : text;
       const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
-      const userMessage = { id: randomUUID(), role: "user", text, at: nowIso() };
+      const displayText = [text, ...attachments.map(({ name }) => "📎 " + name)].filter(Boolean).join("\n");
+      const userMessage = { id: randomUUID(), role: "user", text: displayText, at: nowIso() };
+      if (slashCommand) userMessage.slashCommand = true;
       conv.messages.push(userMessage, assistant);
       this.noteMessageCount(conv, conv.messages.length);
       this.emitConversationMessages(conv.id, [userMessage, assistant]);
@@ -2652,6 +2746,7 @@ export class Controller extends EventEmitter {
       entry.running = true;
       entry.profileId = profileId;
       entry.baseCount = baseCount;
+      entry.deferHistory = slashCommand && watermark < baseCount;
       this.runtime.set(conv.id, entry);
       this.flush();
       this.emitState();
@@ -2677,7 +2772,7 @@ export class Controller extends EventEmitter {
       const agent = rt.agent;
       const promptPromise = agent.request(
         "session.prompt",
-        { sessionId: hostSessionId, text: agentPrompt, turnId },
+        { sessionId: hostSessionId, text: agentPrompt, turnId, ...(attachments.length > 0 && { attachments }) },
         PROMPT_TIMEOUT_MS,
       );
       this.runTurn(conv.id, turnId, promptPromise, profile, agent).catch(() => {});
@@ -2685,7 +2780,7 @@ export class Controller extends EventEmitter {
     } catch (error) {
       // Release the startup claim so the conversation is not stuck "starting".
       const entry = this.runtime.get(conv.id);
-      if (entry && (entry === startClaim || entry.starting)) {
+      if (entry === startClaim) {
         if (entry.hostSessionId) {
           entry.starting = false;
           delete entry.cancelRequested;
@@ -2745,7 +2840,7 @@ export class Controller extends EventEmitter {
       conv.errorInfo = classifyError(message, promptErrorCode);
       this.pushSystemMessage(conv, `远程执行失败：${message}`);
     }
-    if (!promptError && !cancelled) {
+    if (!promptError && !cancelled && !entry?.deferHistory) {
       // The agent has now seen everything currently in the log. On failure or
       // cancellation the watermark stays put so the next send re-injects.
       const turnProfileId = entry?.profileId || conv.profileId;
@@ -2815,6 +2910,15 @@ export class Controller extends EventEmitter {
 
   applyUpdate(conv, turnId, update) {
     if (!update || typeof update !== "object") return;
+    if (update.sessionUpdate === "available_commands_update") {
+      const session = this.runtime.get(conv.id);
+      if (!session?.hostSessionId) return;
+      const commands = commandSnapshot(update);
+      if (commands.availableCommandsVersion < (session.availableCommandsVersion || 0)) return;
+      Object.assign(session, commands);
+      this.emitState();
+      return;
+    }
     // Tool payloads can be huge (file contents, command output). Bound them
     // once here so the stored message, peer broadcasts and renderer events
     // all stay small regardless of whether the Host already truncated them.
@@ -2924,6 +3028,15 @@ export class Controller extends EventEmitter {
     if (msg.method === "session.event") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) this.applyUpdate(conv, params.turnId, params.update);
+      else if (params.update?.sessionUpdate === "available_commands_update" && typeof params.sessionId === "string") {
+        const rt = this.connectionFor(profileId);
+        if (!rt || rt.status !== "online") return;
+        const pending = (rt.pendingCommands ??= new Map());
+        const snapshot = commandSnapshot(params.update);
+        if (snapshot.availableCommandsVersion < (pending.get(params.sessionId)?.availableCommandsVersion || 0)) return;
+        pending.set(params.sessionId, snapshot);
+        if (pending.size > 16) pending.delete(pending.keys().next().value);
+      }
       return;
     }
     if (msg.method === "session.permission") {
@@ -3149,13 +3262,8 @@ export class Controller extends EventEmitter {
     let entry = this.runtime.get(conv.id);
     let rt = this.connectionFor(conv.profileId);
     if (!entry?.hostSessionId || !rt?.agent) {
-      const blocked = this.conversationBlockedReason(conv);
-      if (blocked) return { ok: false, error: blocked };
-      try {
-        await this.ensureSession(conv);
-      } catch (error) {
-        return { ok: false, error: errorMessage(error) };
-      }
+      const connected = await this.connectSession(conversationId);
+      if (!connected.ok) return connected;
       entry = this.runtime.get(conv.id);
       rt = this.connectionFor(conv.profileId);
     }
@@ -3180,6 +3288,7 @@ export class Controller extends EventEmitter {
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: "会话不存在" };
+    this.deletingConversations.add(conv);
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
     // The harness may already have exited (runtime cleared by session.exited);

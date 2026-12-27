@@ -195,9 +195,12 @@ function registerIpc() {
     const { conversationId, profileId } = validateSwitchHostPayload(payload);
     return controller.switchConversationHost(conversationId, profileId);
   });
+  handle("conversation:connect", (conversationId) =>
+    controller.connectSession(validateId(conversationId, "会话 ID")),
+  );
   handle("conversation:prompt", (payload) => {
-    const { conversationId, text } = validatePromptPayload(payload);
-    return controller.sendPrompt(conversationId, text);
+    const { conversationId, text, attachments } = validatePromptPayload(payload);
+    return controller.sendPrompt(conversationId, text, attachments);
   });
   handle("conversation:cancel", (conversationId) =>
     controller.cancelTurn(validateId(conversationId, "会话 ID")),

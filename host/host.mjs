@@ -71,6 +71,13 @@ const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_PENDING_PERMISSIONS = 128;
 const MAX_SESSIONS = 64;
+const MAX_INITIAL_COMMAND_SESSIONS = 4;
+const MAX_AVAILABLE_COMMANDS = 256;
+const MAX_PROMPT_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const AUDIO_TYPES = new Set(["audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4"]);
 const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MOUNT_CMD_TIMEOUT_MS = 4000;
 const MOUNT_TIMEOUT_MS = 20_000;
@@ -90,6 +97,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
   return {
     localExec: { shell: platform === "win32" ? "powershell" : "bash" },
     clientBridge: true,
+    promptAttachments: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
   };
@@ -1751,6 +1759,24 @@ function startMcpServer() {
   });
 }
 
+function normalizeAvailableCommands(commands) {
+  const result = [];
+  const seen = new Set();
+  for (const command of commands) {
+    const name = command?.name;
+    if (typeof name !== "string" || !name || name.length > 128 || /[\s\x00-\x1f\x7f]/u.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    const hint = command.input?.hint;
+    result.push({
+      name,
+      description: typeof command.description === "string" ? command.description.slice(0, 512) : "",
+      ...(typeof hint === "string" ? { input: { hint: hint.slice(0, 256) } } : {}),
+    });
+    if (result.length === MAX_AVAILABLE_COMMANDS) break;
+  }
+  return result;
+}
+
 class AcpSession {
   constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false }) {
     this.id = id;
@@ -1767,6 +1793,8 @@ class AcpSession {
     this.agentInfo = null;
     this.capabilities = null;
     this.configOptions = [];
+    this.initialCommands = new Map();
+    this.availableCommandsVersion = 0;
     this.currentTurnId = null;
     this.permissions = new Map();
     /** requestId -> { acpId, turnId } for pending ACP `elicitation/create` requests. */
@@ -2014,8 +2042,31 @@ class AcpSession {
     // Notification.
     if (msg.method === "session/update") {
       const params = msg.params || {};
-      if (params.sessionId && params.sessionId !== this.acpSessionId) return;
       let update = params.update;
+      if (update?.sessionUpdate === "available_commands_update") {
+        const { sessionId } = params;
+        if (typeof sessionId !== "string" || !sessionId || !Array.isArray(update.availableCommands)) return;
+        if (this.acpSessionId && sessionId !== this.acpSessionId) return;
+        const availableCommands = normalizeAvailableCommands(update.availableCommands);
+        if (!this.registered) {
+          // session/new can publish commands before yielding the native id.
+          // Keep only each id's latest list until session.create responds.
+          if (sessionId.length > 1024) return;
+          this.initialCommands.delete(sessionId);
+          this.initialCommands.set(sessionId, availableCommands);
+          if (this.initialCommands.size > MAX_INITIAL_COMMAND_SESSIONS) {
+            this.initialCommands.delete(this.initialCommands.keys().next().value);
+          }
+          return;
+        }
+        update = {
+          sessionUpdate: "available_commands_update",
+          availableCommands,
+          availableCommandsVersion: ++this.availableCommandsVersion,
+        };
+      } else if (params.sessionId && params.sessionId !== this.acpSessionId) {
+        return;
+      }
       if (update && typeof update === "object") {
         if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
           this.configOptions = normalizeConfigOptions(update.configOptions);
@@ -2145,7 +2196,7 @@ class AcpSession {
    * a reply that arrives later still clears currentTurnId, so a new prompt
    * cannot overlap a still-running turn.
    */
-  startPromptTurn(turnId, text, timeoutMs = PROMPT_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
+  startPromptTurn(turnId, prompt, timeoutMs = PROMPT_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
     return new Promise((resolve, reject) => {
       if (!this.alive || this.closing) {
         reject(acpError("EACP_DISCONNECTED", "harness 未运行"));
@@ -2205,7 +2256,7 @@ class AcpSession {
           jsonrpc: "2.0",
           id,
           method: "session/prompt",
-          params: { sessionId: this.acpSessionId, prompt: [{ type: "text", text }] },
+          params: { sessionId: this.acpSessionId, prompt },
         });
       } catch (error) {
         this.pending.delete(id);
@@ -2422,6 +2473,68 @@ export function normalizeConfigOptions(options) {
 // ---------------------------------------------------------------------------
 // Client protocol
 // ---------------------------------------------------------------------------
+
+/** Validate the entire prompt before starting a turn. Never resolve an
+ * attachment as a filesystem path, even for localhost sessions. */
+export function buildPromptBlocks({ text = "", attachments = [] }, capabilities) {
+  if (typeof text !== "string") throw acpError("EINVAL", "消息必须是文本");
+  if (!Array.isArray(attachments) || attachments.length > MAX_PROMPT_ATTACHMENTS) {
+    throw acpError("EINVAL", `每条消息最多附带 ${MAX_PROMPT_ATTACHMENTS} 个文件`);
+  }
+  // Agents may inspect only the first block to recognize a slash command.
+  const prompt = text.trim() ? [{ type: "text", text }] : [];
+  let totalBytes = 0;
+  let textBytes = 0;
+  for (const attachment of attachments) {
+    const { name, mimeType, data } = attachment ?? {};
+    if (
+      typeof name !== "string" || name.length > 255 || ["", ".", ".."].includes(name.trim()) ||
+      /[\/\\\x00-\x1f\x7f\ud800-\udfff]/u.test(name)
+    ) {
+      throw acpError("EINVAL", "附件名称无效");
+    }
+    if (typeof data !== "string" || !data) throw acpError("EINVAL", "附件内容不能为空");
+    if (data.length > Math.ceil((MAX_ATTACHMENT_BYTES - totalBytes) / 3) * 4) {
+      throw acpError("EINVAL", "附件总大小不能超过 2 MiB");
+    }
+    const bytes = Buffer.from(data, "base64");
+    // Buffer.from silently skips malformed characters and accepts base64url.
+    if (bytes.toString("base64") !== data) throw acpError("EINVAL", "附件编码无效");
+    totalBytes += bytes.length;
+    if (totalBytes > MAX_ATTACHMENT_BYTES) throw acpError("EINVAL", "附件总大小不能超过 2 MiB");
+
+    if (IMAGE_TYPES.has(mimeType) || AUDIO_TYPES.has(mimeType)) {
+      const type = IMAGE_TYPES.has(mimeType) ? "image" : "audio";
+      if (capabilities?.[type] !== true) {
+        throw acpError("EUNSUPPORTED", `当前 Harness 不支持${type === "image" ? "图片" : "音频"}附件`);
+      }
+      prompt.push({ type, mimeType, data });
+      continue;
+    }
+
+    const uri = `acp-attachment://${randomUUID()}/${encodeURIComponent(name)}`;
+    if (mimeType === "text/plain") {
+      textBytes += bytes.length;
+      if (textBytes > MAX_TEXT_ATTACHMENT_BYTES) throw acpError("EINVAL", "文本附件总大小不能超过 256 KiB");
+      const content = bytes.toString("utf8");
+      if (bytes.includes(0) || !Buffer.from(content).equals(bytes)) {
+        throw acpError("EINVAL", "文本附件必须为 UTF-8 编码且不含空字符");
+      }
+      if (capabilities?.embeddedContext === true) {
+        prompt.push({ type: "resource", resource: { uri, mimeType, text: content } });
+      } else {
+        prompt.push({ type: "text", text: `--- 附件：${name} ---\n${content}\n--- 附件结束 ---` });
+      }
+    } else if (mimeType === "application/pdf") {
+      if (capabilities?.embeddedContext !== true) throw acpError("EUNSUPPORTED", "当前 Harness 不支持 PDF 附件");
+      prompt.push({ type: "resource", resource: { uri, mimeType, blob: data } });
+    } else {
+      throw acpError("EINVAL", "不支持的附件类型");
+    }
+  }
+  if (!prompt.length) throw acpError("EINVAL", "消息不能为空");
+  return prompt;
+}
 
 function hostWorkspaceError(error) {
   if (error?.acpRemote) return error;
@@ -2935,13 +3048,17 @@ async function handleRequest(msg) {
           const init = await session.initialize();
           let created;
           if (resumeNativeId) {
-            await session.resumeSession(resumeNativeId);
-            created = { sessionId: resumeNativeId };
+            created = await session.resumeSession(resumeNativeId);
           } else {
             created = await session.newSession();
           }
           sessions.set(sessionId, session);
           session.registered = true;
+          // An explicit empty update clears commands, even if the adapter
+          // provided a list in its new/resume response.
+          const availableCommands = session.initialCommands.get(session.acpSessionId)
+            ?? (Array.isArray(created.availableCommands) ? normalizeAvailableCommands(created.availableCommands) : undefined);
+          session.initialCommands.clear();
           send({
             id,
             result: {
@@ -2950,6 +3067,8 @@ async function handleRequest(msg) {
               agentInfo: session.agentInfo,
               capabilities: session.capabilities,
               configOptions: session.configOptions,
+              availableCommands,
+              availableCommandsVersion: session.availableCommandsVersion,
               initResult: init ?? null,
               bridge: bridgeId ? { id: bridgeId, tools: A_TOOLS.map((t) => t.name) } : null,
             },
@@ -2963,13 +3082,13 @@ async function handleRequest(msg) {
       }
       case "session.prompt": {
         const session = requireSession(params.sessionId);
-        if (typeof params.text !== "string" || !params.text.trim()) throw acpError("EINVAL", "消息不能为空");
         if (session.currentTurnId) throw acpError("EBUSY", "当前会话正在执行一个回合");
+        const prompt = buildPromptBlocks(params, session.capabilities?.promptCapabilities);
         const turnId = params.turnId || randomUUID();
         try {
           const result = await session.startPromptTurn(
             turnId,
-            params.text,
+            prompt,
             PROMPT_TIMEOUT_MS,
             PROMPT_CANCEL_GRACE_MS,
           );

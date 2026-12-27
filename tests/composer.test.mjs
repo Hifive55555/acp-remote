@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  addAttachments,
+  attachmentIssue,
+  commandSuggestions,
+  completionAt,
+  nativeCommands,
+  pathSuggestions,
+} from "../src/lib/composer.ts";
+
+const atEnd = (text) => completionAt(text, text.length);
+
+test("composer: slash completion preserves agent names, hints and native precedence", () => {
+  const commands = [
+    { name: "help", description: "Agent help" },
+    { name: "$repo:review", description: "Review", input: { hint: "[path]" } },
+  ];
+  assert.deepEqual(atEnd(" /$repo:"), { kind: "command", start: 1, query: "$repo:" });
+  assert.deepEqual(commandSuggestions(commands, "$rep"), [
+    { kind: "harness", name: "$repo:review", detail: "[path] · Review" },
+  ]);
+  assert.deepEqual(commandSuggestions(commands, "help").map((item) => item.kind), ["harness"]);
+  assert.deepEqual(commandSuggestions([], ""), []);
+  assert.deepEqual(commandSuggestions(commands, "tmp/test"), []);
+  assert.equal(atEnd("text /review"), null);
+  assert.equal(atEnd("/review arg"), null);
+});
+
+test("native commands follow the connected adapter and explicit updates always replace hints", () => {
+  const codex = { hostSessionActive: true, agentInfo: { name: "@agentclientprotocol/codex-acp", version: "2.17.0" } };
+  const claude = { hostSessionActive: true, agentInfo: { name: "@agentclientprotocol/claude-agent-acp", version: "0.119.2" } };
+  for (const agent of [claude, codex]) {
+    const names = nativeCommands(agent).map(({ name }) => name);
+    assert.ok(names.includes("compact") && names.includes("goal"));
+    assert.deepEqual(nativeCommands({ ...agent, hostSessionActive: false }), []);
+    assert.deepEqual(nativeCommands({ ...agent, availableCommands: [] }), []);
+    const live = [{ name: "project:command", description: "From session" }];
+    assert.deepEqual(nativeCommands({ ...agent, availableCommands: live }), live);
+  }
+  assert.equal(commandSuggestions(nativeCommands(codex), "review").length, 3);
+  assert.equal(commandSuggestions(nativeCommands(claude), "review").length, 0);
+  assert.deepEqual(nativeCommands({ ...codex, agentInfo: { ...codex.agentInfo, version: "unknown" } }), []);
+  assert.deepEqual(nativeCommands({ hostSessionActive: true, agentInfo: { name: "deepseek-harness-acp" } }), []);
+});
+
+test("composer: path completions use the current mention and quote paths with spaces", () => {
+  assert.deepEqual(atEnd("看 @a @src/co"), { kind: "path", start: 5, directory: "src", query: "co" });
+  assert.deepEqual(completionAt("看 @src/ 其他", 7), { kind: "path", start: 2, directory: "src", query: "" });
+  const [folder] = pathSuggestions([{ type: "directory", name: "My docs", path: "My docs" }], "my");
+  assert.equal(folder.insert, '@"My docs/');
+  assert.deepEqual(atEnd(folder.insert), { kind: "path", start: 0, directory: "My docs", query: "" });
+  const [file] = pathSuggestions([{ type: "file", name: "设计 #1.md", path: "My docs/设计 #1.md" }], "设");
+  assert.equal(file.insert, '@"My docs/设计 #1.md"');
+  assert.equal(atEnd(file.insert), null);
+  for (const bad of ["email@host", "@/etc/", "@../", "@a/../b", "@C:/", "@a\\b", "@a//", "@abc "]) {
+    assert.equal(atEnd(bad), null, bad);
+  }
+});
+
+test("composer: encode selected UTF-8 text and supported media as raw base64", async () => {
+  const text = new File(["你好"], "代码.ts", { type: "application/typescript" });
+  const png = new File([Uint8Array.of(0, 128, 255)], "image.png");
+  const selected = await addAttachments([], [text], { attachments: true });
+  assert.deepEqual(selected, [{ name: "代码.ts", mimeType: "text/plain", data: "5L2g5aW9", size: 6 }]);
+  const combined = await addAttachments(selected, [png], { image: true });
+  assert.equal(combined[1].mimeType, "image/png");
+  assert.equal(combined[1].data, "AID/");
+  assert.equal(selected.length, 1);
+  assert.match(attachmentIssue(combined, {}), /图片/);
+  assert.equal(attachmentIssue(combined, undefined), null);
+});
+
+test("composer: validate capability, encoding, names, count and total bytes before send", async () => {
+  const text = new File(["abc"], "a.txt");
+  await assert.rejects(addAttachments([], [text], { attachments: false }), /Host/);
+  await assert.rejects(addAttachments([], [new File(["x"], "a.pdf")], {}), /PDF/);
+  await assert.rejects(addAttachments([], [new File(["x"], "a.mp3")], {}), /音频/);
+  await assert.rejects(addAttachments([], [new File(["x"], "../a")], {}), /文件名/);
+  await assert.rejects(addAttachments([], [new File([], "empty")], {}), /空文件/);
+  await assert.rejects(addAttachments([], [new File([Uint8Array.of(255)], "a.bin")], {}), /UTF-8/);
+  await assert.rejects(addAttachments([], [new File(["\0"], "a.bin")], {}), /UTF-8/);
+  await assert.rejects(addAttachments([], Array(5).fill(text), {}), /4 个/);
+  const large = new File([new Uint8Array(256 * 1024)], "a.txt");
+  await assert.rejects(addAttachments([], [large, text], {}), /256 KiB/);
+  const image = new File([new Uint8Array(2 * 1024 * 1024)], "a.png");
+  await assert.rejects(addAttachments([], [image, text], { image: true }), /2 MiB/);
+});

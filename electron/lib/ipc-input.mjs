@@ -174,13 +174,51 @@ export function validateSwitchHostPayload(payload) {
   };
 }
 
+const ATTACHMENT_TYPES = new Set([
+  "text/plain", "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp",
+  "audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4",
+]);
+
+// The renderer supplies File bytes, never an absolute path for the main
+// process to open. Strip extra fields before handing the payload to the Host.
+function validateAttachments(items) {
+  if (items === undefined) return [];
+  if (!Array.isArray(items) || items.length > 4) throw new Error("最多发送 4 个附件");
+  let remaining = 2 * 1024 * 1024;
+  let textRemaining = 256 * 1024;
+  return Array.from(items, (item) => {
+    const { name, mimeType, data } = requireObject(item, "附件");
+    requireString(name, "附件名称", { maxLength: 255 });
+    if (!name.trim() || [".", ".."].includes(name.trim()) || /[\\/]/.test(name)) throw new Error("附件名称无效");
+    if (!ATTACHMENT_TYPES.has(mimeType)) throw new Error("不支持该附件类型");
+    if (typeof data !== "string" || !data.length || data.length > Math.ceil(remaining / 3) * 4) {
+      throw new Error("附件不能为空，合计最多 2 MiB");
+    }
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.toString("base64") !== data) throw new Error("附件编码无效");
+    remaining -= bytes.length;
+    if (remaining < 0) throw new Error("附件合计最多 2 MiB");
+    if (mimeType === "text/plain") {
+      textRemaining -= bytes.length;
+      if (textRemaining < 0) throw new Error("文本附件合计最多 256 KiB");
+      if (bytes.includes(0) || !Buffer.from(bytes.toString("utf8")).equals(bytes)) {
+        throw new Error("文本附件必须为 UTF-8 编码且不含空字符");
+      }
+    }
+    return { name, mimeType, data };
+  });
+}
+
 export function validatePromptPayload(payload) {
   const source = requireObject(payload, "发送消息参数");
+  const attachments = validateAttachments(source.attachments);
   const text = requireString(source.text, "消息内容", {
     maxLength: MAX_PROMPT_CHARS,
     multiline: true,
+    allowEmpty: attachments.length > 0,
   });
-  return { conversationId: validateId(source.conversationId, "会话 ID"), text };
+  const conversationId = validateId(source.conversationId, "会话 ID");
+  return attachments.length ? { conversationId, text, attachments } : { conversationId, text };
 }
 
 /** Payload for drafts:set (one conversation's composer draft). */

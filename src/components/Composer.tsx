@@ -1,7 +1,11 @@
-import { Cpu, Send, Square } from "lucide-react";
-import { memo, useEffect, useRef } from "react";
-import type { ConfigOption, Conversation, SharedConversation } from "../lib/types";
+import { Cpu, Paperclip, Send, Square, X } from "lucide-react";
+import { memo, useEffect, useRef, useState } from "react";
+import type { AcpRemoteBridge } from "../lib/bridge";
+import { addAttachments, attachmentIssue, type SelectedFile } from "../lib/composer";
+import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
+import { useComposerSuggestions } from "./ComposerSuggestions";
 import { Dropdown } from "./Dropdown";
+import "./composer.css";
 
 function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
   if (previous === next) return true;
@@ -35,6 +39,7 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
  * composer actually shows changed. Callers must pass stable callbacks.
  */
 export const Composer = memo(function Composer({
+  api,
   conversation,
   disabled,
   draft,
@@ -45,22 +50,36 @@ export const Composer = memo(function Composer({
   connected,
   blockedReason,
 }: {
+  api: AcpRemoteBridge;
   conversation: Conversation | SharedConversation;
   disabled: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
-  onSend: (text: string) => Promise<boolean>;
+  onSend: (text: string, attachments?: PromptAttachment[]) => Promise<boolean>;
   onCancel: () => void;
   onSetOption: (configId: string, value: string) => void;
   connected: boolean;
   blockedReason?: string | null;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<SelectedFile[]>([]);
+  const [reading, setReading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const caps = conversation.promptCapabilities;
+  const unavailable = "shared" in conversation ? "共享会话暂不支持附件"
+    : caps?.attachments === false ? "当前 Host 不支持附件，请先升级" : null;
+  const fileIssue = attachmentIssue(files, caps);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
-  const blocked = Boolean(blockedReason);
-  const canSend = connected && !blocked && !disabled && !busy && !running && draft.trim().length > 0;
+  const blocked = !connected || disabled || Boolean(blockedReason);
+  const locked = blocked || reading || sending;
+  const canSend = !locked && !busy && !running && !fileIssue && Boolean(draft.trim() || files.length);
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
+  const suggestions = useComposerSuggestions({
+    api, conversation, textarea: textareaRef, draft, onDraftChange,
+  });
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -69,38 +88,108 @@ export const Composer = memo(function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
 
+  const attach = async (incoming: FileList) => {
+    if (locked || !incoming.length) return;
+    if (unavailable) return setError(unavailable);
+    setReading(true);
+    setError("");
+    try {
+      setFiles(await addAttachments(files, Array.from(incoming), caps));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "读取附件失败");
+    } finally {
+      setReading(false);
+    }
+  };
+
   const submit = async () => {
     if (!canSend) return;
-    const text = draft.trim();
-    if (!text) return;
-    const accepted = await onSend(text);
-    if (accepted) onDraftChange("");
+    setSending(true);
+    setError("");
+    try {
+      const attachments = files.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
+      if (await onSend(draft.trim(), attachments.length ? attachments : undefined)) {
+        onDraftChange("");
+        setFiles([]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "发送失败");
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
     <div className="composer-wrap">
       <div className="composer-inner">
-        <div className="composer">
+        {suggestions.popup}
+        <div className="composer"
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            void attach(event.dataTransfer.files);
+          }}>
+          {files.length > 0 && (
+            <>
+              <div className="composer-files">
+                {files.map(({ name, size }, index) => (
+                  <button type="button" key={index} title={`移除 ${name}`} aria-label={`移除 ${name}`}
+                    disabled={reading || sending}
+                    onClick={() => {
+                      setFiles(files.filter((_, i) => i !== index));
+                      setError("");
+                    }}>
+                    <Paperclip size={12} /><span>{name}</span>
+                    <small>{Math.ceil(size / 1024)} KiB</small><X size={12} />
+                  </button>
+                ))}
+              </div>
+              <div className="composer-hint">
+                附件内容将发给 {conversation.hostName || harnessName}
+                {!caps?.embeddedContext && files.some((file) => file.mimeType === "text/plain") &&
+                  (caps ? "，文本文件将作为普通消息发送" : "，不支持内嵌资源时文本文件将作为普通消息发送")}
+                {draft.trimStart().startsWith("/") && "，部分命令可能忽略附件"}
+              </div>
+            </>
+          )}
+          {reading && <div className="composer-hint" role="status">正在读取附件…</div>}
+          {(fileIssue || error) && (
+            <div className="composer-hint" role="alert">
+              {fileIssue || error}
+              {!fileIssue && <button type="button" className="icon-btn" aria-label="关闭提示" onClick={() => setError("")}><X size={13} /></button>}
+            </div>
+          )}
           <textarea
+            {...suggestions.textareaProps}
             ref={textareaRef}
             value={draft}
             aria-label={`给 ${harnessName} 发送消息`}
-            onChange={(event) => onDraftChange(event.target.value)}
+            onSelect={(event) => suggestions.track(event.currentTarget)}
+            onChange={(event) => {
+              suggestions.track(event.currentTarget);
+              onDraftChange(event.target.value);
+            }}
+            onPaste={(event) => {
+              if (!event.clipboardData.files.length) return;
+              event.preventDefault();
+              void attach(event.clipboardData.files);
+            }}
             placeholder={
-              blocked
+              blockedReason
                 ? blockedReason || "此会话当前无法继续"
                 : connected
-                ? `给 ${harnessName} 发送消息…（Enter 发送，Shift+Enter 换行）`
+                ? `给 ${harnessName} 发送消息…（/ 命令，@ 引用文件，Shift+Enter 换行）`
                 : "未连接服务器，请先连接"
             }
-            disabled={!connected || disabled || blocked}
+            disabled={blocked}
+            readOnly={sending}
             onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing &&
-                event.keyCode !== 229
-              ) {
+              if (sending || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (suggestions.intercept(event)) return;
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 void submit();
               }
@@ -108,6 +197,17 @@ export const Composer = memo(function Composer({
           />
           <div className="composer-bar">
             <div className="composer-left">
+              <input ref={inputRef} type="file" multiple hidden
+                onChange={(event) => {
+                  if (event.target.files) void attach(event.target.files);
+                  event.target.value = "";
+                  textareaRef.current?.focus();
+                }} />
+              <button type="button" className="icon-btn" aria-label="添加附件"
+                title={unavailable ?? "添加附件（最多 4 个，共 2 MiB，UTF-8 文本共 256 KiB）"}
+                disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
+                <Paperclip size={15} />
+              </button>
               {conversation.configOptions.map((option) => (
                 <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
                   {option.id === "model" ? (
@@ -116,7 +216,7 @@ export const Composer = memo(function Composer({
                   <Dropdown
                     className="composer-select"
                     value={option.currentValue ?? ""}
-                    disabled={running || busy || !connected || blocked}
+                    disabled={running || busy || sending || blocked}
                     ariaLabel={option.name}
                     options={
                       option.choices.length === 0 && option.currentValue != null
@@ -157,6 +257,7 @@ export const Composer = memo(function Composer({
     </div>
   );
 }, (previous, next) =>
+  previous.api === next.api &&
   previous.disabled === next.disabled &&
   previous.draft === next.draft &&
   previous.connected === next.connected &&
@@ -169,5 +270,12 @@ export const Composer = memo(function Composer({
   previous.conversation.cancelling === next.conversation.cancelling &&
   previous.conversation.harnessLabel === next.conversation.harnessLabel &&
   previous.conversation.harnessKind === next.conversation.harnessKind &&
+  previous.conversation.hostSessionActive === next.conversation.hostSessionActive &&
+  previous.conversation.agentInfo?.name === next.conversation.agentInfo?.name &&
+  previous.conversation.agentInfo?.version === next.conversation.agentInfo?.version &&
+  previous.conversation.hostName === next.conversation.hostName &&
+  ("shared" in previous.conversation) === ("shared" in next.conversation) &&
+  JSON.stringify(previous.conversation.promptCapabilities) === JSON.stringify(next.conversation.promptCapabilities) &&
+  JSON.stringify(previous.conversation.availableCommands) === JSON.stringify(next.conversation.availableCommands) &&
   configOptionsEqual(previous.conversation.configOptions, next.conversation.configOptions),
 );
