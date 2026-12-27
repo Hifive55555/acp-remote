@@ -300,7 +300,7 @@ export function PluginSettingsPage({
             {t("No plugins installed yet. You can install them from the plugin market below.")}
           </div>
         ) : (
-          <div className="plugin-list">
+          <div className="plugin-grid">
             {plugins.map((plugin) => {
               const update = updates.get(plugin.id);
               const updating = marketBusyId === plugin.id;
@@ -366,43 +366,43 @@ export function PluginSettingsPage({
                       </div>
                     ) : null}
                   </div>
-                  <div className="plugin-actions">
-                    <span className={`plugin-status ${plugin.status}`}>
-                      {t(STATUS_LABELS[plugin.status])}
-                    </span>
-                    {update ? (
-                      <button
-                        type="button"
-                        className="btn sm update"
-                        disabled={!update.compatible || marketBusyId !== null || marketLoading}
-                        onClick={() => void runMarketAction(update)}
-                      >
-                        {updating ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
-                        {t("Update to v{version}", { version: update.version })}
-                      </button>
-                    ) : null}
+                </div>
+                <div className="plugin-actions">
+                  <span className={`plugin-status ${plugin.status}`}>
+                    {t(STATUS_LABELS[plugin.status])}
+                  </span>
+                  {update ? (
                     <button
                       type="button"
-                      className="btn sm"
-                      onClick={() => {
-                        setSelectedSettingId(null);
-                        onSelectPluginId(plugin.id);
-                      }}
+                      className="btn sm update"
+                      disabled={!update.compatible || marketBusyId !== null || marketLoading}
+                      onClick={() => void runMarketAction(update)}
                     >
-                      <Settings size={12} />
-                      {t("Settings")}
+                      {updating ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
+                      {t("Update to v{version}", { version: update.version })}
                     </button>
-                    <button
-                      type="button"
-                      className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
-                      disabled={!plugin.valid || busyId === plugin.id}
-                      onClick={() => void toggle(plugin)}
-                      aria-pressed={plugin.enabled}
-                    >
-                      {busyId === plugin.id ? <Spinner size={12} /> : null}
-                      {plugin.enabled ? t("Disable") : t("Enable")}
-                    </button>
-                  </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setSelectedSettingId(null);
+                      onSelectPluginId(plugin.id);
+                    }}
+                  >
+                    <Settings size={12} />
+                    {t("Settings")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
+                    disabled={!plugin.valid || busyId === plugin.id}
+                    onClick={() => void toggle(plugin)}
+                    aria-pressed={plugin.enabled}
+                  >
+                    {busyId === plugin.id ? <Spinner size={12} /> : null}
+                    {plugin.enabled ? t("Disable") : t("Enable")}
+                  </button>
                 </div>
               </div>
               );
@@ -502,7 +502,7 @@ export function PluginSettingsPage({
           <div className="field-hint">{t("No matching plugins found.")}</div>
         ) : null}
         {filteredMarketPlugins.length ? (
-          <div className="plugin-list">
+          <div className="plugin-grid">
             {filteredMarketPlugins.map((entry) => {
               const busy = marketBusyId === entry.id;
               return (
@@ -537,17 +537,17 @@ export function PluginSettingsPage({
                         </div>
                       ) : null}
                     </div>
-                    <div className="plugin-actions">
-                      <button
-                        type="button"
-                        className="btn sm primary"
-                        disabled={!entry.compatible || busy}
-                        onClick={() => void runMarketAction(entry)}
-                      >
-                        {busy ? <Spinner size={12} /> : <Download size={12} />}
-                        {t("Install")}
-                      </button>
-                    </div>
+                  </div>
+                  <div className="plugin-actions">
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={!entry.compatible || busy}
+                      onClick={() => void runMarketAction(entry)}
+                    >
+                      {busy ? <Spinner size={12} /> : <Download size={12} />}
+                      {t("Install")}
+                    </button>
                   </div>
                 </div>
               );
