@@ -507,6 +507,30 @@ export type PluginDonutItem = {
   tone?: PluginVisualTone;
 };
 
+/** A small icon button shown in the header of a plugin sidebar card. */
+export type PluginSidebarIcon = "info";
+
+export type PluginSidebarAction = {
+  id: string;
+  label: string;
+  openPanel?: string;
+  openSettings?: boolean;
+};
+
+export type PluginSidebarHeaderAction = PluginSidebarAction & {
+  icon: PluginSidebarIcon;
+};
+
+export type PluginSidebarHarness = {
+  id: string;
+  kind: string;
+  label: string;
+};
+
+export type PluginSidebarContext = {
+  selectedHarness: PluginSidebarHarness | null;
+};
+
 export type PluginSidebarView = {
   title?: string;
   subtitle?: string;
@@ -515,8 +539,9 @@ export type PluginSidebarView = {
   gauges?: PluginGaugeItem[];
   bars?: { label: string; ratio: number | null; caption?: string }[];
   notice?: { tone?: "info" | "warn" | "error"; text: string };
-  action?: { id: string; label: string; openPanel?: string; openSettings?: boolean };
-  actions?: { id: string; label: string; openPanel?: string; openSettings?: boolean }[];
+  action?: PluginSidebarAction;
+  actions?: PluginSidebarAction[];
+  headerActions?: PluginSidebarHeaderAction[];
 };
 
 export type PluginMarketEntry = {
@@ -601,7 +626,13 @@ export type PluginPanelView = {
   description?: string;
   accent?: string;
   controls?: PluginPanelControl[];
-  actions?: { id: string; label: string; values?: Record<string, string>; primary?: boolean }[];
+  actions?: {
+    id: string;
+    label: string;
+    values?: Record<string, string>;
+    primary?: boolean;
+    openPanel?: string;
+  }[];
   sections?: PluginPanelSection[];
 };
 

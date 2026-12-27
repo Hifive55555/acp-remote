@@ -4060,6 +4060,14 @@ summary:focus-visible {
   white-space: nowrap;
 }
 
+.sidebar-plugin-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sidebar-plugin-header-action,
 .sidebar-plugin-refresh {
   flex: none;
   width: 22px;
@@ -4074,11 +4082,13 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-toggle:hover,
+.sidebar-plugin-header-action:hover:not(:disabled),
 .sidebar-plugin-refresh:hover:not(:disabled) {
   background: var(--sidebar-accent, var(--muted));
   color: var(--foreground);
 }
 
+.sidebar-plugin-header-action:disabled,
 .sidebar-plugin-refresh:disabled {
   opacity: 0.5;
 }
