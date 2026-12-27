@@ -93,6 +93,8 @@ export default {
     "尚未连接目标服务器，请先连接本机或服务器",
   "The selected Harness instance does not exist": "选择的 Harness 实例不存在",
   "Harness unavailable: {reason}": "Harness 不可用: {reason}",
+  'Harness "{name}" only creates conversations through its plugin, not through New Conversation':
+    "Harness「{name}」只能通过插件创建会话，不能用于通用「新对话」",
   'When workspace files are on server B, only "Only B environment" is currently supported':
     "工作区文件在服务器 B 时，目前只支持“仅 B 环境”",
   'This Harness ({name}) cannot hide server B\'s native tools, so "Only A environment" is not supported':

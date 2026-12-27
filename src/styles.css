@@ -4085,6 +4085,44 @@ summary:focus-visible {
   padding: 12px;
 }
 
+.plugin-conversation-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plugin-conversation-form .settings-loading {
+  padding: 0;
+}
+
+.plugin-choice-option {
+  align-items: flex-start;
+}
+
+.plugin-choice-option .harness-side {
+  padding-top: 2px;
+}
+
+.plugin-choice-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plugin-choice-description,
+.plugin-choice-meta,
+.plugin-choice-hint {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--muted-foreground);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.plugin-choice-meta {
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+}
+
 /* Left sidebar plugin widgets ---------------------------------------------- */
 .sidebar-plugins {
   flex: none;

@@ -1088,6 +1088,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             preselectProfileId={preselectProfile}
             preselectHarnessId={preselectHarness}
             preselectWorkspace={preselectWorkspace}
+            plugins={snapshot.plugins ?? []}
+            api={api}
             onClose={() => setNewConvOpen(false)}
             onCreate={createConversation}
             onPickDirectory={() => api.pickDirectory()}

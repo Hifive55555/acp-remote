@@ -6,6 +6,13 @@ const messages: Record<string, string> = {
     "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）。请选择“仅 A 环境”，或把工作区放到服务器 B。",
   "{reason}, put the workspace on Server B.": "{reason}，请把工作区放到服务器 B。",
   "New Conversation": "新对话",
+  "Create via": "创建方式",
+  "Host Session": "Host 会话",
+  "Loading the form…": "正在加载表单…",
+  "Updating the form…": "正在更新表单…",
+  "The form returned by the plugin is invalid": "插件返回的表单数据无效",
+  "This source cannot create a conversation right now.": "当前来源暂时无法创建对话。",
+  "Fill in the required fields": "请填写必填项",
   "No connected Hosts": "没有已连接的 Host",
   "Close": "关闭",
   "No Host is connected. Click the Server icon in the left connection bar, or connect a Server in “Settings → Servers”, then start a new Conversation.":
@@ -51,6 +58,8 @@ const messages: Record<string, string> = {
   "Local Workspace": "本地工作区",
   "Workspace path on Server B": "服务器 B 上的工作区路径",
   "Change": "更换",
+  "Clear": "清除",
+  "No local folder selected": "尚未选择本机文件夹",
   "No workspace directory selected yet": "还没有选择工作区目录",
   "Choose Directory": "选择目录",
   "Harness runs directly in this directory; there is only one copy of the files — no copying, mounting, or syncing.":

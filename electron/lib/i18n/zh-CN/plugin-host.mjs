@@ -15,6 +15,12 @@ export default {
   "Core call timed out: {method}": "核心调用超时：{method}",
   "Core call failed": "核心调用失败",
   "ctx.{kind}.register requires a {label} object": "ctx.{kind}.register 需要一个{label}对象",
+  "ctx.newConversations.registerForm requires a plain object":
+    "ctx.newConversations.registerForm 需要一个普通对象",
+  "ctx.newConversations.registerForm requires a renderForm function":
+    "ctx.newConversations.registerForm 必须提供 renderForm 函数",
+  "ctx.newConversations.registerForm requires an action function":
+    "ctx.newConversations.registerForm 必须提供 action 函数",
   "Duplicate {label} id: {id}": "{label} id 重复：{id}",
   "{label} must provide a render function": "{label}必须提供 render 函数",
   "Unknown plugin event: {event}": "未知的插件事件：{event}",

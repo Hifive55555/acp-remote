@@ -175,6 +175,27 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
           title: "主面板",
           render: () => ({ sections: [{ type: "notice", text: "panel view" }] }),
         });
+        ctx.newConversations.register({
+          id: "external",
+          title: "外部来源",
+          description: "从外部服务新建会话",
+          render: () => ({ sections: [{ type: "notice", text: "source view" }] }),
+          action: async () => ({ ok: true }),
+        });
+        ctx.newConversations.registerForm({
+          id: "external-form",
+          title: "表单来源",
+          description: "表单模式的外部来源",
+          renderForm: (input) => ({
+            description: "表单模式",
+            fields: [
+              { type: "text", name: "project", label: "项目", value: "demo", required: true },
+              { type: "directory", name: "folder", label: "本机文件夹" },
+            ],
+            submit: { id: "create", label: "开始" },
+          }),
+          action: async (action) => ({ ok: true, conversationId: action?.values?.project || "" }),
+        });
         ctx.sidebar.register({
           id: "side",
           title: "侧栏卡片",
@@ -218,6 +239,24 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
   const plugin = manager.list().find((item) => item.id === "user.hello");
   assert.equal(plugin.status, "active");
   assert.ok(plugin.panels.some((panel) => panel.id === "main"));
+  assert.ok(
+    plugin.panels.some(
+      (panel) =>
+        panel.id === "external" &&
+        panel.title === "外部来源" &&
+        panel.newConversation === true,
+    ),
+    "ctx.newConversations.register contributes a New Conversation source",
+  );
+  assert.ok(
+    plugin.panels.some(
+      (panel) =>
+        panel.id === "external-form" &&
+        panel.newConversation === true &&
+        panel.form === true,
+    ),
+    "ctx.newConversations.registerForm contributes a form-mode New Conversation source",
+  );
   assert.ok(plugin.sidebar.some((item) => item.id === "side"));
   assert.ok(plugin.settings.some((item) => item.id === "config"));
 
@@ -227,6 +266,22 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
   const panel = await manager.renderPanel("user.hello", "main", {});
   assert.equal(panel.ok, true, panel.error);
   assert.ok(JSON.stringify(panel.view).includes("panel view"));
+  const source = await manager.renderPanel("user.hello", "external", {});
+  assert.equal(source.ok, true, source.error);
+  assert.ok(JSON.stringify(source.view).includes("source view"));
+  const formSource = await manager.renderPanel("user.hello", "external-form", { values: {} });
+  assert.equal(formSource.ok, true, formSource.error);
+  assert.deepEqual(formSource.view.fields.map((field) => field.name), ["project", "folder"]);
+  assert.equal(formSource.view.fields[1].type, "directory");
+  assert.deepEqual(formSource.view.submit, { id: "create", label: "开始" });
+  const formSourceAction = await manager.panelAction(
+    "user.hello",
+    "external-form",
+    { type: "submit", id: "create", values: { project: "p1" } },
+    { values: { project: "p1" } },
+  );
+  assert.equal(formSourceAction.ok, true, formSourceAction.error);
+  assert.equal(formSourceAction.conversationId, "p1");
   const settings = await manager.renderSettings("user.hello", "config", {});
   assert.equal(settings.ok, true, settings.error);
   assert.ok(JSON.stringify(settings.view).includes("插件设置"));

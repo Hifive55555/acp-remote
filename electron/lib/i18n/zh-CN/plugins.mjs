@@ -56,6 +56,7 @@ export default {
     "version 不能超过 {max} 个字符（当前 {current}）",
   "version must not contain NUL, CR, or LF characters": "version 不能包含 NUL、CR 或 LF 字符",
   "supportsOnlyA must be a boolean": "supportsOnlyA 必须是布尔值",
+  "creatable must be a boolean": "creatable 必须是布尔值",
   "onlyA must be an object": "onlyA 必须是对象",
   "When supportsOnlyA is true, a non-empty onlyA.args or onlyA.env is required":
     "声明 supportsOnlyA 为 true 时必须提供非空的 onlyA.args 或 onlyA.env",

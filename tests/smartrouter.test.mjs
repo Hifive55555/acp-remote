@@ -294,7 +294,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.3",
+    appVersion: "0.1.0-beta.5",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -309,6 +309,13 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
+  assert.ok(
+    plugin.panels.some(
+      (panel) =>
+        panel.id === "new-session" && panel.newConversation === true && panel.form === true,
+    ),
+    "SmartRouter registers a form-mode New Conversation source",
+  );
   assert.ok(plugin.settings.some((item) => item.id === "config"), "SmartRouter exposes its Key form in ACP settings");
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
   assert.ok(plugin.connections.some((item) => item.id === "smartrouter"));
@@ -316,7 +323,11 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(initialSidebar.ok, true, initialSidebar.error);
   assert.equal(initialSidebar.view.title, "SmartRouter");
   assert.ok(JSON.stringify(initialSidebar.view).includes("未配置"));
-  assert.equal(initialSidebar.view.action?.openSettings, true);
+  assert.deepEqual(
+    initialSidebar.view.headerActions?.map((action) => [action.id, action.icon, action.openSettings]),
+    [["configure", "settings", true]],
+    "configuration lives in the sidebar header even before a Key is saved",
+  );
   const initial = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(initial.ok, true, initial.error);
   assert.ok(JSON.stringify(initial.view).includes("设置 → 插件 → SmartRouter"));
@@ -348,6 +359,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     .plugins.find((item) => item.id === "official.smartrouter").harnesses.find((item) => item.id === `smartrouter-${ticketId}`);
   assert.ok(harnessContribution, "each SmartRouter connection contributes its own harness");
   assert.ok(String(harnessContribution.kind).startsWith("smartrouter"));
+  assert.equal(harnessContribution.creatable, false, "SmartRouter sessions are created by the plugin, not by generic New Conversation");
 
   const sidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(sidebar.ok, true, sidebar.error);
@@ -375,15 +387,10 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.ok(sidebar.view.subtitle.includes("test-gw"), "sidebar shows the gateway name");
   assert.equal(sidebar.view.metrics, undefined, "sidebar does not show session/run/queue counts");
   assert.equal(sidebar.view.accent, "oklch(0.82 0.17 96)", "SmartRouter uses banana yellow");
-  const newSessionAction = sidebar.view.actions?.find((action) => action.id === "new-session");
-  assert.equal(
-    newSessionAction?.openPanel,
-    "new-session",
-    "sidebar new-session button opens the new-session panel",
-  );
-  assert.ok(
-    !sidebar.view.actions?.some((action) => action.openPanel === "smartrouter"),
-    "the details action is no longer a bottom action",
+  assert.deepEqual(
+    sidebar.view.actions,
+    undefined,
+    "the sidebar card no longer shows bottom actions",
   );
   const detailsHeaderAction = sidebar.view.headerActions?.find((action) => action.id === "details");
   assert.deepEqual(
@@ -391,9 +398,11 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     { id: "details", label: "额度详情", icon: "info", openPanel: "smartrouter" },
     "the quota details link lives in the sidebar header actions",
   );
-  assert.ok(
-    sidebar.view.actions?.some((action) => action.openSettings === true),
-    "sidebar opens the settings page",
+  const settingsHeaderAction = sidebar.view.headerActions?.find((action) => action.id === "configure");
+  assert.deepEqual(
+    settingsHeaderAction,
+    { id: "configure", label: "配置", icon: "settings", openSettings: true },
+    "the configuration gear lives in the sidebar header actions",
   );
 
   // Messages added on the SmartRouter side are synced when the sidebar refreshes.
@@ -428,11 +437,24 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(oldSend.options.effort, "low");
   assert.equal(oldSend.options.permissionMode, "acceptEdits");
 
-  const created = await controller.pluginSidebarAction(
+  const newSessionForm = await controller.renderPluginPanel("official.smartrouter", "new-session", {
+    values: { connection: ticketId, provider: "claude", project: "p-demo" },
+  });
+  assert.equal(newSessionForm.ok, true, newSessionForm.error);
+  assert.ok(
+    newSessionForm.view.fields.some((field) => field.type === "radio" && field.name === "project"),
+    "the SmartRouter form offers project selection instead of one-click creation",
+  );
+  assert.equal(newSessionForm.view.submit?.id, "create");
+  const created = await controller.pluginPanelAction(
     "official.smartrouter",
-    "smartrouter",
-    { type: "action", id: "new-session" },
-    {},
+    "new-session",
+    {
+      type: "submit",
+      id: "create",
+      values: { connection: ticketId, provider: "claude", project: "p-demo" },
+    },
+    { values: { connection: ticketId, provider: "claude", project: "p-demo" } },
   );
   assert.equal(created.ok, true, created.error);
   assert.match(created.sessionId, /^sess-/);
@@ -510,7 +532,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.3",
+    appVersion: "0.1.0-beta.5",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -545,9 +567,14 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     ticketId,
     "the SmartRouter harness carries its plugin connection scope to the Host",
   );
+  assert.equal(
+    smartrouterHarness?.creatable,
+    false,
+    "the Host exposes SmartRouter as a non-creatable harness",
+  );
 
-  // The user creates a conversation in their own workspace with the SmartRouter harness.
-  const created = await controller.createConversation({
+  // The generic New Conversation path must refuse the plugin-managed harness.
+  const rejected = await controller.createConversation({
     harnessId,
     profileId: "localhost",
     localWorkspace: workspaceB,
@@ -555,20 +582,52 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     envAllow: "A",
     title: "我的新会话",
   });
-  assert.equal(created.ok, true, created.error);
-  const createdConv = controller.findConversation(created.id);
-  const newNativeId = createdConv.nativeSessionId;
-  assert.ok(newNativeId, "SmartRouter adapter created a native session");
-  assert.equal(createdConv.pluginId, "official.smartrouter");
-  assert.equal(createdConv.pluginConnectionId, ticketId);
-  assert.equal(createdConv.pluginWorkspacePinned, true);
-  assert.equal(createdConv.workspaceLocal, workspaceB);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /只能通过插件创建会话|only creates conversations through its plugin/);
 
-  // Simulate a conversation created before this change (no plugin scope fields)
-  // plus an older plugin-created mirror for the same native session.
-  delete createdConv.pluginId;
-  delete createdConv.pluginConnectionId;
-  delete createdConv.pluginWorkspacePinned;
+  // Simulate a conversation created by an older core before this change (no
+  // plugin scope fields) plus an older plugin-created mirror for the same
+  // native session.
+  const newNativeId = "sess-manual-0001";
+  const gatewayCreatedSession = gateway.makeSession(project, "claude", newNativeId, "我的新会话", []);
+  assert.equal(gatewayCreatedSession.id, newNativeId);
+  const createdId = "55555555-5555-4555-8555-555555555555";
+  const createdConv = {
+    id: createdId,
+    title: "我的新会话",
+    titleSource: "manual",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    profileId: "localhost",
+    hostName: "本机",
+    local: true,
+    harnessId,
+    harnessKind: `smartrouter-${ticketId}`,
+    harnessLabel: "SmartRouter · 0.6.0",
+    filesSide: "A",
+    envAllow: "A",
+    workspaceLocal: workspaceB,
+    workspaceRemote: workspaceB,
+    nativeSessionId: newNativeId,
+    nativeSessions: {
+      localhost: { nativeSessionId: newNativeId, watermark: 0, harnessKind: `smartrouter-${ticketId}` },
+    },
+    agentInfo: null,
+    configOptions: [],
+    usage: null,
+    currentModeId: null,
+    pendingPermission: null,
+    pendingQuestions: [],
+    status: "idle",
+    statusText: null,
+    error: null,
+    errorCode: null,
+    errorInfo: null,
+    lastSyncedAt: null,
+    messageCount: 0,
+  };
+  controller.state.conversations.unshift(createdConv);
+  controller.attachConversationHistory(createdConv, []);
   const mirror = {
     ...createdConv,
     id: "99999999-9999-4999-8999-999999999999",
@@ -589,14 +648,14 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
   // SmartRouter still reports "Untitled Session" for the freshly created
   // session; the user's title and chosen workspace must win.
   const gatewaySession = gateway.sessions.get(newNativeId);
-  assert.ok(gatewaySession, "adapter session is recorded on the gateway");
+  assert.ok(gatewaySession, "the native session is recorded on the gateway");
   gatewaySession.title = "Untitled Session";
   const listedSession = project.sessions.find((entry) => entry.id === newNativeId);
   if (listedSession) listedSession.summary = "Untitled Session";
 
   const refreshed = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(refreshed.ok, true, refreshed.error);
-  const adopted = controller.findConversation(created.id);
+  const adopted = controller.findConversation(createdId);
   assert.ok(adopted, "the user-created conversation is kept");
   assert.equal(adopted.pluginId, "official.smartrouter");
   assert.equal(adopted.pluginConnectionId, ticketId);
@@ -666,7 +725,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
 
   // Deleting the conversation archives the SmartRouter session so the next
   // sidebar refresh cannot bring it back.
-  const deleted = await controller.deleteConversation(created.id);
+  const deleted = await controller.deleteConversation(createdId);
   assert.equal(deleted.ok, true, deleted.error);
   await waitFor(() =>
     gateway.requests.some(
@@ -676,7 +735,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
   const afterDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(afterDelete.ok, true, afterDelete.error);
   assert.equal(
-    controller.findConversation(created.id),
+    controller.findConversation(createdId),
     null,
     "a deleted SmartRouter conversation is not recreated by the next sync",
   );
@@ -705,17 +764,20 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
   // Deleting a user-created conversation before any sync adopts it also removes
   // a stale plugin mirror for the same native session (cascade) and archives
   // the SmartRouter session, so a later refresh cannot resurrect it.
-  const second = await controller.createConversation({
-    harnessId,
-    profileId: "localhost",
-    localWorkspace: workspaceB,
-    filesSide: "A",
-    envAllow: "A",
+  const secondNative = "sess-manual-0002";
+  gateway.makeSession(project, "claude", secondNative, "删除前先镜像", []);
+  const secondId = "66666666-6666-4666-8666-666666666666";
+  const secondConv = {
+    ...createdConv,
+    id: secondId,
     title: "删除前先镜像",
-  });
-  assert.equal(second.ok, true, second.error);
-  const secondConv = controller.findConversation(second.id);
-  const secondNative = secondConv.nativeSessionId;
+    nativeSessionId: secondNative,
+    nativeSessions: {
+      localhost: { nativeSessionId: secondNative, watermark: 0, harnessKind: `smartrouter-${ticketId}` },
+    },
+  };
+  controller.state.conversations.unshift(secondConv);
+  controller.attachConversationHistory(secondConv, []);
   const staleMirror = {
     ...secondConv,
     id: "77777777-7777-4777-8777-777777777777",
@@ -729,7 +791,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
   };
   controller.state.conversations.unshift(staleMirror);
   controller.attachConversationHistory(staleMirror, []);
-  const deletedSecond = await controller.deleteConversation(second.id);
+  const deletedSecond = await controller.deleteConversation(secondId);
   assert.equal(deletedSecond.ok, true, deletedSecond.error);
   assert.equal(
     controller.findConversation(staleMirror.id),
@@ -791,7 +853,7 @@ test("SmartRouter supports multiple saved servers with one active connection and
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.3",
+    appVersion: "0.1.0-beta.5",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -897,7 +959,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
     pluginMarketUrl: marketUrl,
-    appVersion: "0.1.0-beta.3",
+    appVersion: "0.1.0-beta.5",
   });
   controller.load();
   await controller.pluginManager.waitReady();
@@ -920,10 +982,10 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 
-  // SmartRouter 0.3.6 adopts new-chat conversations and archives deleted
-  // sessions through APIs introduced in ACP Remote 0.1.0-beta.3, so older
-  // cores must treat the market entry as incompatible and refuse to install it.
-  for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2"]) {
+  // SmartRouter 0.6.0 uses the form-mode New Conversation API introduced in
+  // ACP Remote 0.1.0-beta.5, so older cores must treat the market entry as
+  // incompatible and refuse to install it.
+  for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4"]) {
     const oldStateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-old-market-state-"));
     const oldController = new Controller({
       statePath: join(oldStateDir, "state.json"),
@@ -939,13 +1001,13 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.3.6`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.6.0`);
     assert.ok(
-      String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.3"),
+      String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.5"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.3.6`);
-    assert.ok(String(rejected.error).includes(">=0.1.0-beta.3"));
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.6.0`);
+    assert.ok(String(rejected.error).includes(">=0.1.0-beta.5"));
   }
 });

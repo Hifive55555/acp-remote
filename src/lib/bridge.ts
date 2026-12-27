@@ -10,6 +10,7 @@ import type {
   PeerSettings,
   PluginMarketEntry,
   PluginConnectionView,
+  PluginConversationFormView,
   PluginPanelView,
   PluginSidebarContext,
   PluginSidebarView,
@@ -72,6 +73,17 @@ export type AcpRemoteBridge = {
   pluginPanelAction(
     pluginId: string,
     panelId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
+  renderPluginConversationForm(
+    pluginId: string,
+    sourceId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginConversationFormView }>;
+  pluginConversationFormAction(
+    pluginId: string,
+    sourceId: string,
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
@@ -623,7 +635,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
     });
   };
-  let latestDemoVersion = "0.1.0-beta.2";
+  let latestDemoVersion = "0.1.0-beta.5";
   let updateState: UpdateState = {
     currentVersion: "0.1.0-beta.1",
     platform: "linux",
@@ -763,7 +775,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         total: null,
         bytesPerSecond: null,
       });
-      latestDemoVersion = "0.1.0-beta.3";
+      latestDemoVersion = "0.1.0-beta.5";
       return { ok: true };
     },
     connect: async () => {
@@ -1078,6 +1090,16 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, view };
     },
     pluginPanelAction: async () => ({ ok: true }),
+    renderPluginConversationForm: async () => ({
+      ok: true,
+      view: {
+        notices: [{ tone: "info", text: t("Demo mode: New Conversation forms are unavailable.") }],
+      },
+    }),
+    pluginConversationFormAction: async () => ({
+      ok: false,
+      error: t("Demo mode: New Conversation forms are unavailable"),
+    }),
     renderPluginSettings: async (pluginId, settingsId) => {
       if (pluginId === "official.quota-commons" && settingsId === "credentials") {
         const view: PluginPanelView = {

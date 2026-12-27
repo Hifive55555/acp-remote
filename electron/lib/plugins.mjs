@@ -388,6 +388,11 @@ export function normalizePluginHarness(plugin, raw) {
       t("When supportsOnlyA is true, a non-empty onlyA.args or onlyA.env is required"),
     );
   }
+  let creatable = true;
+  if (raw.creatable !== undefined && raw.creatable !== null) {
+    if (typeof raw.creatable !== "boolean") return failOne(t("creatable must be a boolean"));
+    creatable = raw.creatable;
+  }
 
   const hasAdapter = raw.adapter !== undefined && raw.adapter !== null;
   let adapter;
@@ -543,6 +548,7 @@ export function normalizePluginHarness(plugin, raw) {
   if (pluginConnectionId !== undefined) harness.pluginConnectionId = pluginConnectionId;
   if (env) harness.env = env;
   harness.supportsOnlyA = supportsOnlyA;
+  if (!creatable) harness.creatable = false;
   if (onlyA) harness.onlyA = onlyA;
   if (adapter) harness.adapter = adapter;
   if (secrets) harness.secrets = secrets;
@@ -559,6 +565,7 @@ function cloneHarnessDescriptor(harness) {
     clone.onlyA = { args: [...(harness.onlyA.args || [])] };
     if (harness.onlyA.env) clone.onlyA.env = { ...harness.onlyA.env };
   }
+  if (harness.creatable === false) clone.creatable = false;
   if (harness.adapter) clone.adapter = { ...harness.adapter };
   if (harness.secrets) clone.secrets = { ...harness.secrets };
   return clone;
@@ -1003,6 +1010,7 @@ export class PluginManager {
         kind: harness.kind,
         name: harness.name,
         supportsOnlyA: Boolean(harness.supportsOnlyA),
+        ...(harness.creatable === false ? { creatable: false } : {}),
         adapter: Boolean(harness.adapter),
       })),
       harnessErrors: [...(plugin.harnessErrors || [])],
@@ -2081,6 +2089,8 @@ export class PluginManager {
                 id: panel.id,
                 title: typeof panel.title === "string" && panel.title ? panel.title : panel.id,
                 description: typeof panel.description === "string" ? panel.description : "",
+                newConversation: panel.newConversation === true,
+                form: panel.form === true,
               }))
           : [];
         plugin.sidebar = Array.isArray(result.sidebar)
