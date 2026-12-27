@@ -64,6 +64,7 @@ const MAX_HARNESS_ARG_ITEMS = 64;
 const MAX_HARNESS_ARG_CHARS = 1000;
 const MAX_PLUGIN_HARNESS_NAME_CHARS = 120;
 const MAX_PLUGIN_HARNESS_VERSION_CHARS = 200;
+const MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS = 200;
 const MAX_PLUGIN_SECRET_KEY_CHARS = 200;
 const MAX_PLUGIN_RELATIVE_PATH_CHARS = 200;
 const HARNESS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -776,6 +777,13 @@ function discoverPluginHarnesses() {
     const env = normalizeHarnessEnv(rawHarness.env);
     const onlyA = normalizeOnlyAStrategy(rawHarness.onlyA);
     const secrets = normalizePluginSecretMapping(rawHarness.secrets);
+    const pluginConnectionId =
+      typeof rawHarness.pluginConnectionId === "string" &&
+      rawHarness.pluginConnectionId.trim() &&
+      rawHarness.pluginConnectionId.trim().length <= MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS &&
+      !/[\x00-\x1f\x7f]/.test(rawHarness.pluginConnectionId)
+        ? rawHarness.pluginConnectionId.trim()
+        : undefined;
     let harness;
     if (rawHarness.adapter !== undefined) {
       const entry = isPlainObject(rawHarness.adapter) ? rawHarness.adapter.entry : undefined;
@@ -836,6 +844,7 @@ function discoverPluginHarnesses() {
     }
     if (onlyA) harness.onlyA = onlyA;
     if (secrets) harness.secrets = secrets;
+    if (pluginConnectionId) harness.pluginConnectionId = pluginConnectionId;
     usedIds.add(id);
     usedKinds.add(kind);
     harnesses.push(harness);
@@ -1095,6 +1104,19 @@ function normalizePluginHarnessStrict(raw, index) {
   if (command !== undefined) harness.command = command;
   if (versionArgs.length) harness.versionArgs = versionArgs;
   if (version !== undefined) harness.version = version;
+  let pluginConnectionId;
+  if (raw.pluginConnectionId !== undefined) {
+    if (
+      typeof raw.pluginConnectionId !== "string" ||
+      !raw.pluginConnectionId.trim() ||
+      raw.pluginConnectionId.trim().length > MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS ||
+      /[\x00-\x1f\x7f]/.test(raw.pluginConnectionId)
+    ) {
+      throw invalidHarnessSync(`harness ${raw.id} 的 pluginConnectionId 无效`);
+    }
+    pluginConnectionId = raw.pluginConnectionId.trim();
+  }
+  if (pluginConnectionId) harness.pluginConnectionId = pluginConnectionId;
   if (env) harness.env = env;
   if (onlyA) harness.onlyA = onlyA;
   if (adapter) harness.adapter = { entry: adapter.entry };

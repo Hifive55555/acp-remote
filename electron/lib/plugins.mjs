@@ -26,6 +26,7 @@ import {
   HARNESS_SECRET_KEY_RE,
   MAX_HARNESS_ARGS,
   MAX_HARNESS_ARG_CHARS,
+  MAX_HARNESS_CONNECTION_ID_CHARS,
   MAX_HARNESS_ENV_ENTRIES,
   MAX_HARNESS_NAME_CHARS,
   MAX_HARNESS_PATH_CHARS,
@@ -244,6 +245,20 @@ export function normalizePluginHarness(plugin, raw) {
   if (!versionArgsResult.ok) return failOne(versionArgsResult.error);
   const versionArgs = versionArgsResult.value;
 
+  let pluginConnectionId;
+  if (raw.pluginConnectionId !== undefined && raw.pluginConnectionId !== null) {
+    if (typeof raw.pluginConnectionId !== "string" || !raw.pluginConnectionId.trim()) {
+      return failOne("pluginConnectionId 必须是非空字符串");
+    }
+    pluginConnectionId = raw.pluginConnectionId.trim();
+    if (pluginConnectionId.length > MAX_HARNESS_CONNECTION_ID_CHARS) {
+      return failOne(`pluginConnectionId 不能超过 ${MAX_HARNESS_CONNECTION_ID_CHARS} 个字符`);
+    }
+    if (/[\x00-\x1f\x7f]/.test(pluginConnectionId)) {
+      return failOne("pluginConnectionId 不能包含控制字符");
+    }
+  }
+
   let version;
   if (raw.version !== undefined && raw.version !== null) {
     if (typeof raw.version !== "string") return failOne("version 必须是字符串");
@@ -420,6 +435,7 @@ export function normalizePluginHarness(plugin, raw) {
   harness.args = args;
   if (versionArgs.length) harness.versionArgs = versionArgs;
   if (version !== undefined) harness.version = version;
+  if (pluginConnectionId !== undefined) harness.pluginConnectionId = pluginConnectionId;
   if (env) harness.env = env;
   harness.supportsOnlyA = supportsOnlyA;
   if (onlyA) harness.onlyA = onlyA;

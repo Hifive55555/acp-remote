@@ -6,6 +6,8 @@ export type HarnessInstance = {
   name: string;
   source: string;
   pluginId?: string | null;
+  /** Plugin connection/scope this harness belongs to (for plugin-scoped sidebars). */
+  pluginConnectionId?: string | null;
   command: string;
   args?: string[];
   versionArgs?: string[];
@@ -276,6 +278,8 @@ export type Conversation = {
   /** Plugin-linked conversation scope (for plugins that sync external sessions). */
   pluginId?: string;
   pluginConnectionId?: string;
+  /** True when the user picked the workspace in “新对话”; plugin syncs leave it alone. */
+  pluginWorkspacePinned?: boolean;
 };
 
 export type PeerInfo = {

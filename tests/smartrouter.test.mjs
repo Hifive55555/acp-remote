@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,12 +61,6 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-function writeAdapterConfig(dir, config) {
-  const file = join(dir, "config.json");
-  writeFileSync(file, JSON.stringify(config, null, 2));
-  return file;
-}
-
 test("SmartRouter cf2 ticket parsing and ACP config options", (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const secret = "A".repeat(43);
@@ -100,9 +94,9 @@ test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls 
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
-  const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-adapter-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket });
-  const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
   t.after(() => client.close());
 
   const init = await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
@@ -173,9 +167,9 @@ test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
-  const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-perm-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket });
-  const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
   t.after(() => client.close());
   let answer = "allow";
   client.onServerRequest = (msg) => {
@@ -206,7 +200,7 @@ test("SmartRouter ACP adapter relays permission requests both ways", { timeout: 
   assert.ok(client.notifications.some((p) => p.update.content?.text === "已拒绝"));
 });
 
-test("SmartRouter ACP adapter resumes, loads history, and attaches an existing session", { timeout: 60000 }, async (t) => {
+test("SmartRouter ACP adapter resumes and loads history of an existing session", { timeout: 60000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
@@ -217,17 +211,11 @@ test("SmartRouter ACP adapter resumes, loads history, and attaches an existing s
     { id: "m2", kind: "tool_use", toolId: "t-old", toolName: "Bash", toolInput: { command: "pwd" }, toolResult: { content: "/srv/projects/demo", isError: false } },
     { id: "m3", kind: "text", role: "assistant", content: "旧回答" },
   ]);
-  const dir = mkdtempSync(join(tmpdir(), "acp-remote-sr-resume-"));
-  const configPath = writeAdapterConfig(dir, { ticket: gateway.ticket, projectId: "", attachSessionId: "sess-existing-1" });
-  const client = new FakeAcpClient(process.execPath, [adapterPath], { env: { ACP_SMARTROUTER_CONFIG: configPath } });
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
   t.after(() => client.close());
   await client.request("initialize", { protocolVersion: 1 });
-
-  const attached = await client.request("session/new", { cwd: "/tmp/other-workspace", mcpServers: [] });
-  assert.equal(attached.sessionId, "sess-existing-1");
-  const configAfter = JSON.parse(readFileSync(configPath, "utf8"));
-  assert.equal(configAfter.attachSessionId, undefined, "attachSessionId is one-shot");
-  assert.equal(gateway.requests.filter((r) => r.method === "POST" && r.path === "/v1/sessions").length, 0, "attaching does not create a new session");
 
   const before = client.notifications.length;
   const loaded = await client.request("session/load", { sessionId: "sess-existing-1", cwd: "/tmp/other-workspace", mcpServers: [] });
@@ -258,9 +246,11 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
   const previousInsecure = process.env.ACP_SMARTROUTER_INSECURE;
+  const previousXdgConfigHome = process.env.XDG_CONFIG_HOME;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
   process.env.ACP_SMARTROUTER_INSECURE = "1";
+  process.env.XDG_CONFIG_HOME = join(home, ".config");
   t.after(() => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
@@ -268,16 +258,31 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     else process.env.USERPROFILE = previousUserProfile;
     if (previousInsecure === undefined) delete process.env.ACP_SMARTROUTER_INSECURE;
     else process.env.ACP_SMARTROUTER_INSECURE = previousInsecure;
+    if (previousXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = previousXdgConfigHome;
   });
 
   const gateway = await startFakeSmartRouter();
   t.after(() => gateway.close());
+  const workspaceA = mkdtempSync(join(tmpdir(), "acp-remote-sr-ws-a-"));
+  const workspaceB = mkdtempSync(join(tmpdir(), "acp-remote-sr-ws-b-"));
   const project = { projectId: "p-demo", path: "/srv/projects/demo", displayName: "demo", sessions: [], localFolder: null };
-  gateway.projects.push(project);
+  const projectB = { projectId: "p-other", path: "/srv/projects/other", displayName: "other", sessions: [], localFolder: null };
+  gateway.projects.push(project, projectB);
   gateway.makeSession(project, "claude", "sess-demo-0001", "旧会话", [
     { id: "m1", kind: "text", role: "user", content: "旧问题" },
     { id: "m2", kind: "text", role: "assistant", content: "旧回答" },
   ]);
+  gateway.makeSession(projectB, "codex", "sess-other-0001", "另一项目会话", []);
+  // SmartRouter's Linux client keeps project -> local folder bindings locally
+  // instead of on the gateway; the plugin must use them as ACP workspaces.
+  const keyId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
+  const smartRouterClientDir = join(home, ".config", "SmartRouter Client");
+  mkdirSync(smartRouterClientDir, { recursive: true });
+  writeFileSync(
+    join(smartRouterClientDir, "linux-folders.json"),
+    JSON.stringify({ [keyId]: { [project.path]: workspaceA, [projectB.path]: workspaceB } }),
+  );
 
   const codec = {
     encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
@@ -353,6 +358,13 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(linked.pluginId, "official.smartrouter");
   assert.equal(linked.pluginConnectionId, ticketId);
   assert.equal(linked.title, "旧会话");
+  assert.equal(linked.workspaceLocal, workspaceA, "workspace follows the project's bound local folder");
+  assert.equal(linked.workspaceRemote, workspaceA);
+  const linkedOther = controller
+    .getSnapshot()
+    .conversations.find((conv) => conv.nativeSessionId === "sess-other-0001");
+  assert.ok(linkedOther, "sessions from another SmartRouter project are synced too");
+  assert.equal(linkedOther.workspaceLocal, workspaceB, "different projects on one connection keep their own workspaces");
   assert.ok(linked.messages.some((message) => message.role === "user" && message.text === "旧问题"));
   assert.ok(JSON.stringify(linked.messages).includes("旧回答"), "session history is imported");
   assert.ok(linked.configOptions.some((option) => option.id === "model"), "linked sessions expose model options");
@@ -421,6 +433,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(createdConversation.nativeSessionId, created.sessionId);
   assert.ok(String(createdConversation.harnessKind).startsWith("smartrouter"));
   assert.equal(createdConversation.status, "idle");
+  assert.equal(createdConversation.workspaceLocal, workspaceA, "new sessions use their project's bound local workspace");
   const publicCreated = controller.getSnapshot().conversations.find((conv) => conv.id === created.conversationId);
   assert.equal(publicCreated.hostSessionActive, false, "linked conversations start the harness on demand");
   assert.equal(gateway.requests.filter((request) => request.method === "POST" && request.path === "/v1/sessions").length, 1, "new session action creates a SmartRouter session");
@@ -453,6 +466,282 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.ok(Array.isArray(refreshedSidebar.view.bars) && refreshedSidebar.view.bars.length >= 1, "sidebar shows quota bars");
 });
 
+test("SmartRouter adopts conversations created from ACP Remote and keeps deleted sessions deleted", { timeout: 120000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousInsecure = process.env.ACP_SMARTROUTER_INSECURE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.ACP_SMARTROUTER_INSECURE = "1";
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+    if (previousInsecure === undefined) delete process.env.ACP_SMARTROUTER_INSECURE;
+    else process.env.ACP_SMARTROUTER_INSECURE = previousInsecure;
+  });
+
+  const gateway = await startFakeSmartRouter();
+  t.after(() => gateway.close());
+  const workspaceA = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-bound-"));
+  const workspaceB = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-new-"));
+  const project = { projectId: "p-demo", path: "/srv/projects/demo", displayName: "demo", sessions: [], localFolder: workspaceA };
+  gateway.projects.push(project);
+  gateway.makeSession(project, "claude", "sess-old-0001", "旧镜像", []);
+
+  const codec = {
+    encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
+    decrypt: (text) => Buffer.from(text, "base64").toString("utf8"),
+  };
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-adopt-state-"));
+  cpSync(pluginDir, join(stateDir, "plugins", "official-smartrouter"), { recursive: true });
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    appVersion: "0.1.0-beta.2",
+    pluginSecretCodec: codec,
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  await controller.setPluginEnabled("official.smartrouter", true);
+
+  const saved = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "config",
+    { type: "submit", id: "config", values: { ticket: gateway.ticket } },
+    {},
+  );
+  assert.equal(saved.ok, true, saved.error);
+  const sidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(sidebar.ok, true, sidebar.error);
+  const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
+  const harnessId = `smartrouter-${ticketId}`;
+  const oldMirror = controller
+    .getSnapshot()
+    .conversations.find((conv) => conv.nativeSessionId === "sess-old-0001");
+  assert.ok(oldMirror, "registered SmartRouter session is mirrored");
+  assert.equal(oldMirror.pluginConnectionId, ticketId);
+  assert.equal(oldMirror.workspaceLocal, workspaceA);
+
+  const smartrouterHarness = (controller.connectionFor("localhost")?.info?.harnesses || []).find(
+    (item) => item.id === harnessId,
+  );
+  assert.equal(smartrouterHarness?.pluginId, "official.smartrouter");
+  assert.equal(
+    smartrouterHarness?.pluginConnectionId,
+    ticketId,
+    "the SmartRouter harness carries its plugin connection scope to the Host",
+  );
+
+  // The user creates a conversation in their own workspace with the SmartRouter harness.
+  const created = await controller.createConversation({
+    harnessId,
+    profileId: "localhost",
+    localWorkspace: workspaceB,
+    filesSide: "A",
+    envAllow: "A",
+    title: "我的新会话",
+  });
+  assert.equal(created.ok, true, created.error);
+  const createdConv = controller.findConversation(created.id);
+  const newNativeId = createdConv.nativeSessionId;
+  assert.ok(newNativeId, "SmartRouter adapter created a native session");
+  assert.equal(createdConv.pluginId, "official.smartrouter");
+  assert.equal(createdConv.pluginConnectionId, ticketId);
+  assert.equal(createdConv.pluginWorkspacePinned, true);
+  assert.equal(createdConv.workspaceLocal, workspaceB);
+
+  // Simulate a conversation created before this change (no plugin scope fields)
+  // plus an older plugin-created mirror for the same native session.
+  delete createdConv.pluginId;
+  delete createdConv.pluginConnectionId;
+  delete createdConv.pluginWorkspacePinned;
+  const mirror = {
+    ...createdConv,
+    id: "99999999-9999-4999-8999-999999999999",
+    title: "Untitled Session",
+    titleSource: "plugin:official.smartrouter",
+    pluginId: "official.smartrouter",
+    pluginConnectionId: ticketId,
+    workspaceLocal: workspaceA,
+    workspaceRemote: workspaceA,
+    nativeSessionId: newNativeId,
+    nativeSessions: {
+      localhost: { nativeSessionId: newNativeId, watermark: 0, harnessKind: `smartrouter-${ticketId}` },
+    },
+  };
+  controller.state.conversations.unshift(mirror);
+  controller.attachConversationHistory(mirror, []);
+
+  // SmartRouter still reports "Untitled Session" for the freshly created
+  // session; the user's title and chosen workspace must win.
+  const gatewaySession = gateway.sessions.get(newNativeId);
+  assert.ok(gatewaySession, "adapter session is recorded on the gateway");
+  gatewaySession.title = "Untitled Session";
+  const listedSession = project.sessions.find((entry) => entry.id === newNativeId);
+  if (listedSession) listedSession.summary = "Untitled Session";
+
+  const refreshed = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(refreshed.ok, true, refreshed.error);
+  const adopted = controller.findConversation(created.id);
+  assert.ok(adopted, "the user-created conversation is kept");
+  assert.equal(adopted.pluginId, "official.smartrouter");
+  assert.equal(adopted.pluginConnectionId, ticketId);
+  assert.equal(adopted.pluginWorkspacePinned, true);
+  assert.equal(adopted.workspaceLocal, workspaceB, "the user's workspace is not rewritten");
+  assert.equal(adopted.title, "我的新会话", "the user's title is not replaced by Untitled Session");
+  assert.equal(controller.findConversation(mirror.id), null, "the redundant plugin mirror is removed");
+  const sameNative = controller
+    .getSnapshot()
+    .conversations.filter((conv) => conv.nativeSessionId === newNativeId);
+  assert.equal(sameNative.length, 1);
+  assert.equal(
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${newNativeId}`,
+    ),
+    false,
+    "removing a redundant mirror must not archive the SmartRouter session",
+  );
+
+  // A conversation created with the SmartRouter harness on another connected
+  // Host (server B) is adopted too: it keeps its Host/workspace and gets the
+  // SmartRouter scope instead of creating a localhost mirror.
+  gateway.makeSession(project, "claude", "sess-remote-0002", "Untitled Session", []);
+  const remoteConvId = "88888888-8888-4888-8888-888888888888";
+  const remoteConv = {
+    ...createdConv,
+    id: remoteConvId,
+    title: "远端新会话",
+    titleSource: "manual",
+    profileId: "server-b",
+    hostName: "服务器 B",
+    local: false,
+    harnessId,
+    harnessKind: `smartrouter-${ticketId}`,
+    harnessLabel: "SmartRouter · 0.3.4",
+    filesSide: "A",
+    envAllow: "AB",
+    workspaceLocal: workspaceB,
+    workspaceRemote: "/root/.acp-remote/workspaces/remote-conv",
+    nativeSessionId: "sess-remote-0002",
+    nativeSessions: {},
+    pluginId: undefined,
+    pluginConnectionId: undefined,
+    pluginWorkspacePinned: undefined,
+    status: "idle",
+    error: null,
+  };
+  controller.state.conversations.push(remoteConv);
+  controller.attachConversationHistory(remoteConv, []);
+  const remoteSync = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(remoteSync.ok, true, remoteSync.error);
+  const adoptedRemote = controller.findConversation(remoteConvId);
+  assert.ok(adoptedRemote, "remote conversation is kept");
+  assert.equal(adoptedRemote.profileId, "server-b", "the Host chosen by the user is preserved");
+  assert.equal(adoptedRemote.pluginId, "official.smartrouter");
+  assert.equal(adoptedRemote.pluginConnectionId, ticketId);
+  assert.equal(adoptedRemote.pluginWorkspacePinned, true);
+  assert.equal(adoptedRemote.workspaceLocal, workspaceB, "remote conversation workspace is untouched");
+  assert.equal(adoptedRemote.workspaceRemote, "/root/.acp-remote/workspaces/remote-conv");
+  assert.equal(
+    controller.getSnapshot().conversations.some(
+      (conv) => conv.nativeSessionId === "sess-remote-0002" && conv.profileId === "localhost",
+    ),
+    false,
+    "no localhost mirror is created for a remote SmartRouter conversation",
+  );
+
+  // Deleting the conversation archives the SmartRouter session so the next
+  // sidebar refresh cannot bring it back.
+  const deleted = await controller.deleteConversation(created.id);
+  assert.equal(deleted.ok, true, deleted.error);
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${newNativeId}`,
+    ),
+  );
+  const afterDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(afterDelete.ok, true, afterDelete.error);
+  assert.equal(
+    controller.findConversation(created.id),
+    null,
+    "a deleted SmartRouter conversation is not recreated by the next sync",
+  );
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === newNativeId),
+    false,
+  );
+  assert.ok(controller.findConversation(oldMirror.id), "unrelated SmartRouter sessions remain");
+
+  // Deleting the mirrored conversation also archives it on the gateway.
+  const deletedMirror = await controller.deleteConversation(oldMirror.id);
+  assert.equal(deletedMirror.ok, true, deletedMirror.error);
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === "/v1/sessions/sess-old-0001",
+    ),
+  );
+  const afterMirrorDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(afterMirrorDelete.ok, true, afterMirrorDelete.error);
+  assert.equal(controller.findConversation(oldMirror.id), null);
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === "sess-old-0001"),
+    false,
+  );
+
+  // Deleting a user-created conversation before any sync adopts it also removes
+  // a stale plugin mirror for the same native session (cascade) and archives
+  // the SmartRouter session, so a later refresh cannot resurrect it.
+  const second = await controller.createConversation({
+    harnessId,
+    profileId: "localhost",
+    localWorkspace: workspaceB,
+    filesSide: "A",
+    envAllow: "A",
+    title: "删除前先镜像",
+  });
+  assert.equal(second.ok, true, second.error);
+  const secondConv = controller.findConversation(second.id);
+  const secondNative = secondConv.nativeSessionId;
+  const staleMirror = {
+    ...secondConv,
+    id: "77777777-7777-4777-8777-777777777777",
+    title: "Untitled Session",
+    titleSource: "plugin:official.smartrouter",
+    pluginId: "official.smartrouter",
+    pluginConnectionId: ticketId,
+    pluginWorkspacePinned: false,
+    workspaceLocal: workspaceA,
+    workspaceRemote: workspaceA,
+  };
+  controller.state.conversations.unshift(staleMirror);
+  controller.attachConversationHistory(staleMirror, []);
+  const deletedSecond = await controller.deleteConversation(second.id);
+  assert.equal(deletedSecond.ok, true, deletedSecond.error);
+  assert.equal(
+    controller.findConversation(staleMirror.id),
+    null,
+    "the stale plugin mirror is removed together with the deleted conversation",
+  );
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${secondNative}`,
+    ),
+  );
+  const afterSecondDelete = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(afterSecondDelete.ok, true, afterSecondDelete.error);
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === secondNative),
+    false,
+    "the deleted conversation is not resurrected as a plugin mirror",
+  );
+});
+
 test("SmartRouter supports multiple saved servers with one active connection and banana theme", { timeout: 120000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-multi-home-"));
@@ -475,10 +764,12 @@ test("SmartRouter supports multiple saved servers with one active connection and
   const second = await startFakeSmartRouter({ keyName: "second-gw", secret: "B".repeat(43) });
   t.after(() => first.close());
   t.after(() => second.close());
-  const projectA = { projectId: "p-a", path: "/srv/a", displayName: "alpha", sessions: [], localFolder: null };
+  const workspaceA = mkdtempSync(join(tmpdir(), "acp-remote-sr-bound-"));
+  const missingWorkspace = join(home, "missing-beta-folder");
+  const projectA = { projectId: "p-a", path: "/srv/a", displayName: "alpha", sessions: [], localFolder: workspaceA };
   first.projects.push(projectA);
   first.makeSession(projectA, "claude", "sess-main-a1", "服务器一会话", []);
-  const projectB = { projectId: "p-b", path: "/srv/b", displayName: "beta", sessions: [], localFolder: null };
+  const projectB = { projectId: "p-b", path: "/srv/b", displayName: "beta", sessions: [], localFolder: missingWorkspace };
   second.projects.push(projectB);
   second.makeSession(projectB, "claude", "sess-main-b1", "服务器二会话", []);
 
@@ -527,6 +818,12 @@ test("SmartRouter supports multiple saved servers with one active connection and
   assert.ok(convA && convB, "each connection syncs its own sessions");
   assert.equal(convA.pluginConnectionId, firstId);
   assert.equal(convB.pluginConnectionId, secondId);
+  assert.equal(convA.workspaceLocal, workspaceA, "gateway-bound project.localFolder becomes the ACP workspace");
+  assert.equal(
+    convB.workspaceLocal,
+    join(home, ".acp-remote", "workspaces", "SmartRouter", "second-gw", "beta"),
+    "projects without a usable bound local folder fall back to a per-project workspace",
+  );
 
   const selected = await controller.pluginConnectionAction(
     "official.smartrouter",
