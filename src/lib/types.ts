@@ -241,6 +241,8 @@ export type Conversation = {
   titleSource?: string;
   createdAt: string;
   updatedAt: string;
+  /** Timestamp of the most recent user prompt, used for sidebar ordering. */
+  lastUserMessageAt?: string;
   profileId: string;
   hostName: string;
   /** Localhost conversation: workspace and environment are the same machine. */

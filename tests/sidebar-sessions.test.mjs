@@ -4,6 +4,7 @@ import {
   WORKSPACE_SESSION_AUTO_MAX,
   WORKSPACE_SESSION_PAGE_SIZE,
   groupConversationsByWorkspace,
+  groupSharedConversations,
   workspaceSessionWatermark,
 } from "../src/lib/format.ts";
 
@@ -93,3 +94,98 @@ test("sidebar sessions: workspace groups carry the host and file side for the ad
   assert.equal(local[0].profileId, "local");
   assert.equal(local[0].filesSide, "A");
 });
+
+const sidebarGroupings = {
+  workspace: groupConversationsByWorkspace,
+  shared: (conversations) =>
+    groupSharedConversations(conversations.map((conv) => ({
+      ...conv,
+      shared: {
+        peerId: "peer",
+        peerName: "Peer",
+        workspaceId: conv.workspaceLocal,
+        workspacePath: conv.workspaceLocal,
+        mode: "continue",
+        readOnly: false,
+        online: true,
+      },
+    }))),
+};
+
+for (const [kind, groupConversations] of Object.entries(sidebarGroupings)) {
+  const groupOrder = (conversations) => groupConversations(conversations).map(
+    (group) => group.conversations.map((conv) => conv.id),
+  );
+
+  test(`sidebar sessions: concurrent output keeps ${kind} order stable until a user sends a prompt`, () => {
+    const first = conversation("first", {
+      lastUserMessageAt: "2026-01-02T00:00:00.000Z",
+    });
+    const second = conversation("second", {
+      lastUserMessageAt: "2026-01-03T00:00:00.000Z",
+    });
+    const other = conversation("other", {
+      lastUserMessageAt: "2026-01-04T00:00:00.000Z",
+      workspaceLocal: "/home/me/other",
+    });
+    let conversations = [first, second, other];
+    const expected = [["other"], ["second", "first"]];
+    assert.deepEqual(groupOrder(conversations), expected);
+
+    // Each incoming update moves its conversation to the front of the backend's
+    // snapshot. Adjacent updates alternate between two concurrent streams.
+    [first.id, second.id, first.id, second.id].forEach((id, index) => {
+      const source = conversations.find((conv) => conv.id === id);
+      const updatedAt = new Date(Date.UTC(2026, 0, 5, 0, 0, index)).toISOString();
+      conversations = [
+        { ...source, updatedAt, status: "running" },
+        ...conversations.filter((conv) => conv.id !== id),
+      ];
+      const snapshotOrder = conversations.map((conv) => conv.id);
+      assert.deepEqual(groupOrder(conversations), expected);
+      assert.deepEqual(conversations.map((conv) => conv.id), snapshotOrder);
+    });
+
+    conversations = conversations.map((conv) => conv.id === first.id
+      ? { ...conv, lastUserMessageAt: "2026-01-06T00:00:00.000Z" }
+      : conv);
+    assert.deepEqual(groupOrder(conversations), [["first", "second"], ["other"]]);
+  });
+
+  test(`sidebar sessions: ${kind} uses creation dates for legacy sessions and stable keys for ties`, () => {
+    const legacy = conversation("legacy", { createdAt: "2026-01-02T00:00:00.000Z" });
+    const oldest = conversation("oldest", { createdAt: "invalid" });
+    const invalid = conversation("b", {
+      lastUserMessageAt: "invalid",
+      updatedAt: "2026-02-01T00:00:00.000Z",
+    });
+    const tied = conversation("a");
+    const tiedWorkspace = conversation("another workspace", { workspaceLocal: "/home/me/zzz" });
+    const latestWorkspace = conversation("latest workspace", {
+      workspaceLocal: "/home/me/after",
+      createdAt: "2026-01-02T00:00:00.000Z",
+    });
+    const conversations = [oldest, invalid, tiedWorkspace, legacy, latestWorkspace, tied];
+    const expected = [["latest workspace"], ["legacy", "a", "b", "oldest"], ["another workspace"]];
+    assert.deepEqual(groupOrder(conversations), expected);
+    assert.deepEqual(groupOrder([...conversations].reverse()), expected);
+  });
+
+  test(`sidebar sessions: a new empty session keeps its ${kind} group in place until the first prompt`, () => {
+    const other = conversation("other", {
+      workspaceLocal: "/home/me/other",
+      createdAt: "2026-01-03T00:00:00.000Z",
+    });
+    const empty = conversation("empty", { createdAt: "2026-01-04T00:00:00.000Z" });
+
+    for (const lastUserMessageAt of [undefined, "2026-01-02T00:00:00.000Z"]) {
+      const older = conversation("older", { lastUserMessageAt });
+      assert.deepEqual(groupOrder([older, other]), [["other"], ["older"]]);
+      assert.deepEqual(groupOrder([empty, older, other]), [["other"], ["empty", "older"]]);
+      assert.deepEqual(
+        groupOrder([{ ...empty, lastUserMessageAt: "2026-01-05T00:00:00.000Z" }, older, other]),
+        [["empty", "older"], ["other"]],
+      );
+    }
+  });
+}

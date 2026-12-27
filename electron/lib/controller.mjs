@@ -2796,6 +2796,9 @@ export class Controller extends EventEmitter {
     if (existing?.starting || conv.status === "starting") {
       return { ok: false, error: t("The current conversation is starting; please wait") };
     }
+    // Capture the submission time before session startup, which can take
+    // longer for some workspaces. Only record it if a prompt is accepted.
+    const submittedAt = prompt ? nowIso() : null;
 
     // Claim the conversation before ensureSession()'s first await so concurrent
     // connects, prompts and option changes cannot start duplicate sessions.
@@ -2859,9 +2862,10 @@ export class Controller extends EventEmitter {
       const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
       const displayText = [text, ...attachments.map(({ name }) => "📎 " + name)].filter(Boolean).join("\n");
-      const userMessage = { id: randomUUID(), role: "user", text: displayText, at: nowIso() };
+      const userMessage = { id: randomUUID(), role: "user", text: displayText, at: submittedAt };
       if (slashCommand) userMessage.slashCommand = true;
       conv.messages.push(userMessage, assistant);
+      conv.lastUserMessageAt = userMessage.at;
       this.noteMessageCount(conv, conv.messages.length);
       this.emitConversationMessages(conv.id, [userMessage, assistant]);
       // The user message is durable immediately; the assistant message is
@@ -2884,7 +2888,10 @@ export class Controller extends EventEmitter {
       this.runtime.set(conv.id, entry);
       this.flush();
       this.emitState();
-      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      this.broadcastPeerEvent("conversation.changed", {
+        conversationId: conv.id,
+        lastUserMessageAt: conv.lastUserMessageAt,
+      });
       this.emitPluginEvent("turn.started", {
         conversationId: conv.id,
         turnId,

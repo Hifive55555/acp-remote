@@ -59,6 +59,23 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function latestPeerUserMessageAt(previous, candidate) {
+  if (typeof candidate !== "string") return previous;
+  const candidateTime = Date.parse(candidate);
+  if (!Number.isFinite(candidateTime)) return previous;
+  const previousTime = Date.parse(previous);
+  return !Number.isFinite(previousTime) || candidateTime > previousTime ? candidate : previous;
+}
+
+function peerHistoryUserMessageAt(conv, history) {
+  const fromSummary = latestPeerUserMessageAt(conv.lastUserMessageAt, history?.conversation?.lastUserMessageAt);
+  // Older peers send timestamps only in the message history.
+  const lastUserMessage = Array.isArray(history?.messages)
+    ? history.messages.findLast((message) => message?.role === "user")
+    : null;
+  return latestPeerUserMessageAt(fromSummary, lastUserMessage?.at);
+}
+
 /** Normalize an owner's forwarded `session.question` payload for the mirror. */
 function normalizePeerQuestion(params = {}) {
   if (typeof params.requestId !== "string" || !params.requestId) return null;
@@ -1471,7 +1488,8 @@ const peerMethods = {
       };
       let conv = this.sharedConversations.get(id);
       const messages = conv?.messages || [];
-      const next = { ...(conv || {}), ...item, id, messages };
+      const lastUserMessageAt = latestPeerUserMessageAt(conv?.lastUserMessageAt, item.lastUserMessageAt);
+      const next = { ...(conv || {}), ...item, id, messages, lastUserMessageAt };
       next.hostName = live?.hostName || peerName;
       next.profileId = `peer:${peerId}`;
       next.local = false;
@@ -1510,11 +1528,17 @@ const peerMethods = {
             15000,
           );
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
-          if (!conv || this.runtime.get(conv.id)?.running) continue;
+          if (!conv) continue;
+          const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
+          if (this.runtime.get(conv.id)?.running) {
+            conv.lastUserMessageAt = lastUserMessageAt;
+            continue;
+          }
           let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
           }
+          conv.lastUserMessageAt = lastUserMessageAt;
           if (Array.isArray(result?.messages)) {
             conv.messages = result.messages;
             messagesReplaced = true;
@@ -1544,11 +1568,19 @@ const peerMethods = {
       const result = await this.peerClient.request(peerId, "conversation.history", { conversationId: convId }, 15000);
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
-      if (skipIfRunning && this.runtime.get(id)?.running) return;
+      const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
+      if (skipIfRunning && this.runtime.get(id)?.running) {
+        if (lastUserMessageAt !== conv.lastUserMessageAt) {
+          conv.lastUserMessageAt = lastUserMessageAt;
+          this.emitState();
+        }
+        return;
+      }
       let messagesReplaced = false;
       if (result?.conversation) {
         Object.assign(conv, result.conversation, { id, messages: conv.messages });
       }
+      conv.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
         conv.messages = result.messages;
         messagesReplaced = true;
@@ -1611,8 +1643,19 @@ const peerMethods = {
       return;
     }
     if (method === "conversation.changed") {
-      if (params.conversationId) void this.refreshSharedConversation(peerId, params.conversationId);
-      else this.schedulePeerRefresh(peerId, "catalog");
+      if (params.conversationId) {
+        const conv = this.sharedConversations.get(`peer:${peerId}:${params.conversationId}`);
+        if (conv) {
+          const lastUserMessageAt = latestPeerUserMessageAt(conv.lastUserMessageAt, params.lastUserMessageAt);
+          if (lastUserMessageAt !== conv.lastUserMessageAt) {
+            conv.lastUserMessageAt = lastUserMessageAt;
+            this.emitState();
+          }
+        }
+        void this.refreshSharedConversation(peerId, params.conversationId);
+      } else {
+        this.schedulePeerRefresh(peerId, "catalog");
+      }
       return;
     }
     if (method === "session.event") {
@@ -1826,6 +1869,7 @@ const peerMethods = {
       at: nowIso(),
     };
     conv.messages.push(userMessage, assistant);
+    conv.lastUserMessageAt = latestPeerUserMessageAt(conv.lastUserMessageAt, userMessage.at);
     this.emitConversationMessages(conversationId, [userMessage, assistant]);
     conv.error = null;
     conv.cancelling = false;

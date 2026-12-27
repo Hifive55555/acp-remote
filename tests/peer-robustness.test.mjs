@@ -115,6 +115,78 @@ test("peer history bound: keeps the newest messages within the byte budget", () 
   assert.deepEqual(empty, { messages: [], truncated: false });
 });
 
+function makeSharedMirror() {
+  const requests = [];
+  const fake = {
+    ...peerMethods,
+    peerStore: { getPeer: () => ({ name: "Owner" }) },
+    peerClient: {
+      isConnected: () => true,
+      request() {
+        const { promise, resolve } = Promise.withResolvers();
+        requests.push(resolve);
+        return promise;
+      },
+    },
+    sharedConversations: new Map(),
+    runtime: new Map(),
+    emitConversationMessages: () => {},
+    emitConversationMessagesReset: () => {},
+    emitState: () => {},
+  };
+  const id = "peer:peer-1:conv-1";
+  const catalog = (conversation) => fake.applyPeerCatalog("peer-1", {
+    shareMode: "continue",
+    conversations: [{ id: "conv-1", ...conversation }],
+  });
+  return { fake, requests, id, catalog };
+}
+
+test("peer mirror uses user message activity even when history contains later assistant output", async () => {
+  const { fake, requests, id, catalog } = makeSharedMirror();
+  const userAt = "2026-01-01T00:10:00.000Z";
+  const outputAt = "2026-01-01T00:20:00.000Z";
+  const initial = catalog({ updatedAt: outputAt });
+  const messages = [{ role: "user", at: userAt }, { role: "assistant", at: outputAt }];
+  requests.shift()({ messages });
+  await initial;
+  assert.equal(fake.sharedConversations.get(id).lastUserMessageAt, userAt);
+
+  const newUserAt = "2026-01-01T00:30:00.000Z";
+  fake.onPeerEvent({
+    peerId: "peer-1",
+    method: "conversation.changed",
+    params: { conversationId: "conv-1", lastUserMessageAt: newUserAt },
+  });
+  assert.equal(fake.sharedConversations.get(id).lastUserMessageAt, newUserAt);
+  const staleRefresh = requests.shift();
+  const staleCatalog = catalog({ lastUserMessageAt: userAt, updatedAt: outputAt });
+  requests.shift()({ conversation: { lastUserMessageAt: userAt }, messages });
+  staleRefresh({ conversation: { lastUserMessageAt: userAt }, messages });
+  await staleCatalog;
+  assert.equal(fake.sharedConversations.get(id).lastUserMessageAt, newUserAt);
+
+  // A legacy peer can start streaming before its history reply arrives. The
+  // user timestamp still advances while the live messages stay untouched.
+  const conv = fake.sharedConversations.get(id);
+  fake.runtime.set(id, { running: true });
+  const refresh = fake.refreshSharedConversation("peer-1", "conv-1");
+  const legacyUserAt = "2026-01-01T00:40:00.000Z";
+  requests.shift()({ messages: [{ role: "user", at: legacyUserAt }] });
+  await refresh;
+  assert.equal(conv.lastUserMessageAt, legacyUserAt);
+  assert.equal(conv.messages, messages);
+});
+
+test("peer mirror advances user activity immediately when sending a shared prompt", async () => {
+  const { fake, id } = makeSharedMirror();
+  const conv = { id, shared: { mode: "continue" }, messages: [] };
+  fake.sharedConversations.set(id, conv);
+  fake.runSharedTurn = async () => {};
+  assert.equal((await fake.sendSharedPrompt(id, "hello")).ok, true);
+  assert.equal(conv.lastUserMessageAt, conv.messages[0].at);
+});
+
 test("peer discovery: announce signature verification and expiry clamp", () => {
   const identity = generateIdentity({ name: "Signer" });
   const now = Date.now();
