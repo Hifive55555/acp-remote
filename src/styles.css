@@ -217,10 +217,14 @@ textarea {
   padding: 12px 0;
   visibility: hidden;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease, visibility 0s linear 0.18s;
 }
 .sidebar.collapsed .sidebar-rail {
   visibility: visible;
   pointer-events: auto;
+  opacity: 1;
+  transition: opacity 0.18s ease, visibility 0s linear 0s;
 }
 .sidebar-panel {
   position: absolute;
@@ -231,20 +235,21 @@ textarea {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  opacity: 1;
+  transition: opacity 0.18s ease;
 }
 .sidebar.collapsed .sidebar-panel {
   visibility: hidden;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease, visibility 0s linear 0.18s;
 }
 .app-shell.narrow .sidebar {
   flex: none;
-  transition: none;
 }
-.app-shell.show-left .sidebar {
-  border-right: 0;
-}
+.app-shell.show-left .sidebar,
 .app-shell.show-right .sidebar {
-  display: none;
+  border-right: 0;
 }
 .sidebar-expand-btn {
   width: 32px;
@@ -1100,21 +1105,25 @@ textarea {
 .main {
   flex: 1;
   /* Keep the conversation column readable instead of letting flex squeeze it. */
-  min-width: 560px;
+  min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--background);
+}
+@media (min-width: 1024px) {
+  .main {
+    min-width: 560px;
+  }
 }
 .app-shell.narrow .main {
   min-width: 0;
 }
 .app-shell.show-left .main,
 .app-shell.show-right .main {
-  /* Keep the conversation mounted and at its previous width. */
-  position: absolute;
-  inset: 0 0 0 48px;
-  visibility: hidden;
+  /* Let the conversation column shrink smoothly while the sidebar animates. */
+  min-width: 0;
+  overflow: hidden;
 }
 @media (max-width: 520px) {
   .app-shell.narrow .main-header {
@@ -4392,10 +4401,6 @@ body.preview-tree-resizing {
 }
 .app-shell.narrow .preview-shell {
   background: var(--background);
-  transition: none;
-}
-.app-shell.narrow .preview-shell.collapsed {
-  display: none;
 }
 .preview-loading {
   display: grid;

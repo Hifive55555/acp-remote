@@ -1013,7 +1013,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         )}
       </main>
 
-      {selected && (previewOpen || layout.rightVisible || previewMountedId === selected.id) ? (
+      {selected ? (
         <div
           className={`preview-shell ${layout.rightVisible ? "open" : "collapsed"}`}
           style={{ width: layout.rightVisible ? layout.rightWidth : 0 }}
@@ -1021,24 +1021,26 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
           inert={!layout.rightVisible}
           tabIndex={activeSidebar === "right" ? -1 : undefined}
         >
-          <Suspense fallback={<div className="preview-loading"><Spinner size={20} /></div>}>
-            <PreviewSidebar
-              key={selected.id}
-              conversation={selected}
-              api={api}
-              width={layout.rightWidth}
-              maxWidth={layout.rightMaxWidth}
-              onWidthChange={setRightWidth}
-              onClose={collapsePreview}
-              fullscreen={activeSidebar === "right"}
-              openFileRequest={
-                previewFileRequest && previewFileRequest.conversationId === selected.id
-                  ? { path: previewFileRequest.path, token: previewFileRequest.token }
-                  : null
-              }
-              onOpenFileRequestHandled={clearPreviewFileRequest}
-            />
-          </Suspense>
+          {previewOpen || layout.rightVisible || previewMountedId === selected.id ? (
+            <Suspense fallback={<div className="preview-loading"><Spinner size={20} /></div>}>
+              <PreviewSidebar
+                key={selected.id}
+                conversation={selected}
+                api={api}
+                width={layout.rightWidth}
+                maxWidth={layout.rightMaxWidth}
+                onWidthChange={setRightWidth}
+                onClose={collapsePreview}
+                fullscreen={activeSidebar === "right"}
+                openFileRequest={
+                  previewFileRequest && previewFileRequest.conversationId === selected.id
+                    ? { path: previewFileRequest.path, token: previewFileRequest.token }
+                    : null
+                }
+                onOpenFileRequestHandled={clearPreviewFileRequest}
+              />
+            </Suspense>
+          ) : null}
         </div>
       ) : null}
 

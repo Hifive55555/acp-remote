@@ -8,7 +8,12 @@ export const PREVIEW_MIN_WIDTH = 300;
 export const PREVIEW_MAX_WIDTH = 760;
 export const PREVIEW_DEFAULT_WIDTH = 460;
 export const MIN_CENTER_WIDTH = 560;
-export const SIDEBAR_FULLSCREEN_BREAKPOINT = 1024;
+/** Below this width an opened sidebar covers the whole window. */
+export const SIDEBAR_FULLSCREEN_BREAKPOINT = 512;
+/** Above this width the docked layout keeps MIN_CENTER_WIDTH for the conversation. */
+export const WIDE_LAYOUT_BREAKPOINT = 1024;
+/** In the compact docked range (512-1024px) the center may shrink to this width. */
+export const COMPACT_MIN_CENTER_WIDTH = 240;
 
 export type SidebarFocus = "left" | "right";
 export type FullscreenSidebar = SidebarFocus | null;
@@ -86,6 +91,8 @@ export function computeSidebarLayout({
     };
   }
 
+  const minCenterWidth =
+    viewport < WIDE_LAYOUT_BREAKPOINT ? COMPACT_MIN_CENTER_WIDTH : MIN_CENTER_WIDTH;
   const leftFull = LEFT_SIDEBAR_WIDTH;
   const preferredRight = clamp(
     Number.isFinite(Number(rightWidth)) ? Number(rightWidth) : PREVIEW_DEFAULT_WIDTH,
@@ -95,15 +102,15 @@ export function computeSidebarLayout({
   const docked = { narrow: false, fullscreenSidebar: null, leftPanelWidth: leftFull };
 
   const rightFit = (leftUsed: number): { width: number; max: number } | null => {
-    const max = Math.min(PREVIEW_MAX_WIDTH, viewport - leftUsed - MIN_CENTER_WIDTH);
+    const max = Math.min(PREVIEW_MAX_WIDTH, viewport - leftUsed - minCenterWidth);
     if (max < PREVIEW_MIN_WIDTH) return null;
     return { width: Math.min(preferredRight, max), max };
   };
 
   const rightAvailable =
-    viewport - LEFT_RAIL_WIDTH - MIN_CENTER_WIDTH >= PREVIEW_MIN_WIDTH;
+    viewport - LEFT_RAIL_WIDTH - minCenterWidth >= PREVIEW_MIN_WIDTH;
   if (!rightOpen) {
-    const leftCanExpand = leftOpen && viewport - leftFull >= MIN_CENTER_WIDTH;
+    const leftCanExpand = leftOpen && viewport - leftFull >= minCenterWidth;
     const leftCollapsed = !leftCanExpand;
     const leftWidth = leftCollapsed ? LEFT_RAIL_WIDTH : leftFull;
     return {
@@ -115,10 +122,10 @@ export function computeSidebarLayout({
       rightWidth: preferredRight,
       rightMaxWidth: Math.max(
         PREVIEW_MIN_WIDTH,
-        Math.min(PREVIEW_MAX_WIDTH, viewport - leftWidth - MIN_CENTER_WIDTH),
+        Math.min(PREVIEW_MAX_WIDTH, viewport - leftWidth - minCenterWidth),
       ),
       rightAutoCollapsed: false,
-      leftExpandable: viewport - leftFull >= MIN_CENTER_WIDTH,
+      leftExpandable: viewport - leftFull >= minCenterWidth,
       rightAvailable,
       centerWidth: viewport - leftWidth,
     };
@@ -137,9 +144,9 @@ export function computeSidebarLayout({
       rightWidth: rightOut,
       rightMaxWidth: fit
         ? fit.max
-        : Math.max(Math.min(PREVIEW_MAX_WIDTH, viewport - LEFT_RAIL_WIDTH - MIN_CENTER_WIDTH), PREVIEW_MIN_WIDTH),
+        : Math.max(Math.min(PREVIEW_MAX_WIDTH, viewport - LEFT_RAIL_WIDTH - minCenterWidth), PREVIEW_MIN_WIDTH),
       rightAutoCollapsed: !rightVisible,
-      leftExpandable: viewport - leftFull >= MIN_CENTER_WIDTH,
+      leftExpandable: viewport - leftFull >= minCenterWidth,
       rightAvailable,
       centerWidth: viewport - LEFT_RAIL_WIDTH - (rightVisible ? rightOut : 0),
     };
@@ -159,7 +166,7 @@ export function computeSidebarLayout({
       rightWidth: both.width,
       rightMaxWidth: both.max,
       rightAutoCollapsed: false,
-      leftExpandable: viewport - leftFull >= MIN_CENTER_WIDTH,
+      leftExpandable: viewport - leftFull >= minCenterWidth,
       rightAvailable,
       centerWidth: viewport - leftFull - both.width,
     };
@@ -177,12 +184,12 @@ export function computeSidebarLayout({
         rightWidth: withRail.width,
         rightMaxWidth: withRail.max,
         rightAutoCollapsed: false,
-        leftExpandable: viewport - leftFull >= MIN_CENTER_WIDTH,
+        leftExpandable: viewport - leftFull >= minCenterWidth,
         rightAvailable,
         centerWidth: viewport - LEFT_RAIL_WIDTH - withRail.width,
       };
     }
-    const leftCanExpand = viewport - leftFull >= MIN_CENTER_WIDTH;
+    const leftCanExpand = viewport - leftFull >= minCenterWidth;
     const leftCollapsed = !leftCanExpand;
     const leftWidth = leftCollapsed ? LEFT_RAIL_WIDTH : leftFull;
     return {
@@ -194,10 +201,10 @@ export function computeSidebarLayout({
       rightWidth: preferredRight,
       rightMaxWidth: Math.max(
         PREVIEW_MIN_WIDTH,
-        Math.min(PREVIEW_MAX_WIDTH, viewport - leftWidth - MIN_CENTER_WIDTH),
+        Math.min(PREVIEW_MAX_WIDTH, viewport - leftWidth - minCenterWidth),
       ),
       rightAutoCollapsed: true,
-      leftExpandable: viewport - leftFull >= MIN_CENTER_WIDTH,
+      leftExpandable: viewport - leftFull >= minCenterWidth,
       rightAvailable,
       centerWidth: viewport - leftWidth,
     };
@@ -206,10 +213,10 @@ export function computeSidebarLayout({
   // Focused on the left: keep the left sidebar if it still leaves room for the
   // center, hide the right preview (it comes back once the window is wide
   // enough, or immediately when the user clicks its toggle).
-  const leftCanExpand = viewport - leftFull >= MIN_CENTER_WIDTH;
+  const leftCanExpand = viewport - leftFull >= minCenterWidth;
   const leftCollapsed = !leftCanExpand;
   const leftWidth = leftCollapsed ? LEFT_RAIL_WIDTH : leftFull;
-  const rightMax = Math.min(PREVIEW_MAX_WIDTH, viewport - leftWidth - MIN_CENTER_WIDTH);
+  const rightMax = Math.min(PREVIEW_MAX_WIDTH, viewport - leftWidth - minCenterWidth);
   return {
     ...docked,
     leftWidth,
@@ -219,7 +226,7 @@ export function computeSidebarLayout({
     rightWidth: preferredRight,
     rightMaxWidth: Math.max(PREVIEW_MIN_WIDTH, rightMax),
     rightAutoCollapsed: true,
-    leftExpandable: viewport - leftFull >= MIN_CENTER_WIDTH,
+    leftExpandable: viewport - leftFull >= minCenterWidth,
     rightAvailable,
     centerWidth: viewport - leftWidth,
   };

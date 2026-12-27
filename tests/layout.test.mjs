@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  COMPACT_MIN_CENTER_WIDTH,
   LEFT_RAIL_WIDTH,
   LEFT_SIDEBAR_WIDTH,
   MIN_CENTER_WIDTH,
   PREVIEW_MIN_WIDTH,
   SIDEBAR_FULLSCREEN_BREAKPOINT,
+  WIDE_LAYOUT_BREAKPOINT,
   computeSidebarLayout,
 } from "../src/lib/layout.ts";
 
@@ -78,7 +80,8 @@ test("layout: docked mode shrinks the preview width before collapsing a sidebar"
 });
 
 test("layout: narrow windows show either sidebar full-width and never both", () => {
-  for (const width of [320, 400, 640, 800, SIDEBAR_FULLSCREEN_BREAKPOINT - 1]) {
+  assert.equal(SIDEBAR_FULLSCREEN_BREAKPOINT, 512);
+  for (const width of [320, 400, 480, SIDEBAR_FULLSCREEN_BREAKPOINT - 1]) {
     const left = computeSidebarLayout({ ...base, viewportWidth: width, fullscreenSidebar: "left" });
     assert.equal(left.narrow, true);
     assert.equal(left.fullscreenSidebar, "left");
@@ -144,16 +147,39 @@ test("layout: a manually collapsed left sidebar stays a rail and is not marked a
 });
 
 test("layout: every docked combination preserves the conversation width", () => {
-  for (const viewportWidth of [SIDEBAR_FULLSCREEN_BREAKPOINT, 1100, 1280, 1426, 1600]) {
+  for (const viewportWidth of [SIDEBAR_FULLSCREEN_BREAKPOINT, 640, 800, WIDE_LAYOUT_BREAKPOINT, 1100, 1280, 1426, 1600]) {
     for (const leftOpen of [true, false]) {
       for (const rightOpen of [true, false]) {
         for (const focused of ["left", "right"]) {
           const layout = computeSidebarLayout({ ...base, viewportWidth, leftOpen, rightOpen, focused });
-          assert.ok(layout.centerWidth >= MIN_CENTER_WIDTH);
+          const minCenter =
+            viewportWidth >= WIDE_LAYOUT_BREAKPOINT ? MIN_CENTER_WIDTH : COMPACT_MIN_CENTER_WIDTH;
+          assert.ok(layout.centerWidth >= minCenter);
           const used = layout.leftWidth + layout.centerWidth + (layout.rightVisible ? layout.rightWidth : 0);
           assert.equal(used, viewportWidth);
         }
       }
     }
   }
+});
+
+test("layout: compact docked windows still open sidebars at their normal width", () => {
+  // 512px is the smallest docked window: the left sidebar keeps the compact minimum center.
+  const left = computeSidebarLayout({ ...base, viewportWidth: 512, rightOpen: false });
+  assert.equal(left.narrow, false);
+  assert.equal(left.leftCollapsed, false);
+  assert.equal(left.leftWidth, LEFT_SIDEBAR_WIDTH);
+  assert.equal(left.centerWidth, 512 - LEFT_SIDEBAR_WIDTH);
+
+  // At 800px the left sidebar opens while 528px stays for the conversation.
+  const split = computeSidebarLayout({ ...base, viewportWidth: 800, rightOpen: false });
+  assert.equal(split.leftCollapsed, false);
+  assert.equal(split.centerWidth, 800 - LEFT_SIDEBAR_WIDTH);
+
+  // The right preview can still dock in compact windows once it leaves the floor.
+  const preview = computeSidebarLayout({ ...base, viewportWidth: 700, leftOpen: false, focused: "right" });
+  assert.equal(preview.narrow, false);
+  assert.equal(preview.rightVisible, true);
+  assert.ok(preview.rightWidth >= PREVIEW_MIN_WIDTH);
+  assert.ok(preview.centerWidth >= COMPACT_MIN_CENTER_WIDTH);
 });
