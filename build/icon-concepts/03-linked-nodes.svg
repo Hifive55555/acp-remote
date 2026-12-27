@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ACP Remote alternate icon concept: Linked nodes. Not used for the shipped icon; see README.md. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>ACP Remote — Linked nodes</title>
+  <desc>Prompt with a local node linked to a distant green node.</desc>
+  <defs>
+    <linearGradient id="tileFill" x1="0.08" y1="0" x2="0.72" y2="1">
+      <stop offset="0" stop-color="#31333A"/>
+      <stop offset="0.46" stop-color="#1E1F24"/>
+      <stop offset="1" stop-color="#0E0F12"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="0.28" cy="0.1" r="0.78">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.55" stop-color="#FFFFFF" stop-opacity="0.035"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lowGlow" cx="0.86" cy="0.94" r="0.62">
+      <stop offset="0" stop-color="#8795AE" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#8795AE" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rimFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.07"/>
+    </linearGradient>
+    <linearGradient id="promptFill" gradientUnits="userSpaceOnUse" x1="0" y1="326.81" x2="0" y2="713.19">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E7E7E4"/>
+    </linearGradient>
+    <filter id="outerShadow" x="-30%" y="-30%" width="160%" height="170%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+    <clipPath id="tileClip">
+      <rect x="64" y="64" width="896" height="896" rx="224"/>
+    </clipPath>
+  </defs>
+  <rect x="64" y="74" width="896" height="896" rx="224" fill="#000000" opacity="0.36" filter="url(#outerShadow)"/>
+  <rect x="64" y="64" width="896" height="896" rx="224" fill="url(#tileFill)"/>
+  <g clip-path="url(#tileClip)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#topGlow)"/>
+    <rect x="64" y="64" width="896" height="896" fill="url(#lowGlow)"/>
+  </g>
+  <rect x="65.5" y="65.5" width="893" height="893" rx="222.5" fill="none" stroke="url(#rimFill)" stroke-width="3"/>
+  <g fill="none" stroke="url(#promptFill)" stroke-width="84.82" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 254.41 369.21 L 392.63 513.72 L 254.41 658.22"/>
+    <path d="M 530.85 670.79 L 769.59 670.79"/>
+  </g>
+  <!-- Linked-nodes cue: off-white local node, green remote node, short link. -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 735 311 L 787 263" stroke="#F7F7F5" stroke-width="17" opacity="0.72"/>
+    <circle cx="700" cy="344" r="30" stroke="#F7F7F5" stroke-width="22" opacity="0.92"/>
+    <circle cx="822" cy="230" r="30" stroke="#4CD07D" stroke-width="22" opacity="0.95"/>
+  </g>
+</svg>
