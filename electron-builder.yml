@@ -24,6 +24,15 @@ extraResources:
     to: plugin-host/plugin-host.mjs
   - from: electron/lib/plugin-protocol.mjs
     to: plugin-host/plugin-protocol.mjs
+  # The extension host runs outside the asar as a standalone resource, so the
+  # shared locale/i18n modules and the Chinese message catalogue it imports
+  # need to be copied next to it.
+  - from: electron/lib/i18n.mjs
+    to: plugin-host/i18n.mjs
+  - from: electron/lib/locale.mjs
+    to: plugin-host/locale.mjs
+  - from: electron/lib/i18n
+    to: plugin-host/i18n
 asar: true
 npmRebuild: false
 compression: maximum

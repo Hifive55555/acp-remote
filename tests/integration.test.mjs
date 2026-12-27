@@ -155,6 +155,7 @@ test(
   async (t) => {
   const state = {
     handlers: new Map(),
+    ipcOn: new Map(),
     appListeners: new Map(),
     windows: [],
     sent: [],
@@ -188,7 +189,7 @@ test(
     };
     export const ipcMain = {
       handle(channel, fn) { state.handlers.set(channel, fn); },
-      on() {},
+      on(channel, fn) { state.ipcOn.set(channel, fn); },
     };
     export const session = {
       defaultSession: { webRequest: { onHeadersReceived(fn) { state.onHeaders = fn; } } },
@@ -325,6 +326,16 @@ test(
   assert.ok(invokeChannels.includes("conversation:getMessages"), "preload exposes the on-demand messages IPC");
   assert.ok(invokeChannels.includes("app:fonts"), "preload exposes the system fonts IPC");
   assert.ok(preload.includes("conversation-message"), "preload listens for message events");
+  assert.ok(
+    preload.includes('ipcRenderer.sendSync("app:systemLanguages")'),
+    "preload reads the system language list synchronously before first paint",
+  );
+  const localeHandler = state.ipcOn.get("app:systemLanguages");
+  assert.equal(typeof localeHandler, "function", "the locale sync channel has a main handler");
+  const localeEvent = { returnValue: null };
+  localeHandler(localeEvent);
+  assert.ok(Array.isArray(localeEvent.returnValue));
+  assert.ok(localeEvent.returnValue.includes("en-US"), "the mock system locale reaches the renderer");
   const listenChannels = [...preload.matchAll(/ipcRenderer\.on\("([^"]+)"/g)].map((m) => m[1]);
   const mainSource = readFileSync(
     fileURLToPath(new URL("../electron/main.mjs", import.meta.url)),

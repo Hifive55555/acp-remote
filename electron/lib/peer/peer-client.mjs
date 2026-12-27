@@ -9,6 +9,7 @@ import { connect as netConnect } from "node:net";
 import { randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { hostname as osHostname } from "node:os";
+import { t } from "../i18n.mjs";
 import {
   PEER_PROTOCOL,
   PeerError,
@@ -75,7 +76,7 @@ export class PeerConnection extends EventEmitter {
   /** Connect and complete the authenticated hello handshake. */
   async open(timeoutMs = HELLO_TIMEOUT_MS) {
     const peer = this.store.getPeer(this.peerId);
-    if (!peer) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对，请先完成配对");
+    if (!peer) throw new PeerError("ENOTRUSTED", t("This computer is not paired yet. Pair first."));
     const identity = this.store.identity;
     await new Promise((resolve, reject) => {
       const socket = netConnect({ host: this.address, port: this.port });
@@ -83,7 +84,7 @@ export class PeerConnection extends EventEmitter {
       socket.setEncoding("utf8");
       socket.setNoDelay?.(true);
       const timer = setTimeout(() => {
-        fail(new PeerError("ETIMEDOUT", "连接对端超时"));
+        fail(new PeerError("ETIMEDOUT", t("Timed out connecting to the peer")));
       }, timeoutMs);
       const fail = (error) => {
         clearTimeout(timer);
@@ -99,7 +100,7 @@ export class PeerConnection extends EventEmitter {
       this.handshake = { eph, nonceA, peer, phase: "hello", timer };
       const splitter = createLineSplitter((line) => {
         if (line === null) {
-          fail(new PeerError("EPROTO", "对端发送了过大的帧"));
+          fail(new PeerError("EPROTO", t("The peer sent an oversized frame")));
           return;
         }
         const msg = parseFrame(line);
@@ -112,23 +113,25 @@ export class PeerConnection extends EventEmitter {
       });
       socket.on("data", (chunk) => splitter(chunk));
       socket.on("error", (error) => {
-        if (this.mode !== "encrypted") fail(new PeerError("ECONN", `连接失败: ${error.message}`));
+        if (this.mode !== "encrypted") {
+          fail(new PeerError("ECONN", t("Connection failed: {message}", { message: error.message })));
+        }
       });
       socket.on("close", () => {
         clearTimeout(timer);
         this.alive = false;
         this.clearHeartbeat();
         if (this.mode !== "encrypted") {
-          fail(new PeerError("ECONN", "对端关闭了连接"));
+          fail(new PeerError("ECONN", t("The peer closed the connection")));
           return;
         }
         this.closed = true;
         for (const entry of this.pending.values()) {
           clearTimeout(entry.timer);
-          entry.reject(new PeerError("EDISCONNECTED", "与对端的连接已断开"));
+          entry.reject(new PeerError("EDISCONNECTED", t("The peer connection was lost")));
         }
         this.pending.clear();
-        this.emit("close", { error: new PeerError("EDISCONNECTED", "与对端的连接已断开") });
+        this.emit("close", { error: new PeerError("EDISCONNECTED", t("The peer connection was lost")) });
       });
       socket.on("connect", () => {
         this.mode = "hello";
@@ -170,20 +173,25 @@ export class PeerConnection extends EventEmitter {
         msg = decryptJson(hs.keys.s2c, msg, { dir: "s2c" });
       } catch {
         clearTimer();
-        fail(new PeerError("EAUTH", "握手确认解密失败"));
+        fail(new PeerError("EAUTH", t("Failed to decrypt the handshake confirmation")));
         return;
       }
     }
     if (msg.t === "hello.error") {
       clearTimer();
-      fail(new PeerError(msg.code || "EAUTH", msg.message || "对端拒绝连接"));
+      fail(new PeerError(msg.code || "EAUTH", msg.message || t("The peer refused the connection")));
       return;
     }
     if (msg.t === "hello.challenge" && hs.phase === "hello") {
       const peer = hs.peer;
       if (msg.peerId !== peer.id || msg.identityPub !== peer.identityPub) {
         clearTimer();
-        fail(new PeerError("EIDENTITY_CHANGED", "对端身份密钥与配对时不一致，请重新配对"));
+        fail(
+          new PeerError(
+            "EIDENTITY_CHANGED",
+            t("The peer's identity key does not match the paired identity. Pair again."),
+          ),
+        );
         return;
       }
       const transcript = buildTranscript({
@@ -196,7 +204,7 @@ export class PeerConnection extends EventEmitter {
       });
       if (!verifyText(peer.identityPub, transcript, msg.sig)) {
         clearTimer();
-        fail(new PeerError("EAUTH", "对端签名校验失败"));
+        fail(new PeerError("EAUTH", t("Peer signature verification failed")));
         return;
       }
       let key;
@@ -207,7 +215,7 @@ export class PeerConnection extends EventEmitter {
         keys = directionKeys(key);
       } catch {
         clearTimer();
-        fail(new PeerError("EINVAL", "握手密钥协商失败"));
+        fail(new PeerError("EINVAL", t("Handshake key negotiation failed")));
         return;
       }
       hs.key = key;
@@ -230,7 +238,7 @@ export class PeerConnection extends EventEmitter {
     if (msg.t === "hello.ok" && hs.phase === "auth") {
       if (!safeEqual(msg.proof, okProof(hs.key, hs.transcript, hs.peer.token))) {
         clearTimer();
-        fail(new PeerError("EAUTH", "对端握手确认失败"));
+        fail(new PeerError("EAUTH", t("Peer handshake confirmation failed")));
         return;
       }
       clearTimer();
@@ -277,7 +285,11 @@ export class PeerConnection extends EventEmitter {
       if (!entry) return;
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
-      if (msg.error) entry.reject(new PeerError(msg.error.code || "EINTERNAL", msg.error.message || "对端请求失败"));
+      if (msg.error) {
+        entry.reject(
+          new PeerError(msg.error.code || "EINTERNAL", msg.error.message || t("Peer request failed")),
+        );
+      }
       else entry.resolve(msg.result);
       return;
     }
@@ -345,13 +357,13 @@ export class PeerConnection extends EventEmitter {
   request(method, params = {}, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
       if (!this.alive || this.mode !== "encrypted" || this.closed) {
-        reject(new PeerError("EDISCONNECTED", "与对端的连接已断开"));
+        reject(new PeerError("EDISCONNECTED", t("The peer connection was lost")));
         return;
       }
       const id = ++this.nextId;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new PeerError("ETIMEDOUT", `${method} 超时`));
+        reject(new PeerError("ETIMEDOUT", t("{method} timed out", { method })));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       const message = { t: "req", id, method, params };
@@ -366,7 +378,7 @@ export class PeerConnection extends EventEmitter {
       if (!this.sendEncrypted(message)) {
         this.pending.delete(id);
         clearTimeout(timer);
-        reject(new PeerError("EDISCONNECTED", "与对端的连接已断开"));
+        reject(new PeerError("EDISCONNECTED", t("The peer connection was lost")));
       }
     });
   }
@@ -413,9 +425,9 @@ export class PeerClient extends EventEmitter {
   async beginPair({ address, port, timeoutMs = PAIR_TIMEOUT_MS } = {}) {
     const host = String(address || "").trim();
     const tcpPort = Number(port) || 0;
-    if (!host) throw new PeerError("EINVAL", "请填写对方电脑的地址");
+    if (!host) throw new PeerError("EINVAL", t("Enter the other computer's address"));
     if (!Number.isInteger(tcpPort) || tcpPort < 1 || tcpPort > 65535) {
-      throw new PeerError("EINVAL", "端口必须是 1-65535 的整数");
+      throw new PeerError("EINVAL", t("The port must be an integer from 1 to 65535"));
     }
     const identity = this.store.identity;
     const eph = generateEphemeral();
@@ -439,7 +451,7 @@ export class PeerClient extends EventEmitter {
     const onMessage = (msg) => {
       if (msg.t === "pair.challenge") {
         if (typeof msg.identityPub !== "string" || !msg.identityPub || typeof msg.ephPub !== "string" || !msg.ephPub) {
-          this.rejectPairWaiters(session, new PeerError("EPROTO", "配对挑战格式无效"));
+          this.rejectPairWaiters(session, new PeerError("EPROTO", t("Invalid pairing challenge format")));
           this.finishPair(session);
           return;
         }
@@ -458,12 +470,14 @@ export class PeerClient extends EventEmitter {
         return;
       }
       if (msg.t === "pair.error") {
-        const error = new PeerError(msg.code || "EPAIR", msg.message || "配对失败");
+        const error = new PeerError(msg.code || "EPAIR", msg.message || t("Pairing failed"));
         // "Not approved yet" and "wrong code" are retryable: keep the pending
         // session so the user can approve on the other computer or correct the
         // 6-digit code without starting over. A code locked out after too many
         // attempts ends the pairing session instead.
-        const lockedOut = Boolean(msg.message && /错误次数过多/.test(msg.message));
+        const lockedOut = Boolean(
+          msg.message && /错误次数过多|Too many incorrect pairing (?:codes|attempts)/.test(msg.message),
+        );
         if ((msg.code === "EPAIR_PENDING" || msg.code === "EBADCODE") && !lockedOut) {
           for (const waiter of [...session.acceptedWaiters]) waiter.reject(error);
           session.acceptedWaiters = new Set();
@@ -476,7 +490,7 @@ export class PeerClient extends EventEmitter {
     };
     const splitter = createLineSplitter((line) => {
       if (line === null) {
-        this.rejectPairWaiters(session, new PeerError("EPROTO", "对端发送了过大的帧"));
+        this.rejectPairWaiters(session, new PeerError("EPROTO", t("The peer sent an oversized frame")));
         this.finishPair(session);
         return;
       }
@@ -485,22 +499,28 @@ export class PeerClient extends EventEmitter {
     });
     socket.on("data", (chunk) => splitter(chunk));
     socket.on("error", (error) => {
-      this.rejectPairWaiters(session, new PeerError("ECONN", `连接对端失败: ${error.message}`));
+      this.rejectPairWaiters(
+        session,
+        new PeerError("ECONN", t("Failed to connect to the peer: {message}", { message: error.message })),
+      );
       this.finishPair(session);
     });
     socket.on("close", () => {
       if (this.pending.has(pairingId)) {
-        this.rejectPairWaiters(session, new PeerError("ECONN", "对端关闭了连接"));
+        this.rejectPairWaiters(session, new PeerError("ECONN", t("The peer closed the connection")));
         this.finishPair(session);
       }
     });
     socket.on("timeout", () => {
-      this.rejectPairWaiters(session, new PeerError("ETIMEDOUT", "配对连接空闲超时"));
+      this.rejectPairWaiters(session, new PeerError("ETIMEDOUT", t("The pairing connection went idle and timed out")));
       this.finishPair(session);
     });
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        const error = new PeerError("ETIMEDOUT", "连接对端超时，请检查地址、端口和防火墙");
+        const error = new PeerError(
+          "ETIMEDOUT",
+          t("Timed out connecting to the peer. Check the address, port, and firewall."),
+        );
         this.rejectPairWaiters(session, error);
         this.finishPair(session);
         reject(error);
@@ -529,7 +549,10 @@ export class PeerClient extends EventEmitter {
       });
       socket.once("error", (error) => {
         clearTimeout(timer);
-        const wrapped = new PeerError("ECONN", `连接对端失败: ${error.message}`);
+        const wrapped = new PeerError(
+          "ECONN",
+          t("Failed to connect to the peer: {message}", { message: error.message }),
+        );
         this.rejectPairWaiters(session, wrapped);
         this.finishPair(session);
         reject(wrapped);
@@ -538,7 +561,7 @@ export class PeerClient extends EventEmitter {
     // Wait for the challenge so the caller can show the peer's name.
     const challenge = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        const error = new PeerError("ETIMEDOUT", "等待对方响应超时");
+        const error = new PeerError("ETIMEDOUT", t("Timed out waiting for the peer to respond"));
         this.rejectPairWaiters(session, error);
         this.finishPair(session);
         reject(error);
@@ -555,7 +578,7 @@ export class PeerClient extends EventEmitter {
     return {
       pairingId,
       peerId: peerIdFromPublicKey(challenge.identityPub),
-      peerName: challenge.name || "未知电脑",
+      peerName: challenge.name || t("Unknown computer"),
       platform: challenge.platform || "unknown",
       expiresAt: new Date(Number(challenge.expiresAt) || Date.now() + 120000).toISOString(),
     };
@@ -575,23 +598,27 @@ export class PeerClient extends EventEmitter {
   /** Send the 6-digit code proof; resolves with the stored peer record. */
   async confirmPair({ pairingId, code } = {}) {
     const session = this.pending.get(pairingId);
-    if (!session || !session.challenge) throw new PeerError("EPAIR", "配对会话不存在或已过期，请重新发起配对");
+    if (!session || !session.challenge) {
+      throw new PeerError("EPAIR", t("The pairing session does not exist or has expired. Start pairing again."));
+    }
     const challenge = session.challenge;
     const cleanCode = String(code || "").trim();
-    if (!/^\d{6}$/.test(cleanCode)) throw new PeerError("EINVAL", "请输入对方屏幕上显示的 6 位配对码");
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw new PeerError("EINVAL", t("Enter the 6-digit pairing code shown on the other computer"));
+    }
     let key;
     try {
       const shared = sharedSecret(session.eph.privateKey, challenge.ephPub);
       key = pairKey(shared, pairingId);
     } catch {
       this.finishPair(session);
-      throw new PeerError("EINVAL", "配对密钥协商失败");
+      throw new PeerError("EINVAL", t("Pairing key negotiation failed"));
     }
     const accepted = new Promise((resolve, reject) => {
       session.acceptedWaiters = session.acceptedWaiters || new Set();
       const timer = setTimeout(() => {
         session.acceptedWaiters.delete(entry);
-        reject(new PeerError("ETIMEDOUT", "等待对方确认配对超时"));
+        reject(new PeerError("ETIMEDOUT", t("Timed out waiting for the peer to confirm pairing")));
       }, 15000);
       const entry = { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } };
       session.acceptedWaiters.add(entry);
@@ -609,15 +636,15 @@ export class PeerClient extends EventEmitter {
     const expectedProof = pairAcceptedProof(key, pairingId, cleanCode);
     if (!safeEqual(payload.proof, expectedProof)) {
       this.finishPair(session);
-      throw new PeerError("EAUTH", "对方确认信息校验失败");
+      throw new PeerError("EAUTH", t("Peer confirmation verification failed"));
     }
     if (payload.peerId !== peerIdFromPublicKey(challenge.identityPub) || payload.identityPub !== challenge.identityPub) {
       this.finishPair(session);
-      throw new PeerError("EIDENTITY_CHANGED", "对方身份与配对请求不一致");
+      throw new PeerError("EIDENTITY_CHANGED", t("The peer identity does not match the pairing request"));
     }
     const peer = this.store.addPeer({
       id: payload.peerId,
-      name: payload.name || challenge.name || "未知电脑",
+      name: payload.name || challenge.name || t("Unknown computer"),
       platform: payload.platform || challenge.platform || "unknown",
       identityPub: payload.identityPub,
       token: payload.token,
@@ -647,10 +674,10 @@ export class PeerClient extends EventEmitter {
       const waiter = session.challengeWaiter;
       session.challengeWaiter = null;
       clearTimeout(waiter.timer);
-      waiter.reject(new PeerError("EPAIR", "配对已取消"));
+      waiter.reject(new PeerError("EPAIR", t("Pairing cancelled")));
     }
     for (const waiter of [...(session.acceptedWaiters || [])]) {
-      waiter.reject(new PeerError("EPAIR", "配对已取消"));
+      waiter.reject(new PeerError("EPAIR", t("Pairing cancelled")));
     }
     session.acceptedWaiters = new Set();
     this.pending.delete(session.pairingId);
@@ -668,7 +695,7 @@ export class PeerClient extends EventEmitter {
       .map((s) => ({
         pairingId: s.pairingId,
         direction: "outgoing",
-        peerName: s.challenge.name || "未知电脑",
+        peerName: s.challenge.name || t("Unknown computer"),
         address: s.address,
         port: s.port,
         code: null,
@@ -699,17 +726,27 @@ export class PeerClient extends EventEmitter {
     const inflight = this.connecting.get(peerId);
     if (inflight) return inflight;
     const peer = this.store.getPeer(peerId);
-    if (!peer) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对");
+    if (!peer) throw new PeerError("ENOTRUSTED", t("This computer is not paired yet."));
     const existing = this.connections.get(peerId);
     if (existing && existing.alive && existing.mode === "encrypted" && !existing.closed) {
       return existing;
     }
     const target = dialTarget(peer, fallbackPort);
     if (!target.address) {
-      throw new PeerError("ENOENT", "还没有对方电脑的地址；请让对方先连接本机，或重新配对");
+      throw new PeerError(
+        "ENOENT",
+        t(
+          "The other computer has no known address. Ask it to connect to this computer first, or pair again.",
+        ),
+      );
     }
     if (!target.port) {
-      throw new PeerError("EOFFLINE", "对方电脑未开启“允许配对与连接”，暂时无法连接；请让对方打开共享设置");
+      throw new PeerError(
+        "EOFFLINE",
+        t(
+          "The other computer has not enabled “Allow pairing and connections” and cannot be reached right now. Ask it to turn on sharing settings.",
+        ),
+      );
     }
     if (existing) {
       try {
@@ -789,7 +826,7 @@ export class PeerClient extends EventEmitter {
   request(peerId, method, params = {}, timeoutMs = 30000) {
     const conn = this.connections.get(peerId);
     if (!conn || !conn.alive || conn.mode !== "encrypted" || conn.closed) {
-      return Promise.reject(new PeerError("EDISCONNECTED", "尚未连接到对方电脑"));
+      return Promise.reject(new PeerError("EDISCONNECTED", t("Not connected to the other computer")));
     }
     return conn.request(method, params, timeoutMs);
   }

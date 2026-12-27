@@ -9,6 +9,7 @@ import {
   HARNESS_ID_RE,
   PLUGIN_EVENTS,
 } from "./plugin-protocol.mjs";
+import { t } from "./i18n.mjs";
 
 const protocolWrite = process.stdout.write.bind(process.stdout);
 
@@ -79,27 +80,38 @@ function cloneTransferable(value, depth = 0) {
  */
 function normalizeHarnessContribution(contribution) {
   if (!isPlainObject(contribution)) {
-    throw new Error("ctx.harnesses.register 需要一个普通对象");
+    throw new Error(t("ctx.harnesses.register requires a plain object"));
   }
   const id = contribution.id;
   if (typeof id !== "string" || !HARNESS_ID_RE.test(id)) {
-    throw new Error(`Harness id 无效：${JSON.stringify(id)}（需匹配 ${HARNESS_ID_RE}）`);
+    throw new Error(
+      t("Invalid harness id: {id} (must match {pattern})", {
+        id: JSON.stringify(id),
+        pattern: HARNESS_ID_RE,
+      }),
+    );
   }
   const kind = contribution.kind;
   if (typeof kind !== "string" || !HARNESS_ID_RE.test(kind)) {
-    throw new Error(`Harness "${id}" 的 kind 无效：${JSON.stringify(kind)}（需匹配 ${HARNESS_ID_RE}）`);
+    throw new Error(
+      t('Invalid kind for harness "{id}": {kind} (must match {pattern})', {
+        id,
+        kind: JSON.stringify(kind),
+        pattern: HARNESS_ID_RE,
+      }),
+    );
   }
   if (typeof contribution.name !== "string" || !contribution.name.trim()) {
-    throw new Error(`Harness "${id}" 必须提供非空 name`);
+    throw new Error(t('Harness "{id}" must provide a non-empty name', { id }));
   }
   const hasAdapter = contribution.adapter !== undefined && contribution.adapter !== null;
   let command;
   if (hasAdapter) {
     if (contribution.command !== undefined && contribution.command !== null) {
-      throw new Error(`Harness "${id}" 使用 adapter 时不能同时提供 command`);
+      throw new Error(t('Harness "{id}" cannot provide command when using adapter', { id }));
     }
   } else if (typeof contribution.command !== "string" || !contribution.command.trim()) {
-    throw new Error(`Harness "${id}" 必须提供 adapter 或非空 command`);
+    throw new Error(t('Harness "{id}" must provide adapter or a non-empty command', { id }));
   } else {
     command = contribution.command;
   }
@@ -111,7 +123,9 @@ function normalizeHarnessContribution(contribution) {
         (isPlainObject(onlyA.env) && Object.keys(onlyA.env).length > 0));
     if (!hasStrategy) {
       throw new Error(
-        `Harness "${id}" 声明 supportsOnlyA 为 true 时必须提供非空的 onlyA.args 或 onlyA.env`,
+        t('Harness "{id}" must provide non-empty onlyA.args or onlyA.env when supportsOnlyA is true', {
+          id,
+        }),
       );
     }
   }
@@ -164,7 +178,7 @@ function normalizeHarnessContribution(contribution) {
 function registerHarness(state, contribution) {
   const normalized = normalizeHarnessContribution(contribution);
   if (state.harnesses.has(normalized.id)) {
-    throw new Error(`Harness id 重复：${normalized.id}`);
+    throw new Error(t("Duplicate harness id: {id}", { id: normalized.id }));
   }
   state.harnesses.set(normalized.id, normalized);
   notifyHarnesses(state);
@@ -186,14 +200,14 @@ function notifyHarnesses(state) {
 }
 
 const CONTRIBUTION_KINDS = Object.freeze({
-  panels: "面板",
-  sidebar: "侧栏组件",
-  settings: "设置页",
-  connections: "连接栏组件",
+  panels: "Panel",
+  sidebar: "Sidebar component",
+  settings: "Settings page",
+  connections: "Connection bar component",
 });
 
 function contributionKindLabel(kind) {
-  return CONTRIBUTION_KINDS[kind] || "贡献";
+  return t(CONTRIBUTION_KINDS[kind] || "Contribution");
 }
 
 // Plugins commonly call console.log(); route whatever they write to stdout
@@ -228,7 +242,7 @@ function callCore(pluginId, method, params) {
     const id = `call-${++callSeq}`;
     const timer = setTimeout(() => {
       pendingCalls.delete(id);
-      reject(new Error(`核心调用超时：${method}`));
+      reject(new Error(t("Core call timed out: {method}", { method })));
     }, 30000);
     pendingCalls.set(id, { resolve, reject, timer });
     send({ op: "call", id, pluginId, method, params });
@@ -241,7 +255,7 @@ function handleResult(msg) {
   pendingCalls.delete(msg.id);
   clearTimeout(entry.timer);
   if (msg.ok) entry.resolve(msg.result ?? null);
-  else entry.reject(new Error(msg.error || "核心调用失败"));
+  else entry.reject(new Error(msg.error || t("Core call failed")));
 }
 
 function makeContext(state) {
@@ -260,16 +274,16 @@ function makeContext(state) {
   const registerContribution = (kind, contribution) => {
     const label = contributionKindLabel(kind);
     if (!contribution || typeof contribution !== "object") {
-      throw new Error(`ctx.${kind}.register 需要一个${label}对象`);
+      throw new Error(t("ctx.{kind}.register requires a {label} object", { kind, label }));
     }
     const contributionId =
       typeof contribution.id === "string" && contribution.id ? contribution.id : "default";
     const store = state[kind];
     if (store.has(contributionId)) {
-      throw new Error(`${label} id 重复：${contributionId}`);
+      throw new Error(t("Duplicate {label} id: {id}", { label, id: contributionId }));
     }
     if (typeof contribution.render !== "function") {
-      throw new Error(`${label}必须提供 render 函数`);
+      throw new Error(t("{label} must provide a render function", { label }));
     }
     const record = {
       id: contributionId,
@@ -293,10 +307,10 @@ function makeContext(state) {
     logger,
     on(event, handler) {
       if (typeof event !== "string" || !PLUGIN_EVENTS.includes(event)) {
-        throw new Error(`未知的插件事件：${String(event)}`);
+        throw new Error(t("Unknown plugin event: {event}", { event: String(event) }));
       }
       if (typeof handler !== "function") {
-        throw new Error("事件处理器必须是函数");
+        throw new Error(t("Event handler must be a function"));
       }
       let handlers = state.handlers.get(event);
       if (!handlers) {
@@ -313,11 +327,11 @@ function makeContext(state) {
       };
     },
     effect(fn) {
-      if (typeof fn !== "function") throw new Error("ctx.effect 需要一个函数");
+      if (typeof fn !== "function") throw new Error(t("ctx.effect requires a function"));
       const cleanup = fn();
       if (typeof cleanup === "function") state.cleanups.push(cleanup);
       else if (cleanup !== undefined && cleanup !== null) {
-        throw new Error("ctx.effect 只能返回清理函数或 undefined");
+        throw new Error(t("ctx.effect can only return a cleanup function or undefined"));
       }
     },
     conversations: Object.freeze({
@@ -356,7 +370,7 @@ async function disposeState(state) {
     try {
       await cleanup();
     } catch (error) {
-      emitLog(state.id, "error", [`清理失败：${formatArg(error)}`]);
+      emitLog(state.id, "error", [t("Cleanup failed: {error}", { error: formatArg(error) })]);
     }
   }
   state.handlers.clear();
@@ -370,12 +384,12 @@ async function disposeState(state) {
 
 async function loadPlugin(entry) {
   if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || !entry.id) {
-    throw new Error("无效的插件条目");
+    throw new Error(t("Invalid plugin entry"));
   }
   if (typeof entry.main !== "string" || !entry.main) {
-    throw new Error("插件缺少入口文件");
+    throw new Error(t("Plugin is missing an entry file"));
   }
-  if (plugins.has(entry.id)) throw new Error(`插件已加载：${entry.id}`);
+  if (plugins.has(entry.id)) throw new Error(t("Plugin already loaded: {id}", { id: entry.id }));
   const state = {
     entry,
     handlers: new Map(),
@@ -395,11 +409,11 @@ async function loadPlugin(entry) {
     if (typeof activate !== "function") activate = mod?.activate;
     if (typeof activate !== "function") activate = mod?.apply;
     if (typeof activate !== "function") {
-      throw new Error("入口模块必须导出 activate / apply 函数或 default 函数");
+      throw new Error(t("The entry module must export an activate / apply function or a default function"));
     }
     const cleanup = await activate(ctx);
     if (cleanup !== undefined && cleanup !== null && typeof cleanup !== "function") {
-      throw new Error("activate 只能返回清理函数或 undefined");
+      throw new Error(t("activate can only return a cleanup function or undefined"));
     }
     if (typeof cleanup === "function") state.cleanups.push(cleanup);
     state.active = true;
@@ -475,12 +489,14 @@ async function handleRequest(msg) {
               ? payload.panelId
               : "default";
     const state = plugins.get(pluginId);
-    if (!state || !state.active) throw new Error(`插件未运行：${pluginId}`);
+    if (!state || !state.active) {
+      throw new Error(t("Plugin is not running: {pluginId}", { pluginId }));
+    }
     const item = state[kind].get(itemId);
     if (!item) {
       const label = contributionKindLabel(kind);
       throw new Error(
-        `${label}不存在：${pluginId}/${itemId}`,
+        t("{label} not found: {pluginId}/{itemId}", { label, pluginId, itemId }),
       );
     }
     let result;
@@ -500,7 +516,7 @@ async function handleRequest(msg) {
       if (!item.action) {
         const label = contributionKindLabel(kind);
         throw new Error(
-          `${label}不支持操作：${pluginId}/${itemId}`,
+          t("{label} does not support actions: {pluginId}/{itemId}", { label, pluginId, itemId }),
         );
       }
       result = await item.action(
@@ -508,13 +524,13 @@ async function handleRequest(msg) {
         payload.input && typeof payload.input === "object" ? payload.input : {},
       );
     } else {
-      throw new Error(`未知的插件请求：${String(msg.method)}`);
+      throw new Error(t("Unknown plugin request: {method}", { method: String(msg.method) }));
     }
     const view = result === undefined ? null : result;
     try {
       JSON.stringify(view);
     } catch {
-      throw new Error("插件返回的页面数据无法序列化");
+      throw new Error(t("The page data returned by the plugin cannot be serialized"));
     }
     send({ op: "response", id, ok: true, result: view });
   } catch (error) {
@@ -536,7 +552,9 @@ async function dispatchEvent(event, payload) {
       try {
         await handler(payload);
       } catch (error) {
-        emitLog(state.entry.id, "error", [`事件 ${event} 处理失败：${formatArg(error)}`]);
+        emitLog(state.entry.id, "error", [
+          t("Failed to handle event {event}: {error}", { event, error: formatArg(error) }),
+        ]);
       }
     }
   }
@@ -551,7 +569,7 @@ async function shutdown(code = 0) {
   plugins.clear();
   for (const entry of pendingCalls.values()) {
     clearTimeout(entry.timer);
-    entry.reject(new Error("插件宿主正在关闭"));
+    entry.reject(new Error(t("Plugin host is shutting down")));
   }
   pendingCalls.clear();
   try {

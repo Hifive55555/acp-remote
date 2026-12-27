@@ -16,6 +16,7 @@ import { PeerStore } from "./peer-store.mjs";
 import { PeerServer } from "./peer-gateway.mjs";
 import { PeerClient } from "./peer-client.mjs";
 import { scanPeers, verifyAnnounceSignature } from "./peer-discovery.mjs";
+import { t } from "../i18n.mjs";
 import {
   PEER_DEFAULT_PORT,
   PEER_HISTORY_MAX_BYTES,
@@ -44,7 +45,13 @@ function describePeerDisconnect(error) {
   if (!error) return null;
   const message = errorMessage(error);
   if (error?.code === "EDISCONNECTED") return null;
-  if (/与对端的连接已断开|对端关闭了连接|尚未连接到对方电脑/.test(message)) return null;
+  if (
+    /The peer connection was lost|The peer closed the connection|Not connected to the other computer|与对端的连接已断开|对端关闭了连接|尚未连接到对方电脑/.test(
+      message,
+    )
+  ) {
+    return null;
+  }
   return message;
 }
 
@@ -60,7 +67,7 @@ function normalizePeerQuestion(params = {}) {
     requestId: params.requestId,
     turnId: typeof params.turnId === "string" ? params.turnId : null,
     mode: "form",
-    message: typeof params.message === "string" && params.message ? params.message : "需要你的回答",
+    message: typeof params.message === "string" && params.message ? params.message : t("Your answer is needed"),
     requestedSchema:
       schema && typeof schema === "object" && !Array.isArray(schema)
         ? schema
@@ -260,9 +267,9 @@ const peerMethods = {
       if (!ws) {
         ws = {
           id: workspaceIdForKey(key),
-          name: basename(path) || conv.title || "工作区",
+          name: basename(path) || conv.title || t("Workspace"),
           path,
-          machine: conv.local ? "本机" : conv.hostName || "服务器",
+          machine: conv.local ? t("This computer") : conv.hostName || t("Server"),
           profileId: conv.profileId,
           conversationCount: 0,
           updatedAt: conv.updatedAt || nowIso(),
@@ -353,11 +360,11 @@ const peerMethods = {
    */
   peerSharedConversation(params = {}, { write = false } = {}) {
     const conv = this.findConversation(params?.conversationId);
-    if (!conv) throw new PeerError("ENOENT", "会话不存在");
+    if (!conv) throw new PeerError("ENOENT", t("Conversation not found"));
     const shareMode = this.peerStore.settings.shareMode;
-    if (shareMode === "off") throw new PeerError("EPERM", "对方没有开启共享");
+    if (shareMode === "off") throw new PeerError("EPERM", t("The other computer is not sharing"));
     if (write && shareMode !== "continue") {
-      throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能执行此操作");
+      throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so this action is not allowed"));
     }
     return conv;
   },
@@ -375,7 +382,7 @@ const peerMethods = {
       conversation: summary,
       workspace: {
         id: summary.workspaceId,
-        name: basename(path) || conv.title || "工作区",
+        name: basename(path) || conv.title || t("Workspace"),
         path,
       },
       messages: history.messages,
@@ -411,11 +418,13 @@ const peerMethods = {
 
   async peerSessionPrompt(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
-    if (typeof params.text !== "string" || !params.text.trim()) throw new PeerError("EINVAL", "消息不能为空");
+    if (typeof params.text !== "string" || !params.text.trim()) {
+      throw new PeerError("EINVAL", t("Message cannot be empty"));
+    }
     const result = await this.sendPrompt(conv.id, params.text);
     if (!result.ok) {
-      const code = /运行|busy/i.test(result.error || "") ? "EBUSY" : "EINVAL";
-      throw new PeerError(code, result.error || "发送失败");
+      const code = /运行|busy|running/i.test(result.error || "") ? "EBUSY" : "EINVAL";
+      throw new PeerError(code, result.error || t("Failed to send"));
     }
     const outcome = await this.waitForTurn(conv.id, result.turnId, 31 * 60 * 1000);
     return { turnId: result.turnId, stopReason: outcome.stopReason ?? null, error: outcome.error || null };
@@ -424,7 +433,7 @@ const peerMethods = {
   async peerSessionCancel(params = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
     const result = await this.cancelTurn(conv.id);
-    if (!result.ok) throw new PeerError("EINVAL", result.error || "取消失败");
+    if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to cancel"));
     return { ok: true };
   },
 
@@ -437,11 +446,13 @@ const peerMethods = {
     if (!peer || peer.approve !== "peer") {
       throw new PeerError(
         "EPERM",
-        "工具审批由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里改为“对方可审批工具”",
+        t(
+          "Tool approvals are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.",
+        ),
       );
     }
     const result = await this.replyPermission(conv.id, params.requestId, params.optionId ?? null);
-    if (!result.ok) throw new PeerError("EINVAL", result.error || "审批失败");
+    if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to approve"));
     return { ok: true };
   },
 
@@ -453,7 +464,9 @@ const peerMethods = {
     if (!peer || peer.approve !== "peer") {
       throw new PeerError(
         "EPERM",
-        "提问由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里改为“对方可审批工具”",
+        t(
+          "Questions are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.",
+        ),
       );
     }
     const result = await this.replyQuestion(
@@ -462,26 +475,29 @@ const peerMethods = {
       params.action,
       params.content,
     );
-    if (!result.ok) throw new PeerError("EINVAL", result.error || "回答失败");
+    if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to answer"));
     return { ok: true };
   },
 
   async peerSessionSetOption(params = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
     const result = await this.setOption(conv.id, params.configId, params.value);
-    if (!result.ok) throw new PeerError("EINVAL", result.error || "设置失败");
+    if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to apply the setting"));
     return { ok: true, configOptions: conv?.configOptions || [] };
   },
 
   async peerCreateConversation(params = {}, ctx = {}) {
     if (this.peerStore.settings.shareMode !== "continue") {
-      throw new PeerError("EPERM", "对方以只读方式共享了此工作区，不能新建会话");
+      throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so a new conversation cannot be created"));
     }
     const ws = this.peerWorkspaces().find((w) => w.id === params.workspaceId);
-    if (!ws) throw new PeerError("ENOENT", "共享工作区不存在");
+    if (!ws) throw new PeerError("ENOENT", t("The shared workspace does not exist"));
     const targetRt = this.connectionFor(ws.profileId);
     if (!targetRt || targetRt.status !== "online" || !targetRt.agent) {
-      throw new PeerError("EUNSUPPORTED", "共享方当前未连接这个工作区所属的服务器，请让对方先连接该服务器");
+      throw new PeerError(
+        "EUNSUPPORTED",
+        t("The sharing computer is not connected to the server that hosts this workspace. Ask it to connect to that server first."),
+      );
     }
     const sibling = this.state.conversations.find(
       (conv) => workspaceIdForKey(workspaceKeyForConversation(conv)) === ws.id,
@@ -491,7 +507,7 @@ const peerMethods = {
       [params.harnessId, sibling?.harnessId].find(
         (id) => id && targetHarnesses.some((h) => h.id === id && h.available),
       ) || targetHarnesses.find((h) => h.available)?.id;
-    if (!harnessId) throw new PeerError("EINVAL", "请选择 Harness");
+    if (!harnessId) throw new PeerError("EINVAL", t("Select a Harness"));
     const local = ws.profileId === LOCAL_PROFILE_ID;
     let result;
     if (local) {
@@ -522,7 +538,7 @@ const peerMethods = {
         title: params.title,
       });
     }
-    if (!result.ok) throw new PeerError("EINTERNAL", result.error || "创建会话失败");
+    if (!result.ok) throw new PeerError("EINTERNAL", result.error || t("Failed to create the conversation"));
     return { conversationId: result.id };
   },
 
@@ -548,47 +564,55 @@ const peerMethods = {
 
   async peerWorkspaceList(params = {}) {
     if (this.peerStore.settings.shareMode === "off") {
-      throw new PeerError("EPERM", "对方没有开启共享");
+      throw new PeerError("EPERM", t("The other computer is not sharing"));
     }
     const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : "";
     const conv = this.state.conversations.find(
       (item) => workspaceIdForKey(workspaceKeyForConversation(item)) === workspaceId,
     );
-    if (!conv) throw new PeerError("ENOENT", "工作区不存在");
+    if (!conv) throw new PeerError("ENOENT", t("Workspace does not exist"));
     const result = await this.listWorkspaceFiles(
       conv.id,
       typeof params.path === "string" ? params.path : "",
     );
-    if (!result.ok) throw new PeerError("EIO", result.error || "列出工作区文件失败");
+    if (!result.ok) throw new PeerError("EIO", result.error || t("Failed to list workspace files"));
     return { path: result.path ?? "", entries: result.entries ?? [] };
   },
 
   async peerWorkspaceRead(params = {}) {
     if (this.peerStore.settings.shareMode === "off") {
-      throw new PeerError("EPERM", "对方没有开启共享");
+      throw new PeerError("EPERM", t("The other computer is not sharing"));
     }
     if (typeof params.path !== "string" || !params.path.trim()) {
-      throw new PeerError("EINVAL", "缺少文件路径");
+      throw new PeerError("EINVAL", t("Missing file path"));
     }
     const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : "";
     const conv = this.state.conversations.find(
       (item) => workspaceIdForKey(workspaceKeyForConversation(item)) === workspaceId,
     );
-    if (!conv) throw new PeerError("ENOENT", "工作区不存在");
+    if (!conv) throw new PeerError("ENOENT", t("Workspace does not exist"));
     const result = await this.readWorkspaceFile(conv.id, params.path);
-    if (!result.ok) throw new PeerError("EIO", result.error || "读取工作区文件失败");
+    if (!result.ok) throw new PeerError("EIO", result.error || t("Failed to read the workspace file"));
     return { file: result.file };
   },
 
   sharedWorkspaceContext(conversationId) {
     const conv = this.sharedConversations?.get(conversationId);
-    if (!conv) return { ok: false, error: "共享会话不存在" };
+    if (!conv) return { ok: false, error: t("The shared conversation does not exist") };
     const shared = conv.shared || {};
     if (!shared.peerId || !shared.workspaceId) {
-      return { ok: false, error: "共享工作区信息不完整，请刷新对端目录后重试" };
+      return {
+        ok: false,
+        error: t("The shared workspace information is incomplete. Refresh the peer catalog and try again."),
+      };
     }
     if (!shared.online || !this.peerClient?.isConnected(shared.peerId)) {
-      return { ok: false, error: `对方电脑（${shared.peerName || "对方"}）当前离线，无法读取共享文件` };
+      return {
+        ok: false,
+        error: t("The other computer ({name}) is offline, so shared files cannot be read", {
+          name: shared.peerName || t("the other computer"),
+        }),
+      };
     }
     return { ok: true, peerId: shared.peerId, workspaceId: shared.workspaceId };
   },
@@ -615,7 +639,7 @@ const peerMethods = {
 
   async readSharedWorkspaceFile(conversationId, relativePath) {
     if (typeof relativePath !== "string" || !relativePath.trim()) {
-      return { ok: false, error: "缺少文件路径" };
+      return { ok: false, error: t("Missing file path") };
     }
     const ctx = this.sharedWorkspaceContext(conversationId);
     if (!ctx.ok) return ctx;
@@ -639,7 +663,9 @@ const peerMethods = {
    */
   peerEndpoint(params = {}, ctx = {}) {
     const peerId = ctx?.peerId;
-    if (!peerId || !this.peerStore.getPeer(peerId)) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对");
+    if (!peerId || !this.peerStore.getPeer(peerId)) {
+      throw new PeerError("ENOTRUSTED", t("This computer is not paired yet."));
+    }
     this.applyPeerListen(peerId, params.listen, ctx.address);
     this.maybeAutoReverse(peerId);
     this.emitState();
@@ -649,7 +675,9 @@ const peerMethods = {
   /** The other computer asks us to connect back to it (its incoming direction). */
   peerReconnect(params = {}, ctx = {}) {
     const peerId = ctx?.peerId;
-    if (!peerId || !this.peerStore.getPeer(peerId)) throw new PeerError("ENOTRUSTED", "尚未与这台电脑配对");
+    if (!peerId || !this.peerStore.getPeer(peerId)) {
+      throw new PeerError("ENOTRUSTED", t("This computer is not paired yet."));
+    }
     this.maybeAutoReverse(peerId, { force: true });
     this.emitState();
     return { ok: true };
@@ -782,7 +810,7 @@ const peerMethods = {
     if (!peerId || !method) return;
     if (method === "peer.revoked") {
       this.peerLog("inbound peer revoked pairing", peerId);
-      this.dropPeerTrust(peerId, "对方已取消配对");
+      this.dropPeerTrust(peerId, t("The other computer cancelled the pairing"));
       return;
     }
     if (method === "peer.endpoint") {
@@ -810,7 +838,7 @@ const peerMethods = {
    * Remove trust and tear down both directions for a peer that revoked us or
    * that we are unpairing. Used by `peer.revoked` on either channel.
    */
-  dropPeerTrust(peerId, reason = "对方已取消配对") {
+  dropPeerTrust(peerId, reason = t("The other computer cancelled the pairing")) {
     this.peerPausedOutgoing?.delete(peerId);
     this.cancelPeerReconnect(peerId);
     this.forgetPeerState(peerId);
@@ -896,7 +924,7 @@ const peerMethods = {
       const listen = normalizeListen(record.listen);
       result.push({
         id: record.id,
-        name: live?.name || record.name || "未知电脑",
+        name: live?.name || record.name || t("Unknown computer"),
         platform: live?.platform || record.platform || "unknown",
         // Either direction being up counts as "connected" for the sidebar
         // summary; the card itself shows each direction separately.
@@ -991,9 +1019,11 @@ const peerMethods = {
       attached: Boolean(this.runtime.get(conv.id)?.running),
     };
     const blockedReason = !online
-      ? "对方电脑当前离线，只能查看已缓存的历史；重新连接后才能继续。"
+      ? t("The other computer is offline; only cached history is available. Reconnect to continue.")
       : shared.mode !== "continue"
-        ? "对方以只读方式共享了此工作区，只能查看历史；如需继续对话，请让对方把共享模式改为“可继续”。"
+        ? t(
+            "The other computer shared this workspace as read-only, so only history is available. To continue the conversation, ask it to change the sharing mode to “Can continue”.",
+          )
         : null;
     return {
       ...conv,
@@ -1037,11 +1067,11 @@ const peerMethods = {
 
   async scanPeers(input = {}) {
     if (this.peerScanInFlight) {
-      return { ok: false, error: "正在扫描附近的电脑，请稍候" };
+      return { ok: false, error: t("Scanning for nearby computers. Please wait.") };
     }
     const nowAtStart = Date.now();
     if (nowAtStart - this.peerScanAt < PEER_SCAN_COOLDOWN_MS) {
-      return { ok: false, error: "扫描过于频繁，请稍后再试" };
+      return { ok: false, error: t("Scanning is too frequent. Try again later.") };
     }
     this.peerScanInFlight = true;
     this.peerScanAt = nowAtStart;
@@ -1132,7 +1162,12 @@ const peerMethods = {
   },
 
   approvePeerPairing(pairingId) {
-    if (!this.peerServer) return { ok: false, error: "共享服务尚未开启；请先打开“允许被发现/共享”" };
+    if (!this.peerServer) {
+      return {
+        ok: false,
+        error: t("The sharing service is not on yet. Turn on “Allow discovery/sharing” first."),
+      };
+    }
     const result = this.peerServer.approvePairing(pairingId);
     if (result.ok) this.emitState();
     return result;
@@ -1153,7 +1188,9 @@ const peerMethods = {
     if (manual) this.peerPausedOutgoing?.delete(peerId);
     if (manual) this.cancelPeerReconnect(peerId);
     try {
-      if (!this.peerStore.getPeer(peerId)) return { ok: false, error: "尚未与这台电脑配对" };
+      if (!this.peerStore.getPeer(peerId)) {
+        return { ok: false, error: t("This computer is not paired yet.") };
+      }
       // A manual reconnect may try the default port even if the peer's last
       // announcement said it was not listening (it may have turned sharing on
       // since, with no connection open to tell us).
@@ -1204,10 +1241,15 @@ const peerMethods = {
    */
   async reconnectIncomingPeer(peerId) {
     const record = this.peerStore.getPeer(peerId);
-    if (!record) return { ok: false, error: "尚未与这台电脑配对" };
+    if (!record) return { ok: false, error: t("This computer is not paired yet.") };
     if (this.peerServer?.isConnected(peerId)) return { ok: true, connected: true };
     if (!this.peerServer) {
-      return { ok: false, error: "本机未开启“允许配对与连接”，对方无法连入" };
+      return {
+        ok: false,
+        error: t(
+          "This computer has not enabled “Allow pairing and connections”, so the other computer cannot connect in.",
+        ),
+      };
     }
     // Paused outgoing auto-reconnect must not block an explicit request.
     this.peerPausedOutgoing?.delete(peerId);
@@ -1217,7 +1259,12 @@ const peerMethods = {
         fallbackPort: PEER_DEFAULT_PORT,
       });
       if (!connected.ok) {
-        return { ok: false, error: `无法先连到对方电脑：${connected.error || "未知错误"}` };
+        return {
+          ok: false,
+          error: t("Cannot connect to the other computer first: {error}", {
+            error: connected.error || t("unknown error"),
+          }),
+        };
       }
     }
     try {
@@ -1277,7 +1324,7 @@ const peerMethods = {
 
   setPeerApprove(peerId, approve) {
     const record = this.peerStore.getPeer(peerId);
-    if (!record) return { ok: false, error: "未找到这台电脑" };
+    if (!record) return { ok: false, error: t("This computer was not found") };
     const next = approve === "peer" ? "peer" : "owner";
     this.peerStore.updatePeer(peerId, { approve: next });
     // Tell the peer (currently accessing this computer) that our policy for it
@@ -1327,7 +1374,7 @@ const peerMethods = {
   async createSharedConversation(input = {}) {
     const peerId = input.peerId;
     if (!peerId || !this.peerClient.isConnected(peerId)) {
-      return { ok: false, error: "请先连接到对方电脑" };
+      return { ok: false, error: t("Connect to the other computer first") };
     }
     try {
       const result = await this.peerClient.request(
@@ -1419,7 +1466,7 @@ const peerMethods = {
       seen.add(id);
       const ws = wsById.get(item.workspaceId) || {
         id: item.workspaceId || "",
-        name: basename(conversationWorkspacePath(item)) || item.title || "工作区",
+        name: basename(conversationWorkspacePath(item)) || item.title || t("Workspace"),
         path: conversationWorkspacePath(item),
       };
       let conv = this.sharedConversations.get(id);
@@ -1436,7 +1483,7 @@ const peerMethods = {
         peerId,
         peerName,
         workspaceId: ws.id || item.workspaceId || "",
-        workspaceName: ws.name || basename(ws.path || "") || "工作区",
+        workspaceName: ws.name || basename(ws.path || "") || t("Workspace"),
         workspacePath: ws.path || "",
         mode: shareMode,
         attached: Boolean(this.runtime.get(id)?.running),
@@ -1539,7 +1586,7 @@ const peerMethods = {
       this.peerLog("peer revoked us", peerId);
       // The pairing is gone in both directions: drop our outgoing connection,
       // any inbound session from the same peer, the mirror and the trust record.
-      this.dropPeerTrust(peerId, "对方已取消配对");
+      this.dropPeerTrust(peerId, t("The other computer cancelled the pairing"));
       return;
     }
     if (method === "peer.detached") {
@@ -1590,7 +1637,7 @@ const peerMethods = {
       if (params.turnId) entry.turnId = params.turnId;
       conv.running = true;
       conv.status = "running";
-      conv.statusText = "正在执行…";
+      conv.statusText = t("Running…");
       this.applyUpdate(conv, params.turnId, params.update);
       return;
     }
@@ -1638,7 +1685,7 @@ const peerMethods = {
       this.runtime.delete(id);
       conv.pendingPermission = null;
       conv.pendingQuestions = [];
-      if (conv.status === "running") conv.error = "Harness 进程已退出";
+      if (conv.status === "running") conv.error = t("The Harness process has exited");
       else if (conv.status === "idle") conv.status = "disconnected";
       this.emitState();
       return;
@@ -1747,16 +1794,24 @@ const peerMethods = {
   // -------------------------------------------------------------------------
 
   async sendSharedPrompt(conversationId, text) {
-    if (typeof text !== "string" || !text.trim()) return { ok: false, error: "消息不能为空" };
+    if (typeof text !== "string" || !text.trim()) return { ok: false, error: t("Message cannot be empty") };
     const conv = this.sharedConversations.get(conversationId);
     const ids = parsePeerConversationId(conversationId);
-    if (!conv || !ids) return { ok: false, error: "共享会话不存在" };
-    if (!this.peerClient.isConnected(ids.peerId)) return { ok: false, error: "对方电脑未连接，无法发送消息" };
+    if (!conv || !ids) return { ok: false, error: t("The shared conversation does not exist") };
+    if (!this.peerClient.isConnected(ids.peerId)) {
+      return { ok: false, error: t("The other computer is not connected, so messages cannot be sent") };
+    }
     if (conv.shared?.mode !== "continue") {
-      return { ok: false, error: "对方以只读方式共享了此工作区，不能发送消息" };
+      return {
+        ok: false,
+        error: t("The other computer shared this workspace as read-only, so messages cannot be sent"),
+      };
     }
     if (this.runtime.get(conversationId)?.running || conv.running) {
-      return { ok: false, error: "对方电脑上此会话的回合仍在运行，请等它结束后再发送" };
+      return {
+        ok: false,
+        error: t("A turn in this conversation is still running on the other computer. Wait for it to finish before sending."),
+      };
     }
     const assistant = {
       id: `a-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -1775,7 +1830,7 @@ const peerMethods = {
     conv.error = null;
     conv.cancelling = false;
     conv.status = "running";
-    conv.statusText = "正在执行…";
+    conv.statusText = t("Running…");
     conv.updatedAt = nowIso();
     this.runtime.set(conversationId, {
       hostSessionId: `peer:${ids.convId}`,
@@ -1808,7 +1863,12 @@ const peerMethods = {
       conv.pendingQuestions = [];
       conv.cancelling = false;
       if (result?.stopReason === "cancelled" || result?.stopReason === "canceled") {
-        const stopped = { id: `s-${Date.now()}`, role: "system", text: "已停止本轮生成。", at: nowIso() };
+        const stopped = {
+          id: `s-${Date.now()}`,
+          role: "system",
+          text: t("Generation stopped for this turn."),
+          at: nowIso(),
+        };
         conv.messages.push(stopped);
         this.emitConversationMessage(conversationId, stopped);
       }
@@ -1818,7 +1878,7 @@ const peerMethods = {
         const failed = {
           id: `s-${Date.now()}-err`,
           role: "system",
-          text: `远程执行失败：${result.error}`,
+          text: t("Remote execution failed: {error}", { error: result.error }),
           at: nowIso(),
         };
         conv.messages.push(failed);
@@ -1853,11 +1913,11 @@ const peerMethods = {
   async cancelSharedTurn(conversationId) {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
-    if (!ids || !conv) return { ok: false, error: "共享会话不存在" };
+    if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
     try {
       await this.peerClient.request(ids.peerId, "session.cancel", { conversationId: ids.convId }, 10000);
       conv.cancelling = true;
-      conv.statusText = "正在停止…";
+      conv.statusText = t("Stopping…");
       this.emitState();
       return { ok: true };
     } catch (error) {
@@ -1868,13 +1928,14 @@ const peerMethods = {
   async replySharedPermission(conversationId, requestId, optionId) {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
-    if (!ids || !conv) return { ok: false, error: "共享会话不存在" };
+    if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
     const live = this.peerState.get(ids.peerId);
     if (live?.approve !== "peer") {
       return {
         ok: false,
-        error:
-          "工具审批由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里把审批方式改为“对方可审批工具”",
+        error: t(
+          "Tool approvals are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change the approval method to “The other computer can approve tools”.",
+        ),
       };
     }
     try {
@@ -1896,13 +1957,14 @@ const peerMethods = {
   async replySharedQuestion(conversationId, requestId, action, content) {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
-    if (!ids || !conv) return { ok: false, error: "共享会话不存在" };
+    if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
     const live = this.peerState.get(ids.peerId);
     if (live?.approve !== "peer") {
       return {
         ok: false,
-        error:
-          "提问由对方电脑确认；可在对方电脑的「附近电脑 → 已配对的电脑 → 对方访问我」里把本机设为“对方可审批工具”",
+        error: t(
+          "Questions are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and set this computer to “The other computer can approve tools”.",
+        ),
       };
     }
     try {
@@ -1931,7 +1993,7 @@ const peerMethods = {
   async setSharedOption(conversationId, configId, value) {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
-    if (!ids || !conv) return { ok: false, error: "共享会话不存在" };
+    if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
     try {
       const result = await this.peerClient.request(
         ids.peerId,
@@ -1961,7 +2023,7 @@ const peerMethods = {
         this.turnWaiters.set(convId, set);
       }
       const timer = setTimeout(() => {
-        finish({ turnId, stopReason: null, error: "等待回合结束超时" });
+        finish({ turnId, stopReason: null, error: t("Timed out waiting for the turn to finish") });
       }, timeoutMs);
       timer.unref?.();
       const finish = (value) => {

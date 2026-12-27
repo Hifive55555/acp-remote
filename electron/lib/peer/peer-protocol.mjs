@@ -10,6 +10,7 @@
 // This file is pure (no sockets/fs) so it can be unit-tested on any platform.
 
 import { createHash, createHmac, createPrivateKey, createPublicKey, createCipheriv, createDecipheriv, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, randomInt, sign, timingSafeEqual, verify } from "node:crypto";
+import { t } from "../i18n.mjs";
 
 export const PEER_PROTOCOL = 1;
 export const PEER_DEFAULT_PORT = 45872;
@@ -49,7 +50,10 @@ export class PeerError extends Error {
 export function encodeFrame(message) {
   const text = JSON.stringify(message) + "\n";
   if (Buffer.byteLength(text, "utf8") > PEER_MAX_FRAME_BYTES) {
-    throw new PeerError("ETOOBIG", `帧大小超过上限 ${PEER_MAX_FRAME_BYTES} 字节`);
+    throw new PeerError(
+      "ETOOBIG",
+      t("Frame size exceeds the {max} byte limit", { max: PEER_MAX_FRAME_BYTES }),
+    );
   }
   return text;
 }
@@ -65,12 +69,15 @@ export function assertMessageSize(message, { encrypted = false } = {}) {
   try {
     text = JSON.stringify(message);
   } catch {
-    throw new PeerError("EINVAL", "消息无法序列化");
+    throw new PeerError("EINVAL", t("Message cannot be serialized"));
   }
   const bytes = Buffer.byteLength(text, "utf8");
   const limit = encrypted ? PEER_MAX_MESSAGE_BYTES : PEER_MAX_FRAME_BYTES;
   if (bytes > limit) {
-    throw new PeerError("ETOOBIG", `消息大小 ${bytes} 字节，超过上限 ${limit} 字节`);
+    throw new PeerError(
+      "ETOOBIG",
+      t("Message size {bytes} bytes exceeds the {limit} byte limit", { bytes, limit }),
+    );
   }
   return bytes;
 }
@@ -247,7 +254,7 @@ export function encryptJson(key, obj, { seq, dir, aad } = {}) {
 
 export function decryptJson(key, frame, { dir, aad, aadOverride } = {}) {
   const raw = Buffer.from(String(frame?.d || ""), "base64");
-  if (raw.length < 29) throw new PeerError("EPROTO", "无效的加密帧");
+  if (raw.length < 29) throw new PeerError("EPROTO", t("Invalid encrypted frame"));
   const nonce = raw.subarray(0, 12);
   const tag = raw.subarray(raw.length - 16);
   const ciphertext = raw.subarray(12, raw.length - 16);

@@ -20,8 +20,8 @@ import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import { clientCapabilities } from "./platform.mjs";
 import {
   LOCAL_PROFILE_ID,
-  SSH_MISSING_MESSAGE,
-  WINDOWS_SYSTEM_SSH_HINT,
+  SSH_MISSING_MESSAGE_KEY,
+  WINDOWS_SYSTEM_SSH_HINT_KEY,
   findSshBinary,
   isWindowsSystemSsh,
   isLocalProfile,
@@ -35,11 +35,12 @@ import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
+import { getLocale, t } from "./i18n.mjs";
 import { PluginManager } from "./plugins.mjs";
 import { listWorkspaceDirectory, readWorkspaceEntry } from "./workspace-files.mjs";
 
 const STATUS_LABELS = {
-  idle: "就绪",
+  idle: "Ready",
 };
 
 // The Host times out session.prompt after 30 minutes; wait a little longer so
@@ -79,7 +80,9 @@ export const MAX_HISTORY_PAGE_SIZE = 1000;
 /** Truncate text to `limit` characters with a readable marker (result <= limit). */
 export function truncateDisplayText(value, limit) {
   if (typeof value !== "string" || value.length <= limit) return value;
-  const note = `\n…（内容过长已截断，原文 ${value.length} 字符）`;
+  const note = t("\n… (content too long and was truncated; original length {length} characters)", {
+    length: value.length,
+  });
   if (limit <= note.length) return value.slice(0, Math.max(0, limit));
   return value.slice(0, limit - note.length) + note;
 }
@@ -88,24 +91,24 @@ export function truncateDisplayText(value, limit) {
 export function normalizeHistoryOptions(options) {
   if (options === undefined || options === null) return { limit: undefined, before: undefined };
   if (typeof options !== "object" || Array.isArray(options)) {
-    return { error: "无效的历史分页参数" };
+    return { error: t("Invalid history paging parameters") };
   }
   let limit;
   let before;
   if (options.limit !== undefined && options.limit !== null) {
     if (!Number.isInteger(options.limit) || options.limit < 1 || options.limit > MAX_HISTORY_PAGE_SIZE) {
-      return { error: `无效的分页条数（1-${MAX_HISTORY_PAGE_SIZE}）` };
+      return { error: t("Invalid page size (1-{max})", { max: MAX_HISTORY_PAGE_SIZE }) };
     }
     limit = options.limit;
   }
   if (options.before !== undefined && options.before !== null) {
     if (!Number.isInteger(options.before) || options.before < 0) {
-      return { error: "无效的历史位置" };
+      return { error: t("Invalid history position") };
     }
     before = options.before;
   }
   if (before !== undefined && limit === undefined) {
-    return { error: "分页参数缺少 limit" };
+    return { error: t("Paging parameters are missing limit") };
   }
   return { limit, before };
 }
@@ -184,7 +187,7 @@ function normalizeImportedMessages(input) {
         blocks.push({
           type: "tool",
           toolCallId,
-          title: typeof block.title === "string" && block.title ? block.title.slice(0, 200) : "工具",
+          title: typeof block.title === "string" && block.title ? block.title.slice(0, 200) : t("Tool"),
           status: statuses.has(block.status) ? block.status : "completed",
           kind: typeof block.kind === "string" ? block.kind : null,
           summary: typeof block.summary === "string" ? block.summary : null,
@@ -261,7 +264,7 @@ function normalizePendingQuestion(params) {
     requestId: params.requestId,
     turnId: typeof params.turnId === "string" ? params.turnId : null,
     mode: "form",
-    message: typeof params.message === "string" && params.message ? params.message : "需要你的回答",
+    message: typeof params.message === "string" && params.message ? params.message : t("Your answer is required"),
     requestedSchema:
       schema && typeof schema === "object" && !Array.isArray(schema)
         ? schema
@@ -308,6 +311,11 @@ function usesWorkspaceMount(conv) {
   return normalizeFilesSide(conv.filesSide) === "A" && envIncludes(conv, "B");
 }
 
+const SHARED_MOUNT_WINDOWS_REASON_KEY =
+  "The Windows client does not yet support sharing computer A's workspace with server B (this requires computer A to provide an SSH/SFTP service); choose \"Only A environment\", or put the workspace on server B.";
+const SHARED_MOUNT_HOST_REASON_KEY =
+  "The server has no available workspace-mount capability (this requires a Linux server with sshfs installed); choose \"Only A environment\", or put the workspace on server B.";
+/** Legacy Chinese reason kept for callers that compare against the export. */
 export const SHARED_MOUNT_WINDOWS_REASON =
   "Windows 客户端暂不支持把电脑 A 的工作区共享给服务器 B（需要电脑 A 提供 SSH/SFTP 服务）；请选择“仅 A 环境”，或把工作区放到服务器 B。";
 export const SHARED_MOUNT_HOST_REASON =
@@ -328,10 +336,10 @@ export function sharedMountUnavailableReason({
   if (local) return null;
   if (normalizeFilesSide(filesSide) !== "A") return null;
   if (!envIncludes({ envAllow }, "B")) return null;
-  if (clientPlatform === "win32") return SHARED_MOUNT_WINDOWS_REASON;
+  if (clientPlatform === "win32") return t(SHARED_MOUNT_WINDOWS_REASON_KEY);
   const capabilities = remoteInfo?.capabilities;
   if (capabilities && typeof capabilities === "object" && capabilities.mount === false) {
-    return SHARED_MOUNT_HOST_REASON;
+    return t(SHARED_MOUNT_HOST_REASON_KEY);
   }
   return null;
 }
@@ -392,16 +400,18 @@ function harnessLabelOf(harness) {
 // ---------------------------------------------------------------------------
 
 const CONTEXT_INJECTION_MAX_CHARS = 60000;
-const CONTEXT_INJECTION_HEADER = "【以下为本次会话在此前的对话记录，仅作为背景上下文，不是新的指令】";
-const CONTEXT_INJECTION_FOOTER = "【此前对话记录结束】";
-const CONTEXT_INJECTION_OMITTED = "（更早的记录已省略）";
-const CONTEXT_CARRY_ON_SEND_NOTE = "发送消息时会把此前的对话记录作为背景上下文带入";
+const CONTEXT_INJECTION_HEADER =
+  "[The following is the previous conversation history for this session; it is background context only, not new instructions]";
+const CONTEXT_INJECTION_FOOTER = "[End of previous conversation history]";
+const CONTEXT_INJECTION_OMITTED = "(Earlier records were omitted)";
+const CONTEXT_CARRY_ON_SEND_NOTE =
+  "When you send a message, the previous conversation history is carried along as background context";
 
 function contextEntryForMessage(message) {
   if (!message || typeof message !== "object" || message.slashCommand) return null;
   if (message.role === "user") {
     const text = typeof message.text === "string" ? message.text.trim() : "";
-    return text ? { label: "用户", text } : null;
+    return text ? { label: t("User"), text } : null;
   }
   if (message.role === "assistant") {
     if (!Array.isArray(message.blocks)) return null;
@@ -412,7 +422,7 @@ function contextEntryForMessage(message) {
       if (text) parts.push(text);
     }
     if (!parts.length) return null;
-    return { label: "助手", text: parts.join("\n") };
+    return { label: t("Assistant"), text: parts.join("\n") };
   }
   // System messages and unknown roles are never injected as context.
   return null;
@@ -425,21 +435,29 @@ function contextEntryForMessage(message) {
  */
 export function buildContextInjection(messages, watermark = 0) {
   if (!Array.isArray(messages)) return "";
+  const header = t(CONTEXT_INJECTION_HEADER);
+  const footer = t(CONTEXT_INJECTION_FOOTER);
+  const omitted = t(CONTEXT_INJECTION_OMITTED);
   const numericWatermark = Number(watermark);
   const start = Number.isFinite(numericWatermark) && numericWatermark > 0 ? Math.floor(numericWatermark) : 0;
   const entries = [];
   for (const message of messages.slice(start)) {
     const entry = contextEntryForMessage(message);
-    if (entry) entries.push({ ...entry, line: `${entry.label}：${entry.text}` });
+    if (entry) {
+      entries.push({
+        ...entry,
+        line: t("{label}: {text}", { label: entry.label, text: entry.text }),
+      });
+    }
   }
   if (!entries.length) return "";
-  const wrap = (body) => `${CONTEXT_INJECTION_HEADER}\n${body}\n${CONTEXT_INJECTION_FOOTER}`;
+  const wrap = (body) => `${header}\n${body}\n${footer}`;
   const fullBody = entries.map((entry) => entry.line).join("\n");
   if (wrap(fullBody).length <= CONTEXT_INJECTION_MAX_CHARS) return wrap(fullBody);
 
   const wrapperLength =
-    `${CONTEXT_INJECTION_HEADER}\n${CONTEXT_INJECTION_OMITTED}\n`.length +
-    `\n${CONTEXT_INJECTION_FOOTER}`.length;
+    `${header}\n${omitted}\n`.length +
+    `\n${footer}`.length;
   const budget = Math.max(0, CONTEXT_INJECTION_MAX_CHARS - wrapperLength);
   const kept = [];
   let used = 0;
@@ -453,7 +471,7 @@ export function buildContextInjection(messages, watermark = 0) {
     }
     if (!kept.length && budget > 0) {
       // The newest message alone exceeds the cap: keep its most recent text.
-      const prefix = `${entry.label}：`;
+      const prefix = t("{label}: {text}", { label: entry.label, text: "" });
       let line;
       if (budget > prefix.length) {
         const textRoom = budget - prefix.length;
@@ -465,7 +483,7 @@ export function buildContextInjection(messages, watermark = 0) {
     }
     break;
   }
-  return wrap(`${CONTEXT_INJECTION_OMITTED}\n${kept.join("\n")}`);
+  return wrap(`${omitted}\n${kept.join("\n")}`);
 }
 
 function ensureNativeSessions(conv) {
@@ -627,7 +645,7 @@ function toolSummary(content) {
       } else if (nested && typeof nested === "object") {
         if (typeof nested.text === "string") parts.push(nested.text);
         else if (nested.type === "terminal" && typeof nested.terminalId === "string") {
-          parts.push(`终端 ${nested.terminalId}`);
+          parts.push(t("Terminal {id}", { id: nested.terminalId }));
         }
       }
     }
@@ -656,17 +674,17 @@ function parseToolInput(rawInput) {
  */
 export function prettyToolTitle(title, rawInput) {
   if (typeof title !== "string") return title;
-  if (/a_shell\b/.test(title)) return "在电脑 A 上执行命令";
-  if (/a_read_file\b/.test(title)) return "读取电脑 A 上的文件";
-  if (/a_write_file\b/.test(title)) return "写入电脑 A 上的文件";
-  if (/a_list_dir\b/.test(title)) return "列出电脑 A 上的目录";
+  if (/a_shell\b/.test(title)) return t("Run commands on computer A");
+  if (/a_read_file\b/.test(title)) return t("Read files on computer A");
+  if (/a_write_file\b/.test(title)) return t("Write files on computer A");
+  if (/a_list_dir\b/.test(title)) return t("List directories on computer A");
   if (title === "subagent" || title === "subagent_fork") {
     const input = parseToolInput(rawInput) || {};
     const name = typeof input.name === "string" ? input.name.trim() : "";
     const description = typeof input.description === "string" ? input.description.trim() : "";
-    const action = title === "subagent_fork" ? "启动分叉子代理" : "启动子代理";
+    const action = t(title === "subagent_fork" ? "Start forked subagent" : "Start subagent");
     const label = name ? `${action} ${name}` : action;
-    return description ? `${label}：${description}` : label;
+    return description ? t("{label}: {text}", { label, text: description }) : label;
   }
   return title;
 }
@@ -761,11 +779,13 @@ function sessionComposerState(rt, result) {
 
 function checkPromptCapabilities(caps, attachments) {
   if (!attachments.length) return;
-  if (!caps?.attachments) throw new Error("当前 Host 不支持附件，请重新连接并更新 Host");
+  if (!caps?.attachments) throw new Error(t("This Host does not support attachments; reconnect and update the Host"));
   for (const { mimeType } of attachments) {
-    if (mimeType.startsWith("image/") && !caps.image) throw new Error("当前会话不支持图片附件");
-    if (mimeType.startsWith("audio/") && !caps.audio) throw new Error("当前会话不支持音频附件");
-    if (mimeType === "application/pdf" && !caps.embeddedContext) throw new Error("当前会话不支持 PDF 附件");
+    if (mimeType.startsWith("image/") && !caps.image) throw new Error(t("This session does not support image attachments"));
+    if (mimeType.startsWith("audio/") && !caps.audio) throw new Error(t("This session does not support audio attachments"));
+    if (mimeType === "application/pdf" && !caps.embeddedContext) {
+      throw new Error(t("This session does not support PDF attachments"));
+    }
   }
 }
 
@@ -783,7 +803,7 @@ export class Controller extends EventEmitter {
     super();
     this.statePath = statePath;
     /** Interface locale used for user-facing error cards. */
-    this.locale = locale || "en";
+    this.locale = locale || getLocale();
     this.hostScriptPath = hostScriptPath;
     this.stateDir = dirname(statePath);
     this.conversationsDir = join(this.stateDir, "conversations");
@@ -1195,7 +1215,7 @@ export class Controller extends EventEmitter {
    */
   compactConversationLog(conversationId) {
     const id = typeof conversationId === "string" ? conversationId : conversationId?.id;
-    if (!id) return { ok: false, error: "会话不存在" };
+    if (!id) return { ok: false, error: t("Conversation not found") };
     const file = this.conversationLogPath(id);
     if (!existsSync(file)) {
       return {
@@ -1445,10 +1465,10 @@ export class Controller extends EventEmitter {
    */
   getConversationMessages(conversationId, options) {
     if (typeof conversationId !== "string" || !conversationId) {
-      return { ok: false, error: "会话不存在" };
+      return { ok: false, error: t("Conversation not found") };
     }
     const conv = this.findConversationAny(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     const paging = normalizeHistoryOptions(options);
     if (paging.error) return { ok: false, error: paging.error };
     const { limit, before } = paging;
@@ -1593,14 +1613,23 @@ export class Controller extends EventEmitter {
     const originName = this.conversationOriginName(conv);
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
-      return `此会话属于服务器「${originName}」，该服务器当前未连接；请先连接「${originName}」，或切换到其他已连接的 Host。`;
+      return t(
+        'This conversation belongs to server "{origin}"; that server is currently disconnected. Connect "{origin}" first, or switch to another connected Host.',
+        { origin: originName },
+      );
     }
     const match = matchHarnessOnServer(rt, conv);
     if (!match.ok) {
       if (match.code === "missing") {
-        return `当前服务器上没有这个会话使用的 Harness「${conv.harnessLabel || conv.harnessId}」，无法继续；请安装同类型 Harness，或新建会话。`;
+        return t(
+          'The current server has no Harness "{harness}" used by this conversation, so it cannot continue. Install a Harness of the same type, or create a new conversation.',
+          { harness: conv.harnessLabel || conv.harnessId },
+        );
       }
-      return `当前服务器上的 Harness「${match.harness.name}」不可用：${match.harness.error || "未找到命令"}，无法继续这个会话。`;
+      return t(
+        'Harness "{name}" on the current server is unavailable: {error}, so this conversation cannot continue.',
+        { name: match.harness.name, error: match.harness.error || t("Command not found") },
+      );
     }
     if (
       !conv.local &&
@@ -1608,7 +1637,10 @@ export class Controller extends EventEmitter {
       normalizeEnvAllow(conv.envAllow) === "A" &&
       !match.harness.supportsOnlyA
     ) {
-      return `当前服务器上的 Harness「${match.harness.name}」不支持“仅 A 环境”，无法继续这个会话。`;
+      return t(
+        'Harness "{name}" on the current server does not support "Only A environment", so this conversation cannot continue.',
+        { name: match.harness.name },
+      );
     }
     if (usesWorkspaceMount(conv)) {
       const reason = sharedMountUnavailableReason({
@@ -1624,11 +1656,11 @@ export class Controller extends EventEmitter {
 
   conversationOriginName(conv) {
     const profile = this.state.profiles.find((p) => p.id === conv.profileId);
-    return profile?.name || conv.hostName || "原服务器";
+    return profile?.name || conv.hostName || t("Original server");
   }
 
   serverDisplayName(rt) {
-    if (isLocalProfile(rt.profile)) return rt.profile.name || "本机 (localhost)";
+    if (isLocalProfile(rt.profile)) return rt.profile.name || t("This computer (localhost)");
     return rt.profile.name || rt.info?.hostname || profileLabel(rt.profile);
   }
 
@@ -1643,14 +1675,20 @@ export class Controller extends EventEmitter {
     if (files !== "A") {
       return {
         ok: false,
-        reason: `此会话的工作区文件保存在服务器「${originName}」上，当前服务器「${targetName}」无法访问这些文件，因此不能切换；请切回原服务器，或新建会话。`,
+        reason: t(
+          'This conversation\'s workspace files are stored on server "{origin}", and the current server "{target}" cannot access them, so it cannot be switched. Switch back to the original server, or create a new conversation.',
+          { origin: originName, target: targetName },
+        ),
       };
     }
     const workspaceLocal = conv.workspaceLocal;
     if (typeof workspaceLocal !== "string" || !workspaceLocal || !existsSync(workspaceLocal)) {
       return {
         ok: false,
-        reason: `此会话的本地工作区目录不存在：${workspaceLocal || "(未设置)"}，无法在「${targetName}」上继续；请恢复该目录，或新建会话。`,
+        reason: t(
+          'This conversation\'s local workspace directory does not exist: {workspace}. It cannot continue on "{target}"; restore the directory, or create a new conversation.',
+          { workspace: workspaceLocal || t("(not set)"), target: targetName },
+        ),
       };
     }
     const match = matchHarnessOnServer(rt, conv);
@@ -1658,12 +1696,22 @@ export class Controller extends EventEmitter {
       if (match.code === "missing") {
         return {
           ok: false,
-          reason: `当前服务器「${targetName}」上没有与这个会话相同类型（${conv.harnessKind || conv.harnessId || "未知"}）的 Harness，无法切换；请切回原服务器，或新建会话。`,
+          reason: t(
+            'The current server "{target}" has no Harness of the same type ({kind}) as this conversation, so it cannot be switched. Switch back to the original server, or create a new conversation.',
+            { target: targetName, kind: conv.harnessKind || conv.harnessId || t("Unknown") },
+          ),
         };
       }
       return {
         ok: false,
-        reason: `当前服务器「${targetName}」上的 Harness「${match.harness.name}」不可用：${match.harness.error || "未找到命令"}，无法切换；请切回原服务器，或新建会话。`,
+        reason: t(
+          'Harness "{name}" on the current server "{target}" is unavailable: {error}, so the conversation cannot be switched. Switch back to the original server, or create a new conversation.',
+          {
+            name: match.harness.name,
+            target: targetName,
+            error: match.harness.error || t("Command not found"),
+          },
+        ),
       };
     }
     const targetLocal = isLocalProfile(rt.profile);
@@ -1683,7 +1731,10 @@ export class Controller extends EventEmitter {
     if (!targetLocal && envAllow === "A" && !match.harness.supportsOnlyA) {
       return {
         ok: false,
-        reason: `当前服务器上的 Harness「${match.harness.name}」不支持“仅 A 环境”，无法切换这个会话；请切回原服务器，或新建会话。`,
+        reason: t(
+          'Harness "{name}" on the current server does not support "Only A environment", so this conversation cannot be switched. Switch back to the original server, or create a new conversation.',
+          { name: match.harness.name },
+        ),
       };
     }
     if (!targetLocal) {
@@ -1791,16 +1842,26 @@ export class Controller extends EventEmitter {
     const envNote = model.local
       ? ""
       : model.envAllow === "A"
-        ? "（仅 A 环境）"
+        ? t("(Only A environment)")
         : model.envAllow === "B"
-          ? "（仅 B 环境）"
-          : "（A+B 共享环境）";
+          ? t("(Only B environment)")
+          : t("(A+B shared environment)");
     const sessionNote = targetSessionId
-      ? "会恢复该服务器上已有的原生会话"
-      : "会在新服务器上新建原生会话";
+      ? t("will resume the existing native session on that server")
+      : t("will create a new native session on the new server");
     this.pushSystemMessage(
       conv,
-      `已从「${originName}」切换到「${targetName}」，使用 Harness「${harnessLabelOf(target.harness)}」继续此会话${envNote}；${sessionNote}，${CONTEXT_CARRY_ON_SEND_NOTE}。`,
+      t(
+        'Switched from "{origin}" to "{target}" and continuing this conversation with Harness "{harness}"{envNote}; {sessionNote}, {note}.',
+        {
+          origin: originName,
+          target: targetName,
+          harness: harnessLabelOf(target.harness),
+          envNote,
+          sessionNote,
+          note: t(CONTEXT_CARRY_ON_SEND_NOTE),
+        },
+      ),
     );
   }
 
@@ -1853,15 +1914,15 @@ export class Controller extends EventEmitter {
     } else {
       profile = publicProfile(input);
       profile.mode = input.mode === "manual" ? "manual" : "alias";
-      if (profile.mode === "alias" && !profile.alias) return { ok: false, error: "请选择 SSH 别名" };
-      if (profile.mode === "manual" && !profile.host) return { ok: false, error: "请填写服务器地址" };
+      if (profile.mode === "alias" && !profile.alias) return { ok: false, error: t("Please select an SSH alias") };
+      if (profile.mode === "manual" && !profile.host) return { ok: false, error: t("Please enter the server address") };
       profile.id = input.id || randomUUID();
       profile.name = input.name || profileLabel(profile);
     }
 
     const previousRt = this.connections.get(profile.id);
     if (previousRt?.status === "connecting") {
-      return { ok: false, error: "该服务器正在连接中" };
+      return { ok: false, error: t("This server is already connecting") };
     }
     // Reconnect replaces only this profile's agent. Other Hosts stay connected.
     // Old agents' exit events are ignored by identity, but their remote
@@ -1911,7 +1972,7 @@ export class Controller extends EventEmitter {
       this.connections.get(profile.id) === rt &&
       this.connectGenerations.get(profile.id) === generation &&
       !rt.cancelled;
-    const cancelledResult = () => ({ ok: false, error: "连接已取消" });
+    const cancelledResult = () => ({ ok: false, error: t("Connection cancelled") });
     this.flush();
     this.emitState();
 
@@ -1927,14 +1988,14 @@ export class Controller extends EventEmitter {
       } else {
         // Fail early with an actionable message when the system ssh client is
         // not installed (common on a fresh Windows for shared mount).
-        if (!findSshBinary()) throw new Error(SSH_MISSING_MESSAGE);
+        if (!findSshBinary()) throw new Error(t(SSH_MISSING_MESSAGE_KEY));
         if (process.platform === "win32") {
           const sshPath = findSshBinary();
-          if (sshPath && isWindowsSystemSsh(sshPath)) throw new Error(WINDOWS_SYSTEM_SSH_HINT);
+          if (sshPath && isWindowsSystemSsh(sshPath)) throw new Error(t(WINDOWS_SYSTEM_SSH_HINT_KEY));
         }
         const probe = await probeServer(entry);
         if (!isCurrent()) return cancelledResult();
-        if (!probe.ok) throw new Error(probe.error || "SSH 连接失败");
+        if (!probe.ok) throw new Error(probe.error || t("SSH connection failed"));
         rt.probe = probe;
 
         const hostScript = readFileSync(this.hostScriptPath, "utf8");
@@ -2040,7 +2101,7 @@ export class Controller extends EventEmitter {
     const id = profileId || this.state.activeProfileId;
     const target = id ? this.connections.get(id) : null;
     if (!target || target.status !== "online" || !target.agent) {
-      return { ok: false, error: "尚未连接服务器" };
+      return { ok: false, error: t("Not connected to a server") };
     }
     try {
       const result = await target.agent.request("harness.list", {}, 20000);
@@ -2079,7 +2140,7 @@ export class Controller extends EventEmitter {
   async runHarnessSync(profileId) {
     const rt = this.connections.get(profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
-      return { ok: false, error: "尚未连接服务器" };
+      return { ok: false, error: t("Not connected to a server") };
     }
     const agent = rt.agent;
     try {
@@ -2092,11 +2153,11 @@ export class Controller extends EventEmitter {
       }));
       await agent.request("harness.sync", { harnesses }, 60000);
       if (this.connections.get(profileId) !== rt || rt.status !== "online" || rt.agent !== agent) {
-        return { ok: false, error: "连接已变化" };
+        return { ok: false, error: t("Connection changed") };
       }
       const listed = await agent.request("harness.list", {}, 20000);
       if (this.connections.get(profileId) !== rt || rt.status !== "online" || rt.agent !== agent) {
-        return { ok: false, error: "连接已变化" };
+        return { ok: false, error: t("Connection changed") };
       }
       rt.info = { ...rt.info, harnesses: listed.harnesses || [], warnings: listed.warnings || [] };
       rt.harnessSyncError = errors.length ? errors.join("; ") : null;
@@ -2131,7 +2192,7 @@ export class Controller extends EventEmitter {
     }
     const resolved = this.pluginManager.resolveHarnessEnv(harness.pluginId, harness.secrets);
     if (resolved?.missing?.length) {
-      throw new Error(`插件 Harness 缺少密钥：${resolved.missing.join(", ")}`);
+      throw new Error(t("Plugin Harness is missing secrets: {secrets}", { secrets: resolved.missing.join(", ") }));
     }
     return resolved?.env || {};
   }
@@ -2264,11 +2325,13 @@ export class Controller extends EventEmitter {
   async ensureWorkspaceMount(rt, conv) {
     if (conv.local || !usesWorkspaceMount(conv)) return { keyAdded: false };
     const agent = rt.agent;
-    if (!agent) throw new Error("Host 未连接，请先重新连接服务器");
+    if (!agent) throw new Error(t("Host is not connected; reconnect to the server first"));
     const tunnelPort = await agent.waitTunnelPort();
     if (!tunnelPort) {
       throw new Error(
-        "反向隧道不可用：服务器可能禁用了 TCP 端口转发，或电脑 A 的 SSH 连接未允许远程转发",
+        t(
+          "Reverse tunnel unavailable: the server may have disabled TCP port forwarding, or computer A's SSH connection does not allow remote forwarding",
+        ),
       );
     }
     // ensureSftpKey() runs ssh-keygen synchronously; cache its result while the
@@ -2281,7 +2344,9 @@ export class Controller extends EventEmitter {
     if (!rt.sftpInstalled) {
       const installed = await agent.request("sftp.installKey", { key: key.privateKey }, 15000);
       if (!installed?.sshfs) {
-        throw new Error("服务器 B 上没有安装 sshfs，请先安装（例如 apt-get install sshfs）");
+        throw new Error(
+          t("sshfs is not installed on server B; install it first (for example, apt-get install sshfs)"),
+        );
       }
       rt.sftpInstalled = true;
     }
@@ -2306,19 +2371,19 @@ export class Controller extends EventEmitter {
    */
   async switchConversationHost(conversationId, profileId) {
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
-    if (!profileId) return { ok: false, error: "请选择要切换到的 Host" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (!profileId) return { ok: false, error: t("Please select the Host to switch to") };
     if (conv.profileId === profileId) return { ok: true };
     const targetRt = this.connectionFor(profileId);
     if (!targetRt || targetRt.status !== "online" || !targetRt.agent) {
-      return { ok: false, error: "目标 Host 未连接，请先连接该服务器" };
+      return { ok: false, error: t("The target Host is not connected; connect to that server first") };
     }
     const live = this.runtime.get(conv.id);
     if (live?.running) {
-      return { ok: false, error: "当前回合仍在运行，无法切换 Host" };
+      return { ok: false, error: t("The current turn is still running; cannot switch Host") };
     }
     if (live?.starting) {
-      return { ok: false, error: "当前会话正在启动，无法切换 Host" };
+      return { ok: false, error: t("The current conversation is starting; cannot switch Host") };
     }
     const target = this.conversationTargetOnServer(conv, targetRt);
     if (!target.ok) return { ok: false, error: target.reason };
@@ -2353,11 +2418,16 @@ export class Controller extends EventEmitter {
     const targetId = profileId || this.state.activeProfileId;
     const rt = targetId ? this.connectionFor(targetId) : null;
     if (!rt || rt.status !== "online" || !rt.agent) {
-      return { ok: false, error: "尚未连接目标服务器，请先连接本机或服务器" };
+      return { ok: false, error: t("Not connected to the target server; connect to this computer or a server first") };
     }
     const harness = (rt.info.harnesses || []).find((h) => h.id === harnessId);
-    if (!harness) return { ok: false, error: "选择的 Harness 实例不存在" };
-    if (!harness.available) return { ok: false, error: `Harness 不可用: ${harness.error || harness.name}` };
+    if (!harness) return { ok: false, error: t("The selected Harness instance does not exist") };
+    if (!harness.available) {
+      return {
+        ok: false,
+        error: t("Harness unavailable: {reason}", { reason: harness.error || harness.name }),
+      };
+    }
     const local = isLocalProfile(rt.profile);
     // Localhost: workspace and environment are the same machine. Files and
     // env are stored as A/A and the host runs the harness directly here.
@@ -2365,12 +2435,18 @@ export class Controller extends EventEmitter {
     const env = local ? "A" : normalizeEnvAllow(envAllow);
     if (!local) {
       if (files === "B" && env !== "B") {
-        return { ok: false, error: "工作区文件在服务器 B 时，目前只支持“仅 B 环境”" };
+        return {
+          ok: false,
+          error: t('When workspace files are on server B, only "Only B environment" is currently supported'),
+        };
       }
       if (env === "A" && !harness.supportsOnlyA) {
         return {
           ok: false,
-          error: `该 Harness（${harness.name}）无法隐藏服务器 B 的原生工具，不支持“仅 A 环境”`,
+          error: t(
+            'This Harness ({name}) cannot hide server B\'s native tools, so "Only A environment" is not supported',
+            { name: harness.name },
+          ),
         };
       }
     }
@@ -2392,10 +2468,22 @@ export class Controller extends EventEmitter {
     let localDir = "";
     if (local || files === "A") {
       if (typeof localWorkspace !== "string" || !localWorkspace.trim()) {
-        return { ok: false, error: local ? "请选择工作区目录" : "请选择本地工作区目录" };
+        return {
+          ok: false,
+          error: local
+            ? t("Please select a workspace directory")
+            : t("Please select a local workspace directory"),
+        };
       }
       localDir = localWorkspace.trim();
-      if (!existsSync(localDir)) return { ok: false, error: `${local ? "工作区" : "本地工作区"}不存在: ${localDir}` };
+      if (!existsSync(localDir)) {
+        return {
+          ok: false,
+          error: local
+            ? t("Workspace does not exist: {path}", { path: localDir })
+            : t("Local workspace does not exist: {path}", { path: localDir }),
+        };
+      }
     }
 
     const id = randomUUID();
@@ -2403,7 +2491,10 @@ export class Controller extends EventEmitter {
     if (!local && files === "B" && typeof remoteWorkspace === "string" && remoteWorkspace.trim()) {
       remoteDir = remoteWorkspace.trim();
       if (!remoteDir.startsWith("/")) {
-        return { ok: false, error: "服务器 B 上的工作区路径必须是绝对路径（以 / 开头）" };
+        return {
+          ok: false,
+          error: t("Workspace path on server B must be absolute (starting with /)"),
+        };
       }
     }
     let mountKeyAdded = false;
@@ -2432,7 +2523,7 @@ export class Controller extends EventEmitter {
         : undefined;
     const conv = {
       id,
-      title: (title && title.trim()) || (localDir ? basename(localDir) : basename(remoteDir)) || "新会话",
+      title: (title && title.trim()) || (localDir ? basename(localDir) : basename(remoteDir)) || t("New conversation"),
       titleSource: title && title.trim() ? "manual" : "default",
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -2458,7 +2549,7 @@ export class Controller extends EventEmitter {
       pendingPermission: null,
       pendingQuestions: [],
       status: "starting",
-      statusText: "正在启动 Harness…",
+      statusText: t("Starting Harness…"),
       error: null,
       lastSyncedAt: null,
       messages: [],
@@ -2469,7 +2560,9 @@ export class Controller extends EventEmitter {
     if (mountKeyAdded) {
       this.pushSystemMessage(
         conv,
-        "已在电脑 A 的 ~/.ssh/authorized_keys 添加只允许 SFTP 的公钥；服务器 B 通过 SSHFS 挂载电脑 A 的工作区，不再复制同步。",
+        t(
+          "Added an SFTP-only public key to ~/.ssh/authorized_keys on computer A; server B mounts computer A's workspace through SSHFS instead of copying it.",
+        ),
       );
     }
     this.emitState();
@@ -2480,7 +2573,7 @@ export class Controller extends EventEmitter {
 
     try {
       conv.status = "starting";
-      conv.statusText = "正在启动 Harness…";
+      conv.statusText = t("Starting Harness…");
       conv.updatedAt = nowIso();
       this.emitState();
       const result = await rt.agent.request(
@@ -2553,21 +2646,25 @@ export class Controller extends EventEmitter {
     }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
-      throw new Error("Host 未连接，请先重新连接服务器");
+      throw new Error(t("Host is not connected; reconnect to the server first"));
     }
     if (this.syncConversationHarness(conv, rt)) this.flush();
     const profileId = conv.profileId;
     const agent = rt.agent;
     const startupError = () => {
-      if (this.deletingConversations.has(conv) || this.findConversation(conv.id) !== conv) return "会话已删除";
-      if (this.runtime.get(conv.id) !== state || this.connectionFor(profileId)?.agent !== agent) return "会话已断开";
+      if (this.deletingConversations.has(conv) || this.findConversation(conv.id) !== conv) {
+        return t("Conversation deleted");
+      }
+      if (this.runtime.get(conv.id) !== state || this.connectionFor(profileId)?.agent !== agent) {
+        return t("Conversation disconnected");
+      }
       return null;
     };
     const storedEntry = nativeSessionEntry(conv, profileId);
     const storedWatermark = normalizeWatermark(storedEntry?.watermark, 0);
     conv.nativeSessionId = conv.nativeSessionId || storedEntry?.nativeSessionId || null;
     conv.status = "starting";
-    conv.statusText = conv.nativeSessionId ? "正在恢复会话…" : "正在启动 Harness…";
+    conv.statusText = conv.nativeSessionId ? t("Resuming conversation…") : t("Starting Harness…");
     this.emitState();
     try {
       const sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
@@ -2603,7 +2700,12 @@ export class Controller extends EventEmitter {
         throw new Error(aborted);
       }
       if (!resumed && conv.nativeSessionId) {
-        this.pushSystemMessage(conv, `旧会话无法恢复，已新建一个远程会话；${CONTEXT_CARRY_ON_SEND_NOTE}。`);
+        this.pushSystemMessage(
+          conv,
+          t("The old session could not be resumed, so a new remote session was created; {note}.", {
+            note: t(CONTEXT_CARRY_ON_SEND_NOTE),
+          }),
+        );
       }
       // A resumed native session keeps whatever history it already knows; a
       // freshly created one knows nothing, so its profile must re-inject it.
@@ -2655,35 +2757,45 @@ export class Controller extends EventEmitter {
   }
 
   async connectSession(conversationId) {
-    if (isPeerConversationId(conversationId)) return { ok: false, error: "共享会话由对方电脑管理" };
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     return this.startConversationSession(conv);
   }
 
   async sendPrompt(conversationId, text, attachments = []) {
     if (isPeerConversationId(conversationId)) {
-      if (attachments.length) return { ok: false, error: "共享会话暂不支持附件" };
+      if (attachments.length) {
+        return { ok: false, error: t("Shared conversations do not support attachments yet") };
+      }
       return this.sendSharedPrompt(conversationId, text);
     }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
-    if (typeof text !== "string" || (!text.trim() && !attachments.length)) return { ok: false, error: "消息不能为空" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (typeof text !== "string" || (!text.trim() && !attachments.length)) {
+      return { ok: false, error: t("Message cannot be empty") };
+    }
     return this.startConversationSession(conv, { text, attachments });
   }
 
   /** A connect-only startup discovers commands and options without beginning a turn. */
   async startConversationSession(conv, prompt = null) {
-    if (this.deletingConversations.has(conv)) return { ok: false, error: "会话正在删除" };
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
     const blocked = this.conversationBlockedReason(conv);
     if (blocked) return { ok: false, error: blocked };
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
-      return { ok: false, error: "Host 未连接，请先重新连接服务器" };
+      return { ok: false, error: t("Host is not connected; reconnect to the server first") };
     }
     const existing = this.runtime.get(conv.id);
-    if (existing?.running) return { ok: false, error: "当前回合仍在运行" };
-    if (existing?.starting || conv.status === "starting") return { ok: false, error: "当前会话正在启动，请稍候" };
+    if (existing?.running) return { ok: false, error: t("The current turn is still running") };
+    if (existing?.starting || conv.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
 
     // Claim the conversation before ensureSession()'s first await so concurrent
     // connects, prompts and option changes cannot start duplicate sessions.
@@ -2702,7 +2814,9 @@ export class Controller extends EventEmitter {
     try {
       const hostSessionId = await this.ensureSession(conv);
       const claimed = this.runtime.get(conv.id);
-      if (claimed !== startClaim || this.deletingConversations.has(conv)) return { ok: false, error: "会话已断开" };
+      if (claimed !== startClaim || this.deletingConversations.has(conv)) {
+        return { ok: false, error: t("Conversation disconnected") };
+      }
       if (claimed.cancelRequested) {
         // cancelTurn() was called while the session was starting: do not send
         // the prompt. Keep the now-live session idle for the next message.
@@ -2713,7 +2827,7 @@ export class Controller extends EventEmitter {
         if (conv.status === "starting") conv.status = "idle";
         this.flush();
         this.emitState();
-        return { ok: false, error: "已取消启动" };
+        return { ok: false, error: t("Startup cancelled") };
       }
       if (!prompt) {
         claimed.starting = false;
@@ -2724,7 +2838,11 @@ export class Controller extends EventEmitter {
       const operation = /^\/(compact|goal)(?=\s|$)/i.exec(text)?.[1];
       if (operation && conv.agentInfo?.name === "deepseek-harness-acp" &&
           !claimed.availableCommands?.some(({ name }) => name === operation)) {
-        throw new Error(`当前 DSH 会话未提供 /${operation}，已保留草稿，未发送给模型。`);
+        throw new Error(
+          t("The current DSH session does not provide /{operation}; the draft was kept and not sent to the model.", {
+            operation,
+          }),
+        );
       }
       const profileId = conv.profileId;
       checkPromptCapabilities(claimed?.promptCapabilities, attachments);
@@ -2753,7 +2871,7 @@ export class Controller extends EventEmitter {
       clearConversationError(conv);
       conv.cancelling = false;
       conv.status = "running";
-      conv.statusText = "正在执行…";
+      conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
       entry.starting = false;
       delete entry.cancelRequested;
@@ -2843,18 +2961,20 @@ export class Controller extends EventEmitter {
     conv.cancelling = false;
     conv.updatedAt = nowIso();
     if (cancelled) {
-      this.pushSystemMessage(conv, "已停止本轮生成。");
+      this.pushSystemMessage(conv, t("Generation stopped for this turn."));
     }
     if (promptError) {
       let message = promptError;
       if (/^internal error$/i.test(message.trim())) {
         message =
-          "Internal error（Harness 内部错误；常见原因是当前所选模型不被服务端网关支持，可在输入框下方切换模型，或新建会话）";
+          t(
+            "Internal error (Harness internal error; a common cause is that the server gateway does not support the currently selected model. Switch models below the input box, or create a new conversation)",
+          );
       }
       conv.error = message;
       conv.errorCode = promptErrorCode;
       conv.errorInfo = classifyError(message, promptErrorCode, this.locale);
-      this.pushSystemMessage(conv, `远程执行失败：${message}`);
+      this.pushSystemMessage(conv, t("Remote execution failed: {message}", { message }));
     }
     if (!promptError && !cancelled && !entry?.deferHistory) {
       // The agent has now seen everything currently in the log. On failure or
@@ -2986,7 +3106,14 @@ export class Controller extends EventEmitter {
         const toolCallId = update.toolCallId || "tool";
         let block = blocks.find((b) => b.type === "tool" && b.toolCallId === toolCallId);
         if (!block) {
-          block = { type: "tool", toolCallId, title: "工具调用", status: "pending", kind: null, summary: null };
+          block = {
+            type: "tool",
+            toolCallId,
+            title: t("Tool call"),
+            status: "pending",
+            kind: null,
+            summary: null,
+          };
           blocks.push(block);
         }
         if (typeof update.title === "string" && update.title) {
@@ -3129,7 +3256,10 @@ export class Controller extends EventEmitter {
               conv,
               {
                 code: "EACP_DISCONNECTED",
-                message: `Harness 进程已退出 (code=${params.code ?? "null"}, signal=${params.signal ?? "null"})`,
+                message: t("Harness process exited (code={code}, signal={signal})", {
+                  code: params.code ?? "null",
+                  signal: params.signal ?? "null",
+                }),
               },
               this.locale,
             );
@@ -3188,7 +3318,7 @@ export class Controller extends EventEmitter {
   async cancelTurn(conversationId) {
     if (isPeerConversationId(conversationId)) return this.cancelSharedTurn(conversationId);
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
     if (entry?.starting) {
@@ -3196,16 +3326,16 @@ export class Controller extends EventEmitter {
       // after ensureSession() returns and abort before starting the turn.
       entry.cancelRequested = true;
       conv.cancelling = true;
-      conv.statusText = "正在停止…";
+      conv.statusText = t("Stopping…");
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
       return { ok: true };
     }
-    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "没有正在运行的会话" };
+    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: t("No session is running") };
     try {
       await rt.agent.request("session.cancel", { sessionId: entry.hostSessionId }, 10000);
       conv.cancelling = true;
-      conv.statusText = "正在停止…";
+      conv.statusText = t("Stopping…");
       this.emitState();
       this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
       return { ok: true };
@@ -3219,10 +3349,10 @@ export class Controller extends EventEmitter {
       return this.replySharedPermission(conversationId, requestId, optionId);
     }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
-    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "会话未连接" };
+    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: t("Session is not connected") };
     try {
       await rt.agent.request(
         "session.permissionReply",
@@ -3243,15 +3373,15 @@ export class Controller extends EventEmitter {
       return this.replySharedQuestion(conversationId, requestId, action, content);
     }
     if (action !== "accept" && action !== "decline" && action !== "cancel") {
-      return { ok: false, error: "无效的回答动作" };
+      return { ok: false, error: t("Invalid answer action") };
     }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     const entry = this.runtime.get(conv.id);
     const rt = this.connectionFor(conv.profileId);
-    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "会话未连接" };
+    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: t("Session is not connected") };
     if (!Array.isArray(conv.pendingQuestions) || !conv.pendingQuestions.some((q) => q.requestId === requestId)) {
-      return { ok: false, error: "提问请求不存在或已结束" };
+      return { ok: false, error: t("The question request does not exist or has ended") };
     }
     try {
       await rt.agent.request(
@@ -3278,7 +3408,7 @@ export class Controller extends EventEmitter {
   async setOption(conversationId, configId, value) {
     if (isPeerConversationId(conversationId)) return this.setSharedOption(conversationId, configId, value);
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     let entry = this.runtime.get(conv.id);
     let rt = this.connectionFor(conv.profileId);
     if (!entry?.hostSessionId || !rt?.agent) {
@@ -3287,7 +3417,7 @@ export class Controller extends EventEmitter {
       entry = this.runtime.get(conv.id);
       rt = this.connectionFor(conv.profileId);
     }
-    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: "会话未连接" };
+    if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: t("Session is not connected") };
     try {
       const result = await rt.agent.request(
         "session.setOption",
@@ -3304,10 +3434,15 @@ export class Controller extends EventEmitter {
 
   async deleteConversation(conversationId) {
     if (isPeerConversationId(conversationId)) {
-      return { ok: false, error: "共享会话由对方电脑管理，不能在这里删除；可在「附近电脑」里取消配对" };
+      return {
+        ok: false,
+        error: t(
+          'Shared conversations are managed by the other computer and cannot be deleted here; unpair from "Nearby computers".',
+        ),
+      };
     }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     // Plugins need the linked session identity to clean up external state
     // (for example archiving a SmartRouter session); capture it before the
     // conversation object disappears from state.
@@ -3375,13 +3510,16 @@ export class Controller extends EventEmitter {
 
   async renameConversation(conversationId, title) {
     if (isPeerConversationId(conversationId)) {
-      return { ok: false, error: "共享会话由对方电脑管理，不能在这里重命名" };
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be renamed here"),
+      };
     }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     const next = typeof title === "string" ? title.trim() : "";
-    if (!next) return { ok: false, error: "会话标题不能为空" };
-    if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
+    if (!next) return { ok: false, error: t("Conversation title cannot be empty") };
+    if (next.length > 120) return { ok: false, error: t("Conversation title cannot exceed 120 characters") };
     if (conv.title === next) return { ok: true };
     conv.title = next;
     conv.titleSource = "manual";
@@ -3398,27 +3536,30 @@ export class Controller extends EventEmitter {
 
   /** Where a conversation's workspace files can be read from right now. */
   workspaceReadContext(conv) {
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     if (!conv.local && normalizeFilesSide(conv.filesSide) === "B") {
       const rt = this.connectionFor(conv.profileId);
       if (!rt || rt.status !== "online" || !rt.agent) {
         return {
           ok: false,
-          error: `此会话的工作区在服务器「${this.conversationOriginName(conv)}」上，服务器当前未连接；请重新连接后再查看文件`,
+          error: t(
+            'This conversation\'s workspace is on server "{origin}", which is currently disconnected; reconnect before viewing files',
+            { origin: this.conversationOriginName(conv) },
+          ),
         };
       }
       return { ok: true, remote: true, agent: rt.agent, root: conv.workspaceRemote };
     }
     const root = conv.workspaceLocal || (conv.local ? conv.workspaceRemote : "");
     if (typeof root !== "string" || !root) {
-      return { ok: false, error: "此会话没有可读取的工作区目录" };
+      return { ok: false, error: t("This conversation has no readable workspace directory") };
     }
     return { ok: true, remote: false, root };
   }
 
   async listWorkspaceFiles(conversationId, relativePath = "") {
     if (typeof conversationId !== "string" || !conversationId) {
-      return { ok: false, error: "缺少会话" };
+      return { ok: false, error: t("Missing conversation") };
     }
     if (isPeerConversationId(conversationId)) {
       return this.listSharedWorkspaceFiles(conversationId, relativePath);
@@ -3448,13 +3589,13 @@ export class Controller extends EventEmitter {
 
   async readWorkspaceFile(conversationId, relativePath) {
     if (typeof conversationId !== "string" || !conversationId) {
-      return { ok: false, error: "缺少会话" };
+      return { ok: false, error: t("Missing conversation") };
     }
     if (isPeerConversationId(conversationId)) {
       return this.readSharedWorkspaceFile(conversationId, relativePath);
     }
     if (typeof relativePath !== "string" || !relativePath.trim()) {
-      return { ok: false, error: "缺少文件路径" };
+      return { ok: false, error: t("Missing file path") };
     }
     const ctx = this.workspaceReadContext(this.findConversation(conversationId));
     if (!ctx.ok) return ctx;
@@ -3541,8 +3682,8 @@ export class Controller extends EventEmitter {
       return this.pluginManager.getSecret(pluginId, params.key);
     }
     if (method === "secrets.set") {
-      if (typeof params.key !== "string" || !params.key) throw new Error("缺少密钥名");
-      if (typeof params.value !== "string") throw new Error("密钥值必须是字符串");
+      if (typeof params.key !== "string" || !params.key) throw new Error(t("Missing secret name"));
+      if (typeof params.value !== "string") throw new Error(t("Secret value must be a string"));
       this.pluginManager.setSecret(pluginId, params.key, params.value);
       return true;
     }
@@ -3550,7 +3691,7 @@ export class Controller extends EventEmitter {
       this.pluginManager.deleteSecret(pluginId, params.key);
       return true;
     }
-    throw new Error(`未知的插件核心调用：${String(method)}`);
+    throw new Error(t("Unknown plugin core call: {method}", { method: String(method) }));
   }
 
   /**
@@ -3561,17 +3702,17 @@ export class Controller extends EventEmitter {
    */
   async syncPluginConversations(pluginId, params) {
     const harnessRequested = typeof params.harnessId === "string" ? params.harnessId.trim() : "";
-    if (!harnessRequested) return { ok: false, error: "缺少 harnessId" };
+    if (!harnessRequested) return { ok: false, error: t("Missing harnessId") };
     const profileId =
       typeof params.profileId === "string" && params.profileId ? params.profileId : LOCAL_PROFILE_ID;
     const profile = this.state.profiles.find((item) => item.id === profileId);
-    if (!profile) return { ok: false, error: "目标 Host 不存在" };
+    if (!profile) return { ok: false, error: t("Target Host does not exist") };
     if (!isLocalProfile(profile)) {
-      return { ok: false, error: "插件关联会话目前只支持本机 Host" };
+      return { ok: false, error: t("Plugin-linked conversations currently only support the local Host") };
     }
     const workspaceInput = typeof params.workspace === "string" ? params.workspace.trim() : "";
     if (workspaceInput && !isAbsolute(workspaceInput)) {
-      return { ok: false, error: "关联会话的工作区路径必须是绝对路径" };
+      return { ok: false, error: t("Linked conversation workspace path must be absolute") };
     }
     const workspace = workspaceInput || join(homedir(), ".acp-remote", "workspaces", "plugins", pluginId);
     const connectionId =
@@ -3579,16 +3720,19 @@ export class Controller extends EventEmitter {
     try {
       mkdirSync(workspace, { recursive: true });
     } catch (error) {
-      return { ok: false, error: `无法创建关联会话工作区：${errorMessage(error)}` };
+      return {
+        ok: false,
+        error: t("Unable to create linked conversation workspace: {error}", { error: errorMessage(error) }),
+      };
     }
     let rt = this.connectionFor(profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       const connected = await this.connectProfile({ mode: "local" });
-      if (!connected.ok) return { ok: false, error: connected.error || "无法连接本机 Host" };
+      if (!connected.ok) return { ok: false, error: connected.error || t("Unable to connect to the local Host") };
       rt = this.connectionFor(profileId);
     }
     if (!rt || rt.status !== "online" || !rt.agent) {
-      return { ok: false, error: "本机 Host 未连接" };
+      return { ok: false, error: t("Local Host is not connected") };
     }
     let harness = (rt.info?.harnesses || []).find(
       (item) => item.id === harnessRequested || item.kind === harnessRequested,
@@ -3602,10 +3746,19 @@ export class Controller extends EventEmitter {
       );
     }
     if (!harness) {
-      return { ok: false, error: `本机没有注册 Harness「${harnessRequested}」` };
+      return {
+        ok: false,
+        error: t('Harness "{harness}" is not registered locally', { harness: harnessRequested }),
+      };
     }
     if (!harness.available) {
-      return { ok: false, error: `Harness「${harness.name || harness.id}」不可用：${harness.error || "未找到命令"}` };
+      return {
+        ok: false,
+        error: t('Harness "{name}" is unavailable: {error}', {
+          name: harness.name || harness.id,
+          error: harness.error || t("Command not found"),
+        }),
+      };
     }
     const sessions = Array.isArray(params.sessions) ? params.sessions : [];
     const source = `plugin:${pluginId}`;
@@ -3654,7 +3807,7 @@ export class Controller extends EventEmitter {
       const nativeSessionId = typeof item.nativeSessionId === "string" ? item.nativeSessionId.trim() : "";
       if (!nativeSessionId || nativeSessionId.length > 200 || /[\0\r\n]/.test(nativeSessionId)) continue;
       const rawTitle = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
-      const title = rawTitle || "未命名会话";
+      const title = rawTitle || t("Untitled conversation");
       const hasMessages = Array.isArray(item.messages);
       const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
       const configOptions = normalizePluginConfigOptions(item.configOptions);
@@ -3671,7 +3824,7 @@ export class Controller extends EventEmitter {
           createdAt: nowIso(),
           updatedAt: nowIso(),
           profileId,
-          hostName: rt.info?.hostname || profile.name || "本机",
+          hostName: rt.info?.hostname || profile.name || t("This computer"),
           local: true,
           harnessId: harness.id,
           harnessKind: harness.kind,
@@ -3841,17 +3994,23 @@ export class Controller extends EventEmitter {
 
   async renameConversationByPlugin(pluginId, conversationId, title) {
     if (isPeerConversationId(conversationId)) {
-      return { ok: false, error: "共享会话由对方电脑管理，不能由插件重命名" };
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be renamed by plugins"),
+      };
     }
     const conv = this.findConversation(conversationId);
-    if (!conv) return { ok: false, error: "会话不存在" };
+    if (!conv) return { ok: false, error: t("Conversation not found") };
     const next = typeof title === "string" ? title.trim() : "";
-    if (!next) return { ok: false, error: "会话标题不能为空" };
-    if (next.length > 120) return { ok: false, error: "会话标题不能超过 120 个字符" };
+    if (!next) return { ok: false, error: t("Conversation title cannot be empty") };
+    if (next.length > 120) return { ok: false, error: t("Conversation title cannot exceed 120 characters") };
     const source = `plugin:${pluginId}`;
     const owner = conv.titleSource || "manual";
     if (owner !== "default" && owner !== source) {
-      return { ok: false, error: "会话标题已由用户或其他插件设置，插件不能覆盖" };
+      return {
+        ok: false,
+        error: t("The conversation title was set by the user or another plugin; plugins cannot overwrite it"),
+      };
     }
     if (conv.title === next && conv.titleSource === source) return { ok: true };
     conv.title = next;
@@ -3936,7 +4095,7 @@ export class Controller extends EventEmitter {
     const profiles = ids
       .map((id) => this.state.profiles.find((p) => p.id === id))
       .filter(Boolean);
-    if (!profiles.length) return { ok: false, error: "没有已保存的服务器" };
+    if (!profiles.length) return { ok: false, error: t("No saved servers") };
     const activeId = this.state.activeProfileId;
     // Connect saved Hosts in parallel; one slow or failing Host must not delay
     // or block the others.
@@ -3960,7 +4119,7 @@ export class Controller extends EventEmitter {
       this.flush();
       this.emitState();
     }
-    return ok ? { ok: true } : { ok: false, error: lastError || "连接失败" };
+    return ok ? { ok: true } : { ok: false, error: lastError || t("Connection failed") };
   }
 
   dispose() {

@@ -14,6 +14,7 @@ import {
   isHttpUrl,
 } from "./lib/security-policy.mjs";
 import { resolveLocale } from "./lib/locale.mjs";
+import { setLocale, t } from "./lib/i18n.mjs";
 import {
   validateProfile,
   validateId,
@@ -58,6 +59,9 @@ let appLocale = "en";
 /** System display languages in preference order (Electron, best effort). */
 function systemLanguages() {
   const languages = [];
+  // ACP_REMOTE_LOCALE is an explicit development/testing override; it wins
+  // over the system list when it names a supported language.
+  if (process.env.ACP_REMOTE_LOCALE) languages.push(process.env.ACP_REMOTE_LOCALE);
   try {
     const preferred = app.getPreferredSystemLanguages();
     if (Array.isArray(preferred)) languages.push(...preferred);
@@ -203,16 +207,16 @@ function registerIpc() {
   });
   handle("conversation:getMessages", (conversationId, options) =>
     controller.getConversationMessages(
-      validateId(conversationId, "会话 ID"),
+      validateId(conversationId, t("conversation ID")),
       validateConversationHistoryOptions(options),
     ),
   );
   handle("host:connect", (profile) => controller.connectProfile(validateProfile(profile)));
   handle("host:disconnect", (profileId) =>
-    controller.disconnect(validateOptionalId(profileId, "服务器 ID")),
+    controller.disconnect(validateOptionalId(profileId, t("server ID"))),
   );
   handle("host:refresh", (profileId) =>
-    controller.refreshHarnesses(validateOptionalId(profileId, "服务器 ID")),
+    controller.refreshHarnesses(validateOptionalId(profileId, t("server ID"))),
   );
   handle("conversation:create", (opts) =>
     controller.createConversation(validateCreateConversation(opts)),
@@ -230,14 +234,14 @@ function registerIpc() {
     return controller.switchConversationHost(conversationId, profileId);
   });
   handle("conversation:connect", (conversationId) =>
-    controller.connectSession(validateId(conversationId, "会话 ID")),
+    controller.connectSession(validateId(conversationId, t("conversation ID"))),
   );
   handle("conversation:prompt", (payload) => {
     const { conversationId, text, attachments } = validatePromptPayload(payload);
     return controller.sendPrompt(conversationId, text, attachments);
   });
   handle("conversation:cancel", (conversationId) =>
-    controller.cancelTurn(validateId(conversationId, "会话 ID")),
+    controller.cancelTurn(validateId(conversationId, t("conversation ID"))),
   );
   handle("conversation:permission", (payload) => {
     const { conversationId, requestId, optionId } = validatePermissionPayload(payload);
@@ -252,7 +256,7 @@ function registerIpc() {
     return controller.setOption(conversationId, configId, value);
   });
   handle("conversation:delete", (conversationId) =>
-    controller.deleteConversation(validateId(conversationId, "会话 ID")),
+    controller.deleteConversation(validateId(conversationId, t("conversation ID"))),
   );
   handle("conversation:rename", (payload) => {
     const { conversationId, title } = validateRenamePayload(payload);
@@ -305,9 +309,9 @@ function registerIpc() {
     controller.updatePluginFromMarket(validatePluginMarketPayload(payload)),
   );
   handle("app:updateState", () => updateManager?.getState() ?? null);
-  handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
-  handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
-  handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: "更新服务不可用" });
+  handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: t("Update service unavailable") });
+  handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: t("Update service unavailable") });
+  handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: t("Update service unavailable") });
   handle("peer:scan", () => controller.scanPeers());
   handle("peer:beginPair", (input) =>
     controller.beginPeerPair(validatePeerPairPayload(input)),
@@ -316,20 +320,20 @@ function registerIpc() {
     controller.confirmPeerPair(validateConfirmPairPayload(input)),
   );
   handle("peer:approvePairing", (pairingId) =>
-    controller.approvePeerPairing(validateId(pairingId, "配对 ID")),
+    controller.approvePeerPairing(validateId(pairingId, t("pairing ID"))),
   );
   handle("peer:rejectPairing", (pairingId) =>
-    controller.rejectPeerPairing(validateId(pairingId, "配对 ID")),
+    controller.rejectPeerPairing(validateId(pairingId, t("pairing ID"))),
   );
-  handle("peer:connect", (peerId) => controller.connectPeer(validateId(peerId, "电脑 ID")));
-  handle("peer:disconnect", (peerId) => controller.disconnectPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:connect", (peerId) => controller.connectPeer(validateId(peerId, t("computer ID"))));
+  handle("peer:disconnect", (peerId) => controller.disconnectPeer(validateId(peerId, t("computer ID"))));
   handle("peer:disconnectIncoming", (peerId) =>
-    controller.disconnectIncomingPeer(validateId(peerId, "电脑 ID")),
+    controller.disconnectIncomingPeer(validateId(peerId, t("computer ID"))),
   );
   handle("peer:reconnectIncoming", (peerId) =>
-    controller.reconnectIncomingPeer(validateId(peerId, "电脑 ID")),
+    controller.reconnectIncomingPeer(validateId(peerId, t("computer ID"))),
   );
-  handle("peer:unpair", (peerId) => controller.unpairPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:unpair", (peerId) => controller.unpairPeer(validateId(peerId, t("computer ID"))));
   handle("peer:setApprove", (payload) => {
     const { peerId, approve } = validatePeerApprovePayload(payload);
     return controller.setPeerApprove(peerId, approve);
@@ -343,7 +347,7 @@ function registerIpc() {
   handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: appLocale === "zh-CN" ? "选择本地工作区" : "Choose a local workspace",
+      title: t("Choose a local workspace"),
       properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled ? null : result.filePaths[0] || null;
@@ -379,7 +383,7 @@ async function createUpdaterManager() {
 
 function fallbackAutoUpdater() {
   const unavailable = async () => {
-    throw new Error("electron-updater 不可用");
+    throw new Error(t("electron-updater is unavailable"));
   };
   return {
     on() {},
@@ -387,7 +391,7 @@ function fallbackAutoUpdater() {
     checkForUpdates: unavailable,
     downloadUpdate: unavailable,
     quitAndInstall() {
-      throw new Error("electron-updater 不可用");
+      throw new Error(t("electron-updater is unavailable"));
     },
   };
 }
@@ -420,6 +424,9 @@ if (!hasSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     appLocale = resolveLocale(systemLanguages());
+    setLocale(appLocale);
+    // Local hosts and the plugin extension host inherit the resolved locale.
+    process.env.ACP_REMOTE_LOCALE = appLocale;
     mkdirSync(stateDir(), { recursive: true });
     installContentSecurityPolicy();
     let pluginSecretCodec = null;

@@ -247,7 +247,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   1. 客户端平台是 `win32`（客户端自己的 `mount: false`）；
   2. Host 的 `capabilities.mount === false`（明确报告不支持）。
 - 旧 Host（没有 `capabilities`）：非 Windows 客户端保持历史行为——照常尝试挂载，失败时由 `sftp.installKey` / `mount.create` 给出原有错误；Windows 客户端仍会被自己的平台条件拦截。
-- 界面会把“A 和 B”选项置灰并显示原因；控制器在创建/继续/迁移会话时也会用中文错误拒绝（具体文案见 `docs/windows.md`）。
+- 界面会把“A 和 B”选项置灰并显示原因；控制器在创建/继续/迁移会话时也会按当前界面语言拒绝（具体文案见 `docs/windows.md`）。
 **插件 Harness 同步（`harness.sync`）**
 
 - 触发时机：插件启用/停用/重新加载/安装/更新后，以及客户端连接 Host 的 `hello` 成功之后；控制器把当前所有已启用插件的 Harness 贡献（含空列表，用于清理）全量发送给已连接的 Host。

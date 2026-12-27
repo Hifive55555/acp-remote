@@ -62,6 +62,10 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 
 安装包不包含 Harness、插件或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness 命令（例如 `dsh`），并在应用内「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。下载目录同时提供 `SHA256SUMS.txt` 校验文件。
 
+### 界面语言
+
+界面语言在启动时跟随系统：系统语言为中文时显示简体中文，其他语言、缺少语言信息或无法匹配时显示英文。可用环境变量 `ACP_REMOTE_LOCALE=zh-CN` 或 `ACP_REMOTE_LOCALE=en` 临时覆盖。界面文案、主进程错误与远程 Host 提示都按同一语言输出，详见 [docs/i18n.md](docs/i18n.md)。
+
 ### 从源码运行
 
 需要 Node.js >= 22.12 和 pnpm 12（仓库的 `pnpm-workspace.yaml` 用 pnpm 12 的 `allowBuilds` 允许 Electron 安装脚本运行）。
@@ -89,7 +93,7 @@ Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下
 
 - 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm 12；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
 - **本机模式**：在 Windows 上安装要用的 Harness 命令（如 `dsh`，npm 安装后是 `.cmd` 包装，Host 会自动找到并经 `cmd.exe` 启动），并在「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity；Harness 条目全部由插件提供）；打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
-- **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会给出中文提示。服务器 B 仍需是 Linux（Node.js >= 18）。
+- **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会按当前界面语言给出安装提示。服务器 B 仍需是 Linux（Node.js >= 18）。
 - **桥接工具**：`a_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
 - **共享挂载（文件在 A + A+B 共享）在 Windows 客户端上暂不支持**；请选“仅 A 环境”（安装并启用 `official.harness-dsh` 后的 DSH，或声明了 `onlyA` 策略的插件 Harness）或“文件在 B · 仅 B 环境”。Linux 客户端保持原有行为。
 

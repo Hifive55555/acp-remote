@@ -3,7 +3,9 @@
 // electron-updater, dialogs, window and app are injected so the flow can be
 // tested without Electron.
 
-const UPDATE_TITLE = "ACP Remote 更新";
+import { t } from "./i18n.mjs";
+
+const UPDATE_TITLE = "ACP Remote Update";
 export const UPDATE_DOWNLOAD_BASE = "https://api.hi55555.cn/dl/acp-remote";
 
 /** Prerelease builds follow the beta channel; stable builds follow stable. */
@@ -22,15 +24,15 @@ function errorMessage(error) {
 }
 
 function unsupportedReason({ isPackaged, platform, env }) {
-  if (!isPackaged) return "当前为开发模式，只有打包后的应用会检查更新。";
+  if (!isPackaged) return t("Development mode: only packaged apps check for updates.");
   if (env.ACP_REMOTE_DISABLE_UPDATER === "1") {
-    return "已通过环境变量 ACP_REMOTE_DISABLE_UPDATER=1 关闭更新检查。";
+    return t("Update checks are disabled by the ACP_REMOTE_DISABLE_UPDATER=1 environment variable.");
   }
   if (platform === "linux" && !env.APPIMAGE) {
-    return ".deb 安装由系统包管理器更新，应用内自动更新仅支持 AppImage。";
+    return t(".deb installs are updated by the system package manager; in-app automatic updates are only supported for AppImage.");
   }
   if (platform !== "win32" && platform !== "linux") {
-    return "当前平台不支持应用内自动更新。";
+    return t("In-app automatic updates are not supported on this platform.");
   }
   return null;
 }
@@ -207,10 +209,10 @@ export function createUpdateManager({
 
   async function runCheck(manual) {
     if (!supported) return { ok: false, error: reason };
-    if (state.status === "checking") return { ok: false, error: "正在检查更新，请稍候。" };
-    if (state.status === "downloading") return { ok: false, error: "正在下载更新，请稍候。" };
-    if (state.status === "downloaded") return { ok: false, error: "更新已下载，请重启应用完成安装。" };
-    if (state.status === "installing") return { ok: false, error: "正在重启并安装更新。" };
+    if (state.status === "checking") return { ok: false, error: t("Checking for updates, please wait.") };
+    if (state.status === "downloading") return { ok: false, error: t("Downloading an update, please wait.") };
+    if (state.status === "downloaded") return { ok: false, error: t("The update has been downloaded; restart the app to finish installing.") };
+    if (state.status === "installing") return { ok: false, error: t("Restarting and installing the update.") };
 
     const previous = suppressAvailablePrompt;
     if (manual) suppressAvailablePrompt = true;
@@ -218,7 +220,7 @@ export function createUpdateManager({
     try {
       const result = await autoUpdater.checkForUpdates();
       if (!result && state.status === "checking") {
-        throw new Error("更新服务未返回检查结果。");
+        throw new Error(t("The update service did not return a check result."));
       }
       return { ok: true };
     } catch (error) {
@@ -231,9 +233,9 @@ export function createUpdateManager({
 
   async function beginDownload({ promptWhenComplete }) {
     if (!supported) return { ok: false, error: reason };
-    if (state.status === "downloading") return { ok: false, error: "更新正在下载中，请稍候。" };
+    if (state.status === "downloading") return { ok: false, error: t("An update is downloading, please wait.") };
     if (state.status === "downloaded") return { ok: true };
-    if (state.status !== "available") return { ok: false, error: "当前没有可下载的更新。" };
+    if (state.status !== "available") return { ok: false, error: t("There is no update available to download.") };
 
     inDownload = true;
     promptOnDownloaded = promptWhenComplete;
@@ -265,7 +267,7 @@ export function createUpdateManager({
     if (!supported) return { ok: false, error: reason };
     if (state.status === "installing") return { ok: true };
     if (state.status !== "downloaded") {
-      return { ok: false, error: "更新尚未下载完成，无法安装。" };
+      return { ok: false, error: t("The update has not finished downloading and cannot be installed yet.") };
     }
     patch({ status: "installing", error: null });
     try {
@@ -285,10 +287,13 @@ export function createUpdateManager({
     try {
       const choice = await showDialog({
         type: "info",
-        title: UPDATE_TITLE,
-        message: `发现新版本 ${info?.version ?? ""}`.trim(),
-        detail: `当前版本 ${currentVersion}。是否现在下载更新？下载完成后会提示重启应用。`,
-        buttons: ["下载更新", "稍后"],
+        title: t(UPDATE_TITLE),
+        message: t("New version {version} available", { version: info?.version ?? "" }).trim(),
+        detail: t(
+          "Current version {current}. Download the update now? You will be prompted to restart the app after the download finishes.",
+          { current: currentVersion },
+        ),
+        buttons: [t("Download update"), t("Later")],
         defaultId: 0,
         cancelId: 1,
         noLink: true,
@@ -299,10 +304,10 @@ export function createUpdateManager({
       if (!result.ok) {
         await showDialog({
           type: "error",
-          title: UPDATE_TITLE,
-          message: "更新下载失败",
-          detail: `可以稍后重试：${result.error}`,
-          buttons: ["好"],
+          title: t(UPDATE_TITLE),
+          message: t("Update download failed"),
+          detail: t("You can try again later: {error}", { error: result.error }),
+          buttons: [t("OK")],
           defaultId: 0,
           noLink: true,
         });
@@ -320,10 +325,12 @@ export function createUpdateManager({
     try {
       const choice = await showDialog({
         type: "info",
-        title: UPDATE_TITLE,
-        message: `新版本 ${version ?? ""} 已下载完成`.trim(),
-        detail: "立即重启应用以完成安装？选择“稍后”会在下次退出应用时自动安装。",
-        buttons: ["立即重启", "稍后"],
+        title: t(UPDATE_TITLE),
+        message: t("New version {version} downloaded", { version: version ?? "" }).trim(),
+        detail: t(
+          'Restart the app now to finish installing? Choosing "Later" installs automatically the next time the app quits.',
+        ),
+        buttons: [t("Restart now"), t("Later")],
         defaultId: 0,
         cancelId: 1,
         noLink: true,

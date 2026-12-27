@@ -9,6 +9,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { t } from "./i18n.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -110,7 +111,7 @@ async function run(command, args, timeout = 6000) {
 async function enumerateWithFcList() {
   const stdout = await run("fc-list", ["--format=%{family}\\n"]);
   const fonts = parseFcListFamilies(stdout);
-  if (fonts.length === 0) throw new Error("没有读取到系统字体");
+  if (fonts.length === 0) throw new Error(t("No system fonts were found"));
   return fonts;
 }
 
@@ -158,8 +159,8 @@ async function enumerateSystemFonts() {
 }
 
 function errorText(error) {
-  if (error?.code === "ENOENT") return "系统缺少字体查询工具";
-  if (error?.name === "TimeoutError" || error?.killed) return "读取系统字体超时";
+  if (error?.code === "ENOENT") return t("The system is missing the font query tool");
+  if (error?.name === "TimeoutError" || error?.killed) return t("Timed out reading system fonts");
   return error?.message ? String(error.message) : String(error);
 }
 

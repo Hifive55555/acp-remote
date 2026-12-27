@@ -19,10 +19,16 @@ import {
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, posix as pathPosix, win32 as pathWin32 } from "node:path";
 import { resolveCommand } from "./platform.mjs";
+import { t } from "./i18n.mjs";
 
-/** User-facing hint when the system OpenSSH client is not available. */
+/**
+ * Legacy Chinese hint kept for callers that compare against the exported
+ * constant. Production messages use SSH_MISSING_MESSAGE_KEY with t().
+ */
 export const SSH_MISSING_MESSAGE =
   "未找到 SSH 客户端（ssh）。Windows 请在“设置 → 应用 → 可选功能”中安装 OpenSSH 客户端，或将 ssh 加入 PATH。";
+export const SSH_MISSING_MESSAGE_KEY =
+  "SSH client (ssh) not found. On Windows, install the OpenSSH Client in Settings → Apps → Optional features, or add ssh to PATH.";
 
 /**
  * Well-known MSYS2/Cygwin ssh builds on Windows (Git for Windows ships one).
@@ -60,9 +66,13 @@ export function isWindowsSystemSsh(binaryPath) {
     /[\\/]Program Files[\\/]OpenSSH[\\/]ssh\.exe$/i.test(binaryPath);
 }
 
+/** Legacy Chinese hint; production messages use WINDOWS_SYSTEM_SSH_HINT_KEY with t(). */
 export const WINDOWS_SYSTEM_SSH_HINT =
   "检测到 Windows 自带的 OpenSSH 客户端（ssh.exe）：它从 Node 启动时会因标准输出管道问题挂起，无法用于连接服务器。" +
   "请安装 Git for Windows（自带可用的 ssh，会被自动选用），或设置环境变量 ACP_REMOTE_SSH_BIN 指向其他 ssh.exe。";
+export const WINDOWS_SYSTEM_SSH_HINT_KEY =
+  "Detected the OpenSSH client bundled with Windows (ssh.exe): it hangs when launched from Node because of stdout pipe issues, so it cannot be used to connect to servers. " +
+  "Install Git for Windows (it includes a working ssh that is selected automatically), or set the ACP_REMOTE_SSH_BIN environment variable to another ssh.exe.";
 
 /**
  * Name/path of the ssh binary to execute. Overridable via ACP_REMOTE_SSH_BIN.
@@ -106,7 +116,7 @@ export function findSshBinary({ platform = process.platform, envPath, env, exist
 function sshErrorMessage(error) {
   const code = error?.code;
   const message = String(error?.message || error);
-  if (code === "ENOENT" || /\bENOENT\b/.test(message)) return SSH_MISSING_MESSAGE;
+  if (code === "ENOENT" || /\bENOENT\b/.test(message)) return t(SSH_MISSING_MESSAGE_KEY);
   return message;
 }
 
@@ -298,7 +308,7 @@ export const LOCAL_PROFILE_ID = "localhost";
 export function localProfile() {
   return {
     id: LOCAL_PROFILE_ID,
-    name: "本机 (localhost)",
+    name: t("Local (localhost)"),
     mode: "local",
     alias: "",
     host: "",
@@ -416,7 +426,7 @@ export function sshArgs(profile, extraOptions = [], options = {}) {
     return args;
   }
   const host = String(profile.host || "").trim();
-  if (!host) throw new Error("缺少主机地址");
+  if (!host) throw new Error(t("Missing host address"));
   const user = String(profile.user || "").trim();
   args.push("--", user ? `${user}@${host}` : host);
   return args;
@@ -731,7 +741,7 @@ export function sshSpawn(profile, command, extraOptions = [], { binary } = {}) {
   // Registered before the caller's listeners so a missing ssh binary reaches
   // them with a clear, actionable message instead of a bare ENOENT.
   child.on("error", (error) => {
-    if (error && error.code === "ENOENT") error.message = SSH_MISSING_MESSAGE;
+    if (error && error.code === "ENOENT") error.message = t(SSH_MISSING_MESSAGE_KEY);
   });
   return child;
 }
@@ -758,20 +768,26 @@ export function parseNodeVersion(raw) {
 /**
  * Validate the server's Node.js version against the minimum major version.
  * Returns { ok: true, version } or { ok: false, error } with an actionable
- * Chinese message. Unparseable/missing output is a failure.
+ * localized message. Unparseable/missing output is a failure.
  */
 export function checkNodeVersion(raw, { minimumMajor = MIN_NODE_MAJOR } = {}) {
   const version = parseNodeVersion(raw);
   if (!version) {
     return {
       ok: false,
-      error: `无法识别服务器上的 Node.js 版本${raw ? `（${String(raw).trim()}）` : ""}：需要 Node.js >= ${minimumMajor}。请确认服务器的 node 可正常运行，或把 Node.js 加入 PATH。`,
+      error: t(
+        "Cannot recognize the Node.js version on the server{version}: Node.js >= {minimum} is required. Make sure node runs correctly on the server, or add Node.js to PATH.",
+        { version: raw ? `（${String(raw).trim()}）` : "", minimum: minimumMajor },
+      ),
     };
   }
   if (version.major < minimumMajor) {
     return {
       ok: false,
-      error: `服务器上的 Node.js 版本为 ${version.raw}，低于要求的 ${minimumMajor}。请升级到 Node.js >= ${minimumMajor} 后再连接。`,
+      error: t(
+        "The Node.js version on the server is {version}, below the required {minimum}. Upgrade to Node.js >= {minimum} before connecting.",
+        { version: version.raw, minimum: minimumMajor },
+      ),
     };
   }
   return { ok: true, version };
@@ -793,7 +809,7 @@ export async function probeServer(profile, { exec = sshExec } = {}) {
   if (!result.stdout.includes("ACP_REMOTE_PROBE")) {
     return {
       ok: false,
-      error: (result.stderr || "").trim() || `SSH 连接失败 (code ${result.code})`,
+      error: (result.stderr || "").trim() || t("SSH connection failed (code {code})", { code: result.code }),
     };
   }
   const parse = (key) => {
@@ -804,7 +820,7 @@ export async function probeServer(profile, { exec = sshExec } = {}) {
   if (!nodePath) {
     return {
       ok: false,
-      error: "服务器上未找到 Node.js (>=18)。请先在服务器安装 Node.js，或把 node 加入 PATH。",
+      error: t("Node.js (>=18) was not found on the server. Install Node.js on the server, or add node to PATH."),
       raw: result.stdout,
     };
   }

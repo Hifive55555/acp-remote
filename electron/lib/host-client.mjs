@@ -4,7 +4,8 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { clientCapabilities } from "./platform.mjs";
-import { SSH_MISSING_MESSAGE, closeSshControlMaster, shellQuote, sshExec } from "./ssh.mjs";
+import { SSH_MISSING_MESSAGE_KEY, closeSshControlMaster, shellQuote, sshExec } from "./ssh.mjs";
+import { getLocale, t } from "./i18n.mjs";
 import { createConnection } from "./transport.mjs";
 
 const HOST_FILE = '"$HOME/.acp-remote/host.mjs"';
@@ -123,7 +124,7 @@ export function normalizeHostCapabilities(info) {
  * modifications of the remote file on every connect.
  */
 export function hostInstallCommand(expected) {
-  if (!/^[0-9a-f]{64}$/.test(String(expected || ""))) throw new Error("无效的 Host 脚本校验和");
+  if (!/^[0-9a-f]{64}$/.test(String(expected || ""))) throw new Error(t("Invalid Host script checksum"));
   return [
     'd="$HOME/.acp-remote"',
     'file="$d/host.mjs"',
@@ -159,13 +160,17 @@ export async function ensureHostScript(profile, content, { exec = sshExec } = {}
   if (result.code !== 0) {
     const detail = (result.stderr || "").trim();
     if (detail.includes("ACP_REMOTE_HOST_CHECKSUM_MISMATCH")) {
-      throw new Error("安装 Host 脚本失败: 传输内容校验不一致（sha256），请重试");
+      throw new Error(t("Host script installation failed: transferred content checksum mismatch (sha256), please retry"));
     }
-    throw new Error(`安装 Host 脚本失败: ${detail || `code ${result.code}`}`);
+    throw new Error(t("Host script installation failed: {detail}", { detail: detail || `code ${result.code}` }));
   }
   if (stdout.includes("ACP_REMOTE_HOST_UNCHANGED")) return { uploaded: false };
   if (stdout.includes("ACP_REMOTE_HOST_UPLOADED")) return { uploaded: true };
-  throw new Error("安装 Host 脚本失败: 远端未返回完成标记（请确认服务器可用 POSIX shell 与 sha256sum）");
+  throw new Error(
+    t(
+      "Host script installation failed: the remote side did not return a completion marker (make sure the server has a POSIX shell and sha256sum)",
+    ),
+  );
 }
 
 export class HostAgent extends EventEmitter {
@@ -218,10 +223,15 @@ export class HostAgent extends EventEmitter {
   }
 
   start() {
+    const locale = getLocale();
     if (this.local) {
-      this.child = this.connection.spawnLocal(this.nodePath, [this.hostScriptPath]);
+      this.child = this.connection.spawnLocal(this.nodePath, [this.hostScriptPath], {
+        env: { ACP_REMOTE_LOCALE: locale },
+      });
     } else {
-      const command = `${shellQuote(this.nodePath)} ${HOST_FILE}`;
+      // A remote login shell does not inherit our environment, so pass the
+      // interface locale explicitly to the standalone Host.
+      const command = `ACP_REMOTE_LOCALE=${shellQuote(locale)} ${shellQuote(this.nodePath)} ${HOST_FILE}`;
       const extra = this.reverseForwardPort
         ? ["-R", `0:127.0.0.1:${this.reverseForwardPort}`]
         : [];
@@ -245,14 +255,16 @@ export class HostAgent extends EventEmitter {
     this.child.on("error", (error) => {
       const message =
         !this.local && error?.code === "ENOENT"
-          ? SSH_MISSING_MESSAGE
+          ? t(SSH_MISSING_MESSAGE_KEY)
           : String(error?.message || error);
       this.handleExit(null, null, message);
     });
     this.child.on("close", (code, signal) => this.handleExit(code, signal));
 
     this.child.stdin?.on("error", (error) => {
-      const message = `Host 输入通道错误: ${error?.message ? String(error.message) : String(error)}`;
+      const message = t("Host input channel error: {message}", {
+        message: error?.message ? String(error.message) : String(error),
+      });
       this.stdinBroken = true;
       this.log(message);
       try {
@@ -276,7 +288,9 @@ export class HostAgent extends EventEmitter {
   }
 
   onFrameOverflow(info) {
-    const message = `Host 输出单帧超过上限 (${info.maxBytes} 字节)，已断开连接`;
+    const message = t("Host output frame exceeded the limit ({maxBytes} bytes); disconnected", {
+      maxBytes: info.maxBytes,
+    });
     this.log(message);
     try {
       this.child?.kill("SIGTERM");
@@ -297,7 +311,10 @@ export class HostAgent extends EventEmitter {
     this.outboundBlocked = false;
     const tail = (this.stderrTail || "").trim().slice(-800);
     const error = new Error(
-      `Host 连接已断开 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
+      t("Host connection closed (code={code}, signal={signal})", {
+        code: code ?? "null",
+        signal: signal ?? "null",
+      }) +
         (extra ? `: ${extra}` : tail ? `: ${tail}` : ""),
     );
     for (const entry of this.pending.values()) {
@@ -362,7 +379,7 @@ export class HostAgent extends EventEmitter {
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
       if (msg.error) {
-        const error = new Error(msg.error.message || "Host 请求失败");
+        const error = new Error(msg.error.message || t("Host request failed"));
         error.code = msg.error.code;
         entry.reject(error);
       } else {
@@ -400,7 +417,10 @@ export class HostAgent extends EventEmitter {
     const line = `${text}\n`;
     const bytes = Buffer.byteLength(line);
     if (this.outboundBytes + bytes > HOST_MAX_OUTBOUND_BYTES) {
-      const message = `Host 输入缓冲超过上限 (${HOST_MAX_OUTBOUND_BYTES} 字节)，已断开连接`;
+      const message = t(
+        "Host input buffer exceeded the limit ({maxBytes} bytes); disconnected",
+        { maxBytes: HOST_MAX_OUTBOUND_BYTES },
+      );
       this.stdinBroken = true;
       this.log(message);
       try {
@@ -427,7 +447,9 @@ export class HostAgent extends EventEmitter {
       try {
         ok = stdin.write(item.line);
       } catch (error) {
-        const message = `Host 输入通道错误: ${error?.message ? String(error.message) : String(error)}`;
+        const message = t("Host input channel error: {message}", {
+          message: error?.message ? String(error.message) : String(error),
+        });
         this.stdinBroken = true;
         this.log(message);
         this.handleExit(null, null, message);
@@ -449,13 +471,13 @@ export class HostAgent extends EventEmitter {
   request(method, params = {}, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
       if (!this.alive || !this.child?.stdin?.writable) {
-        reject(new Error("Host 未连接"));
+        reject(new Error(t("Host is not connected")));
         return;
       }
       const id = ++this.nextId;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`${method} 超时`));
+        reject(new Error(t("{method} timed out", { method })));
       }, timeoutMs);
       const entry = { resolve, reject, timer };
       this.pending.set(id, entry);
@@ -464,7 +486,7 @@ export class HostAgent extends EventEmitter {
         if (this.pending.get(id) === entry) {
           this.pending.delete(id);
           clearTimeout(timer);
-          reject(new Error("Host 输入通道不可用"));
+          reject(new Error(t("Host input channel unavailable")));
         }
       }
     });

@@ -39,6 +39,7 @@ import {
   PLUGIN_EVENT_SET,
 } from "./plugin-protocol.mjs";
 import { SecretStore } from "./plugin-secrets.mjs";
+import { t } from "./i18n.mjs";
 import {
   DEFAULT_PLUGIN_MARKET_URL,
   downloadPluginPackage,
@@ -88,24 +89,35 @@ function assignOwn(target, key, value) {
 
 /**
  * Validate a harness adapter-relative path. Returns null when valid, otherwise
- * a Chinese, actionable error string.
+ * a localized, actionable error string.
  */
 function validateHarnessRelativePath(value, label) {
-  if (typeof value !== "string" || !value) return `${label} 必须是非空字符串`;
+  if (typeof value !== "string" || !value) return t("{label} must be a non-empty string", { label });
   if (value.length > MAX_HARNESS_PATH_CHARS) {
-    return `${label} 不能超过 ${MAX_HARNESS_PATH_CHARS} 个字符（当前 ${value.length}）`;
+    return t("{label} cannot exceed {max} characters (currently {current})", {
+      label,
+      max: MAX_HARNESS_PATH_CHARS,
+      current: value.length,
+    });
   }
-  if (value.includes("\\")) return `${label} 只能使用正斜杠 /，不能包含反斜杠：${value}`;
-  if (/[\0\r\n]/.test(value)) return `${label} 不能包含 NUL、CR 或 LF 字符`;
+  if (value.includes("\\")) {
+    return t("{label} can only use forward slashes / and must not contain backslashes: {value}", {
+      label,
+      value,
+    });
+  }
+  if (/[\0\r\n]/.test(value)) {
+    return t("{label} must not contain NUL, CR, or LF characters", { label });
+  }
   if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) {
-    return `${label} 必须是不带盘符的相对路径：${value}`;
+    return t("{label} must be a relative path without a drive letter: {value}", { label, value });
   }
   const segments = value.split("/");
   if (segments.some((segment) => segment === "")) {
-    return `${label} 不能以 / 开头或结尾，也不能包含连续的 //：${value}`;
+    return t("{label} must not start or end with /, or contain //: {value}", { label, value });
   }
   if (segments.some((segment) => segment === "." || segment === "..")) {
-    return `${label} 不能包含 . 或 .. 路径段：${value}`;
+    return t("{label} must not contain . or .. path segments: {value}", { label, value });
   }
   return null;
 }
@@ -113,18 +125,34 @@ function validateHarnessRelativePath(value, label) {
 /** Validate + normalize args/versionArgs/onlyA.args. */
 function normalizeHarnessStringArray(value, field, { fallback = [] } = {}) {
   if (value === undefined || value === null) return { ok: true, value: fallback };
-  if (!Array.isArray(value)) return { ok: false, error: `${field} 必须是字符串数组` };
+  if (!Array.isArray(value)) {
+    return { ok: false, error: t("{field} must be an array of strings", { field }) };
+  }
   if (value.length > MAX_HARNESS_ARGS) {
-    return { ok: false, error: `${field} 最多 ${MAX_HARNESS_ARGS} 项（当前 ${value.length}）` };
+    return {
+      ok: false,
+      error: t("{field} may contain at most {max} items (currently {current})", {
+        field,
+        max: MAX_HARNESS_ARGS,
+        current: value.length,
+      }),
+    };
   }
   const out = [];
   for (let index = 0; index < value.length; index += 1) {
     const item = value[index];
     if (typeof item !== "string") {
-      return { ok: false, error: `${field}[${index}] 必须是字符串` };
+      return { ok: false, error: t("{field}[{index}] must be a string", { field, index }) };
     }
     if (item.length > MAX_HARNESS_ARG_CHARS) {
-      return { ok: false, error: `${field}[${index}] 不能超过 ${MAX_HARNESS_ARG_CHARS} 个字符` };
+      return {
+        ok: false,
+        error: t("{field}[{index}] cannot exceed {max} characters", {
+          field,
+          index,
+          max: MAX_HARNESS_ARG_CHARS,
+        }),
+      };
     }
     out.push(item);
   }
@@ -134,12 +162,16 @@ function normalizeHarnessStringArray(value, field, { fallback = [] } = {}) {
 /** Validate + normalize an env object: identifier keys, scalar values. */
 function normalizeHarnessEnvObject(value, field) {
   if (value === undefined || value === null) return { ok: true, value: null };
-  if (!isPlainObject(value)) return { ok: false, error: `${field} 必须是对象` };
+  if (!isPlainObject(value)) return { ok: false, error: t("{field} must be an object", { field }) };
   const entries = Object.entries(value);
   if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
     return {
       ok: false,
-      error: `${field} 最多 ${MAX_HARNESS_ENV_ENTRIES} 项（当前 ${entries.length}）`,
+      error: t("{field} may contain at most {max} entries (currently {current})", {
+        field,
+        max: MAX_HARNESS_ENV_ENTRIES,
+        current: entries.length,
+      }),
     };
   }
   const out = {};
@@ -147,11 +179,18 @@ function normalizeHarnessEnvObject(value, field) {
     if (!HARNESS_ENV_NAME_RE.test(key)) {
       return {
         ok: false,
-        error: `${field} 的环境变量名无效：${JSON.stringify(key)}（需匹配 ${HARNESS_ENV_NAME_RE}）`,
+        error: t("{field} has an invalid environment variable name: {key} (must match {pattern})", {
+          field,
+          key: JSON.stringify(key),
+          pattern: HARNESS_ENV_NAME_RE,
+        }),
       };
     }
     if (typeof entry !== "string" && typeof entry !== "number" && typeof entry !== "boolean") {
-      return { ok: false, error: `${field}.${key} 的值必须是字符串、数字或布尔值` };
+      return {
+        ok: false,
+        error: t("{field}.{key} must be a string, number, or boolean", { field, key }),
+      };
     }
     assignOwn(out, key, String(entry));
   }
@@ -162,13 +201,19 @@ function normalizeHarnessEnvObject(value, field) {
 function normalizeHarnessSecrets(value) {
   if (value === undefined || value === null) return { ok: true, value: null };
   if (!isPlainObject(value)) {
-    return { ok: false, error: "secrets 必须是 { 环境变量名: 密钥名 } 对象" };
+    return {
+      ok: false,
+      error: t("secrets must be an object mapping environment variable names to secret names"),
+    };
   }
   const entries = Object.entries(value);
   if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
     return {
       ok: false,
-      error: `secrets 最多 ${MAX_HARNESS_ENV_ENTRIES} 项（当前 ${entries.length}）`,
+      error: t("secrets may contain at most {max} entries (currently {current})", {
+        max: MAX_HARNESS_ENV_ENTRIES,
+        current: entries.length,
+      }),
     };
   }
   const out = {};
@@ -176,16 +221,22 @@ function normalizeHarnessSecrets(value) {
     if (!HARNESS_ENV_NAME_RE.test(key)) {
       return {
         ok: false,
-        error: `secrets 的环境变量名无效：${JSON.stringify(key)}（需匹配 ${HARNESS_ENV_NAME_RE}）`,
+        error: t("secrets has an invalid environment variable name: {key} (must match {pattern})", {
+          key: JSON.stringify(key),
+          pattern: HARNESS_ENV_NAME_RE,
+        }),
       };
     }
     if (typeof entry !== "string" || !entry) {
-      return { ok: false, error: `secrets.${key} 必须是非空密钥名` };
+      return { ok: false, error: t("secrets.{key} must be a non-empty secret name", { key }) };
     }
     if (!HARNESS_SECRET_KEY_RE.test(entry)) {
       return {
         ok: false,
-        error: `secrets.${key} 的密钥名无效：${JSON.stringify(entry)}（只允许字母、数字、. _ : -，最长 120 个字符）`,
+        error: t(
+          "secrets.{key} has an invalid secret name: {entry} (only letters, digits, . _ : - are allowed, up to 120 characters)",
+          { key, entry: JSON.stringify(entry) },
+        ),
       };
     }
     assignOwn(out, key, entry);
@@ -206,32 +257,48 @@ function normalizeHarnessSecrets(value) {
 export function normalizePluginHarness(plugin, raw) {
   const pluginId =
     plugin && typeof plugin === "object" && typeof plugin.id === "string" ? plugin.id : "";
-  const prefix = pluginId ? `插件 "${pluginId}" 的 Harness` : "Harness";
+  const prefix = pluginId ? t('Harness of plugin "{pluginId}"', { pluginId }) : t("Harness");
   const fail = (message) => ({ ok: false, error: message });
-  if (!isPlainObject(raw)) return fail(`${prefix} 定义必须是对象`);
+  if (!isPlainObject(raw)) return fail(t("{prefix} definition must be an object", { prefix }));
   const failOne = (message) => {
-    const label = typeof raw.id === "string" && raw.id ? `Harness "${raw.id}"` : `${prefix}`;
-    return fail(`${label} 无效：${message}`);
+    const label = typeof raw.id === "string" && raw.id ? `Harness "${raw.id}"` : prefix;
+    return fail(t("{label} is invalid: {message}", { label, message }));
   };
   if (typeof raw.id !== "string" || !HARNESS_ID_RE.test(raw.id)) {
-    return fail(`${prefix} id 无效：${JSON.stringify(raw.id)}（需匹配 ${HARNESS_ID_RE}）`);
+    return fail(
+      t("{prefix} id is invalid: {id} (must match {pattern})", {
+        prefix,
+        id: JSON.stringify(raw.id),
+        pattern: HARNESS_ID_RE,
+      }),
+    );
   }
   const id = raw.id;
   if (typeof raw.kind !== "string" || !HARNESS_ID_RE.test(raw.kind)) {
-    return failOne(`kind 无效：${JSON.stringify(raw.kind)}（需匹配 ${HARNESS_ID_RE}）`);
+    return failOne(
+      t("kind is invalid: {kind} (must match {pattern})", {
+        kind: JSON.stringify(raw.kind),
+        pattern: HARNESS_ID_RE,
+      }),
+    );
   }
   const kind = raw.kind;
   if (typeof raw.name !== "string" || !raw.name.trim()) {
-    return failOne("name 必须是非空字符串");
+    return failOne(t("name must be a non-empty string"));
   }
   const name = raw.name.trim();
   if (name.length > MAX_HARNESS_NAME_CHARS) {
-    return failOne(`name 不能超过 ${MAX_HARNESS_NAME_CHARS} 个字符（当前 ${name.length}）`);
+    return failOne(
+      t("name cannot exceed {max} characters (currently {current})", {
+        max: MAX_HARNESS_NAME_CHARS,
+        current: name.length,
+      }),
+    );
   }
 
   let description;
   if (raw.description !== undefined && raw.description !== null) {
-    if (typeof raw.description !== "string") return failOne("description 必须是字符串");
+    if (typeof raw.description !== "string") return failOne(t("description must be a string"));
     if (raw.description.trim()) description = raw.description.trim();
   }
 
@@ -248,26 +315,37 @@ export function normalizePluginHarness(plugin, raw) {
   let pluginConnectionId;
   if (raw.pluginConnectionId !== undefined && raw.pluginConnectionId !== null) {
     if (typeof raw.pluginConnectionId !== "string" || !raw.pluginConnectionId.trim()) {
-      return failOne("pluginConnectionId 必须是非空字符串");
+      return failOne(t("pluginConnectionId must be a non-empty string"));
     }
     pluginConnectionId = raw.pluginConnectionId.trim();
     if (pluginConnectionId.length > MAX_HARNESS_CONNECTION_ID_CHARS) {
-      return failOne(`pluginConnectionId 不能超过 ${MAX_HARNESS_CONNECTION_ID_CHARS} 个字符`);
+      return failOne(
+        t("pluginConnectionId cannot exceed {max} characters", {
+          max: MAX_HARNESS_CONNECTION_ID_CHARS,
+        }),
+      );
     }
     if (/[\x00-\x1f\x7f]/.test(pluginConnectionId)) {
-      return failOne("pluginConnectionId 不能包含控制字符");
+      return failOne(t("pluginConnectionId must not contain control characters"));
     }
   }
 
   let version;
   if (raw.version !== undefined && raw.version !== null) {
-    if (typeof raw.version !== "string") return failOne("version 必须是字符串");
+    if (typeof raw.version !== "string") return failOne(t("version must be a string"));
     if (raw.version.trim()) {
       version = raw.version.trim();
       if (version.length > MAX_HARNESS_VERSION_CHARS) {
-        return failOne(`version 不能超过 ${MAX_HARNESS_VERSION_CHARS} 个字符（当前 ${version.length}）`);
+        return failOne(
+          t("version cannot exceed {max} characters (currently {current})", {
+            max: MAX_HARNESS_VERSION_CHARS,
+            current: version.length,
+          }),
+        );
       }
-      if (/[\0\r\n]/.test(version)) return failOne("version 不能包含 NUL、CR 或 LF 字符");
+      if (/[\0\r\n]/.test(version)) {
+        return failOne(t("version must not contain NUL, CR, or LF characters"));
+      }
     }
   }
 
@@ -282,12 +360,14 @@ export function normalizePluginHarness(plugin, raw) {
 
   let supportsOnlyA = false;
   if (raw.supportsOnlyA !== undefined && raw.supportsOnlyA !== null) {
-    if (typeof raw.supportsOnlyA !== "boolean") return failOne("supportsOnlyA 必须是布尔值");
+    if (typeof raw.supportsOnlyA !== "boolean") {
+      return failOne(t("supportsOnlyA must be a boolean"));
+    }
     supportsOnlyA = raw.supportsOnlyA;
   }
   let onlyA = null;
   if (raw.onlyA !== undefined && raw.onlyA !== null) {
-    if (!isPlainObject(raw.onlyA)) return failOne("onlyA 必须是对象");
+    if (!isPlainObject(raw.onlyA)) return failOne(t("onlyA must be an object"));
     const onlyAArgsResult = normalizeHarnessStringArray(raw.onlyA.args, "onlyA.args", {
       fallback: [],
     });
@@ -304,7 +384,9 @@ export function normalizePluginHarness(plugin, raw) {
     }
   }
   if (supportsOnlyA && !onlyA) {
-    return failOne("声明 supportsOnlyA 为 true 时必须提供非空的 onlyA.args 或 onlyA.env");
+    return failOne(
+      t("When supportsOnlyA is true, a non-empty onlyA.args or onlyA.env is required"),
+    );
   }
 
   const hasAdapter = raw.adapter !== undefined && raw.adapter !== null;
@@ -313,9 +395,9 @@ export function normalizePluginHarness(plugin, raw) {
   const files = [];
   if (hasAdapter) {
     if (raw.command !== undefined && raw.command !== null) {
-      return failOne("使用 adapter 时不能提供 command");
+      return failOne(t("command cannot be provided when using adapter"));
     }
-    if (!isPlainObject(raw.adapter)) return failOne("adapter 必须是对象");
+    if (!isPlainObject(raw.adapter)) return failOne(t("adapter must be an object"));
     const entryError = validateHarnessRelativePath(raw.adapter.entry, "adapter.entry");
     if (entryError) return failOne(entryError);
     const entry = raw.adapter.entry;
@@ -324,7 +406,7 @@ export function normalizePluginHarness(plugin, raw) {
       raw.adapter.files !== null &&
       !Array.isArray(raw.adapter.files)
     ) {
-      return failOne("adapter.files 必须是字符串数组");
+      return failOne(t("adapter.files must be an array of strings"));
     }
     const declared =
       raw.adapter.files === undefined || raw.adapter.files === null
@@ -340,13 +422,16 @@ export function normalizePluginHarness(plugin, raw) {
     if (!declared.includes(entry)) declared.push(entry);
     if (declared.length > MAX_PLUGIN_HARNESS_FILES) {
       return failOne(
-        `适配器文件数超过上限 ${MAX_PLUGIN_HARNESS_FILES}（当前 ${declared.length}）`,
+        t("Adapter file count exceeds the limit of {max} (currently {current})", {
+          max: MAX_PLUGIN_HARNESS_FILES,
+          current: declared.length,
+        }),
       );
     }
     const seenPaths = new Set();
     for (const relativePath of declared) {
       if (seenPaths.has(relativePath)) {
-        return failOne(`适配器文件路径重复：${relativePath}`);
+        return failOne(t("Duplicate adapter file path: {path}", { path: relativePath }));
       }
       seenPaths.add(relativePath);
     }
@@ -356,63 +441,83 @@ export function normalizePluginHarness(plugin, raw) {
         : plugin && typeof plugin === "object" && typeof plugin.dir === "string"
           ? plugin.dir
           : "";
-    if (!dirInput) return failOne("缺少插件目录，无法校验适配器文件");
+    if (!dirInput) return failOne(t("Missing plugin directory; cannot validate adapter files"));
     const pluginDir = resolve(dirInput);
     let pluginDirReal;
     try {
       pluginDirReal = realpathSync(pluginDir);
     } catch {
-      return failOne(`插件目录不存在：${dirInput}`);
+      return failOne(t("Plugin directory does not exist: {dir}", { dir: dirInput }));
     }
     let totalBytes = 0;
     for (const relativePath of declared) {
       const absPath = resolve(pluginDir, ...relativePath.split("/"));
       if (!isInside(pluginDir, absPath)) {
-        return failOne(`适配器文件路径超出插件目录：${relativePath}`);
+        return failOne(
+          t("Adapter file path is outside the plugin directory: {path}", { path: relativePath }),
+        );
       }
       let realPath;
       try {
         realPath = realpathSync(absPath);
       } catch {
-        return failOne(`适配器文件不存在：${relativePath}`);
+        return failOne(t("Adapter file does not exist: {path}", { path: relativePath }));
       }
       if (!isInside(pluginDirReal, realPath)) {
         return failOne(
-          `适配器文件必须位于插件目录内（不允许符号链接指向插件目录之外）：${relativePath}`,
+          t(
+            "Adapter file must be inside the plugin directory (symlinks pointing outside the plugin directory are not allowed): {path}",
+            { path: relativePath },
+          ),
         );
       }
       let stat;
       try {
         stat = statSync(realPath);
       } catch {
-        return failOne(`适配器文件不存在：${relativePath}`);
+        return failOne(t("Adapter file does not exist: {path}", { path: relativePath }));
       }
-      if (!stat.isFile()) return failOne(`适配器文件必须是普通文件：${relativePath}`);
+      if (!stat.isFile()) {
+        return failOne(t("Adapter file must be a regular file: {path}", { path: relativePath }));
+      }
       if (stat.size > MAX_PLUGIN_HARNESS_FILE_BYTES) {
         return failOne(
-          `适配器文件超过单文件大小上限（${MAX_PLUGIN_HARNESS_FILE_BYTES} 字节）：${relativePath}`,
+          t("Adapter file exceeds the single-file size limit ({max} bytes): {path}", {
+            max: MAX_PLUGIN_HARNESS_FILE_BYTES,
+            path: relativePath,
+          }),
         );
       }
       let buffer;
       try {
         buffer = readFileSync(realPath);
       } catch (error) {
-        return failOne(`无法读取适配器文件 ${relativePath}：${error?.message || error}`);
+        return failOne(
+          t("Unable to read adapter file {path}: {error}", {
+            path: relativePath,
+            error: error?.message || error,
+          }),
+        );
       }
       if (buffer.length > MAX_PLUGIN_HARNESS_FILE_BYTES) {
         return failOne(
-          `适配器文件超过单文件大小上限（${MAX_PLUGIN_HARNESS_FILE_BYTES} 字节）：${relativePath}`,
+          t("Adapter file exceeds the single-file size limit ({max} bytes): {path}", {
+            max: MAX_PLUGIN_HARNESS_FILE_BYTES,
+            path: relativePath,
+          }),
         );
       }
       // Files are shipped to the Host as UTF-8 text; reject binary content up
       // front instead of failing the whole Host sync with a sha256 mismatch.
       if (!Buffer.from(buffer.toString("utf8"), "utf8").equals(buffer)) {
-        return failOne(`适配器文件必须是 UTF-8 文本：${relativePath}`);
+        return failOne(t("Adapter file must be UTF-8 text: {path}", { path: relativePath }));
       }
       totalBytes += buffer.length;
       if (totalBytes > MAX_PLUGIN_HARNESS_TOTAL_BYTES) {
         return failOne(
-          `适配器文件总大小超过上限（${MAX_PLUGIN_HARNESS_TOTAL_BYTES} 字节）`,
+          t("Adapter files exceed the total size limit ({max} bytes)", {
+            max: MAX_PLUGIN_HARNESS_TOTAL_BYTES,
+          }),
         );
       }
       files.push({
@@ -424,7 +529,7 @@ export function normalizePluginHarness(plugin, raw) {
     adapter = { entry };
   } else {
     if (typeof raw.command !== "string" || !raw.command.trim()) {
-      return failOne("必须提供 adapter 或非空 command");
+      return failOne(t("Must provide an adapter or a non-empty command"));
     }
     command = raw.command.trim();
   }
@@ -560,48 +665,60 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
   const errors = [];
   const warnings = [];
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
-    return { errors: ["plugin.json 必须是 JSON 对象"], warnings, manifest: null };
+    return { errors: [t("plugin.json must be a JSON object")], warnings, manifest: null };
   }
   const id = typeof manifest.id === "string" ? manifest.id.trim() : "";
-  if (!id) errors.push("缺少 id");
-  else if (!ID_RE.test(id)) errors.push("id 只能包含字母、数字、. _ - @");
+  if (!id) errors.push(t("Missing id"));
+  else if (!ID_RE.test(id)) errors.push(t("id may only contain letters, digits, . _ - @"));
   const name =
-    typeof manifest.name === "string" && manifest.name.trim() ? manifest.name.trim() : id || "未命名插件";
+    typeof manifest.name === "string" && manifest.name.trim()
+      ? manifest.name.trim()
+      : id || t("Unnamed plugin");
   const version =
     typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
   const description = typeof manifest.description === "string" ? manifest.description : "";
   const apiVersion = manifest.apiVersion;
-  if (!Number.isInteger(apiVersion)) errors.push("apiVersion 必须是整数");
+  if (!Number.isInteger(apiVersion)) errors.push(t("apiVersion must be an integer"));
   else if (apiVersion !== PLUGIN_API_VERSION) {
-    errors.push(`不支持的插件 API 版本 ${apiVersion}，当前支持 ${PLUGIN_API_VERSION}`);
+    errors.push(
+      t("Unsupported plugin API version {apiVersion}; currently supports {supported}", {
+        apiVersion,
+        supported: PLUGIN_API_VERSION,
+      }),
+    );
   }
   const main = typeof manifest.main === "string" ? manifest.main.trim() : "";
   let mainPath = null;
-  if (!main) errors.push("缺少 main");
-  else if (isAbsolute(main)) errors.push("main 必须是相对插件目录的路径");
+  if (!main) errors.push(t("Missing main"));
+  else if (isAbsolute(main)) errors.push(t("main must be a path relative to the plugin directory"));
   else if (dir) {
     mainPath = resolve(dir, main);
     if (!isInside(dir, mainPath)) {
-      errors.push("main 必须位于插件目录内");
+      errors.push(t("main must be inside the plugin directory"));
       mainPath = null;
     } else if (!existsSync(mainPath)) {
-      errors.push(`入口文件不存在：${main}`);
+      errors.push(t("Entry file does not exist: {main}", { main }));
     }
   }
   let engines = null;
   if (manifest.engines !== undefined) {
     if (!manifest.engines || typeof manifest.engines !== "object" || Array.isArray(manifest.engines)) {
-      errors.push("engines 必须是对象");
+      errors.push(t("engines must be an object"));
     } else {
       const range = manifest.engines.acpRemote;
       if (range !== undefined) {
         if (typeof range !== "string" || !range.trim()) {
-          errors.push("engines.acpRemote 必须是非空字符串");
+          errors.push(t("engines.acpRemote must be a non-empty string"));
         } else {
           if (appVersion && !satisfiesVersion(appVersion, range)) {
-            errors.push(`需要 acpRemote ${range}，当前为 ${appVersion}`);
+            errors.push(
+              t("Requires acpRemote {required}, currently {version}", {
+                required: range,
+                version: appVersion,
+              }),
+            );
           } else if (!appVersion) {
-            warnings.push("缺少宿主版本，无法检查 engines.acpRemote");
+            warnings.push(t("Missing host version; cannot check engines.acpRemote"));
           }
           engines = { acpRemote: range };
         }
@@ -614,7 +731,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       !Array.isArray(manifest.permissions) ||
       manifest.permissions.some((item) => typeof item !== "string")
     ) {
-      warnings.push("permissions 必须是字符串数组，已忽略");
+      warnings.push(t("permissions must be an array of strings and was ignored"));
     } else {
       permissions = [...manifest.permissions];
     }
@@ -649,7 +766,7 @@ export class PluginManager {
     log,
     onChange,
   } = {}) {
-    if (!stateDir) throw new Error("PluginManager 需要 stateDir");
+    if (!stateDir) throw new Error(t("PluginManager requires stateDir"));
     this.stateDir = stateDir;
     this.userPluginsDir = userPluginsDir || join(stateDir, "plugins");
     this.officialPluginsDir = officialPluginsDir || null;
@@ -742,7 +859,11 @@ export class PluginManager {
     try {
       if (existsSync(this.statePath)) parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
     } catch (error) {
-      this.emitLog(null, "warn", `无法读取插件状态文件：${error.message || error}`);
+      this.emitLog(
+        null,
+        "warn",
+        t("Unable to read plugin state file: {error}", { error: error.message || error }),
+      );
     }
     const enabled = parsed && typeof parsed === "object" ? parsed.enabled : null;
     this.enabled =
@@ -760,7 +881,11 @@ export class PluginManager {
       writeFileSync(tmp, JSON.stringify({ version: 1, enabled: this.enabled }, null, 2), { mode: 0o600 });
       renameSync(tmp, this.statePath);
     } catch (error) {
-      this.emitLog(null, "error", `保存插件状态失败：${error.message || error}`);
+      this.emitLog(
+        null,
+        "error",
+        t("Failed to save plugin state: {error}", { error: error.message || error }),
+      );
     }
   }
 
@@ -798,7 +923,7 @@ export class PluginManager {
         try {
           raw = JSON.parse(readFileSync(manifestPath, "utf8"));
         } catch (error) {
-          errors.push(`无法解析 plugin.json：${error.message}`);
+          errors.push(t("Unable to parse plugin.json: {error}", { error: error.message }));
         }
         let validated = { errors: [], warnings: [], manifest: null };
         if (raw !== null) {
@@ -808,7 +933,11 @@ export class PluginManager {
         const manifest = validated.manifest || {};
         const id =
           typeof manifest.id === "string" && manifest.id ? manifest.id : `${root.source}:${entry.name}`;
-        if (seen.has(id)) errors.push(`插件 id 重复：${id} 已被前面的插件使用`);
+        if (seen.has(id)) {
+          errors.push(
+            t("Duplicate plugin id: {id} is already used by an earlier plugin", { id }),
+          );
+        }
         else seen.add(id);
         const valid = errors.length === 0;
         const descriptor = {
@@ -888,7 +1017,11 @@ export class PluginManager {
     this.readState();
     this.scan();
     this.hostPromise = this.restartHost().catch((error) => {
-      this.emitLog(null, "error", `插件宿主启动失败：${error?.message || error}`);
+      this.emitLog(
+        null,
+        "error",
+        t("Failed to start plugin host: {error}", { error: error?.message || error }),
+      );
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
     });
   }
@@ -906,38 +1039,38 @@ export class PluginManager {
   restart() {
     this.hostPromise = this.restartHost().catch((error) => {
       const message = error?.message ? String(error.message) : String(error);
-      this.emitLog(null, "error", `插件宿主启动失败：${message}`);
+      this.emitLog(null, "error", t("Failed to start plugin host: {error}", { error: message }));
       return { ok: false, error: message };
     });
     return this.hostPromise;
   }
 
   async setEnabled(pluginId, enabled) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (!plugin.valid) return { ok: false, error: "插件配置无效，不能启用" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (!plugin.valid) return { ok: false, error: t("Plugin configuration is invalid and cannot be enabled") };
     this.enabled[plugin.id] = enabled === true;
     this.saveState();
     return this.restart();
   }
 
   getSecret(pluginId, key) {
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !key) throw new Error(t("Missing secret name"));
     return this.secrets.get(pluginId, key);
   }
 
   setSecret(pluginId, key, value) {
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !key) throw new Error(t("Missing secret name"));
     this.secrets.set(pluginId, key, value);
     return true;
   }
 
   deleteSecret(pluginId, key) {
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !key) throw new Error(t("Missing secret name"));
     this.secrets.delete(pluginId, key);
     return true;
   }
@@ -974,19 +1107,28 @@ export class PluginManager {
       const { harness, files } = normalized;
       if (acceptedIds.has(harness.id)) {
         plugin.harnessErrors.push(
-          `Harness id "${harness.id}" 与插件 "${acceptedIds.get(harness.id)}" 的 Harness 冲突`,
+          t('Harness id "{id}" conflicts with the harness from plugin "{pluginId}"', {
+            id: harness.id,
+            pluginId: acceptedIds.get(harness.id),
+          }),
         );
         continue;
       }
       if (acceptedKinds.has(harness.kind)) {
         plugin.harnessErrors.push(
-          `Harness kind "${harness.kind}" 与插件 "${acceptedKinds.get(harness.kind)}" 的 Harness 冲突`,
+          t('Harness kind "{kind}" conflicts with the harness from plugin "{pluginId}"', {
+            kind: harness.kind,
+            pluginId: acceptedKinds.get(harness.kind),
+          }),
         );
         continue;
       }
       if (acceptedTotal >= MAX_PLUGIN_HARNESSES) {
         plugin.harnessErrors.push(
-          `插件 Harness 总数超过上限 ${MAX_PLUGIN_HARNESSES}，已忽略 "${harness.id}"`,
+          t('Plugin harness count exceeds the limit of {max}; ignoring "{id}"', {
+            max: MAX_PLUGIN_HARNESSES,
+            id: harness.id,
+          }),
         );
         continue;
       }
@@ -1029,7 +1171,10 @@ export class PluginManager {
         const metas = Array.isArray(entry?.files) ? entry.files : [];
         if (metas.length === 0) {
           errors.push(
-            `插件 "${plugin.id}" 的 Harness "${harness.id}" 缺少适配器文件元数据`,
+            t('Plugin "{pluginId}" harness "{harnessId}" is missing adapter file metadata', {
+              pluginId: plugin.id,
+              harnessId: harness.id,
+            }),
           );
           continue;
         }
@@ -1037,7 +1182,12 @@ export class PluginManager {
         try {
           pluginDir = realpathSync(resolve(plugin.dir));
         } catch {
-          errors.push(`插件 "${plugin.id}" 的 Harness "${harness.id}" 无法读取插件目录`);
+          errors.push(
+            t('Plugin "{pluginId}" harness "{harnessId}" cannot read the plugin directory', {
+              pluginId: plugin.id,
+              harnessId: harness.id,
+            }),
+          );
           continue;
         }
         let failure = null;
@@ -1045,12 +1195,12 @@ export class PluginManager {
         for (const meta of metas) {
           if (!meta || typeof meta.path !== "string") continue;
           if (typeof meta.sha256 !== "string" || !meta.sha256) {
-            failure = `缺少校验值：${meta.path}`;
+            failure = t("Missing checksum: {path}", { path: meta.path });
             break;
           }
           const absPath = resolve(pluginDir, ...meta.path.split("/"));
           if (!isInside(pluginDir, absPath)) {
-            failure = `路径超出插件目录：${meta.path}`;
+            failure = t("Path is outside the plugin directory: {path}", { path: meta.path });
             break;
           }
           let realPath;
@@ -1059,26 +1209,29 @@ export class PluginManager {
             realPath = realpathSync(absPath);
             stat = statSync(realPath);
           } catch {
-            failure = `文件缺失：${meta.path}`;
+            failure = t("File is missing: {path}", { path: meta.path });
             break;
           }
           if (!isInside(pluginDir, realPath)) {
-            failure = `文件指向插件目录之外：${meta.path}`;
+            failure = t("File points outside the plugin directory: {path}", { path: meta.path });
             break;
           }
           if (!stat.isFile()) {
-            failure = `不是普通文件：${meta.path}`;
+            failure = t("Not a regular file: {path}", { path: meta.path });
             break;
           }
           if (stat.size > MAX_PLUGIN_HARNESS_FILE_BYTES) {
-            failure = `文件超过大小上限：${meta.path}`;
+            failure = t("File exceeds the size limit: {path}", { path: meta.path });
             break;
           }
           let buffer;
           try {
             buffer = readFileSync(realPath);
           } catch (error) {
-            failure = `无法读取 ${meta.path}：${error?.message || error}`;
+            failure = t("Unable to read {path}: {error}", {
+              path: meta.path,
+              error: error?.message || error,
+            });
             break;
           }
           const sha256 = createHash("sha256").update(buffer).digest("hex");
@@ -1086,14 +1239,18 @@ export class PluginManager {
             sha256 !== meta.sha256 ||
             (typeof meta.size === "number" && buffer.length !== meta.size)
           ) {
-            failure = `文件内容已变化：${meta.path}`;
+            failure = t("File contents have changed: {path}", { path: meta.path });
             break;
           }
           files.push({ path: meta.path, content: buffer.toString("utf8"), sha256 });
         }
         if (failure) {
           errors.push(
-            `插件 "${plugin.id}" 的 Harness "${harness.id}" 适配器文件不可用（${failure}）`,
+            t('Plugin "{pluginId}" harness "{harnessId}" adapter files are unavailable ({failure})', {
+              pluginId: plugin.id,
+              harnessId: harness.id,
+              failure,
+            }),
           );
           continue;
         }
@@ -1134,14 +1291,14 @@ export class PluginManager {
 
   requestHost(method, payload) {
     if (!this.ready || !this.child?.stdin?.writable) {
-      return Promise.reject(new Error("插件宿主未运行"));
+      return Promise.reject(new Error(t("Plugin host is not running")));
     }
     const child = this.child;
     const id = `req-${++this.requestSeq}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
-        reject(new Error("插件请求超时"));
+        reject(new Error(t("Plugin request timed out")));
       }, 60000);
       this.pendingRequests.set(id, { resolve, reject, timer });
       this.writeChild(child, { op: "request", id, method, payload });
@@ -1149,11 +1306,11 @@ export class PluginManager {
   }
 
   async renderPanel(pluginId, panelId, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof panelId !== "string" || !panelId) return { ok: false, error: "缺少面板 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof panelId !== "string" || !panelId) return { ok: false, error: t("Missing panel id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const view = await this.requestHost("panel.render", {
         pluginId,
@@ -1161,7 +1318,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!view || typeof view !== "object" || Array.isArray(view)) {
-        return { ok: false, error: "插件返回的页面数据无效" };
+        return { ok: false, error: t("Plugin returned invalid page data") };
       }
       return { ok: true, view };
     } catch (error) {
@@ -1170,11 +1327,11 @@ export class PluginManager {
   }
 
   async panelAction(pluginId, panelId, action, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof panelId !== "string" || !panelId) return { ok: false, error: "缺少面板 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof panelId !== "string" || !panelId) return { ok: false, error: t("Missing panel id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const result = await this.requestHost("panel.action", {
         pluginId,
@@ -1183,7 +1340,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        return { ok: false, error: "插件返回的操作结果无效" };
+        return { ok: false, error: t("Plugin returned an invalid action result") };
       }
       return result;
     } catch (error) {
@@ -1192,11 +1349,11 @@ export class PluginManager {
   }
 
   async renderSidebar(pluginId, sidebarId, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: "缺少侧栏组件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: t("Missing sidebar component id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const view = await this.requestHost("sidebar.render", {
         pluginId,
@@ -1204,7 +1361,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!view || typeof view !== "object" || Array.isArray(view)) {
-        return { ok: false, error: "插件返回的侧栏数据无效" };
+        return { ok: false, error: t("Plugin returned invalid sidebar data") };
       }
       return { ok: true, view };
     } catch (error) {
@@ -1213,11 +1370,11 @@ export class PluginManager {
   }
 
   async sidebarAction(pluginId, sidebarId, action, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: "缺少侧栏组件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: t("Missing sidebar component id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const result = await this.requestHost("sidebar.action", {
         pluginId,
@@ -1226,7 +1383,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        return { ok: false, error: "插件返回的操作结果无效" };
+        return { ok: false, error: t("Plugin returned an invalid action result") };
       }
       return result;
     } catch (error) {
@@ -1235,13 +1392,13 @@ export class PluginManager {
   }
 
   async renderConnections(pluginId, connectionId, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (typeof connectionId !== "string" || !connectionId) {
-      return { ok: false, error: "缺少连接栏组件 id" };
+      return { ok: false, error: t("Missing connection bar component id") };
     }
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const view = await this.requestHost("connections.render", {
         pluginId,
@@ -1249,7 +1406,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!view || typeof view !== "object" || Array.isArray(view)) {
-        return { ok: false, error: "插件返回的连接栏数据无效" };
+        return { ok: false, error: t("Plugin returned invalid connection bar data") };
       }
       return { ok: true, view };
     } catch (error) {
@@ -1258,11 +1415,11 @@ export class PluginManager {
   }
 
   async renderSettings(pluginId, settingsId, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: "缺少设置页 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: t("Missing settings page id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const view = await this.requestHost("settings.render", {
         pluginId,
@@ -1270,7 +1427,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!view || typeof view !== "object" || Array.isArray(view)) {
-        return { ok: false, error: "插件返回的设置页数据无效" };
+        return { ok: false, error: t("Plugin returned invalid settings page data") };
       }
       return { ok: true, view };
     } catch (error) {
@@ -1279,13 +1436,13 @@ export class PluginManager {
   }
 
   async connectionAction(pluginId, connectionId, action, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (typeof connectionId !== "string" || !connectionId) {
-      return { ok: false, error: "缺少连接栏组件 id" };
+      return { ok: false, error: t("Missing connection bar component id") };
     }
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const result = await this.requestHost("connections.action", {
         pluginId,
@@ -1294,7 +1451,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        return { ok: false, error: "插件返回的操作结果无效" };
+        return { ok: false, error: t("Plugin returned an invalid action result") };
       }
       return result;
     } catch (error) {
@@ -1303,11 +1460,11 @@ export class PluginManager {
   }
 
   async settingsAction(pluginId, settingsId, action, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: "缺少设置页 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: t("Missing settings page id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const result = await this.requestHost("settings.action", {
         pluginId,
@@ -1316,7 +1473,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        return { ok: false, error: "插件返回的操作结果无效" };
+        return { ok: false, error: t("Plugin returned an invalid action result") };
       }
       return result;
     } catch (error) {
@@ -1342,10 +1499,16 @@ export class PluginManager {
         let incompatibleReason = null;
         if (entry.apiVersion !== PLUGIN_API_VERSION) {
           compatible = false;
-          incompatibleReason = `需要插件 API 版本 ${entry.apiVersion}，当前支持 ${PLUGIN_API_VERSION}`;
+          incompatibleReason = t(
+            "Requires plugin API version {required}, currently supports {supported}",
+            { required: entry.apiVersion, supported: PLUGIN_API_VERSION },
+          );
         } else if (entry.engines?.acpRemote && !satisfiesVersion(this.appVersion, entry.engines.acpRemote)) {
           compatible = false;
-          incompatibleReason = `需要 ACP Remote ${entry.engines.acpRemote}，当前为 ${this.appVersion}`;
+          incompatibleReason = t("Requires ACP Remote {required}, currently {version}", {
+            required: entry.engines.acpRemote,
+            version: this.appVersion,
+          });
         }
         return {
           id: entry.id,
@@ -1381,20 +1544,23 @@ export class PluginManager {
   }
 
   async installMarketPlugin(pluginId, { enable = true } = {}) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (this.marketBusy.has(pluginId)) {
-      return { ok: false, error: "该插件正在安装或更新中" };
+      return { ok: false, error: t("This plugin is already being installed or updated") };
     }
     this.marketBusy.add(pluginId);
     let stagingDir = null;
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
-      if (!entry) return { ok: false, error: "插件市场中不存在该插件" };
+      if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
       if (entry.apiVersion !== PLUGIN_API_VERSION) {
         return {
           ok: false,
-          error: `插件需要 API 版本 ${entry.apiVersion}，当前支持 ${PLUGIN_API_VERSION}`,
+          error: t("Plugin requires API version {required}, currently supports {supported}", {
+            required: entry.apiVersion,
+            supported: PLUGIN_API_VERSION,
+          }),
         };
       }
       if (
@@ -1403,7 +1569,10 @@ export class PluginManager {
       ) {
         return {
           ok: false,
-          error: `插件需要 ACP Remote ${entry.engines.acpRemote}，当前为 ${this.appVersion}`,
+          error: t("Plugin requires ACP Remote {required}, currently {version}", {
+            required: entry.engines.acpRemote,
+            version: this.appVersion,
+          }),
         };
       }
       const existing = this.plugins.find((item) => item.id === pluginId) || null;
@@ -1413,7 +1582,12 @@ export class PluginManager {
         if (installedParsed && entryParsed) {
           const cmp = compareSemver(installedParsed, entryParsed);
           if (cmp > 0) {
-            return { ok: false, error: `已安装更高版本 ${existing.version}` };
+            return {
+              ok: false,
+              error: t("A higher version is already installed: {version}", {
+                version: existing.version,
+              }),
+            };
           }
           if (cmp === 0) {
             return {
@@ -1421,7 +1595,7 @@ export class PluginManager {
               installed: false,
               updated: false,
               version: existing.version,
-              message: "已是最新版本",
+              message: t("Already up to date"),
             };
           }
         }
@@ -1445,7 +1619,9 @@ export class PluginManager {
         manifestRaw = JSON.parse(readFileSync(join(packageRoot, "plugin.json"), "utf8"));
       } catch (error) {
         throw new Error(
-          `插件包内 plugin.json 无效：${error?.message ? String(error.message) : String(error)}`,
+          t("Invalid plugin.json in plugin package: {error}", {
+            error: error?.message ? String(error.message) : String(error),
+          }),
         );
       }
       const validated = validatePluginManifest(manifestRaw, {
@@ -1453,24 +1629,42 @@ export class PluginManager {
         appVersion: this.appVersion,
       });
       if (validated.errors.length) {
-        throw new Error(`插件包清单无效：${validated.errors.join("; ")}`);
+        throw new Error(
+          t("Invalid plugin package manifest: {errors}", {
+            errors: validated.errors.join("; "),
+          }),
+        );
       }
       const manifest = validated.manifest;
       if (manifest.id !== entry.id) {
-        throw new Error(`插件包 id (${manifest.id}) 与市场条目 (${entry.id}) 不一致`);
+        throw new Error(
+          t("Plugin package id ({id}) does not match market entry ({marketId})", {
+            id: manifest.id,
+            marketId: entry.id,
+          }),
+        );
       }
       if (manifest.version !== entry.version) {
-        throw new Error(`插件包版本 (${manifest.version}) 与市场条目 (${entry.version}) 不一致`);
+        throw new Error(
+          t("Plugin package version ({version}) does not match market entry ({marketVersion})", {
+            version: manifest.version,
+            marketVersion: entry.version,
+          }),
+        );
       }
       let targetDir = join(this.userPluginsDir, entry.id);
       if (existing) {
         if (!isInside(this.userPluginsDir, existing.dir)) {
-          throw new Error(`同名插件已存在于其他目录：${existing.dir}`);
+          throw new Error(
+            t("A plugin with the same name already exists in another directory: {dir}", {
+              dir: existing.dir,
+            }),
+          );
         }
         targetDir = existing.dir;
       }
       if (!isInside(this.userPluginsDir, targetDir)) {
-        throw new Error("插件安装路径超出用户插件目录");
+        throw new Error(t("Plugin installation path is outside the user plugins directory"));
       }
       let backupDir = null;
       if (existsSync(targetDir)) {
@@ -1487,7 +1681,11 @@ export class PluginManager {
             /* keep the original error */
           }
         }
-        throw new Error(`安装插件失败：${error?.message ? String(error.message) : String(error)}`);
+        throw new Error(
+          t("Failed to install plugin: {error}", {
+            error: error?.message ? String(error.message) : String(error),
+          }),
+        );
       }
       if (!Object.prototype.hasOwnProperty.call(this.enabled, entry.id) && enable) {
         this.enabled[entry.id] = true;
@@ -1518,15 +1716,15 @@ export class PluginManager {
 
   async updateMarketPlugin(pluginId) {
     const existing = this.plugins.find((item) => item.id === pluginId);
-    if (!existing) return { ok: false, error: "插件尚未安装" };
+    if (!existing) return { ok: false, error: t("Plugin is not installed yet") };
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
-      if (!entry) return { ok: false, error: "插件市场中不存在该插件" };
+      if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
       const installedParsed = parseSemver(existing.version);
       const entryParsed = parseSemver(entry.version);
       if (installedParsed && entryParsed && compareSemver(installedParsed, entryParsed) >= 0) {
-        return { ok: true, updated: false, version: existing.version, message: "已是最新版本" };
+        return { ok: true, updated: false, version: existing.version, message: t("Already up to date") };
       }
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
@@ -1537,7 +1735,7 @@ export class PluginManager {
   emitEvent(name, payload) {
     if (this.disposed) return;
     if (!PLUGIN_EVENT_SET.has(name)) {
-      this.emitLog(null, "warn", `未知的插件事件：${String(name)}`);
+      this.emitLog(null, "warn", t("Unknown plugin event: {event}", { event: String(name) }));
       return;
     }
     if (!this.activeIds.size) return;
@@ -1554,7 +1752,11 @@ export class PluginManager {
     try {
       if (child?.stdin?.writable) child.stdin.write(JSON.stringify(message) + "\n");
     } catch (error) {
-      this.emitLog(null, "error", `写入插件宿主失败：${error?.message || error}`);
+      this.emitLog(
+        null,
+        "error",
+        t("Failed to write to plugin host: {error}", { error: error?.message || error }),
+      );
     }
   }
 
@@ -1569,7 +1771,7 @@ export class PluginManager {
     this.generation += 1;
     for (const entry of this.pendingRequests.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error("插件宿主已停止"));
+      entry.reject(new Error(t("Plugin host has stopped")));
     }
     this.pendingRequests.clear();
     const child = this.child;
@@ -1627,8 +1829,10 @@ export class PluginManager {
 
   onHostCrash(code, signal, stderrTail) {
     const detail =
-      `插件宿主进程异常退出 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
-      (stderrTail ? `：${stderrTail.trim().slice(-400)}` : "");
+      t("Plugin host process exited unexpectedly (code={code}, signal={signal})", {
+        code: code ?? "null",
+        signal: signal ?? "null",
+      }) + (stderrTail ? t(": {stderr}", { stderr: stderrTail.trim().slice(-400) }) : "");
     const now = Date.now();
     this.crashTimes = this.crashTimes.filter((time) => now - time < CRASH_WINDOW_MS);
     this.crashTimes.push(now);
@@ -1636,7 +1840,9 @@ export class PluginManager {
     if (this.crashTimes.length >= MAX_CRASHES) {
       for (const plugin of active) {
         plugin.status = "failed";
-        plugin.error = `插件宿主连续崩溃，已停止自动重启。${detail}`;
+        plugin.error = t("Plugin host crashed repeatedly; automatic restart stopped. {detail}", {
+          detail,
+        });
         plugin.panels = [];
         plugin.sidebar = [];
         plugin.connections = [];
@@ -1651,7 +1857,7 @@ export class PluginManager {
     }
     for (const plugin of active) {
       plugin.status = "loading";
-      plugin.error = `插件宿主异常退出，正在重启。${detail}`;
+      plugin.error = t("Plugin host exited unexpectedly; restarting. {detail}", { detail });
       // Clear stale contributions without emitting: the pending restart will
       // emit once it settles (or failActive will emit on failure).
       plugin.panels = [];
@@ -1674,7 +1880,7 @@ export class PluginManager {
     const pluginId = typeof msg.pluginId === "string" ? msg.pluginId : "";
     let reply;
     try {
-      if (typeof this.coreCall !== "function") throw new Error("插件核心调用不可用");
+      if (typeof this.coreCall !== "function") throw new Error(t("Plugin core call is unavailable"));
       const method = typeof msg.method === "string" ? msg.method : "";
       const params =
         msg.params && typeof msg.params === "object" && !Array.isArray(msg.params) ? msg.params : {};
@@ -1726,7 +1932,10 @@ export class PluginManager {
       return { ok: true };
     }
     if (!this.hostScriptPath || !existsSync(this.hostScriptPath)) {
-      return this.failActive(active, `找不到插件宿主脚本：${this.hostScriptPath}`);
+      return this.failActive(
+        active,
+        t("Plugin host script not found: {path}", { path: this.hostScriptPath }),
+      );
     }
     let child;
     try {
@@ -1737,7 +1946,10 @@ export class PluginManager {
         windowsHide: true,
       });
     } catch (error) {
-      return this.failActive(active, `无法启动插件宿主：${error?.message || error}`);
+      return this.failActive(
+        active,
+        t("Unable to start plugin host: {error}", { error: error?.message || error }),
+      );
     }
     this.child = child;
     this.ready = false;
@@ -1763,7 +1975,11 @@ export class PluginManager {
     // has killed the child. A try/catch around write() cannot catch it.
     child.stdin.on("error", (error) => {
       if (this.child !== child) return;
-      settle({ error: `插件宿主写入失败：${error.message || error}` });
+      settle({
+        error: t("Failed to write to the plugin host: {error}", {
+          error: error.message || error,
+        }),
+      });
       // A broken pipe cannot serve new calls. The exit handler rejects
       // outstanding requests and applies the normal restart policy.
       child.kill();
@@ -1791,13 +2007,15 @@ export class PluginManager {
         this.pendingRequests.delete(message.id);
         clearTimeout(entry.timer);
         if (message.ok) entry.resolve(message.result ?? null);
-        else entry.reject(new Error(message.error || "插件请求失败"));
+        else entry.reject(new Error(message.error || t("Plugin request failed")));
       } else if (message.op === "log") {
         this.emitLog(message.pluginId ?? null, message.level || "info", message.message ?? "");
       }
     });
     child.on("error", (error) => {
-      settle({ error: `插件宿主进程错误：${error.message || error}` });
+      settle({
+        error: t("Plugin host process error: {error}", { error: error.message || error }),
+      });
     });
     child.on("exit", (code, signal) => {
       if (this.child !== child) return;
@@ -1807,7 +2025,7 @@ export class PluginManager {
       this.rl = null;
       for (const entry of this.pendingRequests.values()) {
         clearTimeout(entry.timer);
-        entry.reject(new Error("插件宿主已退出"));
+        entry.reject(new Error(t("Plugin host has exited")));
       }
       this.pendingRequests.clear();
       settle({ exited: true, code, signal, stderr: stderrTail });
@@ -1829,11 +2047,11 @@ export class PluginManager {
     const outcome = await readyPromise;
     clearTimeout(timeout);
     if (this.resolveReady === settle) this.resolveReady = null;
-    if (token !== this.generation) return { ok: false, error: "插件宿主已重启" };
-    if (outcome.stopped) return { ok: false, error: "插件宿主已停止" };
+    if (token !== this.generation) return { ok: false, error: t("Plugin host has restarted") };
+    if (outcome.stopped) return { ok: false, error: t("Plugin host has stopped") };
     if (outcome.timeout) {
       this.stopChild();
-      return this.failActive(active, "插件宿主启动超时");
+      return this.failActive(active, t("Plugin host startup timed out"));
     }
     if (outcome.error) {
       this.stopChild();
@@ -1842,8 +2060,10 @@ export class PluginManager {
     if (outcome.exited) {
       this.stopChild();
       const detail =
-        `插件宿主进程退出 (code=${outcome.code ?? "null"}, signal=${outcome.signal ?? "null"})` +
-        (stderrTail ? `：${stderrTail.trim().slice(-400)}` : "");
+        t("Plugin host process exited (code={code}, signal={signal})", {
+          code: outcome.code ?? "null",
+          signal: outcome.signal ?? "null",
+        }) + (stderrTail ? t(": {stderr}", { stderr: stderrTail.trim().slice(-400) }) : "");
       return this.failActive(active, detail);
     }
     const results = new Map(
@@ -1892,7 +2112,7 @@ export class PluginManager {
           : [];
       } else {
         plugin.status = "failed";
-        plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
+        plugin.error = result?.error ? String(result.error) : t("Plugin host did not return a load result");
         plugin.panels = [];
         plugin.sidebar = [];
         plugin.connections = [];
@@ -1922,19 +2142,28 @@ export class PluginManager {
         const { harness, files } = normalized;
         if (acceptedIds.has(harness.id)) {
           plugin.harnessErrors.push(
-            `Harness id "${harness.id}" 与插件 "${acceptedIds.get(harness.id)}" 的 Harness 冲突`,
+            t('Harness id "{id}" conflicts with the harness from plugin "{pluginId}"', {
+              id: harness.id,
+              pluginId: acceptedIds.get(harness.id),
+            }),
           );
           continue;
         }
         if (acceptedKinds.has(harness.kind)) {
           plugin.harnessErrors.push(
-            `Harness kind "${harness.kind}" 与插件 "${acceptedKinds.get(harness.kind)}" 的 Harness 冲突`,
+            t('Harness kind "{kind}" conflicts with the harness from plugin "{pluginId}"', {
+              kind: harness.kind,
+              pluginId: acceptedKinds.get(harness.kind),
+            }),
           );
           continue;
         }
         if (acceptedTotal >= MAX_PLUGIN_HARNESSES) {
           plugin.harnessErrors.push(
-            `插件 Harness 总数超过上限 ${MAX_PLUGIN_HARNESSES}，已忽略 "${harness.id}"`,
+            t('Plugin harness count exceeds the limit of {max}; ignoring "{id}"', {
+              max: MAX_PLUGIN_HARNESSES,
+              id: harness.id,
+            }),
           );
           continue;
         }
