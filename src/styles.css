@@ -5110,6 +5110,7 @@ body.preview-tree-resizing {
 .conversation-metrics {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 3px 16px;
   padding-inline: 2px;
   color: var(--muted-foreground);
