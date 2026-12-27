@@ -546,7 +546,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。Harness 托管安装以“明确声明支持”为准：只有 `capabilities.harnessInstall === true` 才提供一键安装，字段缺失或非 `true` 按不支持处理。
 - **Harness 项的新增字段**：`source: "plugin"`、`pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等对旧客户端是未知字段，按未知字段忽略（`onlyA` 由 Host 应用，不依赖客户端理解）；`secrets` 只有新客户端会解析并转为 `session.create.env`。
 - **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 32 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
-- **`harness.install` 的输入与失败**：`pluginId`/`harnessId` 不合法、`packages` 不是 1–8 项合法包 spec → 返回 `EINVAL`，Host 不创建目录也不调用 npm；Host 找不到 npm → `EUNSUPPORTED`；npm 执行失败/超时 → `EINTERNAL`，错误信息包含目标目录与去 ANSI、截断约 2000 字符的输出尾部。失败时可能留下部分 `node_modules`，不会删除此前成功安装的文件。
+- **`harness.install` 的输入与失败**：`pluginId`/`harnessId` 不合法、`packages` 不是 1–8 项合法包 spec → 返回 `EINVAL`，Host 不创建目录也不调用 npm；Host 找不到 npm → `EUNSUPPORTED`；npm 执行失败/超时 → `EINTERNAL`，错误信息包含目标目录与去 ANSI、脱敏、截断约 2000 字符的输出尾部。若安装前托管目录不存在，失败时会删除本次新建的目录；若目录已存在（之前成功安装/更新），则保留原目录，不会清掉此前成功安装的文件（但 npm 可能已部分更新）。
 - **未知方法/通知/字段**：未知方法返回 `ENOTFOUND`；未知通知被客户端忽略；未知字段双方都忽略（向前兼容）。
 
 ### 5.5 协议版本不匹配
