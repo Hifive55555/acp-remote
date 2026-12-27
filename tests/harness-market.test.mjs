@@ -1,11 +1,11 @@
 // End-to-end tests for the official Harness plugins in the built
-// acp-remote-extensions market: all four official.harness-* plugins install,
+// acp-remote-extensions market: all 16 official.harness-* plugins install,
 // surface as source:"plugin" harnesses on a Host, are PATH-discovered with
 // their declared arguments, and official.harness-dsh's only-A strategy is
 // exercised against a real dsh command over a loopback sshd Host.
 //
 // The market lives in an independent repository, so each test skips cleanly
-// when no built market containing all four entries is available (same pattern
+// when no built market containing all 16 entries is available (same pattern
 // as tests/smartrouter.test.mjs).
 
 import test from "node:test";
@@ -77,6 +77,179 @@ const OFFICIAL_HARNESS_PLUGINS = [
     },
   },
   {
+    id: "official.harness-gemini",
+    version: "0.1.0",
+    harness: {
+      id: "gemini",
+      kind: "gemini",
+      name: "Gemini CLI",
+      description: "Gemini CLI 官方 ACP 适配（gemini --acp）",
+      command: "gemini",
+      args: ["--acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-qwen",
+    version: "0.1.0",
+    harness: {
+      id: "qwen",
+      kind: "qwen",
+      name: "Qwen Code",
+      description: "Qwen Code 官方 ACP 适配（qwen --acp）",
+      command: "qwen",
+      args: ["--acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-kimi",
+    version: "0.1.0",
+    harness: {
+      id: "kimi",
+      kind: "kimi",
+      name: "Kimi CLI",
+      description: "Kimi CLI / Kimi Code 官方 ACP 适配（kimi acp）",
+      command: "kimi",
+      args: ["acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-opencode",
+    version: "0.1.0",
+    harness: {
+      id: "opencode",
+      kind: "opencode",
+      name: "OpenCode",
+      description: "OpenCode 官方 ACP 适配（opencode acp）",
+      command: "opencode",
+      args: ["acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-cursor",
+    version: "0.1.0",
+    harness: {
+      id: "cursor",
+      kind: "cursor",
+      name: "Cursor CLI",
+      description: "Cursor CLI 官方 ACP 适配（cursor-agent acp）",
+      command: "cursor-agent",
+      args: ["acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-copilot",
+    version: "0.1.0",
+    harness: {
+      id: "copilot",
+      kind: "copilot",
+      name: "GitHub Copilot CLI",
+      description: "GitHub Copilot CLI 官方 ACP 适配（copilot --acp）",
+      command: "copilot",
+      args: ["--acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-kiro",
+    version: "0.1.0",
+    harness: {
+      id: "kiro",
+      kind: "kiro",
+      name: "Kiro CLI",
+      description: "Kiro CLI 官方 ACP 适配（kiro-cli acp）",
+      command: "kiro-cli",
+      args: ["acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-goose",
+    version: "0.1.0",
+    harness: {
+      id: "goose",
+      kind: "goose",
+      name: "Goose",
+      description: "Goose 官方 ACP 适配（goose acp）",
+      command: "goose",
+      args: ["acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-cline",
+    version: "0.1.0",
+    harness: {
+      id: "cline",
+      kind: "cline",
+      name: "Cline",
+      description: "Cline 官方 ACP 适配（cline --acp）",
+      command: "cline",
+      args: ["--acp"],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-auggie",
+    version: "0.1.0",
+    harness: {
+      id: "auggie",
+      kind: "auggie",
+      name: "Auggie CLI",
+      description: "Auggie CLI 官方 ACP 适配（auggie --acp）",
+      command: "auggie",
+      args: ["--acp"],
+      versionArgs: ["--version"],
+      env: { AUGMENT_DISABLE_AUTO_UPDATE: "1" },
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-mistral-vibe",
+    version: "0.1.0",
+    harness: {
+      id: "mistral-vibe",
+      kind: "mistral-vibe",
+      name: "Mistral Vibe",
+      description: "Mistral Vibe 官方 ACP 适配（vibe-acp）",
+      command: "vibe-acp",
+      args: [],
+      versionArgs: ["--version"],
+      supportsOnlyA: false,
+    },
+  },
+  {
+    id: "official.harness-factory-droid",
+    version: "0.1.0",
+    harness: {
+      id: "factory-droid",
+      kind: "factory-droid",
+      name: "Factory Droid",
+      description: "Factory Droid 官方 ACP 适配（droid exec --output-format acp-daemon）",
+      command: "droid",
+      args: ["exec", "--output-format", "acp-daemon"],
+      versionArgs: ["--version"],
+      env: {
+        DROID_DISABLE_AUTO_UPDATE: "true",
+        FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
+      },
+      supportsOnlyA: false,
+    },
+  },
+  {
     id: "official.harness-dsh",
     version: "0.2.0",
     harness: {
@@ -95,9 +268,35 @@ const OFFICIAL_HARNESS_PLUGINS = [
 const HARNESS_PLUGIN_IDS = OFFICIAL_HARNESS_PLUGINS.map((plugin) => plugin.id);
 const EXPECTED_BY_ID = new Map(OFFICIAL_HARNESS_PLUGINS.map((plugin) => [plugin.id, plugin]));
 const DSH_PLUGIN = EXPECTED_BY_ID.get("official.harness-dsh");
+const EXPECTED_HARNESS_IDS = OFFICIAL_HARNESS_PLUGINS.map(
+  (plugin) => plugin.harness.id,
+).sort();
+// Every official Harness except dsh runs through a PATH stub in these tests;
+// dsh intentionally keeps real command detection so only-A can be exercised
+// against the real CLI.
+const STUB_HARNESS_PLUGINS = OFFICIAL_HARNESS_PLUGINS.filter(
+  (plugin) => plugin.harness.id !== "dsh",
+);
+const STUB_VERSIONS = {
+  "codex-acp": "codex-acp 1.2.3",
+  "claude-agent-acp": "claude-agent-acp 4.5.6",
+  agy: "agy 7.8.9",
+  gemini: "gemini 1.2.3",
+  qwen: "qwen 1.2.3",
+  kimi: "kimi 1.2.3",
+  opencode: "opencode 1.2.3",
+  "cursor-agent": "cursor-agent 1.2.3",
+  copilot: "copilot 1.2.3",
+  "kiro-cli": "kiro-cli 1.2.3",
+  goose: "goose 1.2.3",
+  cline: "cline 1.2.3",
+  auggie: "auggie 1.2.3",
+  "vibe-acp": "vibe-acp 1.2.3",
+  droid: "droid 1.2.3",
+};
 
 /**
- * Resolve a built market whose index contains all four official.harness-*
+ * Resolve a built market whose index contains all 16 official.harness-*
  * entries. Candidate order: explicit env overrides, then the sibling
  * acp-remote-extensions checkout.
  */
@@ -210,7 +409,7 @@ function assistantText(conv) {
 
 // A deterministic ACP adapter stub. It answers --version and reports the argv
 // it was started with as assistant text, so tests can assert the exact startup
-// arguments without depending on real codex/claude/antigravity installations.
+// arguments without depending on real CLI installations.
 function echoStubSource(version) {
   return [
     `#!${process.execPath}`,
@@ -324,24 +523,19 @@ async function installAllHarnessPlugins(controller, t) {
 // 1. Market install -> contributions -> local Host listing
 // ---------------------------------------------------------------------------
 
-test("all four official harness plugins install from the built market and appear as plugin harnesses on the local Host", {
+test("all 16 official harness plugins install from the built market and appear as plugin harnesses on the local Host", {
   timeout: 180000,
 }, async (t) => {
   const marketDir = resolveMarketDir();
   if (!marketDir) {
-    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+    return t.skip("built acp-remote-extensions market with all 16 official.harness-* plugins not found");
   }
 
   const realPath = process.env.PATH || "";
   const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-market-home-"));
   const binDir = join(home, "bin");
   mkdirSync(binDir, { recursive: true });
-  const stubVersions = {
-    "codex-acp": "codex-acp 1.2.3",
-    "claude-agent-acp": "claude-agent-acp 4.5.6",
-    agy: "agy 7.8.9",
-  };
-  for (const [name, version] of Object.entries(stubVersions)) {
+  for (const [name, version] of Object.entries(STUB_VERSIONS)) {
     writeCommandStub(binDir, name, version);
   }
   const isolatedPath = [binDir, realPath].filter(Boolean).join(delimiter);
@@ -381,7 +575,7 @@ test("all four official harness plugins install from the built market and appear
 
   const contributions = controller.pluginManager.harnessContributions();
   assert.deepEqual(contributions.errors, []);
-  assert.equal(contributions.items.length, 4);
+  assert.equal(contributions.items.length, 16);
   const contributionByHarness = new Map(
     contributions.items.map((item) => [item.harness.id, item]),
   );
@@ -405,7 +599,7 @@ test("all four official harness plugins install from the built market and appear
     assert.equal(entry.updateAvailable, false, expected.id);
   }
 
-  // Connect the local Host: harness.sync pushes all four descriptors.
+  // Connect the local Host: harness.sync pushes all 16 descriptors.
   const connected = await controller.connectProfile({ mode: "local" });
   assert.equal(connected.ok, true, connected.error);
   const snapshot = controller.getSnapshot();
@@ -422,8 +616,8 @@ test("all four official harness plugins install from the built market and appear
   );
   assert.deepEqual(
     [...publicById.keys()].sort(),
-    ["antigravity", "claude", "codex", "dsh"],
-    "local Host lists exactly the four plugin-contributed harnesses",
+    EXPECTED_HARNESS_IDS,
+    "local Host lists exactly the 16 plugin-contributed harnesses",
   );
   const realDshPath = resolveOnPath("dsh", realPath);
   for (const expected of OFFICIAL_HARNESS_PLUGINS) {
@@ -450,7 +644,7 @@ test("all four official harness plugins install from the built market and appear
     } else {
       assert.equal(found.available, true, `${harness.id}: stub on PATH is discovered`);
       assert.equal(found.command, resolveOnPath(harness.command, isolatedPath), harness.id);
-      assert.equal(found.version, stubVersions[harness.command], harness.id);
+      assert.equal(found.version, STUB_VERSIONS[harness.command], harness.id);
     }
   }
 
@@ -479,7 +673,7 @@ test("all four official harness plugins install from the built market and appear
   const registryPath = join(home, ".acp-remote", "plugin-harnesses.json");
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   assert.equal(registry.version, 1);
-  assert.equal(registry.harnesses.length, 4);
+  assert.equal(registry.harnesses.length, 16);
   const registryById = new Map(
     registry.harnesses.map((entry) => [entry.harness.id, entry]),
   );
@@ -498,15 +692,15 @@ test("all four official harness plugins install from the built market and appear
 });
 
 // ---------------------------------------------------------------------------
-// 2. PATH discovery and declared startup arguments (codex/claude/antigravity)
+// 2. PATH discovery and declared startup arguments (all stub harnesses)
 // ---------------------------------------------------------------------------
 
-test("codex, claude and antigravity use PATH discovery and start with their declared arguments", {
+test("official harness stubs use PATH discovery and start with their declared arguments", {
   timeout: 180000,
 }, async (t) => {
   const marketDir = resolveMarketDir();
   if (!marketDir) {
-    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+    return t.skip("built acp-remote-extensions market with all 16 official.harness-* plugins not found");
   }
 
   const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-home-"));
@@ -514,12 +708,7 @@ test("codex, claude and antigravity use PATH discovery and start with their decl
   const binDir = join(home, "bin");
   mkdirSync(emptyBin, { recursive: true });
   mkdirSync(binDir, { recursive: true });
-  const stubVersions = {
-    "codex-acp": "codex-acp 1.2.3",
-    "claude-agent-acp": "claude-agent-acp 4.5.6",
-    agy: "agy 7.8.9",
-  };
-  for (const [name, version] of Object.entries(stubVersions)) {
+  for (const [name, version] of Object.entries(STUB_VERSIONS)) {
     writeCommandStub(binDir, name, version);
   }
   isolateEnv(t, { home, path: emptyBin });
@@ -533,7 +722,7 @@ test("codex, claude and antigravity use PATH discovery and start with their decl
 
   await installAllHarnessPlugins(controller, t);
 
-  // 1) A PATH without the commands reports all four harnesses unavailable.
+  // 1) A PATH without the commands reports all 16 harnesses unavailable.
   let connected = await controller.connectProfile({ mode: "local" });
   assert.equal(connected.ok, true, connected.error);
   let snapshot = controller.getSnapshot();
@@ -542,21 +731,18 @@ test("codex, claude and antigravity use PATH discovery and start with their decl
   let byId = new Map(
     snapshot.connection.info.harnesses.map((harness) => [harness.id, harness]),
   );
-  assert.deepEqual([...byId.keys()].sort(), ["antigravity", "claude", "codex", "dsh"]);
-  const missingCommands = {
-    codex: "codex-acp",
-    claude: "claude-agent-acp",
-    antigravity: "agy",
-    dsh: "dsh",
-  };
-  for (const [harnessId, command] of Object.entries(missingCommands)) {
+  assert.deepEqual([...byId.keys()].sort(), EXPECTED_HARNESS_IDS);
+  for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const harnessId = expected.harness.id;
+    const command = expected.harness.command;
     const harness = byId.get(harnessId);
+    assert.ok(harness, `${harnessId} is listed on the local Host`);
     assert.equal(harness.available, false, `${harnessId} is unavailable when ${command} is not on PATH`);
     assert.match(harness.error || "", new RegExp(`未找到命令 ${command}`), harnessId);
   }
 
-  // 2) Reconnect with only the stub directory on PATH: the three stub
-  // harnesses become available while real dsh stays unavailable.
+  // 2) Reconnect with only the stub directory on PATH: all 15 stub harnesses
+  // become available while real dsh stays unavailable.
   const disconnected = await controller.disconnect();
   assert.equal(disconnected.ok, true, disconnected.error);
   process.env.PATH = binDir;
@@ -567,30 +753,27 @@ test("codex, claude and antigravity use PATH discovery and start with their decl
   assert.equal(snapshot.connection.harnessSyncError, null);
   byId = new Map(snapshot.connection.info.harnesses.map((harness) => [harness.id, harness]));
 
-  const expectedStartupArgs = {
-    codex: [],
-    claude: [],
-    antigravity: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
-  };
-  for (const [harnessId, expectedArgs] of Object.entries(expectedStartupArgs)) {
-    const expected = OFFICIAL_HARNESS_PLUGINS.find((plugin) => plugin.harness.id === harnessId);
+  for (const expected of STUB_HARNESS_PLUGINS) {
+    const harnessId = expected.harness.id;
     const harness = byId.get(harnessId);
+    assert.ok(harness, `${harnessId} is listed after reconnect`);
     assert.equal(harness.available, true, `${harnessId} stub is discovered on PATH`);
     assert.equal(harness.source, "plugin", harnessId);
     assert.equal(harness.pluginId, expected.id, harnessId);
     assert.equal(harness.command, resolveOnPath(expected.harness.command, binDir), harnessId);
-    assert.equal(harness.version, stubVersions[expected.harness.command], harnessId);
-    assert.deepEqual(harness.args, expectedArgs, harnessId);
+    assert.equal(harness.version, STUB_VERSIONS[expected.harness.command], harnessId);
+    assert.deepEqual(harness.args, expected.harness.args, harnessId);
   }
   const unavailableDsh = byId.get("dsh");
   assert.equal(unavailableDsh.available, false);
   assert.match(unavailableDsh.error || "", /未找到命令 dsh/);
 
-  // 3) Run each stub adapter through a session: the startup argv observed by
+  // 3) Run each stub harness through a session: the startup argv observed by
   // the stub must be exactly the harness's declared args.
   const workspace = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-ws-"));
   writeFileSync(join(workspace, "hello.txt"), "workspace\n");
-  for (const [harnessId, expectedArgs] of Object.entries(expectedStartupArgs)) {
+  for (const expected of STUB_HARNESS_PLUGINS) {
+    const harnessId = expected.harness.id;
     const created = await controller.createConversation({
       harnessId,
       localWorkspace: workspace,
@@ -604,7 +787,7 @@ test("codex, claude and antigravity use PATH discovery and start with their decl
       return conv && conv.status === "idle" && assistantText(conv) ? conv : null;
     });
     const report = JSON.parse(assistantText(controller.findConversation(created.id)));
-    assert.deepEqual(report.argv, expectedArgs, `${harnessId} startup argv`);
+    assert.deepEqual(report.argv, expected.harness.args, `${harnessId} startup argv`);
   }
 });
 
@@ -618,7 +801,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
 }, async (t) => {
   const marketDir = resolveMarketDir();
   if (!marketDir) {
-    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+    return t.skip("built acp-remote-extensions market with all 16 official.harness-* plugins not found");
   }
 
   // DSH intentionally uses real command detection, so PATH is captured and
@@ -752,12 +935,12 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
 // 4. Compatibility gate: engines.acpRemote >= 0.1.0-beta.2
 // ---------------------------------------------------------------------------
 
-test("the four official harness plugins are incompatible with ACP Remote 0.1.0-beta.1", {
+test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-beta.1", {
   timeout: 120000,
 }, async (t) => {
   const marketDir = resolveMarketDir();
   if (!marketDir) {
-    return t.skip("built acp-remote-extensions market with all four official.harness-* plugins not found");
+    return t.skip("built acp-remote-extensions market with all 16 official.harness-* plugins not found");
   }
 
   const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-old-home-"));
