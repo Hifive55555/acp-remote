@@ -376,6 +376,9 @@ export function Sidebar({
   api,
   onToast,
   width,
+  panelWidth,
+  overlay,
+  overlayMode,
   collapsed,
   autoCollapsed,
   expandable,
@@ -398,6 +401,12 @@ export function Sidebar({
   onToast: (text: string, error?: boolean) => void;
   /** Current width of the left sidebar (expanded or collapsed rail). */
   width: number;
+  /** Width of the expanded panel; in overlay mode the panel floats above the main area. */
+  panelWidth: number;
+  /** The expanded panel is floating over the conversation instead of taking layout width. */
+  overlay: boolean;
+  /** Narrow layout where expanded sidebars float above the conversation. */
+  overlayMode: boolean;
   /** Whether the left sidebar is collapsed (manually or to preserve the center). */
   collapsed: boolean;
   /** Collapsed automatically because the window does not fit both sidebars. */
@@ -519,7 +528,7 @@ export function Sidebar({
 
   return (
     <aside
-      className={`sidebar ${collapsed ? "collapsed" : "expanded"}`}
+      className={`sidebar ${collapsed ? "collapsed" : "expanded"} ${overlay ? "overlay" : ""} ${overlayMode ? "overlay-mode" : ""}`}
       style={{ width, minWidth: width }}
       aria-label={collapsed ? "左侧栏已收起" : "左侧栏"}
     >
@@ -530,7 +539,9 @@ export function Sidebar({
           title={
             !expandable
               ? "窗口宽度不足，无法展开左侧栏"
-              : autoCollapsed
+              : overlayMode
+                ? "展开左侧栏（覆盖在当前内容上）"
+                : autoCollapsed
                 ? "展开左侧栏（将自动收起右侧预览）"
                 : "展开左侧栏"
           }
@@ -545,7 +556,12 @@ export function Sidebar({
           <BrandMark size={17} />
         </div>
       </div>
-      <div className="sidebar-panel" aria-hidden={collapsed} inert={collapsed}>
+      <div
+        className="sidebar-panel"
+        style={{ width: panelWidth, minWidth: panelWidth }}
+        aria-hidden={collapsed}
+        inert={collapsed}
+      >
         <div className="sidebar-head">
           <div className="brand">
             <div className="brand-mark">

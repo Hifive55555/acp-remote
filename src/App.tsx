@@ -382,9 +382,20 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   }, [rightWidth]);
 
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const updateViewport = () => setViewportWidth(window.innerWidth);
+    updateViewport();
+    window.addEventListener("resize", updateViewport);
+    window.visualViewport?.addEventListener("resize", updateViewport);
+    // Browser zoom (Ctrl+= in Electron) changes the CSS viewport without
+    // always emitting a window resize; observing the root catches both.
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateViewport);
+    observer?.observe(document.documentElement);
+    return () => {
+      window.removeEventListener("resize", updateViewport);
+      window.visualViewport?.removeEventListener("resize", updateViewport);
+      observer?.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -721,6 +732,19 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       }),
     [viewportWidth, leftOpen, previewOpen, selected, rightWidth, sidebarFocus],
   );
+  const overlayOpen = layout.leftOverlay || layout.rightOverlay;
+
+  useEffect(() => {
+    if (!overlayOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector(".modal-overlay, .dropdown-menu, .conn-menu")) return;
+      if (layout.leftOverlay) setLeftOpen(false);
+      if (layout.rightOverlay) setPreviewOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [overlayOpen, layout.leftOverlay, layout.rightOverlay]);
 
   const toggleLeftSidebar = useCallback(() => {
     if (layout.leftCollapsed) {
@@ -817,13 +841,16 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         api={api}
         onToast={showToast}
         width={layout.leftWidth}
+        panelWidth={layout.leftPanelWidth}
+        overlay={layout.leftOverlay}
+        overlayMode={layout.overlayMode}
         collapsed={layout.leftCollapsed}
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
         onToggle={toggleLeftSidebar}
       />
 
-      <main className="main" id="main-content" tabIndex={-1}>
+      <main className="main" id="main-content" tabIndex={-1} inert={overlayOpen}>
         {selected ? (
           selectedMessagesLoaded ? (
             <ConversationView
@@ -870,9 +897,20 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         )}
       </main>
 
+      {overlayOpen ? (
+        <div
+          className="sidebar-overlay-mask"
+          aria-hidden="true"
+          onMouseDown={() => {
+            setLeftOpen(false);
+            setPreviewOpen(false);
+          }}
+        />
+      ) : null}
+
       {selected && (previewOpen || previewMountedId === selected.id) ? (
         <div
-          className={`preview-shell ${layout.rightVisible ? "open" : "collapsed"}`}
+          className={`preview-shell ${layout.rightVisible ? "open" : "collapsed"} ${layout.rightOverlay ? "overlay" : ""}`}
           style={{ width: layout.rightVisible ? layout.rightWidth : 0 }}
           aria-hidden={!layout.rightVisible}
           inert={!layout.rightVisible}

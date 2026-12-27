@@ -251,6 +251,33 @@ textarea {
     transform 0.18s ease,
     visibility 0s linear 0.18s;
 }
+/* Narrow layout: the expanded panel floats over the conversation and the rail
+   stays in flow so the sidebar can always be reopened. */
+.sidebar.overlay-mode {
+  /* Keep the collapse/expand rail above the mask and a floating preview so
+     both sidebars can still be switched from the rail. */
+  z-index: 46;
+}
+.sidebar.overlay {
+  overflow: visible;
+}
+.sidebar.overlay .sidebar-panel {
+  position: fixed;
+  inset: 0 auto 0 0;
+  height: 100%;
+  z-index: 45;
+  border-right: 1px solid var(--border);
+  border-radius: 0 14px 14px 0;
+  box-shadow: var(--shadow-lg);
+}
+.sidebar-overlay-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+  animation: fade 0.14s ease;
+}
 .sidebar-expand-btn {
   width: 32px;
   height: 32px;
@@ -1065,7 +1092,8 @@ textarea {
 /* Main --------------------------------------------------------------------- */
 .main {
   flex: 1;
-  min-width: 0;
+  /* Keep the conversation column readable instead of letting flex squeeze it. */
+  min-width: 560px;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -3925,6 +3953,20 @@ body.preview-tree-resizing {
 }
 .preview-shell.collapsed {
   pointer-events: none;
+}
+.preview-shell.overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  z-index: 45;
+  border-radius: 14px 0 0 14px;
+  box-shadow: var(--shadow-lg);
+}
+.preview-shell.overlay .preview-sidebar {
+  border-left: 1px solid var(--border);
+  box-shadow: none;
 }
 .preview-shell .preview-sidebar {
   transition:
