@@ -20,6 +20,8 @@ files:
 extraResources:
   - from: host/host.mjs
     to: host/host.mjs
+  - from: build/icon.png
+    to: icon.png
   - from: electron/lib/plugin-host.mjs
     to: plugin-host/plugin-host.mjs
   - from: electron/lib/plugin-protocol.mjs

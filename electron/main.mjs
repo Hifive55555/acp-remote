@@ -44,6 +44,10 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(__dirname);
+/** Packaged builds ship the icon as an extra resource; dev uses the repo asset. */
+const windowIcon = app.isPackaged
+  ? join(process.resourcesPath, "icon.png")
+  : join(projectRoot, "build", "icon.png");
 /** Vite dev server URL in development; absent in packaged builds. */
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || null;
 
@@ -126,6 +130,7 @@ function createWindow() {
     minHeight: 640,
     show: false,
     title: "ACP Remote",
+    icon: windowIcon,
     backgroundColor: "#f7f7f5",
     autoHideMenuBar: true,
     webPreferences: {

@@ -59,8 +59,42 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 - **Windows x64**：`acp-remote-<版本>-win-x64-setup.exe`（NSIS 安装包）。当前没有代码签名，首次运行 SmartScreen 可能提示“未知发布者”，选择“仍要运行”即可。
 - **Linux x64**：`acp-remote-<版本>-linux-x86_64.AppImage`（`chmod +x` 后直接运行）或 `acp-remote-<版本>-linux-amd64.deb`（`sudo apt install ./acp-remote-<版本>-linux-amd64.deb`）。
 - 下载服务器按通道提供目录：`https://api.hi55555.cn/dl/acp-remote/stable/`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/beta/`（预发布版）。
+- **APT 源**：`https://api.hi55555.cn/dl/acp-remote/apt/stable`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/apt/beta`（最新版，含预发布）。
 
-安装包不包含 Harness、插件或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness 命令（例如 `dsh`），并在应用内「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。下载目录同时提供 `SHA256SUMS.txt` 校验文件。
+安装包不包含 Harness、插件或 Node.js；Windows 上使用本机模式前请先安装想用的 Harness 命令（例如 `dsh`），并在应用内「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH / Codex / Claude / Antigravity）。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。
+
+**Linux APT 安装**
+
+```sh
+curl -fsSL https://api.hi55555.cn/dl/acp-remote/apt/acp-remote-archive-keyring.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/acp-remote-archive-keyring.gpg
+
+# stable 与 beta 二选一；当前尚无正式版，stable 仓库尚未生成
+echo "deb [signed-by=/usr/share/keyrings/acp-remote-archive-keyring.gpg] https://api.hi55555.cn/dl/acp-remote/apt/stable stable main" \
+  | sudo tee /etc/apt/sources.list.d/acp-remote.list
+sudo apt update
+sudo apt install acp-remote
+```
+
+`beta` 通道把上面命令行里的 `apt/stable stable` 换成 `apt/beta beta`。`beta` 始终包含最新版本，`stable` 只包含正式版。
+
+**校验下载**
+
+发布密钥 UID 为 `ACP Remote Release <acp-remote@hi55555.cn>`，指纹：
+
+```text
+4726 C98F 6EBD C4BF 3611  75EA 1ABA 6E42 C6EF FF46
+```
+
+公钥保存在 [signing/acp-remote-archive-keyring.asc](signing/acp-remote-archive-keyring.asc)，也会随 Release 发布。下载 `SHA256SUMS.txt`、`SHA256SUMS.txt.asc` 与待校验文件到同一目录后：
+
+```sh
+gpg --import acp-remote-archive-keyring.asc
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+```
+
+AppImage 另有分离签名 `*.AppImage.asc`；APT 仓库的 `InRelease` / `Release.gpg` 也用同一把密钥签名。详见 [signing/README.md](signing/README.md)。
 
 ### 界面语言
 
@@ -299,7 +333,10 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/plugins.mjs` / `plugin-host.mjs` / `plugin-protocol.mjs` / `plugin-market.mjs` | 最小插件系统：插件发现、启停、扩展宿主进程、设置页/面板/侧栏与密钥调用、插件贡献 Harness 的归一化与密钥解析、插件市场下载与更新 |
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
+| `scripts/build-apt-repo.sh` | 为单个 `.deb` 生成并签名 APT 仓库 tarball（release workflow 调用） |
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
+| `deploy/acp-remote-downloads/` | 下载站同步服务：镜像 GitHub Releases、切换 stable/beta 链接、发布 APT 仓库与签名公钥 |
+| `signing/` | 发布公钥、指纹、下载物与 APT 仓库的签名验证说明 |
 | `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.5.0）：分帧、消息、方法、能力协商、插件 Harness 同步与兼容规则 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
@@ -349,9 +386,10 @@ node --test tests/harness-market.test.mjs
   git push origin v0.1.0-beta.1
   ```
 
-  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml` 和 `SHA256SUMS.txt`。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）。
+  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml`、带 GPG 签名的 `SHA256SUMS.txt`、AppImage `.asc` 签名、APT 仓库 tarball 和发布公钥。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）；正式版会同时生成 `stable` 和 `beta` 两个 APT 仓库，预发布版只生成 `beta`。
 - **版本管理**：应用版本号以 `package.json` 的 `version` 为准，构建时写入安装包和 `app-update.yml`，发布 tag 必须与之一致（`v` 前缀）。目前没有自动递增版本号或自动生成变更日志的工具，发布前手动修改 `version`、提交、打 tag 并推送。版本号中是否带 `-` 决定应用使用 `beta` 还是 `stable` 更新通道。
 - **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查更新服务器；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。更新清单和安装包来自 `https://api.hi55555.cn/dl/acp-remote/<通道>/`，构建时 `publish` 配置为 generic provider；服务器上的 `acp-remote-downloads.timer` 每 5 分钟把 GitHub Release 的新产物同步到该目录。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
+- **发布签名**：GPG 签名密钥只存在于 GitHub Actions Secret（`GPG_PRIVATE_KEY`、`GPG_PASSPHRASE`）和仓库外的离线备份中，公钥与验证方式见 [signing/README.md](signing/README.md)。签名密钥丢失或过期时按该文件的轮换步骤处理。
 - 当前构建未做 Windows 代码签名。
 
 ## 已知边界
