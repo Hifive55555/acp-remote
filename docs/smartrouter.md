@@ -2,6 +2,7 @@
 
 > 状态：实验性实现，针对 SmartRouter 2.5.0 网关的 `cf2.` Key、REST `/v1/*` 与 WebSocket `/v1/ws` 协议。
 > 插件源码在独立仓库 `acp-remote-extensions` 的 `plugins/official-smartrouter/`，通过 `extension.hi55555.cn` 插件市场分发。
+> SmartRouter 0.3.4 要求 ACP Remote `>=0.1.0-beta.3`：会话收编、删除归档和连接作用域依赖该版本起提供的 `pluginConnectionId`、`conversation.deleted` 会话快照与 `pluginWorkspacePinned` 接口；更早的内核会在插件市场中把该插件标记为不兼容并拒绝安装/加载。
 
 ## 它解决什么问题
 
@@ -102,13 +103,23 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **协议版本依赖**：直接依赖 SmartRouter 2.5.0 的 REST/WS 帧格式，网关升级后可能需要同步适配。
 - **许可证**：SmartRouter 是 AGPL-3.0；这里按协议独立实现客户端。插件/适配器由独立仓库 `acp-remote-extensions` 分发，其许可由该仓库单独声明。
 
+### 尚未接入的接口
+
+对照 ACP Remote `0.1.0-beta.3` 与当前 SmartRouter 2.5.0 协议，以下接口/能力尚未接入（不影响基本收发消息，但属于已知缺口）：
+
+- **侧栏上下文与标题栏操作**：侧栏 `render` 未使用 `input.context.selectedHarness`，卡片、额度和「新建会话」只跟随连接栏当前连接，不随选中会话所属 SmartRouter 连接变化；也未使用 `headerActions`，「详情」仍在卡片底部按钮里。
+- **插件事件与回写**：只订阅 `conversation.deleted`；未处理 `conversation.renamed`，在 ACP Remote 重命名关联会话不会调用 SmartRouter `PUT /v1/sessions/:id` 回写标题；未订阅 `turn.*`/`message.completed`，外部新消息和额度不会在回合结束时自动刷新（依赖侧栏刷新、连接切换和 5 分钟轮询）。`ctx.effect`、`ctx.conversations.rename` 未使用。
+- **ACP 能力**：适配器不发布 `available_commands_update`（`/` 菜单没有 Harness 原生命令）、`usage_update`（无会话级 token/上下文用量）、`config_option_update`、`current_mode_update`、`plan`（计划/待办），也不发 `elicitation/create`（没有表单提问卡片；权限请求固定为允许/拒绝）；未提供 ACP 模式（`availableModes`/`session/set_mode`，Host 当前也只支持配置项）；`promptCapabilities` 全为 `false`（不支持图片/音频/PDF 附件，文本附件由 Host 回退为文本块）；忽略 `session/new` 的 `mcpServers`（A 侧 bridge MCP 工具不可用于 SmartRouter 会话）；历史转换只覆盖 text/thinking/tool_use/tool_result/error，插件同步时单会话最多取 5 页 × 200 条（1000 条），适配器 `session/load` 最多 5 页 × 500 条（2500 条）。
+- **SmartRouter 网关接口**：`renameSession` 未接入（同上）；`setFolder` 未接入，不能在 ACP Remote 绑定/改绑项目本机文件夹；新建会话不能选择或创建项目（复用项目列表第一项，没有项目时创建默认 `SmartRouter` 项目），也不能选择对话类型（自动选第一个就绪的 Claude/Codex/Antigravity）；已保存的连接没有删除入口；没有已归档会话的查看/恢复入口。
+- **运行范围**：插件自动镜像和新建关联会话只在本机 Host；其他 Host 用「新对话」手工创建的 SmartRouter 会话可以被收编并保留 Host/工作区、删除时归档，但不会被自动镜像。关联会话同步、额度刷新和「新建会话」只针对连接栏当前连接；`supportsOnlyA: false`。
+
 ## 测试
 
 ```sh
 node --test --test-concurrency=1 tests/smartrouter.test.mjs
 ```
 
-覆盖：`cf2.` Key 解析、ACP 会话与流式/工具/权限/取消、插件只凭 Key 保存配置（设置页）、会话同步与历史导入、按 SmartRouter 项目绑定解析本机工作区（网关 `localFolder` + Linux `linux-folders.json` + 回退路径）、从「新对话」创建的会话被收编并保留工作区/标题、旧重复镜像清理、删除关联会话后归档 SmartRouter 会话且同步不会重新导入、会话模型/思考强度/权限模式选项在 `chat.send` 中生效、多个 SmartRouter 连接保存与连接栏切换（同一时间一个 active）、面板只显示额度与香蕉黄主题、从已构建插件市场安装。测试从 `ACP_REMOTE_SMARTROUTER_PLUGIN_DIR` 或同级 `acp-remote-extensions-smartrouter` 目录解析插件源码；找不到时相关用例跳过。插件 0.3.4 起不再包含旧版 ACP Remote 内核的兼容逻辑（旧内核下不会收编「新对话」会话，删除事件也不带会话快照），需搭配本仓库分支的新内核运行。
+覆盖：`cf2.` Key 解析、ACP 会话与流式/工具/权限/取消、插件只凭 Key 保存配置（设置页）、会话同步与历史导入、按 SmartRouter 项目绑定解析本机工作区（网关 `localFolder` + Linux `linux-folders.json` + 回退路径）、从「新对话」创建的会话被收编并保留工作区/标题、旧重复镜像清理、删除关联会话后归档 SmartRouter 会话且同步不会重新导入、会话模型/思考强度/权限模式选项在 `chat.send` 中生效、多个 SmartRouter 连接保存与连接栏切换（同一时间一个 active）、面板只显示额度与香蕉黄主题、从已构建插件市场安装、旧内核（`0.1.0-beta.1`/`0.1.0-beta.2`）拒绝安装 0.3.4。测试从 `ACP_REMOTE_SMARTROUTER_PLUGIN_DIR` 或同级 `acp-remote-extensions-smartrouter` 目录解析插件源码；找不到时相关用例跳过。插件 0.3.4 起不再包含旧版 ACP Remote 内核的兼容逻辑，要求 ACP Remote `>=0.1.0-beta.3`（更早内核会在插件市场中标记为不兼容并拒绝安装）。
 
 真实 SmartRouter 验收建议：
 

@@ -347,7 +347,7 @@ export default async function activate(ctx) {
 
 ### 4.10 插件市场上的 SmartRouter 插件：`official.smartrouter`
 
-该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 接入 ACP Remote：
+该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 接入 ACP Remote。SmartRouter 0.3.4 要求 ACP Remote `>=0.1.0-beta.3`（会话收编、删除归档和连接作用域依赖该版本起的新内核接口；旧内核会在插件市场中看到它不兼容并被拒绝安装）：
 
 - 在「设置 → 插件 → SmartRouter → 设置」中添加/校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；面板只展示额度，不包含 Key 表单；项目、会话、可用对话类型与额度自动拉取；
 - 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的香蕉黄图标，点击切换当前连接；工作区、侧栏卡片和额度面板随当前连接切换；
@@ -358,7 +358,7 @@ export default async function activate(ctx) {
 - 左侧栏卡片只展示当前连接的额度，面板只展示额度；侧栏「配置」使用 `openSettings: true` 直接打开设置页；会话的模型、思考强度、权限模式选项会随 `chat.send` 发送；
 - 主题色为香蕉黄（连接栏图标、侧栏卡片与面板 `accent`）。
 
-关联会话不会立即启动 Harness，首次发送消息或切换会话选项时才按需恢复 SmartRouter 原生会话。限制（同一时间只连接一个 SmartRouter 网关、仅本机 Host 的关联会话、外部新消息按刷新周期同步、协议版本依赖、`supportsOnlyA: false` 等）与验收步骤见 [smartrouter.md](smartrouter.md)。
+关联会话不会立即启动 Harness，首次发送消息或切换会话选项时才按需恢复 SmartRouter 原生会话。限制（同一时间只连接一个 SmartRouter 网关、自动镜像/新建关联会话仅本机 Host、其他 Host 手动新建的会话可被收编、外部新消息按刷新周期同步、协议版本依赖、`supportsOnlyA: false` 等）与尚未接入的接口清单、验收步骤见 [smartrouter.md](smartrouter.md)。
 
 ### 4.11 官方 Harness 插件
 
