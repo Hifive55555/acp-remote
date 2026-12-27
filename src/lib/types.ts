@@ -478,6 +478,7 @@ export type PluginInfo = {
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
+  pets?: PluginPetMeta[];
   connections?: PluginConnectionMeta[];
   settings?: PluginPanelMeta[];
   themes?: PluginThemePack[];
@@ -509,6 +510,35 @@ export type PluginSidebarMeta = {
   id: string;
   title: string;
   description?: string;
+};
+
+/** Metadata for a desktop pet contributed through ctx.pets.register. */
+export type PluginPetMeta = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+/** A button shown in a desktop pet's speech bubble. */
+export type PluginPetAction = {
+  id: string;
+  label: string;
+};
+
+/**
+ * Declarative view returned by a desktop pet's `render(input)`. The renderer
+ * is deliberately tolerant: unknown fields are ignored and invalid images,
+ * actions, or styling values are dropped before rendering.
+ */
+export type PluginPetView = {
+  title?: string;
+  emoji?: string;
+  /** Base64 data URL (`data:image/(png|jpeg|webp|gif|svg+xml);base64,...`). */
+  image?: string;
+  speech?: string;
+  accent?: string;
+  actions?: PluginPetAction[];
+  hidden?: boolean;
 };
 
 export type PluginConnectionMeta = {

@@ -388,6 +388,16 @@ export function PluginSettingsPage({
                         })}
                       </div>
                     ) : null}
+                    {plugin.pets?.length ? (
+                      <div className="plugin-desc">
+                        {t("Contributed pets: {pets}", {
+                          pets: joinNames(
+                            plugin.pets.map((pet) => pet.title || pet.id),
+                            locale,
+                          ),
+                        })}
+                      </div>
+                    ) : null}
                     {plugin.error ? (
                       <div className="plugin-error" role="alert">
                         <AlertTriangle size={12} />

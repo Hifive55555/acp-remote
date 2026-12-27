@@ -4428,6 +4428,23 @@ export class Controller extends EventEmitter {
     return this.pluginManager.sidebarAction(pluginId, sidebarId, action, input);
   }
 
+  async renderPet(pluginId, petId, input) {
+    return this.pluginManager.renderPet(pluginId, petId, input);
+  }
+
+  async petAction(pluginId, petId, action, input) {
+    return this.pluginManager.petAction(pluginId, petId, action, input);
+  }
+
+  // IPC-facing names follow the other renderPlugin*/plugin*Action proxies.
+  async renderPluginPet(pluginId, petId, input) {
+    return this.renderPet(pluginId, petId, input);
+  }
+
+  async pluginPetAction(pluginId, petId, action, input) {
+    return this.petAction(pluginId, petId, action, input);
+  }
+
   async renderPluginConnections(pluginId, connectionId, input) {
     return this.pluginManager.renderConnections(pluginId, connectionId, input);
   }

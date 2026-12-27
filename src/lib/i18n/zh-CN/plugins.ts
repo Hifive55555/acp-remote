@@ -85,6 +85,13 @@ const messages: Record<string, string> = {
   // PluginVisuals
   "No share data yet": "暂无占比数据",
   "Largest share": "最高占比",
+
+  // PetOverlay / plugin cards
+  "Desktop pets": "桌宠",
+  "Desktop pet": "桌宠",
+  "Interact with {title}": "与 {title} 互动",
+  "Actions for {title}": "{title} 的操作",
+  "Contributed pets: {pets}": "贡献的桌宠：{pets}",
 };
 
 export default messages;

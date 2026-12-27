@@ -51,6 +51,7 @@ export default {
   "Only http or https links can be opened": "只允许打开 http 或 https 链接",
   "Paging options are missing limit": "分页参数缺少 limit",
   "panel ID": "面板 ID",
+  "pet ID": "桌宠 ID",
   "pairing arguments": "配对参数",
   "pairing code": "配对码",
   "pairing confirmation arguments": "配对确认参数",

@@ -298,6 +298,14 @@ function registerIpc() {
     const { pluginId, sidebarId, action, input } = validatePluginActionPayload(payload, { kind: "sidebar" });
     return controller.pluginSidebarAction(pluginId, sidebarId, action, input);
   });
+  handle("plugin:pet", (payload) => {
+    const { pluginId, petId, input } = validatePluginViewPayload(payload, "pet");
+    return controller.renderPluginPet(pluginId, petId, input);
+  });
+  handle("plugin:petAction", (payload) => {
+    const { pluginId, petId, action, input } = validatePluginActionPayload(payload, { kind: "pet" });
+    return controller.pluginPetAction(pluginId, petId, action, input);
+  });
   handle("plugin:connections", (payload) => {
     const { pluginId, connectionId, input } = validatePluginViewPayload(payload, "connection");
     return controller.renderPluginConnections(pluginId, connectionId, input);

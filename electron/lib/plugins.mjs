@@ -44,6 +44,7 @@ import {
   MAX_PLUGIN_HARNESS_FILES,
   MAX_PLUGIN_HARNESS_FILE_BYTES,
   MAX_PLUGIN_HARNESS_TOTAL_BYTES,
+  MAX_PLUGIN_PETS,
   NPM_PACKAGE_SPEC_RE,
   PLUGIN_API_VERSION,
   PLUGIN_EVENT_SET,
@@ -68,6 +69,7 @@ export {
   MAX_PLUGIN_HARNESS_FILES,
   MAX_PLUGIN_HARNESS_FILE_BYTES,
   MAX_PLUGIN_HARNESS_TOTAL_BYTES,
+  MAX_PLUGIN_PETS,
 };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -865,6 +867,43 @@ function normalizePluginThemes(rawThemes) {
   return { themes, error: null };
 }
 
+/**
+ * Validate desktop pet metadata returned by the extension host. The host
+ * already validates `ctx.pets.register` contributions; this second pass keeps
+ * the main process safe if a host message is malformed and enforces the
+ * per-plugin cap. The view returned by `pet.render` stays declarative and is
+ * sanitized again in the renderer before it reaches the DOM.
+ */
+function normalizePluginPets(rawPets) {
+  const list = Array.isArray(rawPets) ? rawPets : [];
+  if (list.length > MAX_PLUGIN_PETS) {
+    return {
+      pets: [],
+      error: t("Plugin pet count exceeds the limit of {max}", { max: MAX_PLUGIN_PETS }),
+    };
+  }
+  const pets = [];
+  const seenIds = new Set();
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { pets: [], error: t("Plugin returned invalid pet data") };
+    }
+    if (typeof raw.id !== "string" || !raw.id) {
+      return { pets: [], error: t("Plugin returned invalid pet data") };
+    }
+    if (seenIds.has(raw.id)) {
+      return { pets: [], error: t("Duplicate pet id: {id}", { id: raw.id }) };
+    }
+    seenIds.add(raw.id);
+    pets.push({
+      id: raw.id,
+      title: typeof raw.title === "string" && raw.title ? raw.title : raw.id,
+      description: typeof raw.description === "string" ? raw.description : "",
+    });
+  }
+  return { pets, error: null };
+}
+
 /** Reset all harness contribution state on a plugin descriptor. */
 export function clearHarnessState(plugin) {
   if (!plugin || typeof plugin !== "object") return;
@@ -1268,6 +1307,7 @@ export class PluginManager {
           enabled: false,
           panels: [],
           sidebar: [],
+          pets: [],
           connections: [],
           settings: [],
           themes: [],
@@ -1312,6 +1352,7 @@ export class PluginManager {
         enabled: plugin.enabled,
         panels: (plugin.panels || []).map((panel) => ({ ...panel })),
         sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
+        pets: (plugin.pets || []).map((item) => ({ ...item })),
         connections: (plugin.connections || []).map((item) => ({ ...item })),
         settings,
         themes: (plugin.themes || []).map((theme) => ({
@@ -1774,6 +1815,53 @@ export class PluginManager {
     }
   }
 
+  async renderPet(pluginId, petId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof petId !== "string" || !petId) return { ok: false, error: t("Missing pet id") };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    try {
+      const view = await this.requestHost("pet.render", {
+        pluginId,
+        petId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: t("Plugin returned invalid pet data") };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async petAction(pluginId, petId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof petId !== "string" || !petId) return { ok: false, error: t("Missing pet id") };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    try {
+      const result = await this.requestHost("pet.action", {
+        pluginId,
+        petId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      // Pet actions are optional and mostly used as notifications; the
+      // renderer re-renders the pet view afterwards. Tolerate handlers that
+      // return nothing while still rejecting non-object payloads.
+      if (result === null || result === undefined) return { ok: true };
+      if (typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: t("Plugin returned an invalid action result") };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
   async renderConnections(pluginId, connectionId, input) {
     if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (typeof connectionId !== "string" || !connectionId) {
@@ -2201,6 +2289,7 @@ export class PluginManager {
       plugin.error = message;
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.pets = [];
       plugin.connections = [];
       plugin.settings = [];
       plugin.themes = [];
@@ -2231,6 +2320,7 @@ export class PluginManager {
         });
         plugin.panels = [];
         plugin.sidebar = [];
+        plugin.pets = [];
         plugin.connections = [];
         plugin.settings = [];
         plugin.themes = [];
@@ -2249,6 +2339,7 @@ export class PluginManager {
       // emit once it settles (or failActive will emit on failure).
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.pets = [];
       plugin.connections = [];
       plugin.settings = [];
       plugin.themes = [];
@@ -2303,6 +2394,7 @@ export class PluginManager {
       if (!plugin.valid) continue;
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.pets = [];
       plugin.connections = [];
       plugin.settings = [];
       plugin.themes = [];
@@ -2464,11 +2556,13 @@ export class PluginManager {
       const result = results.get(plugin.id);
       if (result && result.ok === true) {
         const themeResult = normalizePluginThemes(result.themes);
-        if (themeResult.error) {
+        const petResult = normalizePluginPets(result.pets);
+        if (themeResult.error || petResult.error) {
           plugin.status = "failed";
-          plugin.error = themeResult.error;
+          plugin.error = themeResult.error || petResult.error;
           plugin.panels = [];
           plugin.sidebar = [];
+          plugin.pets = [];
           plugin.connections = [];
           plugin.settings = [];
           plugin.themes = [];
@@ -2478,6 +2572,7 @@ export class PluginManager {
         plugin.status = "active";
         plugin.error = null;
         plugin.themes = themeResult.themes;
+        plugin.pets = petResult.pets;
         plugin.panels = Array.isArray(result.panels)
           ? result.panels
               .filter((panel) => panel && typeof panel.id === "string" && panel.id)
@@ -2521,6 +2616,7 @@ export class PluginManager {
         plugin.error = result?.error ? String(result.error) : t("Plugin host did not return a load result");
         plugin.panels = [];
         plugin.sidebar = [];
+        plugin.pets = [];
         plugin.connections = [];
         plugin.settings = [];
         plugin.themes = [];

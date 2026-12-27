@@ -16,6 +16,7 @@ import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
 import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
+import { PetOverlay } from "./components/PetOverlay";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -1229,6 +1230,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         </div>
       ) : null}
       </div>
+      <PetOverlay snapshot={snapshot} api={api} />
     </MarkdownFileLinkContext.Provider>
   );
 }
