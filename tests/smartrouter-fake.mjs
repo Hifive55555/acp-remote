@@ -142,6 +142,7 @@ export const FAKE_MODELS = {
 export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = "test-gw", behavior } = {}) {
   const projects = [];
   const sessions = new Map(); // id -> { id, project, provider, title, messages }
+  const assets = [];
   const running = new Set();
   const requests = [];
   const frames = [];
@@ -221,6 +222,7 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
     secret,
     projects,
     sessions,
+    assets,
     requests,
     frames,
     quotaRefreshCount: () => quotaRefreshCount,
@@ -231,14 +233,15 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
     },
     async close() {
       for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
+      if (server.listening) await new Promise((resolve) => server.close(() => resolve()));
     },
   };
 
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    const raw = Buffer.concat(chunks).toString("utf8");
+    const rawBuffer = Buffer.concat(chunks);
+    const raw = rawBuffer.toString("utf8");
     let body = {};
     if (raw) {
       try {
@@ -309,6 +312,22 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
       quota = { state: "available", fiveHourUsed: 25, sevenDayUsed: 60, fiveHourResetsAt: Date.now() + 3600_000, sevenDayResetsAt: Date.now() + 86400_000, at: Date.now() };
       return json(res, 200, quota);
     }
+    if (req.method === "POST" && path === "/v1/assets") {
+      // Raw byte upload: name/type travel in the query string, like SmartRouter 2.5.0.
+      const name = (url.searchParams.get("name") ?? "file").slice(0, 200) || "file";
+      const type = (url.searchParams.get("type") ?? "application/octet-stream").slice(0, 100);
+      if (!rawBuffer.length) return fail(res, 400, "EMPTY", "附件为空");
+      const isImage = /^image\/(png|jpeg|gif|webp)$/.test(type) && rawBuffer.length <= 5 * 1024 * 1024;
+      const asset = {
+        path: `/srv/smartrouter/assets/${isImage ? "images" : "files"}/${randomUUID()}-${name}`,
+        name,
+        size: rawBuffer.length,
+        mimeType: type,
+        kind: isImage ? "image" : "file",
+      };
+      assets.push(asset);
+      return json(res, 201, asset);
+    }
     if (req.method === "POST" && path === "/v1/sessions") {
       const project = projects.find((p) => p.projectId === String(body.projectId ?? ""));
       if (!project) return fail(res, 404, "NOT_FOUND", "项目不存在或不属于此 Key");
@@ -327,7 +346,12 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
         const start = Math.max(0, total - offset - limit);
         const end = Math.max(0, total - offset);
         const messages = session.messages.slice(start, end);
-        return json(res, 200, { messages, total, hasMore: start > 0 });
+        return json(res, 200, {
+          messages,
+          total,
+          hasMore: start > 0,
+          tokenUsage: session.tokenUsage ?? { used: 0, total: 0 },
+        });
       }
       if (!m[2] && req.method === "GET") {
         return json(res, 200, { sessionId: session.id, provider: session.provider, project: { path: session.project.path } });
@@ -445,6 +469,8 @@ export class FakeAcpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.notifications = [];
+    /** Every JSON-RPC notification from the adapter, including $/cancel_request. */
+    this.notificationLog = [];
     this.serverRequests = [];
     this.waiters = [];
     this.onServerRequest = null;
@@ -477,6 +503,7 @@ export class FakeAcpClient {
       else entry.resolve(msg.result);
       return;
     }
+    if (typeof msg.method === "string") this.notificationLog.push(msg);
     if (msg.method === "session/update") {
       this.notifications.push(msg.params);
       for (const waiter of [...this.waiters]) {

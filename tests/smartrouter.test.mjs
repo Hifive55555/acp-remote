@@ -375,13 +375,21 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.ok(sidebar.view.subtitle.includes("test-gw"), "sidebar shows the gateway name");
   assert.equal(sidebar.view.metrics, undefined, "sidebar does not show session/run/queue counts");
   assert.equal(sidebar.view.accent, "oklch(0.82 0.17 96)", "SmartRouter uses banana yellow");
-  assert.ok(
-    sidebar.view.actions?.some((action) => action.id === "new-session"),
-    "sidebar offers creating a SmartRouter session",
+  const newSessionAction = sidebar.view.actions?.find((action) => action.id === "new-session");
+  assert.equal(
+    newSessionAction?.openPanel,
+    "new-session",
+    "sidebar new-session button opens the new-session panel",
   );
   assert.ok(
-    sidebar.view.actions?.some((action) => action.openPanel === "smartrouter"),
-    "sidebar opens the quota panel",
+    !sidebar.view.actions?.some((action) => action.openPanel === "smartrouter"),
+    "the details action is no longer a bottom action",
+  );
+  const detailsHeaderAction = sidebar.view.headerActions?.find((action) => action.id === "details");
+  assert.deepEqual(
+    detailsHeaderAction,
+    { id: "details", label: "额度详情", icon: "info", openPanel: "smartrouter" },
+    "the quota details link lives in the sidebar header actions",
   );
   assert.ok(
     sidebar.view.actions?.some((action) => action.openSettings === true),
@@ -623,7 +631,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: false,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.3.4",
+    harnessLabel: "SmartRouter · 0.3.5",
     filesSide: "A",
     envAllow: "AB",
     workspaceLocal: workspaceB,
@@ -912,7 +920,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 
-  // SmartRouter 0.3.4 adopts new-chat conversations and archives deleted
+  // SmartRouter 0.3.5 adopts new-chat conversations and archives deleted
   // sessions through APIs introduced in ACP Remote 0.1.0-beta.3, so older
   // cores must treat the market entry as incompatible and refuse to install it.
   for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2"]) {
@@ -931,13 +939,13 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.3.4`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.3.5`);
     assert.ok(
       String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.3"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.3.4`);
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.3.5`);
     assert.ok(String(rejected.error).includes(">=0.1.0-beta.3"));
   }
 });

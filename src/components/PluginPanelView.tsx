@@ -157,6 +157,10 @@ export function PluginPanelView({
             ? await api.pluginSettingsAction(pluginId, panelId, action, input)
             : await api.pluginPanelAction(pluginId, panelId, action, input);
         if (!result.ok) return result.error || "保存失败";
+        if (result.conversationId && onConversationOpen) {
+          onConversationOpen(result.conversationId);
+          return null;
+        }
         setFormResetKey((key) => key + 1);
         await load(input);
         onActionComplete?.();
@@ -165,7 +169,7 @@ export function PluginPanelView({
         return err instanceof Error ? err.message : String(err);
       }
     },
-    [api, pluginId, panelId, input, load, onActionComplete, kind],
+    [api, pluginId, panelId, input, load, onActionComplete, onConversationOpen, kind],
   );
 
   const runPanelAction = useCallback(

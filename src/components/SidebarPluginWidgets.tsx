@@ -1,6 +1,15 @@
 import { AlertTriangle, ChevronDown, ChevronRight, Info, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { finishedConversationIds, runningConversationIds } from "../lib/plugin-sidebar";
 import type {
   AppSnapshot,
   PluginInfo,
@@ -209,6 +218,29 @@ export function SidebarPluginWidgets({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entrySignature, api, refreshToken, selectedHarness]);
 
+  // Streaming snapshots change several times per second while a turn runs.
+  // Track only which conversations are running so the effect below runs when a
+  // turn starts or finishes, not for every streamed message chunk.
+  const runningIds = useMemo(
+    () => runningConversationIds(snapshot.conversations),
+    [snapshot.conversations],
+  );
+  const runningIdsKey = runningIds.join("\u0000");
+  const previousRunningIds = useRef<string[]>([]);
+
+  useEffect(() => {
+    const finished = finishedConversationIds(previousRunningIds.current, snapshot.conversations);
+    previousRunningIds.current = runningIds;
+    // Refresh once when a turn ends so plugin cards pick up synced history,
+    // usage and quota. Message chunks that keep the same running IDs do nothing.
+    if (finished.length > 0 && entries.length > 0) {
+      void refresh();
+    }
+    // `runningIdsKey` only changes when a conversation enters or leaves the
+    // running set, which is what we want to react to here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningIdsKey, entries.length, refresh]);
+
   useEffect(() => {
     const onSettingsChanged = () => {
       void refresh();
@@ -252,7 +284,7 @@ export function SidebarPluginWidgets({
         pluginId,
         sidebarId,
         { type: "action", id: action.id },
-        {},
+        { context: { selectedHarness } },
       );
       if (!result.ok) {
         setViews((current) => ({
