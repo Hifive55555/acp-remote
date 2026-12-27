@@ -187,6 +187,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [sidebarFocus, setSidebarFocus] = useState<SidebarFocus>(() =>
     localStorage.getItem("acp-remote-sidebar-focus") === "right" ? "right" : "left",
   );
+  const [sidebarSearchToken, setSidebarSearchToken] = useState(0);
   const [rightWidth, setRightWidth] = useState(() => {
     const saved = Number(localStorage.getItem("acp-remote-preview-width"));
     return Number.isFinite(saved) && saved > 0 ? saved : PREVIEW_DEFAULT_WIDTH;
@@ -195,6 +196,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [fullscreenSidebar, setFullscreenSidebar] = useState<FullscreenSidebar>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previousFullscreenSidebar = useRef<FullscreenSidebar>(null);
+  const skipSidebarFocusRef = useRef(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -820,6 +822,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     const previous = previousFullscreenSidebar.current;
     previousFullscreenSidebar.current = activeSidebar;
     if (!layout.narrow || previous === activeSidebar) return;
+    if (skipSidebarFocusRef.current) {
+      skipSidebarFocusRef.current = false;
+      return;
+    }
     const shell = shellRef.current;
     const selector = activeSidebar === "left"
       ? ".sidebar-collapse-btn"
@@ -852,6 +858,18 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       setLeftOpen(false);
     }
   }, [layout.leftCollapsed, layout.narrow]);
+
+  const openSidebarSearch = useCallback(() => {
+    if (layout.narrow) {
+      // The search field owns focus once the sidebar opens.
+      if (layout.fullscreenSidebar !== "left") skipSidebarFocusRef.current = true;
+      setFullscreenSidebar("left");
+    } else {
+      setSidebarFocus("left");
+      setLeftOpen(true);
+    }
+    setSidebarSearchToken((token) => token + 1);
+  }, [layout.narrow, layout.fullscreenSidebar]);
 
   const togglePreview = useCallback(() => {
     if (layout.narrow) {
@@ -962,6 +980,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
         onToggle={toggleLeftSidebar}
+        onSearch={openSidebarSearch}
+        searchFocusToken={sidebarSearchToken}
         pluginUpdateCount={pluginUpdateCount}
       />
 

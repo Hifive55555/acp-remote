@@ -11,12 +11,14 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Server,
   Settings,
   Sun,
   Trash2,
   Unplug,
   Wifi,
+  X,
 } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -29,6 +31,7 @@ import type {
 } from "../lib/types";
 import {
   WORKSPACE_SESSION_PAGE_SIZE,
+  filterConversationsByQuery,
   groupConversationsByWorkspace,
   harnessTone,
   statusLabel,
@@ -389,6 +392,8 @@ export function Sidebar({
   autoCollapsed,
   expandable,
   onToggle,
+  onSearch,
+  searchFocusToken,
   pluginUpdateCount,
 }: {
   snapshot: AppSnapshot;
@@ -417,6 +422,10 @@ export function Sidebar({
   /** Whether expanding the sidebar can still preserve the center width. */
   expandable: boolean;
   onToggle: () => void;
+  /** Open the sidebar and place focus in the conversation search field. */
+  onSearch: () => void;
+  /** Incremented by the parent when the collapsed rail's search button is used. */
+  searchFocusToken: number;
   pluginUpdateCount: number;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
@@ -525,10 +534,6 @@ export function Sidebar({
         : conversations,
     [conversations, pluginScope],
   );
-  const localGroups = useMemo(
-    () => groupConversationsByWorkspace(scopedConversations, profiles),
-    [scopedConversations, profiles, locale],
-  );
   const profilesById = useMemo(() => {
     const map = new Map<string, ServerProfile>();
     for (const profile of profiles) map.set(profile.id, profile);
@@ -542,9 +547,53 @@ export function Sidebar({
   // User-raised visible-session counts per workspace. An absent key means the
   // default page; the selected/active conversations are revealed on top of it.
   const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>({});
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingSearchFocus = useRef(false);
+  const lastSearchToken = useRef(searchFocusToken);
   const toggle = useCallback(
     (key: string) => setGroupCollapsed((prev) => ({ ...prev, [key]: !prev[key] })),
     [],
+  );
+
+  useEffect(() => {
+    if (searchFocusToken === lastSearchToken.current) return;
+    lastSearchToken.current = searchFocusToken;
+    pendingSearchFocus.current = true;
+    setSearchOpen(true);
+    setSearchFocusRequest((token) => token + 1);
+  }, [searchFocusToken]);
+
+  useEffect(() => {
+    if (!pendingSearchFocus.current || collapsed || !searchOpen) return;
+    pendingSearchFocus.current = false;
+    const input = searchInputRef.current;
+    input?.focus();
+    input?.select();
+  }, [collapsed, searchOpen, searchFocusRequest]);
+
+  const requestSearchFocus = useCallback(() => {
+    pendingSearchFocus.current = true;
+    setSearchOpen(true);
+    setSearchFocusRequest((token) => token + 1);
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    pendingSearchFocus.current = false;
+    setSearchQuery("");
+    setSearchOpen(false);
+  }, []);
+
+  const searching = searchQuery.trim().length > 0;
+  const filteredConversations = useMemo(
+    () => filterConversationsByQuery(scopedConversations, searchQuery),
+    [scopedConversations, searchQuery],
+  );
+  const localGroups = useMemo(
+    () => groupConversationsByWorkspace(filteredConversations, profiles),
+    [filteredConversations, profiles, locale],
   );
 
   return (
@@ -554,25 +603,79 @@ export function Sidebar({
       aria-label={collapsed ? t("Sidebar collapsed") : t("Sidebar")}
     >
       <div className="sidebar-rail" aria-hidden={!collapsed} inert={!collapsed}>
-        <button
-          type="button"
-          className="icon-btn sidebar-expand-btn"
-          title={
-            !expandable
-              ? t("Window is too narrow to expand the sidebar")
-              : autoCollapsed
-                ? t("Expand sidebar (the preview will collapse automatically)")
-                : t("Expand sidebar")
-          }
-          aria-label={t("Expand sidebar")}
-          aria-expanded={false}
-          disabled={!expandable}
-          onClick={onToggle}
-        >
-          <PanelLeftOpen size={16} />
-        </button>
-        <div className="sidebar-rail-mark" aria-hidden="true">
-          <BrandMark size={17} />
+        <div className="sidebar-rail-top">
+          <div className="sidebar-rail-mark" aria-hidden="true">
+            <BrandMark size={17} />
+          </div>
+          <button
+            type="button"
+            className="icon-btn sidebar-expand-btn"
+            title={
+              !expandable
+                ? t("Window is too narrow to expand the sidebar")
+                : autoCollapsed
+                  ? t("Expand sidebar (the preview will collapse automatically)")
+                  : t("Expand sidebar")
+            }
+            aria-label={t("Expand sidebar")}
+            aria-expanded={false}
+            disabled={!expandable}
+            onClick={onToggle}
+          >
+            <PanelLeftOpen size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn sidebar-rail-new"
+            title={t("New conversation")}
+            aria-label={t("New conversation")}
+            disabled={onlineCount === 0 || busy}
+            onClick={() => actions.newConversation()}
+          >
+            <Plus size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn sidebar-rail-search"
+            title={t("Search conversations")}
+            aria-label={t("Search conversations")}
+            onClick={onSearch}
+          >
+            <Search size={16} />
+          </button>
+        </div>
+        <div className="sidebar-rail-bottom">
+          <button
+            type="button"
+            className="icon-btn sidebar-rail-settings"
+            title={
+              pluginUpdateCount > 0
+                ? pluginUpdateCount === 1
+                  ? t("Settings (1 plugin update available)")
+                  : t("Settings ({count} plugin updates available)", {
+                      count: pluginUpdateCount,
+                    })
+                : t("Settings")
+            }
+            aria-label={t("Settings")}
+            onClick={() => actions.openSettings()}
+          >
+            <Settings size={16} />
+            {pluginUpdateCount > 0 ? (
+              <span className="sidebar-rail-badge" aria-hidden="true">
+                {pluginUpdateCount > 9 ? "9+" : pluginUpdateCount}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            className="icon-btn sidebar-rail-theme"
+            onClick={actions.toggleTheme}
+            title={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+            aria-label={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+          >
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
         </div>
       </div>
       <div
@@ -592,6 +695,20 @@ export function Sidebar({
             </div>
           </div>
           <div className="sidebar-head-actions">
+            <button
+              type="button"
+              className="icon-btn sidebar-search-btn"
+              title={t("Search conversations")}
+              aria-label={t("Search conversations")}
+              aria-expanded={searchOpen}
+              aria-controls="sidebar-search-input"
+              onClick={() => {
+                if (searchOpen) closeSearch();
+                else requestSearchFocus();
+              }}
+            >
+              <Search size={15} />
+            </button>
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"
@@ -718,24 +835,72 @@ export function Sidebar({
           ) : null}
         </div>
 
+        {searchOpen ? (
+          <div className="sidebar-search">
+            <Search size={13} aria-hidden="true" />
+            <input
+              id="sidebar-search-input"
+              ref={searchInputRef}
+              type="search"
+              className="sidebar-search-input"
+              placeholder={t("Search conversations…")}
+              aria-label={t("Search conversations")}
+              value={searchQuery}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (searchQuery) setSearchQuery("");
+                else closeSearch();
+              }}
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                className="icon-btn"
+                title={t("Clear search")}
+                aria-label={t("Clear search")}
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <X size={13} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="chat-list">
           {localGroups.length === 0 ? (
-            <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
-              <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
-              <div>{t("No conversations yet")}</div>
-              <div style={{ marginTop: 2 }}>
-                {t("Connect to Local or a server, then click “New conversation”")}
+            searching ? (
+              <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
+                <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+                <div>{t("No matching conversations")}</div>
               </div>
-            </div>
+            ) : (
+              <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
+                <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+                <div>{t("No conversations yet")}</div>
+                <div style={{ marginTop: 2 }}>
+                  {t("Connect to Local or a server, then click “New conversation”")}
+                </div>
+              </div>
+            )
           ) : (
             localGroups.map((group) => {
               const key = `local:${group.key}`;
-              const isCollapsed = Boolean(groupCollapsed[key]);
+              const isCollapsed = !searching && Boolean(groupCollapsed[key]);
               const baseline = workspaceSessionWatermark(group.conversations, selectedId);
-              const watermark = Math.max(baseline, sessionWatermarks[group.key] ?? 0);
+              const watermark = searching
+                ? group.conversations.length
+                : Math.max(baseline, sessionWatermarks[group.key] ?? 0);
               const visibleConversations = group.conversations.slice(0, watermark);
               const hiddenCount = group.conversations.length - visibleConversations.length;
-              const canCollapse = group.conversations.length > baseline;
+              const canCollapse = !searching && group.conversations.length > baseline;
               const targetOnline = group.profileId
                 ? connections.some(
                     (item) => item.profileId === group.profileId && item.status === "online",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   WORKSPACE_SESSION_AUTO_MAX,
   WORKSPACE_SESSION_PAGE_SIZE,
+  filterConversationsByQuery,
   groupConversationsByWorkspace,
   groupSharedConversations,
   workspaceSessionWatermark,
@@ -93,6 +94,61 @@ test("sidebar sessions: workspace groups carry the host and file side for the ad
   );
   assert.equal(local[0].profileId, "local");
   assert.equal(local[0].filesSide, "A");
+});
+
+test("sidebar search: filters conversations by title, workspace, host, and Harness", () => {
+  const items = [
+    conversation("alpha", {
+      title: "Fix login bug",
+      hostName: "devbox",
+      harnessLabel: "DSH · 1.0",
+      harnessKind: "dsh",
+    }),
+    conversation("beta", {
+      title: "Polish sidebar",
+      workspaceLocal: "/home/me/design",
+      hostName: "studio",
+      harnessLabel: "Codex",
+      harnessKind: "codex",
+    }),
+    conversation("gamma", {
+      title: "Deploy notes",
+      workspaceLocal: "/srv/ops",
+      harnessLabel: "Claude",
+      harnessKind: "claude",
+    }),
+  ];
+
+  assert.deepEqual(
+    filterConversationsByQuery(items, "").map((conv) => conv.id),
+    ["alpha", "beta", "gamma"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "  ").map((conv) => conv.id),
+    ["alpha", "beta", "gamma"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "LOGIN").map((conv) => conv.id),
+    ["alpha"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "design").map((conv) => conv.id),
+    ["beta"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "studio").map((conv) => conv.id),
+    ["beta"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "claude").map((conv) => conv.id),
+    ["gamma"],
+  );
+  // Every whitespace-separated term must match.
+  assert.deepEqual(
+    filterConversationsByQuery(items, "sidebar design").map((conv) => conv.id),
+    ["beta"],
+  );
+  assert.deepEqual(filterConversationsByQuery(items, "sidebar login"), []);
 });
 
 const sidebarGroupings = {
