@@ -93,7 +93,7 @@ function Disclosure({
         style={{ cursor: hasBody ? "pointer" : "default" }}
       >
         <span className="disclosure-icon">{icon}</span>
-        <span className="disclosure-title" title={title}>
+        <span className="disclosure-title" data-tooltip={title}>
           {title}
         </span>
         {trailing ? <span className="disclosure-trailing">{trailing}</span> : null}
@@ -110,27 +110,27 @@ function ToolStatus({ status }: { status: ToolBlock["status"] }) {
   useLocale();
   if (status === "completed") {
     return (
-      <span className="tool-status completed" title={t("Done")} aria-label={t("Done")}>
+      <span className="tool-status completed" data-tooltip={t("Done")} aria-label={t("Done")}>
         <Check size={12} />
       </span>
     );
   }
   if (status === "failed") {
     return (
-      <span className="tool-status failed" title={t("Failed")} aria-label={t("Failed")}>
+      <span className="tool-status failed" data-tooltip={t("Failed")} aria-label={t("Failed")}>
         <X size={12} />
       </span>
     );
   }
   if (status === "in_progress") {
     return (
-      <span className="tool-status in_progress" title={t("In progress")} aria-label={t("In progress")}>
+      <span className="tool-status in_progress" data-tooltip={t("In progress")} aria-label={t("In progress")}>
         <Loader2 size={11} className="spin" />
       </span>
     );
   }
   return (
-    <span className="tool-status pending" title={t("Waiting")} aria-label={t("Waiting")}>
+    <span className="tool-status pending" data-tooltip={t("Waiting")} aria-label={t("Waiting")}>
       <Circle size={8} />
     </span>
   );
@@ -239,7 +239,7 @@ const ActivityGroup = memo(
           failed > 0 ? (
             <span
               className="tool-status failed"
-              title={t(failed === 1 ? "1 tool call failed" : "{count} tool calls failed", { count: failed })}
+              data-tooltip={t(failed === 1 ? "1 tool call failed" : "{count} tool calls failed", { count: failed })}
               aria-label={t(failed === 1 ? "1 tool call failed" : "{count} tool calls failed", { count: failed })}
             >
               <X size={12} />

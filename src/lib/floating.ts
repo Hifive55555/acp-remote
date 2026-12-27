@@ -55,3 +55,55 @@ export function placeFloatingMenu({
     top: clamp(anchor.top, margin, maxTop),
   };
 }
+
+export type TooltipPlacementInput = {
+  anchor: { left: number; right: number; top: number; bottom: number };
+  tooltipWidth: number;
+  tooltipHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  gap?: number;
+  margin?: number;
+};
+
+export type TooltipPlacement = {
+  left: number;
+  top: number;
+  placement: "top" | "bottom";
+};
+
+/**
+ * Place a tooltip close to its anchor: below when it fits, above when the
+ * anchor is near the bottom edge, and clamped into the viewport horizontally.
+ */
+export function placeTooltip({
+  anchor,
+  tooltipWidth,
+  tooltipHeight,
+  viewportWidth,
+  viewportHeight,
+  gap = 8,
+  margin = 8,
+}: TooltipPlacementInput): TooltipPlacement {
+  const width = Math.max(0, tooltipWidth);
+  const height = Math.max(0, tooltipHeight);
+  const maxLeft = Math.max(margin, viewportWidth - width - margin);
+  const maxTop = Math.max(margin, viewportHeight - height - margin);
+  const centered = anchor.left + (anchor.right - anchor.left - width) / 2;
+  const left = clamp(centered, margin, maxLeft);
+
+  const below = anchor.bottom + gap;
+  const above = anchor.top - gap - height;
+  if (below <= viewportHeight - margin) {
+    return { left, top: clamp(below, margin, maxTop), placement: "bottom" };
+  }
+  if (above >= margin) {
+    return { left, top: clamp(above, margin, maxTop), placement: "top" };
+  }
+  const placement = anchor.top - margin >= viewportHeight - margin - anchor.bottom ? "top" : "bottom";
+  return {
+    left,
+    top: clamp(placement === "top" ? above : below, margin, maxTop),
+    placement,
+  };
+}

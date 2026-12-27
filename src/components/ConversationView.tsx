@@ -8,7 +8,7 @@ import {
   PanelRight,
   Pencil,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ActionResult,
   Conversation,
@@ -45,6 +45,8 @@ const SUGGESTIONS = [
 
 /** Keep following the transcript while the latest content is within this many px of the bottom. */
 const SCROLL_FOLLOW_THRESHOLD = 80;
+/** Load the next older page when the transcript gets this close to the top. */
+const LOAD_OLDER_THRESHOLD = 140;
 
 /**
  * One transcript row. Memoized by content because every state snapshot hands
@@ -257,6 +259,8 @@ export function ConversationView({
     scrollHeight: number;
     scrollTop: number;
   } | null>(null);
+  const loadingOlderRef = useRef(false);
+  const loadOlderRef = useRef<(() => Promise<void>) | null>(null);
   // Scroll events fired by our own programmatic scrolling would otherwise
   // look like the user leaving the bottom (e.g. while `content-visibility`
   // updates row heights); ignore them for a short window.
@@ -333,6 +337,19 @@ export function ConversationView({
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
 
+  // Entering a conversation always starts at the newest message before the
+  // first paint (the viewer is keyed by conversation id in App).
+  useLayoutEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    atBottomRef.current = true;
+    setShowScrollButton(false);
+    setHasNewContent(false);
+    programmaticScrollUntilRef.current = performance.now() + 150;
+    el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    lastSignatureRef.current = newestMessageSignature(conversation.messages);
+  }, []);
+
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = transcriptRef.current;
     if (!el) return;
@@ -354,6 +371,9 @@ export function ConversationView({
     atBottomRef.current = nearBottom;
     setShowScrollButton((previous) => (previous === !nearBottom ? previous : !nearBottom));
     if (nearBottom) setHasNewContent((previous) => (previous ? false : previous));
+    if (el.scrollTop <= LOAD_OLDER_THRESHOLD) {
+      void loadOlderRef.current?.();
+    }
   }, []);
 
   const scheduleFollowBottom = useCallback(() => {
@@ -382,7 +402,10 @@ export function ConversationView({
       if (el) {
         const delta = el.scrollHeight - anchor.scrollHeight;
         programmaticScrollUntilRef.current = performance.now() + 150;
-        el.scrollTop = anchor.scrollTop + Math.max(0, delta);
+        el.scrollTo({
+          top: anchor.scrollTop + Math.max(0, delta),
+          behavior: "instant",
+        });
       }
       lastSignatureRef.current = newestMessageSignature(conversation.messages);
       return;
@@ -408,6 +431,21 @@ export function ConversationView({
       setHasNewContent(true);
     }
   }, [conversation.pendingPermission, conversation.status, pendingQuestions, scheduleFollowBottom]);
+
+  // Keep the transcript pinned to the newest message when async content above
+  // it changes height (images, syntax highlighting, font fallback).
+  useEffect(() => {
+    const el = transcriptRef.current;
+    const inner = el?.firstElementChild;
+    if (!el || !inner || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!atBottomRef.current) return;
+      programmaticScrollUntilRef.current = performance.now() + 150;
+      el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(
     () => () => {
@@ -451,7 +489,8 @@ export function ConversationView({
   }, []);
 
   const handleLoadOlder = useCallback(async () => {
-    if (!onLoadOlder || loadingOlder) return;
+    if (!onLoadOlder || loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
     const el = transcriptRef.current;
     prependAnchorRef.current = {
       length: conversation.messages.length,
@@ -463,9 +502,11 @@ export function ConversationView({
     try {
       await onLoadOlder();
     } finally {
+      loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
-  }, [onLoadOlder, loadingOlder, conversation.messages]);
+  }, [onLoadOlder, conversation.messages]);
+  loadOlderRef.current = hasOlderMessages && onLoadOlder ? handleLoadOlder : null;
 
   const handleSwitchHost = async () => {
     if (!switchTarget || switching) return;
@@ -483,14 +524,14 @@ export function ConversationView({
         <div className="header-left">
           <div style={{ minWidth: 0 }}>
             <div className="header-title-row">
-              <h1 className="header-title" title={conversation.title}>
+              <h1 className="header-title" data-tooltip={conversation.title}>
                 {conversation.title}
               </h1>
               {!shared && onRename ? (
                 <button
                   type="button"
                   className="icon-btn header-rename-btn"
-                  title={t("Rename conversation")}
+                  data-tooltip={t("Rename conversation")}
                   aria-label={t("Rename conversation")}
                   onClick={onRename}
                 >
@@ -501,7 +542,7 @@ export function ConversationView({
             <div className="header-meta">
               <span>{conversation.harnessLabel}</span>
               <span className="dot">·</span>
-              <span className="header-path-wrap" title={workspacePath}>
+              <span className="header-path-wrap" data-tooltip={workspacePath}>
                 <FolderOpen size={11} />
                 <span className="header-path">{shortenPath(workspacePath, 38)}</span>
               </span>
@@ -548,7 +589,7 @@ export function ConversationView({
             <button
               type="button"
               className="icon-btn preview-toggle-btn"
-              title={
+              data-tooltip={
                 previewAvailable
                   ? t("Open file preview")
                   : t("Window is too narrow to open the file preview")

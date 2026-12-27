@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { placeFloatingMenu } from "../src/lib/floating.ts";
+import { placeFloatingMenu, placeTooltip } from "../src/lib/floating.ts";
 
 const base = {
   anchor: { left: 20, right: 48, top: 100 },
@@ -31,4 +31,39 @@ test("floating: clamps into the viewport when neither side fits", () => {
 test("floating: keeps the menu inside the bottom edge without moving past the top", () => {
   assert.equal(placeFloatingMenu({ ...base, anchor: { ...base.anchor, top: 780 } }).top, 552);
   assert.equal(placeFloatingMenu({ ...base, anchor: { ...base.anchor, top: 0 } }).top, 8);
+});
+
+test("floating: tooltip opens below its anchor and clamps horizontally", () => {
+  const anchor = { left: 20, right: 120, top: 100, bottom: 124 };
+  assert.deepEqual(
+    placeTooltip({
+      anchor,
+      tooltipWidth: 200,
+      tooltipHeight: 40,
+      viewportWidth: 800,
+      viewportHeight: 600,
+    }),
+    { left: 8, top: 132, placement: "bottom" },
+  );
+  const centered = placeTooltip({
+    anchor: { left: 300, right: 400, top: 100, bottom: 124 },
+    tooltipWidth: 200,
+    tooltipHeight: 40,
+    viewportWidth: 800,
+    viewportHeight: 600,
+  });
+  assert.deepEqual(centered, { left: 250, top: 132, placement: "bottom" });
+});
+
+test("floating: tooltip flips above near the bottom edge and stays inside the viewport", () => {
+  const placement = placeTooltip({
+    anchor: { left: 300, right: 400, top: 560, bottom: 590 },
+    tooltipWidth: 200,
+    tooltipHeight: 40,
+    viewportWidth: 800,
+    viewportHeight: 600,
+  });
+  assert.equal(placement.placement, "top");
+  assert.equal(placement.top, 512);
+  assert.equal(placement.left, 250);
 });

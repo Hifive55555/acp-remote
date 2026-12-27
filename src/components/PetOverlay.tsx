@@ -251,7 +251,7 @@ function PetItem({
         className="pet-figure"
         aria-label={t("Interact with {title}", { title: displayTitle })}
         aria-busy={busy || undefined}
-        title={displayTitle}
+        data-tooltip={displayTitle}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={finishDrag}

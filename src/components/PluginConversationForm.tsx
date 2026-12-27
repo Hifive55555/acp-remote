@@ -353,7 +353,7 @@ function DirectoryField({
             {title}
           </div>
           {value ? (
-            <div className="workspace-path" title={value}>
+            <div className="workspace-path" data-tooltip={value}>
               {value}
             </div>
           ) : null}

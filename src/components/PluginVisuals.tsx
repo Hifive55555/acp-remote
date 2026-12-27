@@ -147,7 +147,7 @@ export function PluginDonutChart({
         {rows.map((row, index) => (
           <div className="plugin-donut-legend-row" key={`${row.label}-${index}`}>
             <span className="plugin-donut-swatch" style={{ background: row.color }} />
-            <span className="plugin-donut-legend-label" title={row.label}>
+            <span className="plugin-donut-legend-label" data-tooltip={row.label}>
               {row.label}
             </span>
             <span className="plugin-donut-legend-share">{formatRatioPercent(row.value / total)}</span>

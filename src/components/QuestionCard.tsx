@@ -213,7 +213,7 @@ export function QuestionCard({
         <button
           type="button"
           className="question-skip"
-          title={t("Skip without an answer and let the Agent continue")}
+          data-tooltip={t("Skip without an answer and let the Agent continue")}
           disabled={Boolean(submitting) || disabled}
           onClick={() => void respond("decline")}
         >
@@ -222,7 +222,7 @@ export function QuestionCard({
         <button
           type="button"
           className="question-cancel"
-          title={t("Cancel this question")}
+          data-tooltip={t("Cancel this question")}
           disabled={Boolean(submitting) || disabled}
           onClick={() => void respond("cancel")}
         >

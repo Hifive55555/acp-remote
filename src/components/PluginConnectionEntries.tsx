@@ -156,7 +156,7 @@ export function PluginConnectionEntries({
                 type="button"
                 className={`conn-icon-btn plugin-conn ${status} ${active ? "active" : ""}`}
                 style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
-                title={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}${active ? ` · ${t("Current workspace")}` : ""}`}
+                data-tooltip={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}${active ? ` · ${t("Current workspace")}` : ""}`}
                 aria-label={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}`}
                 aria-pressed={active}
                 disabled={busy !== null}

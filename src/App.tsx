@@ -49,8 +49,8 @@ import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
-/** Messages fetched per history page (older pages are loaded on demand). */
-const HISTORY_PAGE_SIZE = 200;
+/** Recent messages fetched initially and per older-history page. */
+const HISTORY_PAGE_SIZE = 50;
 
 type MessageCache = {
   messages: Record<string, Message[]>;

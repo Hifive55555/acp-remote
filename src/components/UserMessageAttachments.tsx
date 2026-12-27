@@ -66,7 +66,7 @@ function AttachmentChip({
     <button
       type="button"
       className="message-attachment-chip"
-      title={attachment.name}
+      data-tooltip={attachment.name}
       aria-label={t("Open attachment {name}", { name: attachment.name })}
       onClick={() => onOpen(attachment)}
     >
@@ -120,7 +120,7 @@ function ImageAttachmentThumb({
     <button
       type="button"
       className="message-attachment-thumb"
-      title={attachment.name}
+      data-tooltip={attachment.name}
       aria-label={t("Open attachment {name}", { name: attachment.name })}
       onClick={() => onOpen(attachment)}
     >

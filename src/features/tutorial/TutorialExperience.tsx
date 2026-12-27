@@ -88,7 +88,7 @@ function TopBar({ copy, onExit }: { copy: TutorialCopy; onExit: () => void }) {
         className="tut-exit-button"
         onClick={onExit}
         aria-label={copy["top.exit"]}
-        title={copy["top.exit"]}
+        data-tooltip={copy["top.exit"]}
       >
         <X size={14} />
         <span className="tut-exit-label">{copy["top.exit"]}</span>

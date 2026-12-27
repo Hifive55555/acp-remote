@@ -143,7 +143,7 @@ const ConnectionButton = memo(
           type="button"
           className={`conn-icon-btn ${status} ${menuOpen ? "open" : ""}`}
           data-tone={connectionTone(profileId)}
-          title={`${name} · ${statusText}`}
+          data-tooltip={`${name} · ${statusText}`}
           aria-label={`${name} · ${statusText}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
@@ -159,10 +159,10 @@ const ConnectionButton = memo(
             label={t("{name} connection actions", { name })}
           >
             <div className="conn-menu-head">
-              <div className="conn-menu-name" title={name}>
+              <div className="conn-menu-name" data-tooltip={name}>
                 {name}
               </div>
-              <div className="conn-menu-meta" title={statusText}>
+              <div className="conn-menu-meta" data-tooltip={statusText}>
                 {statusText}
               </div>
             </div>
@@ -314,7 +314,7 @@ const ConversationRow = memo(
             className={`chat-harness-bar ${harnessTone(harnessKind)}`}
             role="img"
             aria-label={harnessName}
-            title={harnessName}
+            data-tooltip={harnessName}
           />
           <span className="chat-item-text">
             <span className="chat-item-title">
@@ -323,15 +323,15 @@ const ConversationRow = memo(
                   className={`mini-dot ${status}`}
                   role="img"
                   aria-label={statusLabel(status)}
-                  title={statusLabel(status)}
+                  data-tooltip={statusLabel(status)}
                 />
               ) : null}
-              <span className="chat-item-title-text" title={title}>
+              <span className="chat-item-title-text" data-tooltip={title}>
                 {title}
               </span>
             </span>
             {infoText ? (
-              <span className="chat-item-meta" title={infoDetail || undefined}>
+              <span className="chat-item-meta" data-tooltip={infoDetail || undefined}>
                 {infoText}
               </span>
             ) : null}
@@ -340,7 +340,7 @@ const ConversationRow = memo(
         <button
           type="button"
           className="chat-action chat-rename"
-          title={t("Rename conversation")}
+          data-tooltip={t("Rename conversation")}
           aria-label={t("Rename conversation")}
           onClick={(event) => {
             event.stopPropagation();
@@ -352,7 +352,7 @@ const ConversationRow = memo(
         <button
           type="button"
           className="chat-action chat-delete"
-          title={t("Delete conversation")}
+          data-tooltip={t("Delete conversation")}
           aria-label={t("Delete conversation")}
           onClick={(event) => {
             event.stopPropagation();
@@ -626,7 +626,7 @@ export function Sidebar({
           <button
             type="button"
             className="icon-btn sidebar-expand-btn"
-            title={
+            data-tooltip={
               !expandable
                 ? t("Window is too narrow to expand the sidebar")
                 : autoCollapsed
@@ -643,7 +643,7 @@ export function Sidebar({
           <button
             type="button"
             className="icon-btn sidebar-rail-new"
-            title={t("New conversation")}
+            data-tooltip={t("New conversation")}
             aria-label={t("New conversation")}
             disabled={onlineCount === 0 || busy}
             onClick={() => actions.newConversation()}
@@ -653,7 +653,7 @@ export function Sidebar({
           <button
             type="button"
             className="icon-btn sidebar-rail-search"
-            title={t("Search conversations")}
+            data-tooltip={t("Search conversations")}
             aria-label={t("Search conversations")}
             onClick={onSearch}
           >
@@ -664,7 +664,7 @@ export function Sidebar({
           <button
             type="button"
             className="icon-btn sidebar-rail-settings"
-            title={
+            data-tooltip={
               pluginUpdateCount > 0
                 ? pluginUpdateCount === 1
                   ? t("Settings (1 plugin update available)")
@@ -687,7 +687,7 @@ export function Sidebar({
             type="button"
             className="icon-btn sidebar-rail-theme"
             onClick={actions.toggleTheme}
-            title={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+            data-tooltip={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
             aria-label={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
           >
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
@@ -714,7 +714,7 @@ export function Sidebar({
             <button
               type="button"
               className="icon-btn sidebar-search-btn"
-              title={t("Search conversations")}
+              data-tooltip={t("Search conversations")}
               aria-label={t("Search conversations")}
               aria-expanded={searchOpen}
               aria-controls="sidebar-search-input"
@@ -728,7 +728,7 @@ export function Sidebar({
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"
-              title={t("Collapse sidebar")}
+              data-tooltip={t("Collapse sidebar")}
               aria-label={t("Collapse sidebar")}
               aria-expanded={true}
               onClick={onToggle}
@@ -792,7 +792,7 @@ export function Sidebar({
                     type="button"
                     className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
                     data-tone={connectionTone(peer.id)}
-                    title={`${peer.name} · ${statusText}`}
+                    data-tooltip={`${peer.name} · ${statusText}`}
                     aria-label={`${peer.name} · ${statusText}`}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
@@ -827,7 +827,7 @@ export function Sidebar({
               actions.openSettings("servers");
             }}
             disabled={busy}
-            title={t("Server settings")}
+            data-tooltip={t("Server settings")}
             aria-label={t("Server settings")}
           >
             <Settings size={16} />
@@ -840,7 +840,7 @@ export function Sidebar({
             <button
               type="button"
               className="sidebar-label-clear"
-              title={t("Show all workspaces")}
+              data-tooltip={t("Show all workspaces")}
               onClick={() => {
                 setPluginScope(null);
                 setSidebarRefreshToken((token) => token + 1);
@@ -877,7 +877,7 @@ export function Sidebar({
               <button
                 type="button"
                 className="icon-btn"
-                title={t("Clear search")}
+                data-tooltip={t("Clear search")}
                 aria-label={t("Clear search")}
                 onClick={() => {
                   setSearchQuery("");
@@ -925,7 +925,7 @@ export function Sidebar({
               const addDisabled = !targetOnline || busy;
               return (
                 <div key={group.key} className="ws-group">
-                  <div className="ws-group-head" title={group.workspacePath}>
+                  <div className="ws-group-head" data-tooltip={group.workspacePath}>
                     <button
                       type="button"
                       className="ws-group-toggle"
@@ -939,7 +939,7 @@ export function Sidebar({
                     <button
                       type="button"
                       className="ws-group-add"
-                      title={
+                      data-tooltip={
                         targetOnline
                           ? t("New conversation in “{name}”", { name: group.name })
                           : t("Cannot start a new conversation: {machine} is not connected", {
@@ -1029,7 +1029,7 @@ export function Sidebar({
             type="button"
             className="sidebar-settings-btn"
             onClick={() => actions.openSettings()}
-            title={
+            data-tooltip={
               pluginUpdateCount > 0
                 ? pluginUpdateCount === 1
                   ? t("Settings (1 plugin update available)")
@@ -1049,7 +1049,7 @@ export function Sidebar({
             type="button"
             className="icon-btn"
             onClick={actions.toggleTheme}
-            title={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+            data-tooltip={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
             aria-label={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
           >
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
