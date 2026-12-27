@@ -122,7 +122,12 @@ function initialTheme(): "light" | "dark" {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-export default function App() {
+export default function App({
+  openServersOnMount = false,
+}: {
+  /** One-shot entry from onboarding: show the real server settings as soon as the app is ready. */
+  openServersOnMount?: boolean;
+}) {
   const [api, setApi] = useState<AcpRemoteBridge | null>(() => window.acpRemote ?? null);
   // A plain browser preview has no preload bridge; load the demo bridge as a
   // separate chunk instead of shipping it in the production entry.
@@ -146,10 +151,24 @@ export default function App() {
       </div>
     );
   }
-  return <AppContent api={api} demo={!window.acpRemote} />;
+  return (
+    <AppContent
+      api={api}
+      demo={!window.acpRemote}
+      openServersOnMount={openServersOnMount}
+    />
+  );
 }
 
-function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
+function AppContent({
+  api,
+  demo,
+  openServersOnMount = false,
+}: {
+  api: AcpRemoteBridge;
+  demo: boolean;
+  openServersOnMount?: boolean;
+}) {
   useLocale();
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
@@ -175,8 +194,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     path: string;
     filesSide?: "A" | "B";
   } | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [settingsOpen, setSettingsOpen] = useState(openServersOnMount);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
+    openServersOnMount ? "servers" : "appearance",
+  );
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(

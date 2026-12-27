@@ -163,6 +163,10 @@ export default {
   "This computer": "本机",
   "Shared conversations are managed by the other computer and cannot be renamed by plugins":
     "共享会话由对方电脑管理，不能由插件重命名",
+  "Shared conversations are managed by the other computer and cannot be removed by plugins":
+    "共享会话由对方电脑管理，不能由插件移除",
+  "Plugins can only remove conversations they manage": "插件只能移除自己管理的会话",
+  "Plugins cannot remove conversations created by the user": "插件不能移除用户创建的会话",
   "The conversation title was set by the user or another plugin; plugins cannot overwrite it":
     "会话标题已由用户或其他插件设置，插件不能覆盖",
   "No saved servers": "没有已保存的服务器",

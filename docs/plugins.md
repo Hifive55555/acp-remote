@@ -116,6 +116,7 @@ export default async function activate(ctx) {
 | `ctx.conversations.rename(id, title)` | 显式动作：请求核心修改会话标题，核心负责校验和持久化 |
 | `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、宿主、工作区、插件作用域 `pluginId`/`pluginConnectionId`、是否固定工作区 `pluginWorkspacePinned`、状态等），用于插件查找已关联会话 |
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
+| `ctx.conversations.remove(id)` | 显式动作：移除本插件自动创建的关联会话（例如删除外部会话后清掉被并发同步重新创建的镜像）。用户创建/固定工作区的会话和正在运行的会话不能由插件移除 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.newConversations.register({ id, title, description?, render(input), action(action, input) })` | 注册一个“新对话”来源；核心的统一“新对话”弹窗会在“创建方式”中列出它，并内嵌渲染与面板相同的声明式视图模型。来源动作返回 `conversationId` 时客户端打开对应会话。适合需要一个完整自定义面板的旧式来源；SmartRouter 0.5.0 已迁移到表单模式 |
 | `ctx.newConversations.registerForm({ id, title, description?, renderForm(input), action(action, input) })` | 注册一个**表单型**“新对话”来源。核心与 Host 会话共用同一张表单、字段校验和底部唯一主操作，`renderForm(input)` 返回 `{ description?, notices?, fields?, submit? }`，当前表单值在 `input.values` 中；`reloadOnChange` 字段变化时会重新请求表单。提交动作返回 `{ ok: true, conversationId }` 时客户端打开对应会话。旧 `register` 的 panel 模式继续保留，用于兼容未迁移来源 |
@@ -358,7 +359,7 @@ export default async function activate(ctx) {
 
 ### 4.10 插件市场上的 SmartRouter 插件：`official.smartrouter`
 
-该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 与会话来源接入 ACP Remote。SmartRouter 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`（表单型“新对话”来源 `ctx.newConversations.registerForm`、统一表单壳与底部主操作依赖该版本；`creatable` Harness 元数据与侧栏 `settings` 图标自 `0.1.0-beta.4` 起可用；旧内核会在插件市场中看到它不兼容并被拒绝安装）：
+该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 与会话来源接入 ACP Remote。SmartRouter 0.7.0 要求 ACP Remote `>=0.1.0-beta.5`（表单型“新对话”来源 `ctx.newConversations.registerForm`、统一表单壳与底部主操作依赖该版本；`creatable` Harness 元数据与侧栏 `settings` 图标自 `0.1.0-beta.4` 起可用；旧内核会在插件市场中看到它不兼容并被拒绝安装）：
 
 - 在「设置 → 插件 → SmartRouter → 设置」中添加/校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；额度面板只展示额度，不包含 Key 表单；项目、会话、可用对话类型与额度自动拉取；
 - 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的香蕉黄图标，点击切换当前连接；工作区随当前连接切换。设置页列出已保存的连接并支持移除连接（删除 Key、从连接列表移除、active 回退、注销该连接 Harness、清理删除标记）；已有会话在重新添加同一 Key 前不可继续；
@@ -366,7 +367,7 @@ export default async function activate(ctx) {
 - 每个连接通过 `ctx.harnesses.register` 贡献独立 Harness（`kind: smartrouter-<id>`，带 `pluginConnectionId: <连接 id>` 与 `creatable: false`），适配器文件与密钥映射由核心随 `harness.sync` 同步到 Host；该 Harness 不出现在通用「新对话」的 Harness 选择器里，只用于已有会话恢复与发送。适配器只从环境变量 `ACP_SMARTROUTER_TICKET` 读取 Key；
 - 插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（工作区取 SmartRouter 项目绑定的本机文件夹：网关 `project.localFolder` 或 Linux 客户端 `linux-folders.json`；未绑定时回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`，同一连接下不同项目可对应不同工作区），导入历史、标题、模型/思考强度/权限模式选项；0.3.5 起的历史转换会把 `TodoWrite` 转成任务计划、`text.compact`/`isCompactSummary` 转成压缩提示/摘要、用户消息里的附件在文本末尾追加「📎 名称」；
 - 新建会话与项目绑定：统一「新对话」弹窗的“创建方式”里提供 SmartRouter 表单来源（`ctx.newConversations.registerForm`，id `new-session`）。它与 Host 使用同一张表单和底部主操作：多连接时先切换连接（单连接直接显示当前连接），再选择对话类型（Claude/Codex/Antigravity，未就绪项标出原因）和项目；项目为单选卡片，选择「新建项目」后在同一表单中填写项目名称，并通过本机目录选择器选择可选本机文件夹，点底部按钮提交并返回 `conversationId`，客户端打开新会话。项目不再支持点击即创建。通用 Harness 来源里不会出现 SmartRouter；「设置 → 插件 → SmartRouter → 项目」查看项目与绑定并绑定/改绑本机文件夹——Windows/UNC 绝对路径走网关 `PUT /v1/projects/:id/folder`，本机 POSIX 绝对目录校验后写入 SmartRouter Client 的 `linux-folders.json`；绑定/创建后立即同步该连接；
-- 在 Linux 上，绑定本机工作区后可在「项目」设置中单独开启远程控制。绑定操作本身不会授权。每把 Key 同时只授权一个目录，该 Key 下的所有会话和 VPS 都可以在该目录执行命令、读取及修改文件。详见 [Linux 远程控制](smartrouter.md#linux-远程控制060)。
+- 在 Linux 上，插件设置中不再提供全局远程控制开关，而是给每个 SmartRouter 会话提供「隔离运行」选项（`isolation_mode`，默认 `isolated`，可选 `full-access`）。由于上游当前只支持 Key 级、单目录的放行，插件先做兼容聚合：同一连接下任一会话选择「完全放行（整个 Key）」就启动该 Key 的全局本机 SSH 通道；全部关闭后停止；选项、当前归属会话和工作区会持久化，适配器重启或插件重载后恢复。多个会话同时放行时当前使用最近启用放行会话的工作区，真正的每会话/工作区隔离需要上游支持（已向上游提交 issue #1）。「项目」设置页和新建项目表单的本机文件夹绑定均使用系统目录选择器，不再要求手输路径。详见 [会话级隔离运行](smartrouter.md#会话级隔离运行070)。
 - 旧版本或既有会话：此前从 ACP Remote「新对话」直接用 SmartRouter Harness 创建的会话仍会在同步时按原生会话 ID 收编进对应 SmartRouter 连接作用域，保留用户选择的 Host、工作区与标题，并清理旧的重复 `Untitled Session` 镜像（不会归档 SmartRouter 会话）。0.4.0 起不再通过通用 Harness 创建新的 SmartRouter 会话；
 - 在 ACP Remote 删除关联会话时，插件通过 `conversation.deleted` 事件归档对应的 SmartRouter 会话，并在插件密钥里记录本地删除标记（网关暂时不可达时保留标记并在后续同步重试），因此刷新侧栏或下次同步不会把已删除会话重新导入；若同一原生会话还有另一个未删除的 ACP Remote 会话，则只隐藏/清理被删的那条，不归档网关会话；
 - 事件回写：`conversation.renamed` → 网关 `PUT /v1/sessions/:id` 回写标题（失败只记日志）；订阅 `turn.completed`/`turn.failed`/`turn.cancelled`/`message.completed`，对属于本插件的会话按连接防抖后强制同步历史，定时器由 `ctx.effect` 清理；外部新消息与额度随回合结束、侧栏刷新与连接切换更新；
@@ -663,7 +664,7 @@ export default function activate(ctx) {
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
 - **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
-- `official.smartrouter` 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`，`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`。16 个官方 Harness 插件（`official.harness-dsh` 0.3.0，其余 15 个 0.2.0，详见 §4.11）要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
+- `official.smartrouter` 0.7.0 要求 ACP Remote `>=0.1.0-beta.5`，`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`。16 个官方 Harness 插件（`official.harness-dsh` 0.3.0，其余 15 个 0.2.0，详见 §4.11）要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 

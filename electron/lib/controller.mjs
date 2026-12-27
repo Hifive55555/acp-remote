@@ -4048,6 +4048,10 @@ export class Controller extends EventEmitter {
     if (method === "conversations.sync") {
       return this.syncPluginConversations(pluginId, params && typeof params === "object" ? params : {});
     }
+    if (method === "conversations.remove") {
+      const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
+      return this.removePluginConversation(pluginId, conversationId);
+    }
     if (method === "secrets.get") {
       return this.pluginManager.getSecret(pluginId, params.key);
     }
@@ -4362,6 +4366,46 @@ export class Controller extends EventEmitter {
       /* the log may not exist yet */
     }
     removeConversationAttachments(this.attachmentsDir, conv.id);
+  }
+
+  /**
+   * Remove an auto-linked conversation owned by a plugin. User-created and
+   * running conversations are protected: plugins may only clean up mirrors they
+   * created themselves (for example a session that raced a user deletion).
+   */
+  async removePluginConversation(pluginId, conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be removed by plugins"),
+      };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (conv.pluginId !== pluginId) {
+      return { ok: false, error: t("Plugins can only remove conversations they manage") };
+    }
+    if (conv.pluginWorkspacePinned) {
+      return { ok: false, error: t("Plugins cannot remove conversations created by the user") };
+    }
+    if (
+      conv.status === "running" ||
+      conv.status === "starting" ||
+      this.runtime.get(conv.id)?.running ||
+      this.deletingConversations.has(conv)
+    ) {
+      return { ok: false, error: t("The current turn is still running") };
+    }
+    this.deletingConversations.add(conv);
+    try {
+      await this.removeStalePluginConversation(conv);
+    } finally {
+      this.deletingConversations.delete(conv);
+    }
+    this.save();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    return { ok: true };
   }
 
   async renameConversationByPlugin(pluginId, conversationId, title) {

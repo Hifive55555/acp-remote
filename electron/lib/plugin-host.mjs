@@ -390,6 +390,8 @@ function makeContext(state) {
       list: () => callCore(id, "conversations.list", {}),
       sync: (input) =>
         callCore(id, "conversations.sync", input && typeof input === "object" ? input : {}),
+      remove: (conversationId) =>
+        callCore(id, "conversations.remove", { conversationId }),
     }),
     panels: Object.freeze({
       register: (panel) => registerContribution("panels", panel),

@@ -1,4 +1,4 @@
-import { Info, Languages, Laptop, Palette, Puzzle, Server } from "lucide-react";
+import { Info, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
@@ -17,6 +17,7 @@ import { PeerSettingsPage } from "./PeerSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
+import { startTutorial } from "../features/tutorial/store";
 
 export type SettingsTab = "appearance" | "language" | "servers" | "peers" | "plugins" | "about";
 
@@ -301,6 +302,22 @@ export function AppSettingsModal({
             {tab === "about" ? (
               <>
                 <UpdateSettingsPage api={api} />
+                <div className="field">
+                  <div className="field-label">{t("First steps")}</div>
+                  <div className="field-hint">
+                    {t("Walk through the core workflow with sample data. Nothing connects to a real server or changes your files.")}
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => startTutorial("replay")}
+                    >
+                      <Sparkles size={13} />
+                      {t("Replay the tutorial")}
+                    </button>
+                  </div>
+                </div>
                 <div className="field">
                   <div className="field-label">{t("License")}</div>
                   <div className="field-hint">

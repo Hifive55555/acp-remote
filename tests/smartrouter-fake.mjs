@@ -139,7 +139,15 @@ export const FAKE_MODELS = {
  * Start a fake SmartRouter gateway. `behavior` can override the scripted
  * response for a chat.send (content, ws, send, state, onPermission...).
  */
-export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = "test-gw", behavior } = {}) {
+export const TEST_HOST_PUBLIC_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test@example.com";
+
+export async function startFakeSmartRouter({
+  secret = "K".repeat(43),
+  keyName = "test-gw",
+  behavior,
+  hostPublicKey = null,
+} = {}) {
   const projects = [];
   const sessions = new Map(); // id -> { id, project, provider, title, messages }
   const assets = [];
@@ -404,7 +412,12 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
     gateway.wsClients.add(ws);
     req.headers; // keep reference
     ws.socket = socket;
-    feed(ws, { kind: "cf_hello", keyId: "k-0123456789abcdef", limits: { total: 4, perKey: 1, queue: 12 }, host: null });
+    feed(ws, {
+      kind: "cf_hello",
+      keyId: "k-0123456789abcdef",
+      limits: { total: 4, perKey: 1, queue: 12 },
+      host: hostPublicKey && url.searchParams.get("client") !== "mobile" ? { publicKey: hostPublicKey } : null,
+    });
     ws.on("close", () => gateway.wsClients.delete(ws));
     ws.on("message", (text) => {
       let frame;
@@ -415,6 +428,10 @@ export async function startFakeSmartRouter({ secret = "K".repeat(43), keyName = 
       }
       frames.push({ inbound: true, ...frame });
       if (frame.type === "cf.ping") return ws.send({ kind: "cf_pong", at: Date.now() });
+      if (frame.type === "cf.host.register") {
+        feed(ws, { kind: "cf_host_ready", alias: "cf-test", port: 1 });
+        return;
+      }
       if (frame.type === "chat.subscribe") {
         for (const target of Array.isArray(frame.sessions) ? frame.sessions : []) {
           const sid = target?.sessionId;

@@ -7,10 +7,11 @@ import {
   readFileSync,
   statSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { startFakeSmartRouter } from "./smartrouter-fake.mjs";
+import { startFakeSmartRouter, TEST_HOST_PUBLIC_KEY } from "./smartrouter-fake.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -54,6 +55,7 @@ const ENV_KEYS = [
   "USERPROFILE",
   "ACP_SMARTROUTER_INSECURE",
   "ACP_SMARTROUTER_CLIENT_DIR",
+  "ACP_SMARTROUTER_ACCESS_DIR",
   "ACP_SMARTROUTER_WORKSPACE",
   "XDG_CONFIG_HOME",
 ];
@@ -68,6 +70,7 @@ function isolateEnv(t) {
   process.env.ACP_SMARTROUTER_INSECURE = "1";
   process.env.XDG_CONFIG_HOME = join(home, ".config");
   delete process.env.ACP_SMARTROUTER_CLIENT_DIR;
+  delete process.env.ACP_SMARTROUTER_ACCESS_DIR;
   delete process.env.ACP_SMARTROUTER_WORKSPACE;
   t.after(() => {
     for (const key of ENV_KEYS) {
@@ -76,6 +79,20 @@ function isolateEnv(t) {
     }
   });
   return home;
+}
+
+function canRunLocalRemoteControl() {
+  if (process.platform !== "linux" || !process.getuid()) return false;
+  return (
+    spawnSync(
+      "/bin/sh",
+      [
+        "-c",
+        "PATH=$PATH:/usr/sbin:/sbin; command -v sshd && command -v ssh-keygen && (command -v bwrap || test -x /run/current-system/sw/bin/appimage-run)",
+      ],
+      { stdio: "ignore" },
+    ).status === 0
+  );
 }
 
 async function startController(t, home, statePrefix = "extra") {
@@ -141,7 +158,7 @@ test("SmartRouter sidebar follows the selected conversation harness and uses the
   assert.equal((await saveTicket(controller, second.ticket)).ok, true);
   const firstId = parseTicket(first.ticket, { allowInsecure: true }).id;
   const secondId = parseTicket(second.ticket, { allowInsecure: true }).id;
-  const firstHarness = { id: `smartrouter-${firstId}`, kind: `smartrouter-${firstId}`, label: "SmartRouter · 0.6.0" };
+  const firstHarness = { id: `smartrouter-${firstId}`, kind: `smartrouter-${firstId}`, label: "SmartRouter · 0.7.0" };
 
   // No selected SmartRouter conversation: the card and quota panel follow the
   // connection bar's active connection (the second one saved).
@@ -260,7 +277,7 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const { controller, stateDir } = await startController(t, home, "projects");
   const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
   const pluginInfo = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.equal(pluginInfo.version, "0.6.0");
+  assert.equal(pluginInfo.version, "0.7.0");
   assert.ok(pluginInfo.panels.some((panel) => panel.id === "smartrouter"));
   assert.ok(
     pluginInfo.panels.some(
@@ -285,7 +302,7 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const syncedAlpha = controller
     .getSnapshot()
     .conversations.find((conversation) => conversation.nativeSessionId === "sess-alpha-1");
-  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.6.0", "contributed harness reports the plugin version");
+  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.7.0", "contributed harness reports the plugin version");
 
   const panel = await controller.renderPluginPanel("official.smartrouter", "new-session", {});
   assert.equal(panel.ok, true, panel.error);
@@ -562,6 +579,18 @@ test("SmartRouter new-session form and projects settings create projects and bin
   assert.ok(setFolderForm);
   assert.deepEqual(setFolderForm.fields.map((field) => field.name), ["folder"]);
   assert.equal(setFolderForm.fields[0].required, true);
+  assert.equal(setFolderForm.fields[0].type, "directory", "folder binding uses the system directory picker");
+  assert.equal(
+    projectsPage.view.sections.some(
+      (section) =>
+        section.id?.startsWith("connect-") ||
+        section.id?.startsWith("disconnect-") ||
+        String(section.title || "").includes("远程控制") ||
+        String(section.hint || "").includes("远程控制"),
+    ),
+    false,
+    "SmartRouter settings no longer expose a global remote-control switch",
+  );
   assert.ok(setFolderForm.hint.includes("alpha"), "form hint names the selected project");
   assert.ok(setFolderForm.hint.includes(gatewayFolder), "form hint shows the current binding");
 
@@ -641,6 +670,104 @@ test("SmartRouter new-session form and projects settings create projects and bin
 
   // The Key stays encrypted at rest; local bindings live only in linux-folders.json.
   assert.ok(!readFileSync(join(stateDir, "plugin-secrets.json"), "utf8").includes(gateway.ticket));
+});
+
+test("SmartRouter per-session isolation is aggregated into the Key-wide local host and persists", { timeout: 120000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  if (!canRunLocalRemoteControl()) return t.skip("Requires non-root Linux, OpenSSH and bubblewrap");
+  const home = isolateEnv(t);
+  const gateway = await startFakeSmartRouter({
+    keyName: "isolation-gw",
+    secret: "I".repeat(43),
+    hostPublicKey: TEST_HOST_PUBLIC_KEY,
+  });
+  t.after(() => gateway.close());
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-sr-isolation-ws-"));
+  const project = {
+    projectId: "p-isolation",
+    path: "/srv/isolation",
+    displayName: "isolation",
+    sessions: [],
+    localFolder: null,
+  };
+  gateway.projects.push(project);
+  gateway.makeSession(project, "claude", "sess-isolation-1", "隔离测试", []);
+  const { controller } = await startController(t, home, "isolation");
+  assert.equal((await saveTicket(controller, gateway.ticket)).ok, true);
+  const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
+  const bound = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "projects",
+    { type: "submit", id: "set-folder", values: { folder: workspace } },
+    { project: project.projectId },
+  );
+  assert.equal(bound.ok, true, bound.error);
+  const conversation = controller
+    .getSnapshot()
+    .conversations.find((item) => item.nativeSessionId === "sess-isolation-1");
+  assert.ok(conversation, "the SmartRouter conversation is synced");
+
+  const registrations = () =>
+    gateway.frames.filter((frame) => frame.inbound && frame.type === "cf.host.register").length;
+  const routePath = join(home, ".acp-remote", "smartrouter", `${ticketId}.route.json`);
+  const activePath = join(home, ".acp-remote", "smartrouter", "isolation", "active.json");
+
+  const allowed = await controller.setOption(conversation.id, "isolation_mode", "full-access");
+  assert.equal(allowed.ok, true, allowed.error);
+  assert.equal(
+    controller.findConversation(conversation.id).configOptions.find((option) => option.id === "isolation_mode")
+      ?.currentValue,
+    "full-access",
+  );
+  await waitFor(() => registrations() >= 1, { timeoutMs: 60000 });
+  await waitFor(() => existsSync(routePath), { timeoutMs: 60000 });
+  const route = JSON.parse(readFileSync(routePath, "utf8"));
+  assert.equal(route.folder, workspace);
+  assert.equal(route.projectPath, "/srv/isolation");
+  const active = JSON.parse(readFileSync(activePath, "utf8")).connections;
+  assert.equal(active[ticketId]?.ownerSessionId, "sess-isolation-1");
+  assert.equal(active[ticketId]?.enabled, true);
+
+  // A regular prompt now receives the local-workspace SSH instructions. The
+  // gateway still runs the agent on the VPS; only the placement hint is local.
+  const sent = await controller.sendPrompt(conversation.id, "检查本机项目");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(
+    () =>
+      gateway.frames.some(
+        (frame) => frame.inbound && frame.type === "chat.send" && String(frame.content).includes("检查本机项目"),
+      ),
+    { timeoutMs: 30000 },
+  );
+  const chat = gateway.frames.find(
+    (frame) => frame.inbound && frame.type === "chat.send" && String(frame.content).includes("检查本机项目"),
+  );
+  assert.match(chat?.content || "", /\[ACP Remote\] 此项目已连接 Linux 本机工作区/);
+  assert.match(chat?.content || "", /ssh -F .*cf-/);
+  await waitFor(() => controller.findConversation(conversation.id)?.status === "idle", { timeoutMs: 30000 });
+
+  // Turning the only allowed conversation off stops the global host.
+  const isolated = await controller.setOption(conversation.id, "isolation_mode", "isolated");
+  assert.equal(isolated.ok, true, isolated.error);
+  await waitFor(() => !existsSync(routePath), { timeoutMs: 30000 });
+  await waitFor(() => {
+    try {
+      return !JSON.parse(readFileSync(activePath, "utf8")).connections[ticketId];
+    } catch {
+      return false;
+    }
+  });
+
+  // Enabling it again and reloading the plugin restores the persisted global
+  // permission and registers the local host without a second user action.
+  assert.equal((await controller.setOption(conversation.id, "isolation_mode", "full-access")).ok, true);
+  await waitFor(() => existsSync(routePath), { timeoutMs: 60000 });
+  const beforeReload = registrations();
+  assert.equal((await controller.setPluginEnabled("official.smartrouter", false)).ok, true);
+  await waitFor(() => !existsSync(routePath), { timeoutMs: 30000 });
+  assert.equal((await controller.setPluginEnabled("official.smartrouter", true)).ok, true);
+  await waitFor(() => registrations() > beforeReload, { timeoutMs: 60000 });
+  await waitFor(() => existsSync(routePath), { timeoutMs: 60000 });
 });
 
 test("SmartRouter history import converts TodoWrite plans, compaction notices and attachments", { timeout: 120000 }, async (t) => {

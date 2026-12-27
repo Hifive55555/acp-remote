@@ -90,6 +90,80 @@ test("SmartRouter cf2 ticket parsing and ACP config options", (t) => {
   assert.ok(!second.configOptions.some((o) => o.id === "effort"));
 });
 
+test("SmartRouter adapter persists the per-conversation isolation option across restarts", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  if (process.platform !== "linux") return t.skip("Linux isolation option is only exposed on Linux");
+  const gateway = await startFakeSmartRouter();
+  t.after(() => gateway.close());
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-isolation-"));
+  const env = {
+    ACP_SMARTROUTER_TICKET: gateway.ticket,
+    HOME: home,
+    USERPROFILE: home,
+    ACP_SMARTROUTER_ACCESS_DIR: join(home, "access"),
+  };
+  let client = new FakeAcpClient(process.execPath, [adapterPath], { env });
+  await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const created = await client.request("session/new", { cwd: "/home/user/IsolationProject", mcpServers: [] });
+  const option = created.configOptions.find((item) => item.id === "isolation_mode");
+  assert.ok(option, "the isolation option is exposed with the other per-session config");
+  assert.equal(option.currentValue, "isolated");
+  assert.deepEqual(
+    option.options.map((item) => item.value),
+    ["isolated", "full-access"],
+  );
+  const changed = await client.request("session/set_config_option", {
+    sessionId: created.sessionId,
+    configId: "isolation_mode",
+    value: "full-access",
+  });
+  assert.equal(changed.configOptions.find((item) => item.id === "isolation_mode").currentValue, "full-access");
+  await client.close();
+
+  client = new FakeAcpClient(process.execPath, [adapterPath], { env });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const resumed = await client.request("session/resume", {
+    sessionId: created.sessionId,
+    cwd: "/home/user/IsolationProject",
+    mcpServers: [],
+  });
+  assert.equal(
+    resumed.configOptions.find((item) => item.id === "isolation_mode").currentValue,
+    "full-access",
+    "the adapter restores the persisted per-session selection",
+  );
+});
+
+test("SmartRouter client surfaces transport causes and retries only safe reads", async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const { SmartRouterClient } = pluginModules.client;
+  const ticket = parseTicket(makeTicket("https://203.0.113.10", "B".repeat(43), "retry"));
+  let calls = 0;
+  const failing = async () => {
+    calls += 1;
+    const error = new TypeError("fetch failed");
+    error.cause = { code: "ECONNRESET", message: "read ECONNRESET" };
+    throw error;
+  };
+  const client = new SmartRouterClient(ticket, { fetchImpl: failing });
+  await assert.rejects(client.projects(), /ECONNRESET/);
+  assert.equal(calls, 2, "GET /v1/projects is retried once");
+  calls = 0;
+  await assert.rejects(client.request("POST", "/v1/projects", { name: "x" }), /ECONNRESET/);
+  assert.equal(calls, 1, "POST writes are never retried");
+  calls = 0;
+  const timeout = async () => {
+    calls += 1;
+    const error = new TypeError("fetch failed");
+    error.name = "TimeoutError";
+    throw error;
+  };
+  const timedOut = new SmartRouterClient(ticket, { fetchImpl: timeout });
+  await assert.rejects(timedOut.projects(), /请求超时/);
+  assert.equal(calls, 1, "timeouts are not retried");
+});
+
 test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls and cancel", { timeout: 60000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
@@ -426,6 +500,22 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(effortSet.ok, true, effortSet.error);
   const modeSet = await controller.setOption(linked.id, "permission_mode", "acceptEdits");
   assert.equal(modeSet.ok, true, modeSet.error);
+  // A sidebar refresh must keep the selected model/effort and rebuild the
+  // effort options for that model (not the default model's options).
+  const optionRefresh = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(optionRefresh.ok, true, optionRefresh.error);
+  const refreshedOptions = controller.findConversation(linked.id).configOptions;
+  assert.equal(refreshedOptions.find((option) => option.id === "model")?.currentValue, "sonnet");
+  assert.equal(refreshedOptions.find((option) => option.id === "effort")?.currentValue, "low");
+  assert.deepEqual(
+    refreshedOptions.find((option) => option.id === "effort")?.choices.map((option) => option.value),
+    ["low", "medium"],
+    "effort choices follow the selected model",
+  );
+  assert.equal(
+    refreshedOptions.find((option) => option.id === "permission_mode")?.currentValue,
+    "acceptEdits",
+  );
   const sentOld = await controller.sendPrompt(linked.id, "继续旧会话");
   assert.equal(sentOld.ok, true, sentOld.error);
   await waitFor(() => {
@@ -603,7 +693,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: true,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.6.0",
+    harnessLabel: "SmartRouter · 0.7.0",
     filesSide: "A",
     envAllow: "A",
     workspaceLocal: workspaceB,
@@ -674,6 +764,13 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     false,
     "removing a redundant mirror must not archive the SmartRouter session",
   );
+  const protectedRemove = await controller.handlePluginCall(
+    "official.smartrouter",
+    "conversations.remove",
+    { conversationId: createdId },
+  );
+  assert.equal(protectedRemove.ok, false, "a plugin cannot remove a user-created conversation");
+  assert.match(protectedRemove.error, /user|用户/);
 
   // A conversation created with the SmartRouter harness on another connected
   // Host (server B) is adopted too: it keeps its Host/workspace and gets the
@@ -982,7 +1079,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 
-  // SmartRouter 0.6.0 uses the form-mode New Conversation API introduced in
+  // SmartRouter 0.7.x uses the form-mode New Conversation API introduced in
   // ACP Remote 0.1.0-beta.5, so older cores must treat the market entry as
   // incompatible and refuse to install it.
   for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4"]) {
@@ -1001,13 +1098,134 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.6.0`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.7.0`);
     assert.ok(
       String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.5"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.6.0`);
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.7.0`);
     assert.ok(String(rejected.error).includes(">=0.1.0-beta.5"));
   }
+});
+
+test("SmartRouter archives a conversation deleted while a sync is in flight", { timeout: 120000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-race-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousInsecure = process.env.ACP_SMARTROUTER_INSECURE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.ACP_SMARTROUTER_INSECURE = "1";
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+    if (previousInsecure === undefined) delete process.env.ACP_SMARTROUTER_INSECURE;
+    else process.env.ACP_SMARTROUTER_INSECURE = previousInsecure;
+  });
+
+  const gateway = await startFakeSmartRouter({ keyName: "race-gw", secret: "R".repeat(43) });
+  t.after(() => gateway.close());
+  // Delay message history responses so the sync is still in flight when the
+  // user clicks delete. Without a fix the sync finishes afterwards and
+  // recreates the deleted conversation, and the deletion handler then treats
+  // that recreated mirror as a second live conversation.
+  const proxy = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    await new Promise((resolve) =>
+      setTimeout(resolve, req.method === "GET" && req.url.includes("/messages") ? 250 : 0),
+    );
+    const upstream = await fetch(gateway.origin + req.url, {
+      method: req.method,
+      headers: { ...req.headers, host: new URL(gateway.origin).host },
+      body: chunks.length ? Buffer.concat(chunks) : undefined,
+    });
+    const body = Buffer.from(await upstream.arrayBuffer());
+    const headers = Object.fromEntries(upstream.headers.entries());
+    delete headers["content-encoding"];
+    delete headers["content-length"];
+    res.writeHead(upstream.status, headers);
+    res.end(body);
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  const ticket = makeTicket(`http://127.0.0.1:${proxy.address().port}`, gateway.secret, "race-gw");
+
+  const codec = {
+    encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
+    decrypt: (text) => Buffer.from(text, "base64").toString("utf8"),
+  };
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-sr-race-bound-"));
+  const project = { projectId: "p-race", path: "/srv/projects/race", displayName: "race", sessions: [], localFolder: workspace };
+  gateway.projects.push(project);
+  const targetId = "sess-race-target";
+  gateway.makeSession(project, "claude", targetId, "目标会话", [
+    { id: "m1", kind: "text", role: "user", content: "历史问题" },
+  ]);
+  for (let i = 0; i < 25; i += 1) {
+    gateway.makeSession(project, "claude", `sess-race-${i}`, `并发会话 ${i}`, [
+      { id: `m${i}`, kind: "text", role: "user", content: "历史" },
+    ]);
+  }
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-race-state-"));
+  cpSync(pluginDir, join(stateDir, "plugins", "official-smartrouter"), { recursive: true });
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    appVersion: "0.1.0-beta.5",
+    pluginSecretCodec: codec,
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  assert.equal((await controller.setPluginEnabled("official.smartrouter", true)).ok, true);
+  const saved = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "config",
+    { type: "submit", id: "config", values: { ticket } },
+    {},
+  );
+  assert.equal(saved.ok, true, saved.error);
+  const initial = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(initial.ok, true, initial.error);
+  const linked = controller.getSnapshot().conversations.find((conv) => conv.nativeSessionId === targetId);
+  assert.ok(linked, "target session is mirrored");
+
+  // Make every session look newer than its mirror so the next sidebar render
+  // refreshes history for all of them.
+  for (const projectSession of project.sessions) {
+    projectSession.lastActivity = new Date(Date.now() + 10000).toISOString();
+  }
+  const render = controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const deleted = await controller.deleteConversation(linked.id);
+  assert.equal(deleted.ok, true, deleted.error);
+  const rendered = await render;
+  assert.equal(rendered.ok, true, rendered.error);
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${targetId}`,
+    ),
+  );
+  await waitFor(
+    () => !controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === targetId),
+  );
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === targetId),
+    false,
+    "an in-flight sync must not resurrect the deleted conversation",
+  );
+  const after = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(after.ok, true, after.error);
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === targetId),
+    false,
+    "the deleted conversation stays deleted after another refresh",
+  );
 });
