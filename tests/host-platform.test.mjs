@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
   HOST_PROTOCOL,
   HOST_VERSION,
@@ -394,46 +394,45 @@ test("killProcessTree skips taskkill without a pid and swallows spawn/kill failu
   );
 });
 
-test("refreshManagedHarnessPath prepends managed bins and removes stale entries on POSIX", () => {
+test("refreshManagedHarnessPath prepends managed bins and removes stale entries on the local filesystem", () => {
   const root = mkdtempSync(join(tmpdir(), "acp-remote-managed-path-"));
   try {
     const binA = join(root, "official.harness-fake", "fake-harness", "node_modules", ".bin");
     const binB = join(root, "official.harness-other", "other", "node_modules", ".bin");
     mkdirSync(binA, { recursive: true });
     mkdirSync(binB, { recursive: true });
-    const env = { PATH: "/usr/local/bin:/usr/bin" };
+    const env = { PATH: ["/usr/local/bin", "/usr/bin"].join(delimiter) };
 
-    const first = refreshManagedHarnessPath({ env, platform: "linux", rootDir: root });
+    const first = refreshManagedHarnessPath({ env, rootDir: root });
     assert.deepEqual(first, [binA, binB].sort());
-    assert.equal(env.PATH, [...[binA, binB].sort(), "/usr/local/bin", "/usr/bin"].join(":"));
+    assert.equal(env.PATH, [...[binA, binB].sort(), "/usr/local/bin", "/usr/bin"].join(delimiter));
 
     // Repeated refresh does not duplicate managed entries.
-    refreshManagedHarnessPath({ env, platform: "linux", rootDir: root });
-    assert.equal(env.PATH, [...[binA, binB].sort(), "/usr/local/bin", "/usr/bin"].join(":"));
+    refreshManagedHarnessPath({ env, rootDir: root });
+    assert.equal(env.PATH, [...[binA, binB].sort(), "/usr/local/bin", "/usr/bin"].join(delimiter));
 
     // Only directories belonging to currently registered harnesses are
     // prepended; stale installs stay on disk but no longer shadow commands.
-    const filteredEnv = { PATH: "/usr/local/bin:/usr/bin" };
+    const filteredEnv = { PATH: ["/usr/local/bin", "/usr/bin"].join(delimiter) };
     const filtered = refreshManagedHarnessPath({
       env: filteredEnv,
-      platform: "linux",
       rootDir: root,
       managedHarnessKeys: new Set(["official.harness-other/other"]),
     });
     assert.deepEqual(filtered, [binB]);
-    assert.equal(filteredEnv.PATH, [binB, "/usr/local/bin", "/usr/bin"].join(":"));
+    assert.equal(filteredEnv.PATH, [binB, "/usr/local/bin", "/usr/bin"].join(delimiter));
 
     // Removed installs disappear from PATH; unrelated entries are kept.
     rmSync(binA, { recursive: true, force: true });
-    const second = refreshManagedHarnessPath({ env, platform: "linux", rootDir: root });
+    const second = refreshManagedHarnessPath({ env, rootDir: root });
     assert.deepEqual(second, [binB]);
-    assert.equal(env.PATH, [binB, "/usr/local/bin", "/usr/bin"].join(":"));
+    assert.equal(env.PATH, [binB, "/usr/local/bin", "/usr/bin"].join(delimiter));
 
     // Stale managed entries under the root are dropped even if not tracked.
     const stale = join(root, "old.plugin", "old-harness", "node_modules", ".bin");
-    env.PATH = `/usr/bin:${stale}:/bin`;
-    refreshManagedHarnessPath({ env, platform: "linux", rootDir: root, managedBinDirs: [] });
-    assert.equal(env.PATH, "/usr/bin:/bin");
+    env.PATH = ["/usr/bin", stale, "/bin"].join(delimiter);
+    refreshManagedHarnessPath({ env, rootDir: root, managedBinDirs: [] });
+    assert.equal(env.PATH, ["/usr/bin", "/bin"].join(delimiter));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

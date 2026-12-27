@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   listWorkspaceDirectory,
   readWorkspaceEntry,
@@ -104,7 +104,7 @@ test("workspace files: rejects traversal, absolute escapes and symlink escapes",
   await assert.rejects(() => readWorkspaceEntry(root, ""), /缺少文件路径/);
   await assert.rejects(() => listWorkspaceDirectory(root, "missing"), /不存在/);
   const resolved = await resolveWorkspaceFilePath(root, "README.md");
-  assert.ok(resolved.endsWith("/README.md"));
+  assert.ok(resolved.endsWith(sep + "README.md"));
   await assert.rejects(() => resolveWorkspaceFilePath(root, "escape.txt"), /符号链接/);
   await assert.rejects(() => resolveWorkspaceFilePath(root, "../secret.txt"), /超出工作区范围/);
   await assert.rejects(() => resolveWorkspaceFilePath(root, "src"), /不是文件/);
@@ -235,7 +235,7 @@ test("controller workspace preview: reads local files and explains offline remot
 
   const revealed = await controller.resolveWorkspaceFileForReveal("ws-local", "README.md");
   assert.equal(revealed.ok, true);
-  assert.ok(revealed.path.endsWith("/README.md"));
+  assert.ok(revealed.path.endsWith(sep + "README.md"));
   const revealedEscape = await controller.resolveWorkspaceFileForReveal("ws-local", "../secret.txt");
   assert.equal(revealedEscape.ok, false);
   assert.match(revealedEscape.error, /超出工作区范围/);

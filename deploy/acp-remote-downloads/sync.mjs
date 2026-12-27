@@ -418,6 +418,13 @@ async function ensureRelease(release, releasesDir) {
 }
 
 async function switchSymlink(linkPath, targetDir) {
+  // A rebuilt tag updates the directory in place. Keep the existing link,
+  // especially on Windows where renaming over a directory link can fail.
+  try {
+    if (await readlink(linkPath) === targetDir) return;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const tempLink = `${linkPath}.tmp-${process.pid}`;
   await rm(tempLink, { force: true });
   await symlink(targetDir, tempLink);
