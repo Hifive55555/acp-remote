@@ -39,6 +39,7 @@ export type HostInfo = {
     clientBridge?: boolean;
     processTreeKill?: boolean;
     mount?: boolean;
+    harnessInstall?: boolean;
   } | null;
 };
 
@@ -609,11 +610,12 @@ export type PluginMarketEntry = {
 export type PluginPanelField = {
   name: string;
   label: string;
-  type?: "text" | "password";
+  type?: "text" | "password" | "textarea";
   placeholder?: string;
   value?: string;
   required?: boolean;
   hint?: string;
+  rows?: number;
 };
 
 export type PluginPanelControl = {
@@ -673,6 +675,8 @@ export type PluginPanelView = {
     values?: Record<string, string>;
     primary?: boolean;
     openPanel?: string;
+    /** Open an external http(s) URL in the system browser instead of calling the plugin. */
+    openUrl?: string;
   }[];
   sections?: PluginPanelSection[];
 };

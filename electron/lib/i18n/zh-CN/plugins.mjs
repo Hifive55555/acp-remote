@@ -35,6 +35,52 @@ export default {
   "secrets.{key} has an invalid secret name: {entry} (only letters, digits, . _ : - are allowed, up to 120 characters)":
     "secrets.{key} 的密钥名无效：{entry}（只允许字母、数字、. _ : -，最长 120 个字符）",
 
+  // Harness setup metadata / built-in Harness settings page
+  "Harness setup": "Harness 设置",
+  "Install the Harness CLI or ACP adapter and customize its launch settings.":
+    "安装 Harness CLI 或 ACP 适配器，并自定义启动设置。",
+  "setup must be an object": "setup 必须是对象",
+  "setup.docs must be a string": "setup.docs 必须是字符串",
+  "setup.docs must be an http(s) URL": "setup.docs 必须是 http(s) 地址",
+  "setup.docs cannot exceed {max} characters (currently {current})":
+    "setup.docs 不能超过 {max} 个字符（当前 {current}）",
+  "setup.envHint must be a string": "setup.envHint 必须是字符串",
+  "setup.envHint cannot exceed {max} characters (currently {current})":
+    "setup.envHint 不能超过 {max} 个字符（当前 {current}）",
+  "setup.install must be an array": "setup.install 必须是数组",
+  "setup.install may contain at most {max} items (currently {current})":
+    "setup.install 最多 {max} 项（当前 {current}）",
+  "setup.install[{index}] must be an object": "setup.install[{index}] 必须是对象",
+  "setup.install[{index}].id is invalid: {id} (must match {pattern})":
+    "setup.install[{index}].id 无效：{id}（需匹配 {pattern}）",
+  "Duplicate setup.install id: {id}": "setup.install 的 id 重复：{id}",
+  "setup.install[{index}].label must be a non-empty string":
+    "setup.install[{index}].label 必须是非空字符串",
+  "setup.install[{index}].label cannot exceed {max} characters":
+    "setup.install[{index}].label 不能超过 {max} 个字符",
+  "setup.install[{index}].description must be a string":
+    "setup.install[{index}].description 必须是字符串",
+  "setup.install[{index}].description cannot exceed {max} characters":
+    "setup.install[{index}].description 不能超过 {max} 个字符",
+  "setup.install[{index}].required must be a boolean":
+    "setup.install[{index}].required 必须是布尔值",
+  "setup.install[{index}].{field} must be a string":
+    "setup.install[{index}].{field} 必须是字符串",
+  "setup.install[{index}].{field} cannot exceed {max} characters":
+    "setup.install[{index}].{field} 不能超过 {max} 个字符",
+  "setup.install[{index}].{field} must not contain NUL, CR, or LF characters":
+    "setup.install[{index}].{field} 不能包含 NUL、CR 或 LF 字符",
+  "setup.install[{index}].packages must be an array of strings":
+    "setup.install[{index}].packages 必须是字符串数组",
+  "setup.install[{index}].packages may contain at most {max} items (currently {current})":
+    "setup.install[{index}].packages 最多 {max} 项（当前 {current}）",
+  "setup.install[{index}].packages[{packageIndex}] must be a non-empty string":
+    "setup.install[{index}].packages[{packageIndex}] 必须是非空字符串",
+  "setup.install[{index}].packages[{packageIndex}] is not a valid npm package spec: {value}":
+    "setup.install[{index}].packages[{packageIndex}] 不是有效的 npm 包名：{value}",
+  "setup.install[{index}].packages has duplicate package: {value}":
+    "setup.install[{index}].packages 包含重复的包：{value}",
+
   // Harness descriptor validation
   Harness: "Harness",
   'Harness of plugin "{pluginId}"': '插件 "{pluginId}" 的 Harness',

@@ -3,7 +3,7 @@
 > 状态：实验性实现，针对 SmartRouter 2.5.0 网关的 `cf2.` Key、REST `/v1/*` 与 WebSocket `/v1/ws` 协议。
 > 插件源码在独立仓库 `acp-remote-extensions` 的 `plugins/official-smartrouter/`，通过 `extension.hi55555.cn` 插件市场分发。
 > SmartRouter 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`：表单型“新对话”来源 `ctx.newConversations.registerForm` 以及它与 Host 共用的表单壳/底部主操作依赖该版本；Harness 的 `creatable: false` 元数据与侧栏标题栏 `settings` 图标自 `0.1.0-beta.4` 起可用；更早的内核会在插件市场中把该插件标记为不兼容并拒绝安装/加载。
-> 0.4.0 起 SmartRouter Harness 不再出现在通用“新对话”的 Harness 列表；0.5.0 起创建会话由统一“新对话”弹窗的 SmartRouter 表单来源完成，并与 Host 共用底部主操作。侧栏卡片底部的「新建会话」「配置」按钮已移除，配置移到标题栏齿轮。适配器能力与 0.3.6 相同。
+> 0.4.0 起 SmartRouter Harness 不再出现在通用“新对话”的 Harness 列表；0.5.0 起创建会话由统一“新对话”弹窗的 SmartRouter 表单来源完成，并与 Host 共用底部主操作。侧栏卡片底部的「新建会话」「配置」按钮已移除，配置移到标题栏齿轮。0.6.0 起可在 Linux 上为已绑定的工作区单独开启远程控制。
 > 另见主题插件 `official.theme-smartrouter`：它参考 SmartRouter 客户端的暖色、低对比配色（浅色 `#faf9f5` / `#c96442`，深色 `#262624` / `#d97757`），在 ACP Remote「设置 → 外观 → 配色主题」中选择，并按浅色/深色模式自动切换。
 
 ## 它解决什么问题
@@ -144,7 +144,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **只支持本机 Host**：插件运行在 ACP Remote 的扩展宿主进程里；通过 `ctx.harnesses.register` 贡献的适配器会随 `harness.sync` 同步到所有已连接的 Host，但关联会话自动镜像只在本机 Host 上创建。
 - **历史与同步**：首次同步/打开会话、刷新侧栏卡片或回合结束（`turn.*`/`message.completed` 防抖）时，插件会导入/刷新 SmartRouter 历史；正在运行的会话不会被历史替换。外部其他设备产生的新消息没有主动推送，仍依赖侧栏刷新、连接切换、回合结束回写与周期性同步。
 - **历史单会话上限**：插件同步时每个会话最多取 5 页 × 200 条（1000 条）；适配器 `session/load` 最多 5 页 × 500 条（2500 条），更早历史不导入。
-- **历史图片不渲染为缩略图**：ACP Remote 的用户消息模型只保留附件名，历史导入时以「📎 名称」追加在文本末尾；实时发送的图片/音频/PDF 由适配器上传到网关并随 `chat.send` 发送。
+- **从网关导入的历史消息**只追加「📎 名称」，插件不会重新下载附件。用本机 ACP Remote 发送的附件有本地预览副本，历史刷新时客户端尝试保留匹配消息的附件信息。删除会话时会清理本地副本。
 - **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。
 - **权限选项仍只有允许/拒绝**：SmartRouter 协议只提供 `allow` + `message`/`updatedInput`，不支持“始终允许”等更细粒度审批选项；提问卡片是唯一的多选/表单入口。
 - **不支持 `supportsOnlyA`**：适配器无法隐藏 SmartRouter 服务端原生工具，`supportsOnlyA: false`。
@@ -168,6 +168,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **侧栏上下文与标题栏**：侧栏 `render` 都使用 `context.selectedHarness`；选中 SmartRouter 会话时卡片额度、额度面板与「项目」设置页跟随该会话连接，否则跟随连接栏 active。`headerActions` 提供标题栏信息图标「额度详情」与齿轮「配置」；底部不再有按钮。
 - **SmartRouter 来源（`new-session`）**：通过 `ctx.newConversations.registerForm` 注册为表单型新对话来源；与 Host 共用统一表单壳和底部主操作；多连接时选择连接，选择对话类型（Claude/Codex/Antigravity，标记未就绪原因）和项目后提交；选择「新建项目」后在同一表单填写名称，并通过本机目录选择器选择可选本机文件夹；结果带 `conversationId`，客户端会打开该会话；不再支持点击项目即创建。
 - **项目设置页（`projects`）**：查看项目与文件夹绑定；选择项目并绑定/改绑本机文件夹（Windows/UNC 路径 → 网关 `PUT /v1/projects/:id/folder`；本机 POSIX 目录 → 写 `linux-folders.json`）。
+- **Linux 远程控制**支持在项目设置中显式授权一个已绑定目录，允许该 Key 下所有会话和 VPS 通过 SSH 访问这个目录。关闭通道或重启后需要重新授权。
 - **重命名回写**：`conversation.renamed` → `PUT /v1/sessions/:id` 写回标题，失败只记日志。
 - **回合事件与自动同步**：订阅 `turn.completed`/`turn.failed`/`turn.cancelled`/`message.completed`，防抖后强制同步该会话历史；`ctx.effect` 清理定时器。
 - **回合派发与重连修复（0.3.6）**：首次派发后迟到的空闲 `chat_subscribed` 快照不会提前结束回合（只有已派发回合的重订阅快照才用于判断掉线期间是否已完成）；`chat.subscribe` 只在会话尚未订阅时发送，重连后不重复订阅。
@@ -183,7 +184,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **ACP 没有对应动作的 SmartRouter 功能**：background tasks、interject、send-now、stop-task、scheduled messages、edit-send 等没有 ACP 对应动作，插件/适配器不提供入口；只能使用 ACP 已有的发送、取消、审批/提问等动作。
 - **权限选项仍只有允许/拒绝**：SmartRouter 协议只支持 `allow` + `message`/`updatedInput`，审批卡片不提供“始终允许”等更细粒度选项。
 - **历史单会话上限**：插件同步时每个会话最多 1000 条（5 页 × 200 条）；适配器 `session/load` 最多 2500 条（5 页 × 500 条）。
-- **历史图片不渲染为缩略图**：ACP Remote 的用户消息模型只保留附件名，历史导入时在文本末尾追加「📎 名称」。
+- 仅从网关导入且没有本机副本的附件只能显示名称。
 - **`config_option_update` / `current_mode_update` 不适用**：模型、思考强度、权限模式由适配器在 `configOptions` 中返回并在 `session/set_config_option` 后由 Host 更新，不使用 ACP 的 `config_option_update` 通知；当前也没有可用的 ACP 模式更新通知。
 - **`supportsOnlyA: false`**：适配器无法隐藏 SmartRouter 服务端原生工具；A 侧桥接/挂载不介入 SmartRouter 会话。
 - **`session/resume` 不重放历史**：只有 `session/load` 会重放历史；关联会话历史由插件通过 `ctx.conversations.sync` 导入。

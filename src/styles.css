@@ -2923,6 +2923,15 @@ textarea {
   font-family: var(--font-mono);
   font-size: calc(12px * var(--ui-font-scale, 1));
 }
+textarea.input {
+  height: auto;
+  min-height: 68px;
+  padding: 8px 10px;
+  line-height: 1.45;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
 .input-row {
   display: flex;
   gap: 7px;

@@ -111,6 +111,7 @@ export function normalizeHostCapabilities(info) {
       promptAttachments: raw.promptAttachments === true,
       processTreeKill: raw.processTreeKill === true,
       mount: raw.mount === true,
+      harnessInstall: raw.harnessInstall === true,
     },
   };
 }

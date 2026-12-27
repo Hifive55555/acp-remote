@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
@@ -8,23 +8,37 @@ import { Spinner } from "./ui";
 
 type FormSection = Extract<PluginPanelSection, { type: "form" }>;
 
+function inputKey(value: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(value ?? {});
+  } catch {
+    return "";
+  }
+}
+
 function PanelForm({
   section,
   onSubmit,
+  onSubmittingChange,
+  busy = false,
 }: {
   section: FormSection;
   onSubmit: (values: Record<string, string>) => Promise<string | null>;
+  onSubmittingChange?: (submitting: boolean) => void;
+  busy?: boolean;
 }) {
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(section.fields.map((field) => [field.name, field.value ?? ""])),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const disabled = submitting || busy;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submitting) return;
+    if (disabled) return;
     setSubmitting(true);
+    onSubmittingChange?.(true);
     setError(null);
     try {
       const message = await onSubmit(values);
@@ -33,6 +47,7 @@ function PanelForm({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmitting(false);
+      onSubmittingChange?.(false);
     }
   };
 
@@ -47,19 +62,34 @@ function PanelForm({
             <label className="field-label" htmlFor={id}>
               {field.label}
             </label>
-            <input
-              id={id}
-              className="input"
-              type={field.type === "password" ? "password" : "text"}
-              value={values[field.name] ?? ""}
-              placeholder={field.placeholder}
-              required={field.required}
-              disabled={submitting}
-              autoComplete={field.type === "password" ? "off" : "on"}
-              onChange={(event) =>
-                setValues((current) => ({ ...current, [field.name]: event.target.value }))
-              }
-            />
+            {field.type === "textarea" ? (
+              <textarea
+                id={id}
+                className="input"
+                rows={field.rows ?? 3}
+                value={values[field.name] ?? ""}
+                placeholder={field.placeholder}
+                required={field.required}
+                disabled={disabled}
+                onChange={(event) =>
+                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
+                }
+              />
+            ) : (
+              <input
+                id={id}
+                className="input"
+                type={field.type === "password" ? "password" : "text"}
+                value={values[field.name] ?? ""}
+                placeholder={field.placeholder}
+                required={field.required}
+                disabled={disabled}
+                autoComplete={field.type === "password" ? "off" : "on"}
+                onChange={(event) =>
+                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
+                }
+              />
+            )}
             {field.hint ? <div className="field-hint">{field.hint}</div> : null}
           </div>
         );
@@ -71,7 +101,7 @@ function PanelForm({
         </div>
       ) : null}
       <div>
-        <button type="submit" className="btn primary sm" disabled={submitting}>
+        <button type="submit" className="btn primary sm" disabled={disabled}>
           {submitting ? <Spinner size={12} /> : null}
           {section.submitLabel || t("Submit")}
         </button>
@@ -106,15 +136,39 @@ export function PluginPanelView({
   /** Render only the contribution body, for embedding inside another dialog. */
   embedded?: boolean;
 }) {
-  const [input, setInput] = useState<Record<string, unknown>>({});
+  const [input, setInputState] = useState<Record<string, unknown>>({});
+  // The latest target input, available to async actions after they finish.
+  // State closures would otherwise keep a stale Host/Harness after a switch.
+  const inputRef = useRef<Record<string, unknown>>({});
+  const setInput = useCallback(
+    (
+      updater:
+        | Record<string, unknown>
+        | ((current: Record<string, unknown>) => Record<string, unknown>),
+    ) => {
+      setInputState((current) => {
+        const next = typeof updater === "function" ? updater(current) : updater;
+        inputRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
   const [view, setView] = useState<PluginPanelViewModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formResetKey, setFormResetKey] = useState(0);
+  const [formSubmitting, setFormSubmitting] = useState(false);
+  // Increment on every successful load so declarative forms remount with the
+  // values returned by the core. Without this, switching Host/Harness keeps
+  // the previous form state and could save it to the newly selected target.
+  const [viewRevision, setViewRevision] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(
     async (nextInput: Record<string, unknown>) => {
+      const seq = ++loadSeqRef.current;
       setLoading(true);
       setError(null);
       try {
@@ -122,8 +176,10 @@ export function PluginPanelView({
           kind === "settings"
             ? await api.renderPluginSettings(pluginId, panelId, nextInput)
             : await api.renderPluginPanel(pluginId, panelId, nextInput);
+        if (seq !== loadSeqRef.current) return;
         if (result.ok && result.view) {
           setView(result.view);
+          setViewRevision((revision) => revision + 1);
           const controls = result.view.controls || [];
           if (controls.length) {
             setInput((current) => {
@@ -138,15 +194,20 @@ export function PluginPanelView({
           setError(result.error || t("Failed to load the plugin page"));
         }
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (seq === loadSeqRef.current) setLoading(false);
       }
     },
     [api, pluginId, panelId, kind],
   );
 
   useEffect(() => {
+    // A different panel/plugin starts from a clean target; keep the ref and
+    // state in sync so stale actions cannot reuse the previous target object.
+    inputRef.current = {};
+    setInputState({});
     void load({});
     // Only load once per opened panel; input changes trigger their own reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -154,43 +215,75 @@ export function PluginPanelView({
 
   const submitForm = useCallback(
     async (section: FormSection, values: Record<string, string>): Promise<string | null> => {
+      const actionInput = inputRef.current;
+      const actionKey = inputKey(actionInput);
       try {
         const action = { type: "submit", id: section.id, values };
         const result =
           kind === "settings"
-            ? await api.pluginSettingsAction(pluginId, panelId, action, input)
-            : await api.pluginPanelAction(pluginId, panelId, action, input);
+            ? await api.pluginSettingsAction(pluginId, panelId, action, actionInput)
+            : await api.pluginPanelAction(pluginId, panelId, action, actionInput);
+        if (inputKey(inputRef.current) !== actionKey) {
+          // The user switched Host/Harness while the request was in flight.
+          // Never apply the old target's result to the new form.
+          if (result.ok) onActionComplete?.();
+          return null;
+        }
         if (!result.ok) return result.error || t("Failed to save");
         if (result.conversationId && onConversationOpen) {
           onConversationOpen(result.conversationId);
           return null;
         }
         setFormResetKey((key) => key + 1);
-        await load(input);
+        await load(actionInput);
         onActionComplete?.();
         return null;
       } catch (err) {
+        if (inputKey(inputRef.current) !== actionKey) return null;
         return err instanceof Error ? err.message : String(err);
       }
     },
-    [api, pluginId, panelId, input, load, onActionComplete, onConversationOpen, kind],
+    [api, pluginId, panelId, load, onActionComplete, onConversationOpen, kind],
   );
 
   const runPanelAction = useCallback(
-    async (actionId: string, values: Record<string, string> = {}, openPanel?: string) => {
+    async (
+      actionId: string,
+      values: Record<string, string> = {},
+      openPanel?: string,
+      openUrl?: string,
+    ) => {
       if (busyAction) return;
       if (openPanel) {
         onOpenPanel?.(openPanel);
         return;
       }
+      if (openUrl) {
+        if (/^https?:\/\//i.test(openUrl)) {
+          try {
+            const result = await api.openExternal(openUrl);
+            if (!result.ok) setError(result.error || t("Operation failed"));
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        }
+        return;
+      }
+      const actionInput = inputRef.current;
+      const actionKey = inputKey(actionInput);
       setBusyAction(actionId);
       setError(null);
       try {
         const action = { type: "submit", id: actionId, values };
         const result =
           kind === "settings"
-            ? await api.pluginSettingsAction(pluginId, panelId, action, input)
-            : await api.pluginPanelAction(pluginId, panelId, action, input);
+            ? await api.pluginSettingsAction(pluginId, panelId, action, actionInput)
+            : await api.pluginPanelAction(pluginId, panelId, action, actionInput);
+        if (inputKey(inputRef.current) !== actionKey) {
+          // Target changed while the action ran: ignore stale success/error.
+          if (result.ok) onActionComplete?.();
+          return;
+        }
         if (!result.ok) {
           setError(result.error || t("Plugin action failed"));
           return;
@@ -200,9 +293,10 @@ export function PluginPanelView({
           return;
         }
         setFormResetKey((key) => key + 1);
-        await load(input);
+        await load(actionInput);
         onActionComplete?.();
       } catch (err) {
+        if (inputKey(inputRef.current) !== actionKey) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setBusyAction(null);
@@ -212,7 +306,6 @@ export function PluginPanelView({
       api,
       pluginId,
       panelId,
-      input,
       load,
       onActionComplete,
       onConversationOpen,
@@ -340,9 +433,11 @@ export function PluginPanelView({
       case "form":
         return (
           <PanelForm
-            key={`${section.id}:${formResetKey}`}
+            key={`${section.id}:${formResetKey}:${viewRevision}`}
             section={section}
+            busy={loading || Boolean(busyAction)}
             onSubmit={(values) => submitForm(section, values)}
+            onSubmittingChange={setFormSubmitting}
           />
         );
       case "list":
@@ -373,7 +468,7 @@ export function PluginPanelView({
                     type="button"
                     className="plugin-list-item clickable"
                     key={item.id ?? `${item.title}-${itemIndex}`}
-                    disabled={Boolean(busyAction)}
+                    disabled={Boolean(busyAction) || formSubmitting}
                     onClick={() => void runPanelAction(actionId, item.action?.values || {})}
                   >
                     {content}
@@ -407,7 +502,7 @@ export function PluginPanelView({
             type="button"
             className="btn sm"
             onClick={() => void load(input)}
-            disabled={loading}
+            disabled={loading || Boolean(busyAction) || formSubmitting}
           >
             {loading ? <Spinner size={12} /> : <RefreshCw size={12} />}
             {t("Refresh")}
@@ -417,14 +512,19 @@ export function PluginPanelView({
       {view?.description ? <div className="field-hint">{view.description}</div> : null}
       {view?.actions?.length ? (
         <div className="plugin-panel-actions">
-          {view.actions.map((action) => (
+          {view.actions.map((action, actionIndex) => (
             <button
               type="button"
               className={`btn sm ${action.primary ? "primary" : ""}`}
-              key={action.id}
-              disabled={Boolean(busyAction) || loading}
+              key={`${action.id}:${actionIndex}`}
+              disabled={Boolean(busyAction) || loading || formSubmitting}
               onClick={() =>
-                void runPanelAction(action.id, action.values || {}, action.openPanel)
+                void runPanelAction(
+                  action.id,
+                  action.values || {},
+                  action.openPanel,
+                  action.openUrl,
+                )
               }
             >
               {busyAction === action.id ? <Spinner size={12} /> : null}
@@ -450,10 +550,14 @@ export function PluginPanelView({
                   className={
                     (input[control.id] ?? control.value) === option.value ? "active" : ""
                   }
-                  disabled={loading}
+                  disabled={loading || Boolean(busyAction) || formSubmitting}
                   onClick={() => {
                     const next = { ...input, [control.id]: option.value };
                     setInput(next);
+                    // Clear the old target's view before loading the new one:
+                    // if the request fails, the user must not be able to save
+                    // stale values from the previous Host/Harness.
+                    setView(null);
                     void load(next);
                   }}
                 >

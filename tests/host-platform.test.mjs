@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   HOST_PROTOCOL,
   HOST_VERSION,
   buildSpawnSpec,
   hostCapabilities,
   killProcessTree,
+  refreshManagedHarnessPath,
   resolveCommandOnPath,
 } from "../host/host.mjs";
 
@@ -13,8 +17,8 @@ test("HOST_PROTOCOL is 2", () => {
   assert.equal(HOST_PROTOCOL, 2);
 });
 
-test("HOST_VERSION is 0.5.0", () => {
-  assert.equal(HOST_VERSION, "0.5.0");
+test("HOST_VERSION is 0.6.0", () => {
+  assert.equal(HOST_VERSION, "0.6.0");
 });
 
 test("resolveCommandOnPath finds bare commands on a POSIX PATH", () => {
@@ -68,6 +72,28 @@ test("resolveCommandOnPath resolves path-like commands against cwd on POSIX", ()
     }),
     null,
   );
+});
+
+test("resolveCommandOnPath can skip directories / non-executable candidates", () => {
+  const envPath = "/opt/bin:/usr/local/bin";
+  assert.equal(
+    resolveCommandOnPath("agent", {
+      platform: "linux",
+      envPath,
+      exists: () => true,
+      isFile: (candidate) => candidate === "/opt/bin/agent",
+      cwd: "/work",
+    }),
+    "/opt/bin/agent",
+  );
+  const bare = resolveCommandOnPath("agent", {
+    platform: "linux",
+    envPath,
+    exists: () => true,
+    isFile: () => false,
+    cwd: "/work",
+  });
+  assert.equal(bare, null, "a directory or non-executable candidate is not a runnable command");
 });
 
 test("resolveCommandOnPath is pure: it returns null instead of falling back to bash/sh", () => {
@@ -277,6 +303,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     localExec: { shell: "powershell" },
     clientBridge: true,
     promptAttachments: true,
+    harnessInstall: true,
     processTreeKill: true,
     mount: false,
   });
@@ -287,6 +314,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     localExec: { shell: "bash" },
     clientBridge: true,
     promptAttachments: true,
+    harnessInstall: true,
     processTreeKill: true,
     mount: true,
   });
@@ -364,4 +392,77 @@ test("killProcessTree skips taskkill without a pid and swallows spawn/kill failu
     ),
     false,
   );
+});
+
+test("refreshManagedHarnessPath prepends managed bins and removes stale entries on POSIX", () => {
+  const root = mkdtempSync(join(tmpdir(), "acp-remote-managed-path-"));
+  try {
+    const binA = join(root, "official.harness-fake", "fake-harness", "node_modules", ".bin");
+    const binB = join(root, "official.harness-other", "other", "node_modules", ".bin");
+    mkdirSync(binA, { recursive: true });
+    mkdirSync(binB, { recursive: true });
+    const env = { PATH: "/usr/local/bin:/usr/bin" };
+
+    const first = refreshManagedHarnessPath({ env, platform: "linux", rootDir: root });
+    assert.deepEqual(first, [binA, binB].sort());
+    assert.equal(env.PATH, [...[binA, binB].sort(), "/usr/local/bin", "/usr/bin"].join(":"));
+
+    // Repeated refresh does not duplicate managed entries.
+    refreshManagedHarnessPath({ env, platform: "linux", rootDir: root });
+    assert.equal(env.PATH, [...[binA, binB].sort(), "/usr/local/bin", "/usr/bin"].join(":"));
+
+    // Only directories belonging to currently registered harnesses are
+    // prepended; stale installs stay on disk but no longer shadow commands.
+    const filteredEnv = { PATH: "/usr/local/bin:/usr/bin" };
+    const filtered = refreshManagedHarnessPath({
+      env: filteredEnv,
+      platform: "linux",
+      rootDir: root,
+      managedHarnessKeys: new Set(["official.harness-other/other"]),
+    });
+    assert.deepEqual(filtered, [binB]);
+    assert.equal(filteredEnv.PATH, [binB, "/usr/local/bin", "/usr/bin"].join(":"));
+
+    // Removed installs disappear from PATH; unrelated entries are kept.
+    rmSync(binA, { recursive: true, force: true });
+    const second = refreshManagedHarnessPath({ env, platform: "linux", rootDir: root });
+    assert.deepEqual(second, [binB]);
+    assert.equal(env.PATH, [binB, "/usr/local/bin", "/usr/bin"].join(":"));
+
+    // Stale managed entries under the root are dropped even if not tracked.
+    const stale = join(root, "old.plugin", "old-harness", "node_modules", ".bin");
+    env.PATH = `/usr/bin:${stale}:/bin`;
+    refreshManagedHarnessPath({ env, platform: "linux", rootDir: root, managedBinDirs: [] });
+    assert.equal(env.PATH, "/usr/bin:/bin");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("refreshManagedHarnessPath handles Windows Path/PATH keys, semicolons and stale entries", () => {
+  const rootDir = "C:\\Users\\me\\.acp-remote\\harness-tools";
+  const dirA = `${rootDir}\\official.harness-fake\\fake-harness\\node_modules\\.bin`;
+  const dirB = `${rootDir}\\official.harness-other\\other\\node_modules\\.bin`;
+  const stale = `${rootDir}\\old.plugin\\old-harness\\node_modules\\.bin`;
+  const env = { Path: `C:\\Windows;${stale};C:\\Tools` };
+
+  const current = refreshManagedHarnessPath({
+    env,
+    platform: "win32",
+    rootDir,
+    managedBinDirs: [dirA, dirB],
+  });
+  assert.deepEqual(current, [dirA, dirB]);
+  assert.equal(env.Path, [dirA, dirB, "C:\\Windows", "C:\\Tools"].join(";"));
+  assert.equal(env.PATH, undefined);
+
+  // Repeated refresh removes the previous managed entries before re-adding.
+  refreshManagedHarnessPath({ env, platform: "win32", rootDir, managedBinDirs: [dirB] });
+  assert.equal(env.Path, [dirB, "C:\\Windows", "C:\\Tools"].join(";"));
+
+  // An uppercase PATH key is honored and not duplicated as Path.
+  const upper = { PATH: `C:\\Windows;${stale}` };
+  refreshManagedHarnessPath({ env: upper, platform: "win32", rootDir, managedBinDirs: [dirA] });
+  assert.equal(upper.PATH, [dirA, "C:\\Windows"].join(";"));
+  assert.equal(upper.Path, undefined);
 });

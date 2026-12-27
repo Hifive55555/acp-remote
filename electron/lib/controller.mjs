@@ -47,6 +47,15 @@ import {
   removeConversationAttachments,
   saveMessageAttachments,
 } from "./message-attachments.mjs";
+import {
+  HARNESS_ENV_NAME_RE,
+  HARNESS_SETTINGS_ID,
+  MAX_HARNESS_ARGS,
+  MAX_HARNESS_ARG_CHARS,
+  MAX_HARNESS_COMMAND_CHARS,
+  MAX_HARNESS_ENV_ENTRIES,
+  MAX_HARNESS_ENV_VALUE_CHARS,
+} from "./plugin-protocol.mjs";
 
 const STATUS_LABELS = {
   idle: "Ready",
@@ -132,6 +141,229 @@ function errorMessage(error) {
 
 function errorCodeOf(error) {
   return typeof error?.code === "string" && error.code ? error.code : null;
+}
+
+// ---------------------------------------------------------------------------
+// Harness launch settings (per Host, per plugin Harness)
+// ---------------------------------------------------------------------------
+
+const HARNESS_SETTINGS_FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function cloneHarnessOverride(override) {
+  if (!override) return undefined;
+  const copy = {};
+  if (override.command) copy.command = override.command;
+  if (override.args?.length) copy.args = [...override.args];
+  if (override.env && Object.keys(override.env).length) copy.env = { ...override.env };
+  return Object.keys(copy).length ? copy : undefined;
+}
+
+/** Lenient validation for values read back from state.json. */
+function sanitizeHarnessOverrideEntry(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  const out = {};
+  if (typeof raw.command === "string") {
+    const command = raw.command.trim();
+    if (
+      command &&
+      command.length <= MAX_HARNESS_COMMAND_CHARS &&
+      !/[\0\r\n]/.test(command)
+    ) {
+      out.command = command;
+    }
+  }
+  if (Array.isArray(raw.args)) {
+    const args = [];
+    for (const item of raw.args) {
+      if (typeof item !== "string") continue;
+      const value = item.trim();
+      if (!value || value.length > MAX_HARNESS_ARG_CHARS) continue;
+      args.push(value);
+      if (args.length >= MAX_HARNESS_ARGS) break;
+    }
+    if (args.length) out.args = args;
+  }
+  if (isPlainObject(raw.env)) {
+    const env = {};
+    for (const [key, value] of Object.entries(raw.env)) {
+      if (HARNESS_SETTINGS_FORBIDDEN_KEYS.has(key)) continue;
+      if (!HARNESS_ENV_NAME_RE.test(key)) continue;
+      if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+        continue;
+      }
+      const text = String(value);
+      if (text.length > MAX_HARNESS_ENV_VALUE_CHARS) continue;
+      if (Object.keys(env).length >= MAX_HARNESS_ENV_ENTRIES) break;
+      env[key] = text;
+    }
+    if (Object.keys(env).length) out.env = env;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function sanitizeHarnessSettingsState(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  for (const [profileId, byPlugin] of Object.entries(raw)) {
+    if (!profileId || HARNESS_SETTINGS_FORBIDDEN_KEYS.has(profileId) || !isPlainObject(byPlugin)) {
+      continue;
+    }
+    const plugins = {};
+    for (const [pluginId, byHarness] of Object.entries(byPlugin)) {
+      if (!pluginId || HARNESS_SETTINGS_FORBIDDEN_KEYS.has(pluginId) || !isPlainObject(byHarness)) {
+        continue;
+      }
+      const harnesses = {};
+      for (const [harnessId, entry] of Object.entries(byHarness)) {
+        if (!harnessId || HARNESS_SETTINGS_FORBIDDEN_KEYS.has(harnessId)) continue;
+        const clean = sanitizeHarnessOverrideEntry(entry);
+        if (clean) harnesses[harnessId] = clean;
+      }
+      if (Object.keys(harnesses).length) plugins[pluginId] = harnesses;
+    }
+    if (Object.keys(plugins).length) out[profileId] = plugins;
+  }
+  return out;
+}
+
+/**
+ * Merge per-Host launch overrides into a Harness descriptor before syncing it
+ * to that Host. Overrides never mutate the plugin's contribution and never
+ * affect other Hosts.
+ */
+function applyHarnessOverride(harness, override) {
+  if (!override) return harness;
+  const next = { ...harness, args: [...(harness.args || [])] };
+  if (!next.adapter && override.command) next.command = override.command;
+  if (override.args?.length) next.args = [...next.args, ...override.args];
+  if (override.env) {
+    next.env = { ...(harness.env || {}), ...override.env };
+  }
+  return next;
+}
+
+/**
+ * Parse the three launch-setting text fields from the Harness settings form.
+ * Empty fields remove the corresponding override. The plugin's own command,
+ * args and env remain the defaults; extra args are appended and env keys
+ * override defaults with the same name.
+ */
+function parseHarnessOverrideForm(values, baseHarness) {
+  const raw = isPlainObject(values) ? values : {};
+  const baseArgs = Array.isArray(baseHarness?.args) ? baseHarness.args : [];
+  const baseEnv = isPlainObject(baseHarness?.env) ? baseHarness.env : {};
+
+  const commandInput = typeof raw.command === "string" ? raw.command.trim() : "";
+  if (commandInput.length > MAX_HARNESS_COMMAND_CHARS) {
+    return {
+      ok: false,
+      error: t("Command path cannot exceed {max} characters", { max: MAX_HARNESS_COMMAND_CHARS }),
+    };
+  }
+  if (/[\0\r\n]/.test(commandInput)) {
+    return {
+      ok: false,
+      error: t("Command path must not contain NUL, CR, or LF characters"),
+    };
+  }
+
+  const argsInput = typeof raw.args === "string" ? raw.args : "";
+  const args = argsInput
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const maxOverrideArgs = Math.max(0, MAX_HARNESS_ARGS - baseArgs.length);
+  if (args.length > maxOverrideArgs) {
+    return {
+      ok: false,
+      error: t(
+        "Extra arguments may contain at most {max} items (plugin defaults use {base})",
+        { max: maxOverrideArgs, base: baseArgs.length },
+      ),
+    };
+  }
+  for (const arg of args) {
+    if (arg.length > MAX_HARNESS_ARG_CHARS) {
+      return {
+        ok: false,
+        error: t("Each argument cannot exceed {max} characters", { max: MAX_HARNESS_ARG_CHARS }),
+      };
+    }
+  }
+
+  const envInput = typeof raw.env === "string" ? raw.env : "";
+  const env = {};
+  const seenEnv = new Set();
+  for (const rawLine of envInput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+    if (!match) {
+      return {
+        ok: false,
+        error: t("Invalid environment line: {line}", { line: line.slice(0, 120) }),
+      };
+    }
+    const key = match[1];
+    const value = match[2];
+    if (value.length > MAX_HARNESS_ENV_VALUE_CHARS) {
+      return {
+        ok: false,
+        error: t("Environment variable {key} cannot exceed {max} characters", {
+          key,
+          max: MAX_HARNESS_ENV_VALUE_CHARS,
+        }),
+      };
+    }
+    if (seenEnv.has(key)) {
+      return { ok: false, error: t("Environment variable {key} is duplicated", { key }) };
+    }
+    seenEnv.add(key);
+    env[key] = value;
+  }
+  const mergedEnvKeys = new Set([...Object.keys(baseEnv), ...Object.keys(env)]);
+  if (mergedEnvKeys.size > MAX_HARNESS_ENV_ENTRIES) {
+    return {
+      ok: false,
+      error: t(
+        "Environment variables may contain at most {max} items (plugin defaults use {base})",
+        { max: MAX_HARNESS_ENV_ENTRIES, base: Object.keys(baseEnv).length },
+      ),
+    };
+  }
+
+  const override = {};
+  if (commandInput) override.command = commandInput;
+  if (args.length) override.args = args;
+  if (Object.keys(env).length) override.env = env;
+  return { ok: true, value: Object.keys(override).length ? override : undefined };
+}
+
+function serializeHarnessEnv(env) {
+  if (!isPlainObject(env)) return "";
+  return Object.entries(env)
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+}
+
+function harnessComponentManualCommand(component, platform) {
+  if (!component) return "";
+  if (platform === "win32" && component.windowsCommand) return component.windowsCommand;
+  if (component.command) return component.command;
+  if (Array.isArray(component.packages) && component.packages.length) {
+    return `npm install -g ${component.packages.join(" ")}`;
+  }
+  return "";
+}
+
+function managedHarnessToolsDir(pluginId, harnessId) {
+  return `~/.acp-remote/harness-tools/${pluginId}/${harnessId}`;
 }
 
 /**
@@ -882,6 +1114,8 @@ export class Controller extends EventEmitter {
       /** Profiles the user wants connected; all of them are reconnected on startup. */
       connectedProfileIds: [],
       conversations: [],
+      /** profileId -> pluginId -> harnessId -> { command?, args?, env? } launch overrides. */
+      harnessSettings: {},
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
@@ -924,6 +1158,7 @@ export class Controller extends EventEmitter {
             ? parsed.connectedProfileIds.filter((id) => typeof id === "string")
             : null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+          harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
         };
       }
     } catch (error) {
@@ -933,6 +1168,7 @@ export class Controller extends EventEmitter {
         activeProfileId: null,
         connectedProfileIds: [],
         conversations: [],
+        harnessSettings: {},
       };
       this.lastLoadError = errorMessage(error);
     }
@@ -2180,12 +2416,16 @@ export class Controller extends EventEmitter {
     const agent = rt.agent;
     try {
       const { items, errors } = this.pluginManager.harnessContributions();
-      const harnesses = items.map((item) => ({
-        pluginId: item.pluginId,
-        pluginVersion: item.pluginVersion,
-        harness: item.harness,
-        files: item.files,
-      }));
+      const hostSettings = this.state.harnessSettings?.[profileId] || {};
+      const harnesses = items.map((item) => {
+        const override = hostSettings?.[item.pluginId]?.[item.harness.id];
+        return {
+          pluginId: item.pluginId,
+          pluginVersion: item.pluginVersion,
+          harness: applyHarnessOverride(item.harness, override),
+          files: item.files,
+        };
+      });
       await agent.request("harness.sync", { harnesses }, 60000);
       if (this.connections.get(profileId) !== rt || rt.status !== "online" || rt.agent !== agent) {
         return { ok: false, error: t("Connection changed") };
@@ -4196,11 +4436,437 @@ export class Controller extends EventEmitter {
     return this.pluginManager.connectionAction(pluginId, connectionId, action, input);
   }
 
+  harnessSettingsEntry(profileId, pluginId, harnessId) {
+    return this.state.harnessSettings?.[profileId]?.[pluginId]?.[harnessId];
+  }
+
+  setHarnessSettingsEntry(profileId, pluginId, harnessId, override) {
+    if (!this.state.harnessSettings || !isPlainObject(this.state.harnessSettings)) {
+      this.state.harnessSettings = {};
+    }
+    if (!override) {
+      const byPlugin = this.state.harnessSettings[profileId];
+      const byHarness = byPlugin?.[pluginId];
+      if (byHarness) {
+        delete byHarness[harnessId];
+        if (!Object.keys(byHarness).length) delete byPlugin[pluginId];
+      }
+      if (byPlugin && !Object.keys(byPlugin).length) delete this.state.harnessSettings[profileId];
+      return;
+    }
+    if (!this.state.harnessSettings[profileId]) this.state.harnessSettings[profileId] = {};
+    const byPlugin = this.state.harnessSettings[profileId];
+    if (!byPlugin[pluginId]) byPlugin[pluginId] = {};
+    byPlugin[pluginId][harnessId] = override;
+  }
+
+  resolveHarnessSettingsTarget(pluginId, context, input) {
+    const inputProfileId =
+      isPlainObject(input) && typeof input.profileId === "string" ? input.profileId : null;
+    const profile =
+      this.state.profiles.find((item) => item.id === inputProfileId) ||
+      this.state.profiles.find((item) => item.id === this.state.activeProfileId) ||
+      this.state.profiles[0] ||
+      null;
+    const profileId = profile?.id || null;
+    const rt = profileId ? this.connections.get(profileId) : null;
+    const online = Boolean(rt && rt.status === "online" && rt.agent);
+    const inputHarnessId =
+      isPlainObject(input) && typeof input.harnessId === "string" ? input.harnessId : null;
+    const harness =
+      context.harnesses.find((item) => item.id === inputHarnessId) || context.harnesses[0];
+    const hostHarness = online
+      ? (rt.info?.harnesses || []).find(
+          (item) => item && item.id === harness.id && item.pluginId === pluginId,
+        ) || null
+      : null;
+    const override = profileId ? this.harnessSettingsEntry(profileId, pluginId, harness.id) : undefined;
+    return {
+      profile,
+      profileId,
+      rt,
+      online,
+      harness,
+      hostHarness,
+      override,
+    };
+  }
+
+  async renderHarnessSettings(pluginId, input) {
+    const context = this.pluginManager.harnessSettingsContext(pluginId);
+    if (!context) return { ok: false, error: t("Plugin does not exist") };
+    if (context.plugin.status !== "active") {
+      return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    }
+    if (!context.harnesses.length) {
+      return { ok: false, error: t("This plugin does not provide a configurable Harness") };
+    }
+    const target = this.resolveHarnessSettingsTarget(pluginId, context, input);
+    const { profile, profileId, online, harness, hostHarness, override } = target;
+    const setup = isPlainObject(harness.setup) ? harness.setup : {};
+    const install = Array.isArray(setup.install) ? setup.install : [];
+    const hostName = profile?.name || (profile ? profileLabel(profile) : t("Unknown"));
+    const hostPlatform = target.rt?.info?.platform || null;
+    const installSupported = Boolean(
+      online && target.rt?.info?.capabilities?.harnessInstall === true,
+    );
+    const ready = Boolean(hostHarness?.available);
+    const commandLine = [harness.command, ...(harness.args || [])].filter(Boolean).join(" ");
+
+    const controls = [];
+    if (this.state.profiles.length > 1) {
+      controls.push({
+        id: "profileId",
+        value: profileId,
+        options: this.state.profiles.map((item) => {
+          const itemRt = this.connections.get(item.id);
+          const itemOnline = Boolean(itemRt && itemRt.status === "online" && itemRt.agent);
+          const label = item.name || profileLabel(item);
+          return {
+            value: item.id,
+            label: itemOnline ? label : `${label} (${t("Offline")})`,
+          };
+        }),
+      });
+    }
+    if (context.harnesses.length > 1) {
+      controls.push({
+        id: "harnessId",
+        value: harness.id,
+        options: context.harnesses.map((item) => ({ value: item.id, label: item.name })),
+      });
+    }
+
+    const notices = [];
+    if (!online) {
+      notices.push({
+        tone: "warn",
+        text: t(
+          "Host is offline. You can still save launch settings; installation and detection require a connected Host.",
+        ),
+      });
+    } else if (!hostHarness) {
+      notices.push({
+        tone: "warn",
+        text: t(
+          "The Host does not list this Harness yet. Run Recheck; if you just enabled or updated the plugin, reconnect the Host.",
+        ),
+      });
+    } else if (!hostHarness.available) {
+      notices.push({
+        tone: "warn",
+        text: override?.command
+          ? t(
+              "Custom command {command} was not found on {host}. Fix it under Launch settings, or reset to the plugin defaults.",
+              { command: override.command, host: hostName },
+            )
+          : t(
+              "Command {command} was not found on {host}. Install the CLI/ACP adapter below, or enter a custom command path and save.",
+              { command: harness.command || hostHarness.command || "", host: hostName },
+            ),
+      });
+    }
+    if (online && target.rt?.harnessSyncError) {
+      notices.push({
+        tone: "warn",
+        text: t("Harness sync failed: {error}", {
+          error: String(target.rt.harnessSyncError).slice(0, 500),
+        }),
+      });
+    }
+    if (online && !installSupported && install.some((component) => component.packages?.length)) {
+      notices.push({
+        tone: "warn",
+        text: t(
+          "This Host does not support one-click installation. Reconnect to update the Host, or run the install command manually.",
+        ),
+      });
+    }
+    if (!ready && !install.length) {
+      notices.push({
+        tone: "info",
+        text: t(
+          "No installation guide is provided by this plugin. Install a CLI that provides {command} on the Host, or set a custom command path below.",
+          { command: harness.command || "" },
+        ),
+      });
+    }
+
+    const rows = [
+      {
+        label: t("Target Host"),
+        value: `${hostName} · ${online ? t("Online") : t("Offline")}`,
+      },
+      { label: t("Default command"), value: commandLine || "—" },
+    ];
+    if (online) {
+      rows.push({
+        label: t("Resolved command"),
+        value: hostHarness?.command || t("Not synced on this Host"),
+      });
+      rows.push({ label: t("Version"), value: hostHarness?.version || "—" });
+      rows.push({
+        label: t("Status"),
+        value: !hostHarness
+          ? t("Not synced on this Host")
+          : hostHarness.available
+            ? t("Ready")
+            : hostHarness.error || t("Not available"),
+      });
+    }
+    rows.push({
+      label: t("Launch settings"),
+      value: override ? t("Customized") : t("Plugin defaults"),
+    });
+    rows.push({
+      label: t("Managed tools directory"),
+      value: managedHarnessToolsDir(pluginId, harness.id),
+    });
+
+    const actions = [];
+    // Installing the plugin's default npm package cannot fix a broken custom
+    // command path; offer reset/probe instead of a one-click loop.
+    if (!ready && hostHarness && installSupported && !override?.command) {
+      for (const component of install) {
+        if (!component.packages?.length) continue;
+        actions.push({
+          id: `install:${component.id}`,
+          label: t("Install {label}", { label: component.label }),
+          values: { componentId: component.id },
+          primary: true,
+        });
+      }
+    }
+    if (online) {
+      actions.push({ id: "probe", label: t("Recheck") });
+    }
+    if (setup.docs) {
+      actions.push({
+        id: "docs",
+        label: t("Installation docs"),
+        openUrl: setup.docs,
+      });
+    }
+    if (override) {
+      actions.push({ id: "reset", label: t("Reset launch settings") });
+    }
+
+    const sections = [];
+    for (const notice of notices) sections.push({ type: "notice", ...notice });
+    sections.push({ type: "rows", title: t("Harness status"), items: rows });
+
+    if (install.length) {
+      const customCommandBroken = Boolean(override?.command);
+      const hasInstallable = install.some((component) => component.packages?.length);
+      const listHint =
+        hasInstallable && installSupported
+          ? customCommandBroken
+            ? t(
+                "A custom command is set, so one-click install is hidden. Fix or reset the command path above, or install the component manually.",
+              )
+            : t(
+                "One-click install runs npm on {host} and installs packages under the ACP Remote managed tools directory. Only install packages you trust.",
+                { host: hostName },
+              )
+          : t("Install the following components on {host}, then click Recheck.", {
+              host: hostName,
+            });
+      sections.push({
+        type: "list",
+        title: t("Install CLI / ACP adapter"),
+        hint: listHint,
+        items: install.map((component) => {
+          const manualCommand = harnessComponentManualCommand(component, hostPlatform);
+          const subtitleParts = [];
+          if (component.description) subtitleParts.push(component.description);
+          if (manualCommand) {
+            subtitleParts.push(t("Manual install command: {command}", { command: manualCommand }));
+          }
+          if (component.packages?.length && installSupported && !customCommandBroken) {
+            subtitleParts.push(
+              t(
+                "One-click install uses the managed tools directory and does not modify the global npm prefix.",
+              ),
+            );
+          }
+          return {
+            id: component.id,
+            title: component.label,
+            subtitle: subtitleParts.join(" "),
+            meta: component.required === false ? t("Optional") : t("Required"),
+          };
+        }),
+      });
+    }
+
+    const envHint = setup.envHint
+      ? `${setup.envHint} ${t("Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.")}`
+      : t(
+          "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
+        );
+    sections.push({
+      type: "form",
+      id: "save",
+      title: t("Launch settings"),
+      hint: `${t(
+        "These settings apply only to {host}. Leave a field empty to use the plugin defaults.",
+        { host: hostName },
+      )} ${t("Launch settings are stored in plaintext; do not put API keys or tokens here.")}`,
+      submitLabel: t("Save launch settings"),
+      fields: [
+        {
+          name: "command",
+          label: t("Command path"),
+          value: override?.command || "",
+          placeholder: harness.command || "",
+          hint: t(
+            "Resolved on the target Host. Enter a command name or path to an executable file (~ and $HOME are expanded); leave empty for the plugin default.",
+          ),
+        },
+        {
+          name: "args",
+          label: t("Extra arguments"),
+          type: "textarea",
+          rows: 2,
+          value: (override?.args || []).join("\n"),
+          placeholder: (harness.args || []).join("\n"),
+          hint: t("One argument per line; appended after the default arguments."),
+        },
+        {
+          name: "env",
+          label: t("Environment variables"),
+          type: "textarea",
+          rows: 3,
+          value: serializeHarnessEnv(override?.env),
+          placeholder: "KEY=value",
+          hint: envHint,
+        },
+      ],
+    });
+
+    return {
+      ok: true,
+      view: {
+        title: t("Harness setup"),
+        description: t(
+          "{plugin}: install the Harness CLI or ACP adapter and customize how it starts on each Host.",
+          { plugin: context.plugin.name },
+        ),
+        controls,
+        actions,
+        sections,
+      },
+    };
+  }
+
+  async saveHarnessSettings(pluginId, profileId, harness, override) {
+    const online = Boolean(
+      profileId &&
+        this.connections.get(profileId)?.status === "online" &&
+        this.connections.get(profileId)?.agent,
+    );
+    const previous = profileId ? this.harnessSettingsEntry(profileId, pluginId, harness.id) : undefined;
+    this.setHarnessSettingsEntry(profileId, pluginId, harness.id, override);
+    this.flush();
+    this.emitState();
+    if (!online) return { ok: true };
+    const synced = await this.syncPluginHarnessesToHost(profileId);
+    if (synced.ok) return { ok: true };
+    // Keep the previously working launch descriptor if the Host rejects the
+    // new one, so one bad setting cannot break every Harness on this Host.
+    this.setHarnessSettingsEntry(profileId, pluginId, harness.id, previous);
+    this.flush();
+    this.emitState();
+    try {
+      await this.syncPluginHarnessesToHost(profileId);
+    } catch {
+      /* best effort rollback */
+    }
+    return { ok: false, error: synced.error || t("Failed to sync Harness settings to the Host") };
+  }
+
+  async harnessSettingsAction(pluginId, action, input) {
+    const context = this.pluginManager.harnessSettingsContext(pluginId);
+    if (!context) return { ok: false, error: t("Plugin does not exist") };
+    if (context.plugin.status !== "active") {
+      return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    }
+    if (!context.harnesses.length) {
+      return { ok: false, error: t("This plugin does not provide a configurable Harness") };
+    }
+    const target = this.resolveHarnessSettingsTarget(pluginId, context, input);
+    const { profileId, online, harness } = target;
+    const actionId = typeof action?.id === "string" ? action.id : "";
+    const values = isPlainObject(action?.values) ? action.values : {};
+
+    if (actionId === "save") {
+      if (!profileId) return { ok: false, error: t("Missing Host") };
+      const parsed = parseHarnessOverrideForm(values, harness);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      return this.saveHarnessSettings(pluginId, profileId, harness, parsed.value);
+    }
+    if (actionId === "reset") {
+      if (!profileId) return { ok: false, error: t("Missing Host") };
+      return this.saveHarnessSettings(pluginId, profileId, harness, undefined);
+    }
+    if (actionId === "probe") {
+      if (!online) return { ok: false, error: t("Host is not connected") };
+      // A full sync also re-pushes the launch settings and clears the Host's
+      // discovery cache before it re-probes commands.
+      return this.syncPluginHarnessesToHost(profileId);
+    }
+    if (actionId === "install" || actionId.startsWith("install:")) {
+      if (!online) return { ok: false, error: t("Host is not connected") };
+      const rt = this.connections.get(profileId);
+      if (rt?.info?.capabilities?.harnessInstall !== true) {
+        return { ok: false, error: t("Package installation is not supported by this Host") };
+      }
+      const componentId =
+        typeof values.componentId === "string"
+          ? values.componentId
+          : actionId.startsWith("install:")
+            ? actionId.slice("install:".length)
+            : "";
+      const component = (harness.setup?.install || []).find((item) => item.id === componentId);
+      if (!component) return { ok: false, error: t("Missing install component") };
+      if (!Array.isArray(component.packages) || !component.packages.length) {
+        return { ok: false, error: t("This component has no one-click installer") };
+      }
+      try {
+        const installed = await rt.agent.request(
+          "harness.install",
+          { pluginId, harnessId: harness.id, packages: component.packages },
+          660000,
+        );
+        if (!installed || installed.ok !== true) {
+          return { ok: false, error: t("Installation failed") };
+        }
+        const refreshed = await this.refreshHarnesses(profileId);
+        if (!refreshed.ok) {
+          return {
+            ok: false,
+            error: t(
+              "The packages were installed, but refreshing the Harness list failed: {error}",
+              { error: refreshed.error || "" },
+            ),
+          };
+        }
+        this.emitState();
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: t("Installation failed: {error}", { error: errorMessage(error) }) };
+      }
+    }
+    return { ok: false, error: t("Unsupported Harness settings action") };
+  }
+
   async renderPluginSettings(pluginId, settingsId, input) {
+    if (settingsId === HARNESS_SETTINGS_ID) return this.renderHarnessSettings(pluginId, input);
     return this.pluginManager.renderSettings(pluginId, settingsId, input);
   }
 
   async pluginSettingsAction(pluginId, settingsId, action, input) {
+    if (settingsId === HARNESS_SETTINGS_ID) return this.harnessSettingsAction(pluginId, action, input);
     return this.pluginManager.settingsAction(pluginId, settingsId, action, input);
   }
 

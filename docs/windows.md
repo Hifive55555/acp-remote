@@ -51,9 +51,10 @@ pnpm dev
 ### 2.3 本机模式要装什么
 
 1. 在 Windows 上安装要用的 Harness 命令，并确认它在 PowerShell 里能直接运行（例如 `dsh --profile acp`）。
-   - Harness 条目全部由插件市场提供，Host 不再内置任何 Harness：需在应用内「设置 → 插件 → 插件市场」安装并启用对应官方 Harness 插件（`official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`），并确认对应命令可运行；只安装命令不会出现 Harness 条目。
+   - Harness 条目全部由插件市场提供，Host 不再内置任何 Harness：需在应用内「设置 → 插件 → 插件市场」安装并启用对应官方 Harness 插件（`official.harness-*` 共 16 个：DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe、Factory Droid；完整 id 与启动命令见 [plugins.md](plugins.md) §4.11），并确认对应命令可运行；只安装命令不会出现 Harness 条目。
+   - 安装插件后打开该插件的「Harness 设置」：Host 0.6.0 起可对 npm 分发的 CLI/ACP 适配器一键安装（装到 `%USERPROFILE%\.acp-remote\harness-tools\` 并自动加入 Host 的 PATH，不修改全局 npm）；其他 Harness 按设置页里的官方命令/文档手动安装。也可以在设置页填写自定义命令路径（支持 `~` / `$HOME` 形式，由 Host 展开），无需修改插件。
    - 通过 npm 全局安装的命令在 Windows 上是 `.cmd` 包装（例如 `%APPDATA%\npm\dsh.cmd`）。Host 会按 `PATH`（分号分隔）和 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到它，并通过 `cmd.exe /d /s /c` 启动，不需要手工处理。注意 npm 同时在同目录生成一个**无扩展名的 sh 脚本** `dsh` 和 Windows 包装 `dsh.cmd`；解析命令时**先按 `PATHEXT` 找 `.cmd`/`.exe`，再回退到同名无扩展名文件**（与 cmd.exe 的行为一致），否则会选中无法被 `CreateProcess` 启动的 sh 脚本。
-   - 如果 Harness 的目录不在 `PATH` 里，把目录加进用户 `PATH` 后重启应用（Host 继承应用启动时的环境变量）；Host 不再读取 `harnesses.json`，无法用配置文件覆盖命令路径。
+   - 如果 Harness 的目录不在 `PATH` 里：优先在插件「Harness 设置」的启动设置里填写命令的完整路径（或 `~` / `$HOME` 展开路径），该覆盖按 Host 保存；也可以把目录加进用户 `PATH` 后重启应用。Host 不再读取 `harnesses.json`。
 2. 如果 Harness 需要 API 密钥，放进 `%USERPROFILE%\.acp-remote\env`（见 2.2），或在启动应用前的终端里设置环境变量。
 3. 不需要在 Windows 上安装 OpenSSH 服务端、不需要 `authorized_keys`、不需要 `~/.ssh`。
 
@@ -81,7 +82,7 @@ pnpm dev
 
 - Linux，已配置好密钥登录的 SSH（建议给 `~/.ssh/config` 起个别名）。
 - Node.js >= 18，`command -v node` 能找到。
-- 要用的 Harness 命令已安装并可直接运行（DSH：`dsh --profile acp`；Codex：`codex-acp`；Claude：`claude-agent-acp`；Antigravity：`agy acp --app-data-dir appdata --disable-telemetry`）；Harness 条目全部由客户端插件市场的官方 Harness 插件提供（Host 不再内置任何 Harness）。
+- 要用的 Harness 命令已安装并可直接运行（16 个官方 Harness 插件的启动命令：DSH `dsh --profile acp`；Codex `codex-acp`；Claude `claude-agent-acp`；Antigravity `agy acp --app-data-dir appdata --disable-telemetry`；Gemini CLI `gemini --acp`；Qwen Code `qwen --acp`；Kimi CLI `kimi acp`；OpenCode `opencode acp`；Cursor CLI `cursor-agent acp`；GitHub Copilot CLI `copilot --acp`；Kiro CLI `kiro-cli acp`；Goose `goose acp`；Cline `cline --acp`；Auggie CLI `auggie --acp`；Mistral Vibe `vibe-acp`；Factory Droid `droid exec --output-format acp-daemon`；插件 id 与命令的对应关系见 [plugins.md](plugins.md) §4.11）；Harness 条目全部由客户端插件市场的官方 Harness 插件提供（Host 不再内置任何 Harness）。
 - 如需“文件在 A + A+B 共享”，还需要 B 上有 `sshfs` 和 `/dev/fuse`——但**这只对 Linux 客户端可用**；Windows 客户端不会走到这一步（见第四节）。
 - 客户端会自动把 `host/host.mjs` 上传到 B 的 `~/.acp-remote/host.mjs` 并运行；不要手动修改服务器上的旧副本。
 
@@ -101,7 +102,7 @@ pnpm dev
 
 补充说明：
 
-- **“仅 A 环境”** 依赖 Harness 能隐藏自己的原生工具：DSH（需安装并启用 `official.harness-dsh` 插件，`supportsOnlyA: true`）支持；官方 Codex/Claude/Antigravity 插件（`supportsOnlyA: false`）会明确报错，不会悄悄退化成共享环境。只有声明并实现 `onlyA` 策略的插件 Harness 才支持仅 A；Host 不再有 `harnesses.json` 自定义入口。
+- **“仅 A 环境”** 依赖 Harness 能隐藏自己的原生工具：DSH（需安装并启用 `official.harness-dsh` 插件，`supportsOnlyA: true`）支持；其余 15 个官方 Harness 插件（`supportsOnlyA: false`，包括 Codex、Claude、Antigravity、Gemini CLI 等）会明确报错，不会悄悄退化成共享环境。只有声明并实现 `onlyA` 策略的插件 Harness 才支持仅 A；Host 不再有 `harnesses.json` 自定义入口。
 - 桥接文件工具（`a_read_file` / `a_write_file` / `a_list_dir`）只处理 UTF-8 文本；单次读取上限 2 MB，`a_shell` 输出超过 60,000 字符会截断。二进制文件、超大文件请用 Harness 在 B 上或另行处理。
 - 本机模式不启用桥接（`clientBridge: false`），Harness 直接使用同一台机器上的原生工具，因此没有 `a_*` 工具，也没有共享挂载选项。
 
@@ -211,13 +212,13 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
 
 ### 2. 本机模式列表里看不到 Harness / 显示“未找到命令 dsh”
 
-先排除插件因素：Host 不再内置任何 Harness，DSH 需在「设置 → 插件 → 插件市场」安装并启用 `official.harness-dsh`（其他 Harness 对应 `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`）；若插件未安装/未启用，列表里根本不会有对应条目（与 `PATH` 无关）。若 DSH 条目显示 `未找到命令 dsh`，原因通常是 Windows 的 `PATH`/`PATHEXT` 或 `.cmd` 包装没被找到：
+先排除插件因素：Host 不再内置任何 Harness，DSH 需在「设置 → 插件 → 插件市场」安装并启用 `official.harness-dsh`（其他 Harness 对应各自的 `official.harness-*` 插件，16 个官方 Harness 插件见 [plugins.md](plugins.md) §4.11）；若插件未安装/未启用，列表里根本不会有对应条目（与 `PATH` 无关）。若 DSH 条目显示 `未找到命令 dsh`，原因通常是 Windows 的 `PATH`/`PATHEXT` 或 `.cmd` 包装没被找到：
 
 1. 在**同一个终端**里验证命令本身：`Get-Command dsh`、`where.exe dsh`、`dsh --version`。
 2. 检查 npm 全局目录是否在 `PATH` 里：npm 全局命令一般在 `%APPDATA%\npm`（例如 `C:\Users\<用户名>\AppData\Roaming\npm\dsh.cmd`）。运行 `$env:PATH -split ';'` 查看；把该目录加入用户 `PATH` 后重启应用（应用继承启动时的环境变量）。
 3. `.cmd`/`.bat` 是正常形式：Host 会自动按 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到并交给 `cmd.exe` 启动；不需要自己改成 `.exe`。
    - 如果新建会话报 `无法启动 C:\Users\<用户>\AppData\Roaming\npm\dsh: spawn ... ENOENT`：旧版本解析命令时先命中了 npm 同目录下的无扩展名 sh 脚本 `dsh`，Windows 无法直接启动它。更新到包含“PATHEXT 优先”修复的版本后，会解析到 `dsh.cmd`（Host 侧 `host/host.mjs` 与客户端侧 `electron/lib/platform.mjs` 都已修复）。
-4. 找不到但实际装在别处：把该命令所在目录加入用户 `PATH` 后重启应用；Host 不再读取 `%USERPROFILE%\.acp-remote\harnesses.json`，不能再用配置文件写绝对路径。如确需自定义命令路径，请以本地插件的方式贡献 Harness（见 [docs/plugins.md](plugins.md) §4.9）。
+4. 找不到但实际装在别处：在插件「Harness 设置」的启动设置里填写命令的完整路径并保存（支持 `~` / `$HOME` 展开；按 Host 覆盖，不需要改插件源码）；也可以把该命令所在目录加入用户 `PATH` 后重启应用。Host 不再读取 `%USERPROFILE%\.acp-remote\harnesses.json`。设置页还可追加参数与环境变量，并查看目标 Host 的检测结果（见 [docs/plugins.md](plugins.md) §4.12）。
 5. 本机模式的 `env` 变量放在 `%USERPROFILE%\.acp-remote\env`；已经存在于应用进程环境的同名变量优先，不会被覆盖。修改后需重启应用（Host 只在启动时加载一次）。
 
 ### 3. Harness 可用但启动失败

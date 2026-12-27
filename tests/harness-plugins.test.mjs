@@ -690,7 +690,7 @@ test("plugin manager: official harness ids/kinds are not reserved; cross-plugin 
   assert.equal(manyPlugin.harnesses.length, MAX_PLUGIN_HARNESSES - 8);
   assert.ok(manyPlugin.harnesses.every((h) => /^many-/.test(h.id)));
   assert.equal(manyPlugin.harnessErrors.length, 9);
-  for (const error of manyPlugin.harnessErrors) assert.match(error, /上限 16/);
+  for (const error of manyPlugin.harnessErrors) assert.match(error, new RegExp(`上限 ${MAX_PLUGIN_HARNESSES}`));
 
   const contributions = manager.harnessContributions();
   assert.deepEqual(contributions.errors, []);
@@ -786,7 +786,7 @@ test("host discovery: only plugin-registry harnesses are listed; legacy custom h
   t.after(() => host.stop());
 
   const hello = await host.request("hello");
-  assert.equal(hello.hostVersion, "0.5.0");
+  assert.equal(hello.hostVersion, "0.6.0");
   assert.equal(
     Object.prototype.hasOwnProperty.call(hello.capabilities, "harnessSync"),
     false,
