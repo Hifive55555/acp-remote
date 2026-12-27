@@ -1,8 +1,14 @@
 import { Info, Languages, Laptop, Palette, Puzzle, Server } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
+import {
+  collectThemePacks,
+  resolveColorTheme,
+  themePackKey,
+  themeVariantLabel,
+} from "../lib/themes";
 import { Modal } from "./ui";
 import { Dropdown } from "./Dropdown";
 import { FontPicker } from "./FontPicker";
@@ -30,6 +36,8 @@ export function AppSettingsModal({
   onTabChange,
   theme,
   onSetTheme,
+  colorThemeId,
+  onSetColorTheme,
   fontFamily,
   onSetFontFamily,
   fontSize,
@@ -48,6 +56,8 @@ export function AppSettingsModal({
   onTabChange: (tab: SettingsTab) => void;
   theme: "light" | "dark";
   onSetTheme: (theme: "light" | "dark") => void;
+  colorThemeId: string;
+  onSetColorTheme: (colorThemeId: string) => void;
   fontFamily: string;
   onSetFontFamily: (fontFamily: string) => void;
   fontSize: number;
@@ -64,6 +74,11 @@ export function AppSettingsModal({
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const [fontsLoading, setFontsLoading] = useState(true);
   const [fontsError, setFontsError] = useState<string | null>(null);
+  const themePacks = useMemo(() => collectThemePacks(snapshot.plugins), [snapshot.plugins]);
+  const activeColorTheme = useMemo(
+    () => resolveColorTheme(themePacks, colorThemeId, theme),
+    [themePacks, colorThemeId, theme],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -188,6 +203,32 @@ export function AppSettingsModal({
                   </div>
                   <div className="field-hint">
                     {t("You can also click the moon / sun icon at the bottom right of the sidebar to switch quickly.")}
+                  </div>
+                </div>
+                <div className="field">
+                  <div className="field-label">{t("Color theme")}</div>
+                  <Dropdown
+                    className="select"
+                    value={activeColorTheme ? colorThemeId : ""}
+                    onChange={(value) => onSetColorTheme(value)}
+                    ariaLabel={t("Color theme")}
+                    options={[
+                      { value: "", label: t("Default") },
+                      ...themePacks.map((pack) => ({
+                        value: themePackKey(pack),
+                        label: pack.name,
+                      })),
+                    ]}
+                  />
+                  <div className="field-hint">
+                    {activeColorTheme
+                      ? t("Current theme: {theme} · {variant}", {
+                          theme: activeColorTheme.pack.name,
+                          variant: themeVariantLabel(activeColorTheme.variant),
+                        })
+                      : colorThemeId
+                        ? t("The selected theme is unavailable; using the default theme.")
+                        : t("Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.")}
                   </div>
                 </div>
                 <div className="field">

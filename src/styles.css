@@ -62,6 +62,19 @@
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 18%), 0 4px 12px oklch(0 0 0 / 8%);
   --overlay: oklch(0 0 0 / 35%);
   --commit-bar: oklch(0.62 0.16 152);
+  /* Extra surfaces that theme plugins can tune without changing layout colors. */
+  --selection: oklch(0.58 0.14 250 / 0.22);
+  --link: var(--info);
+  --user-bubble: var(--muted);
+  --code-background: color-mix(in oklab, var(--muted) 70%, var(--card));
+  --code-keyword: var(--violet);
+  --code-string: var(--ok);
+  --code-number: var(--warn);
+  --code-function: var(--info);
+  --code-comment: var(--muted-foreground);
+  --code-meta: var(--muted-foreground);
+  --code-addition: var(--ok);
+  --code-deletion: var(--destructive);
 }
 
 :root.dark {
@@ -130,7 +143,7 @@ textarea {
 }
 
 ::selection {
-  background: oklch(0.58 0.14 250 / 0.22);
+  background: var(--selection);
 }
 
 .spin {
@@ -738,19 +751,19 @@ textarea {
   background: var(--sidebar-accent);
 }
 .tone-blue {
-  background: oklch(0.56 0.16 250);
+  background: var(--info);
 }
 .tone-green {
-  background: oklch(0.58 0.14 152);
+  background: var(--ok);
 }
 .tone-amber {
-  background: oklch(0.65 0.15 70);
+  background: var(--warn);
 }
 .tone-violet {
-  background: oklch(0.56 0.17 295);
+  background: var(--violet);
 }
 .tone-gray {
-  background: oklch(0.5 0 0);
+  background: var(--muted-foreground);
 }
 
 .chat-harness-bar {
@@ -1505,7 +1518,7 @@ textarea {
   max-width: 84%;
 }
 .msg.user .bubble {
-  background: var(--muted);
+  background: var(--user-bubble);
   border: 1px solid var(--border);
   border-radius: 14px 14px 4px 14px;
   padding: 9px 13px;
@@ -1584,7 +1597,7 @@ textarea {
 }
 .markdown pre {
   margin: 0 0 10px;
-  background: color-mix(in oklab, var(--muted) 70%, var(--card));
+  background: var(--code-background);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 11px 12px;
@@ -1597,7 +1610,7 @@ textarea {
   font-size: calc(12px * var(--ui-font-scale, 1));
 }
 .markdown a {
-  color: var(--info);
+  color: var(--link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -4857,7 +4870,7 @@ body.preview-tree-resizing {
 }
 .hljs-comment,
 .hljs-quote {
-  color: var(--muted-foreground);
+  color: var(--code-comment);
   font-style: italic;
 }
 .hljs-keyword,
@@ -4865,38 +4878,38 @@ body.preview-tree-resizing {
 .hljs-literal,
 .hljs-built_in,
 .hljs-type {
-  color: var(--violet);
+  color: var(--code-keyword);
 }
 .hljs-string,
 .hljs-regexp,
 .hljs-attr,
 .hljs-attribute,
 .hljs-template-variable {
-  color: var(--ok);
+  color: var(--code-string);
 }
 .hljs-number,
 .hljs-symbol,
 .hljs-bullet {
-  color: var(--warn);
+  color: var(--code-number);
 }
 .hljs-title,
 .hljs-section,
 .hljs-name,
 .hljs-selector-id,
 .hljs-selector-class {
-  color: var(--info);
+  color: var(--code-function);
 }
 .hljs-meta,
 .hljs-meta .hljs-keyword {
-  color: var(--muted-foreground);
+  color: var(--code-meta);
 }
 .hljs-addition {
-  color: var(--ok);
-  background: color-mix(in oklab, var(--ok) 10%, transparent);
+  color: var(--code-addition);
+  background: color-mix(in oklab, var(--code-addition) 10%, transparent);
 }
 .hljs-deletion {
-  color: var(--destructive);
-  background: color-mix(in oklab, var(--destructive) 10%, transparent);
+  color: var(--code-deletion);
+  background: color-mix(in oklab, var(--code-deletion) 10%, transparent);
 }
 .hljs-emphasis {
   font-style: italic;
@@ -4905,7 +4918,7 @@ body.preview-tree-resizing {
   font-weight: 650;
 }
 .hljs-link {
-  color: var(--info);
+  color: var(--link);
   text-decoration: underline;
 }
 

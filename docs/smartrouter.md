@@ -5,6 +5,7 @@
 > SmartRouter 0.3.6 要求 ACP Remote `>=0.1.0-beta.3`：会话收编、删除归档、连接作用域、侧栏上下文与插件事件依赖该版本起提供的 `pluginConnectionId`、`conversation.deleted`/`conversation.renamed`/`turn.*`/`message.completed` 事件与 `pluginWorkspacePinned` 接口；更早的内核会在插件市场中把该插件标记为不兼容并拒绝安装/加载。
 > 0.3.6 没有提高 `engines`：侧栏 action 的 `input.context.selectedHarness` 与“回合结束自动刷新侧栏插件卡片”是 0.3.5 起加入的渲染层增量。不含该增量的旧 `0.1.0-beta.3` 构建仍可安装 0.3.6，但侧栏操作会回退为跟随连接栏当前连接，回合结束后需要手动刷新插件卡片。
 > 0.3.6 修复首次派发后收到迟到的空闲 `chat_subscribed` 快照时回合被误判结束、以及重连后重复发送 `chat.subscribe` 订阅的问题。
+> 另见主题插件 `official.theme-smartrouter`：它参考 SmartRouter 客户端的暖色、低对比配色（浅色 `#faf9f5` / `#c96442`，深色 `#262624` / `#d97757`），在 ACP Remote「设置 → 外观 → 配色主题」中选择，并按浅色/深色模式自动切换。
 
 ## 它解决什么问题
 

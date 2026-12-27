@@ -433,6 +433,25 @@ export type UpdateState = {
   lastCheckedAt: string | null;
 };
 
+export type PluginThemeMode = "light" | "dark";
+
+/** One concrete theme inside a theme pack (normally one light or dark variant). */
+export type PluginThemeVariant = {
+  id: string;
+  name?: string;
+  mode: PluginThemeMode;
+  /** Map of ACP Remote semantic CSS tokens to CSS values. */
+  colors: Record<string, string>;
+};
+
+/** A named group of themes contributed by a plugin through ctx.themes.register. */
+export type PluginThemePack = {
+  id: string;
+  name: string;
+  description?: string;
+  themes: PluginThemeVariant[];
+};
+
 export type PluginInfo = {
   id: string;
   name: string;
@@ -447,6 +466,7 @@ export type PluginInfo = {
   sidebar?: PluginSidebarMeta[];
   connections?: PluginConnectionMeta[];
   settings?: PluginPanelMeta[];
+  themes?: PluginThemePack[];
   harnesses?: {
     id: string;
     kind: string;

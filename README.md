@@ -244,7 +244,7 @@ export default async function activate(ctx) {
 
 - 对话右上角的“文件预览”按钮会打开右侧栏：列出当前会话工作区的文件树，点击文件即可预览代码、Markdown（可切换预览/源码）与 PDF（翻页、缩放）。对话或预览中的 Markdown 相对文件链接可以直接点击，点击后会在右侧栏打开对应的工作区文件。文件在 A 时直接读取本机；文件在 B 时通过 Host 读取；共享会话则向对方只读请求。预览不会修改文件，也不会复制文件。
 - 窗口最小宽度为 400px。窄于 1024px 时，打开的侧栏独占窗口宽度，左右每次只显示一侧。可以直接切换到另一侧，也可以按 Esc 或点收起按钮返回对话。宽窗继续使用分栏布局，对话区至少保留 560px，并记住左右侧栏的展开偏好。
-- 右下角「设置」→「外观」可以切换界面字体（默认 Inter，也可搜索系统已安装字体）与字号（12–18 px）。快捷键 `Ctrl+=` 放大、`Ctrl+-` 缩小、`Ctrl+0` 重置缩放（Ctrl+Shift+= 也可以放大）。
+- 右下角「设置」→「外观」可以切换界面字体（默认 Inter，也可搜索系统已安装字体）与字号（12–18 px）；安装主题插件后还可选择「配色主题」（如过年主题色、SmartRouter 主题），每个主题包可按浅色/深色模式自动匹配变体。快捷键 `Ctrl+=` 放大、`Ctrl+-` 缩小、`Ctrl+0` 重置缩放（Ctrl+Shift+= 也可以放大）。
 - 文件在 A、环境含 B：B 通过 SSHFS 挂载 A 的目录，只有一份文件，没有副本、没有同步；挂载依赖上面的反向隧道，SSH 连接断开后挂载点自动卸载。
 - 文件在 B：文件只在 B 上（默认 `~/.acp-remote/workspaces/<conversation-id>`），没有本地副本。
 - 文件在 A、仅 A 环境：文件只在 A 上，不复制到 B；B 上的 Harness 通过 `acp_remote_a` 桥接工具读写。
@@ -323,7 +323,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 > 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](docs/protocol.md)。
 
-上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统：可信本地插件、独立扩展宿主、声明式插件设置页、插件面板与左侧栏插件位、插件密钥存储、插件贡献 Harness 与 ACP 适配器包（`hello` 后同步到所有已连接的 Host），以及从 `extension.hi55555.cn` 获取和更新插件的静态插件市场（已发布会话自动标题、额度公社、SmartRouter 接入，以及 DSH / Codex / Claude / Antigravity 官方 Harness 插件）；应用本体不打包插件，Host 不再内置任何 Harness，插件源码与市场条目在独立仓库 `acp-remote-extensions` 维护。详见 [docs/plugins.md](docs/plugins.md) 与 [docs/smartrouter.md](docs/smartrouter.md)；连接方式插件化尚未实现。
+上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。插件方面已有一个最小插件系统：可信本地插件、独立扩展宿主、声明式插件设置页、插件面板与左侧栏插件位、插件密钥存储、插件贡献 Harness 与 ACP 适配器包（`hello` 后同步到所有已连接的 Host）、主题插件（`ctx.themes.register`，按浅色/深色自动选择主题包变体），以及从 `extension.hi55555.cn` 获取和更新插件的静态插件市场（已发布会话自动标题、额度公社、SmartRouter 接入、过年主题色与 SmartRouter 主题，以及 DSH / Codex / Claude / Antigravity 官方 Harness 插件）；应用本体不打包插件，Host 不再内置任何 Harness，插件源码与市场条目在独立仓库 `acp-remote-extensions` 维护。详见 [docs/plugins.md](docs/plugins.md) 与 [docs/smartrouter.md](docs/smartrouter.md)；连接方式插件化尚未实现。
 
 ## 文件
 
@@ -336,7 +336,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限与提问、挂载的状态机 |
-| `electron/lib/plugins.mjs` / `plugin-host.mjs` / `plugin-protocol.mjs` / `plugin-market.mjs` | 最小插件系统：插件发现、启停、扩展宿主进程、设置页/面板/侧栏与密钥调用、插件贡献 Harness 的归一化与密钥解析、插件市场下载与更新 |
+| `electron/lib/plugins.mjs` / `plugin-host.mjs` / `plugin-protocol.mjs` / `theme-protocol.mjs` / `plugin-market.mjs` | 最小插件系统：插件发现、启停、扩展宿主进程、设置页/面板/侧栏与密钥调用、插件贡献 Harness 的归一化与密钥解析、主题贡献与 token 白名单、插件市场下载与更新 |
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `scripts/build-apt-repo.sh` | 为单个 `.deb` 生成并签名 APT 仓库 tarball（release workflow 调用） |
@@ -349,7 +349,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
-| `docs/plugins.md` | 插件系统设计、Harness 插件与适配器包、插件市场草案与统一供应商管理调研 |
+| `docs/plugins.md` | 插件系统设计、Harness 插件与适配器包、主题插件与 token、插件市场草案与统一供应商管理调研 |
 | `docs/smartrouter.md` | SmartRouter 接入：`cf2.` Key、会话接入、协议映射、使用步骤与限制 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
@@ -368,6 +368,7 @@ pnpm test
 - `tests/peer.test.mjs`：局域网对等协同端到端（回环 TCP/UDP，两个真实 `Controller` + 本地 Host + mock Harness）——单侧监听形态下的发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对；双方都监听时配对后两个方向自动连接并自动同步、镜像与本地历史一致；以及两方向独立性（只读只影响单方向、审批按方向生效、按方向断开/重连、手动暂停被尊重、任一侧取消配对双向清理）。`tests/peer-unit.test.mjs` 覆盖对等协议的加解密/签名/配对 proof、发现帧/目标选择/回环应答，以及 `PeerStore` 的监听即共享、`listen` 校验与旧 `role` 记录迁移。详见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10。
 - `tests/harness-plugins.test.mjs`：插件贡献 Harness 端到端——插件运行时与 API 校验、适配器路径/大小/SHA-256 校验、跨插件 `id`/`kind` 冲突与全局上限、本机与回环 sshd 远端 `harness.sync` 部署/使用/停用清理、onlyA 策略与 `$HOME` 展开、插件密钥映射为会话环境变量。
 - `tests/harness-market.test.mjs`：四个官方 Harness 插件（`official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。
+- `tests/themes.test.mjs`：主题插件支持——主题贡献校验、渲染层主题包收集与浅色/深色变体选择、token 白名单、根元素 CSS 变量写入与清除；`tests/plugins.test.mjs` 验证主题贡献进入插件列表、无效主题数据使插件加载失败。
 - `tests/smartrouter.test.mjs`：SmartRouter 插件端到端——连接栏/多 Key 切换、会话镜像与新建、模型/思考强度等会话选项、额度面板与刷新、从「新对话」创建的会话按原生会话 ID 收编并保留工作区/标题、删除关联会话后归档网关会话且不再复活，以及从构建市场安装（0.3.6）。`tests/smartrouter-plugin-extra.test.mjs` 覆盖 0.3.6 插件功能：选中会话 `selectedHarness` 下的侧栏卡片/额度面板/新建会话目标、标题栏 `headerActions`、`new-session` 面板（选对话类型/项目、创建项目并开会话）、`projects` 设置页绑定本机文件夹（Linux 写 `linux-folders.json`、Windows 路径写网关）、重命名回写、回合结束后自动同步历史、移除连接、`TodoWrite`/`text.compact`/附件名历史导入。`tests/smartrouter-adapter-extra.test.mjs` 覆盖适配器 0.3.6 能力：`AskUserQuestion` → 提问表单、`ExitPlanMode` 计划审批、普通 permission 带 `updatedInput`、`TodoWrite` → 任务计划、`usage_update`、`availableCommands`、附件上传与首次派发/重连的回合结束判定；SmartRouter Harness 由插件贡献，不再写 `~/.acp-remote/harnesses.json`。
 - `tests/plugin-sidebar-refresh.test.mjs`：插件侧栏卡片刷新逻辑——会话运行状态识别（`starting`/`running`）、回合结束时触发刷新、流式期间不重复触发与空输入安全。
 
