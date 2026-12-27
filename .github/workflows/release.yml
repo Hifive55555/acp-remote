@@ -191,6 +191,9 @@ jobs:
           case "${RELEASE_TAG}" in
             *-*) prerelease_args+=(--prerelease) ;;
           esac
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release delete "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --yes
+          fi
           gh release create "${RELEASE_TAG}" --verify-tag dist/* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "ACP Remote ${RELEASE_TAG}" \
