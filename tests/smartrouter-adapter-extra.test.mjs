@@ -803,6 +803,58 @@ test("SmartRouter adapter emits usage_update before completing turns and tolerat
   assert.ok(!failClient.notifications.some((p) => p.update.sessionUpdate === "usage_update"));
 });
 
+test("SmartRouter ignores a late idle subscription snapshot after dispatch", async (t) => {
+  if (!pluginDir) return t.skip("SmartRouter plugin checkout not found");
+  const gateway = await startFakeSmartRouter({
+    behavior: {
+      dispatch: async ({ frame, send }) => {
+        send({ kind: "cf_dispatched", clientMessageId: frame.clientMessageId });
+        send({ kind: "chat_subscribed", isProcessing: false });
+        send({ kind: "stream_delta", content: "reply", seq: 1 });
+        send({ kind: "complete" });
+        return true;
+      },
+    },
+  });
+  t.after(() => gateway.close());
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: 1 });
+  const { sessionId } = await client.request("session/new", { cwd: "/tmp/sr-first", mcpServers: [] });
+  const result = await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] });
+  assert.equal(result.stopReason, "end_turn");
+  assert.deepEqual(client.notifications.filter(p => p.update.sessionUpdate === "agent_message_chunk")
+    .map(p => p.update.content.text), ["reply"]);
+  assert.equal(gateway.frames.filter(f => f.inbound && f.type === "chat.subscribe").length, 1);
+});
+
+test("SmartRouter ends a dispatched turn on idle after a real reconnect", async (t) => {
+  if (!pluginDir) return t.skip("SmartRouter plugin checkout not found");
+  const gateway = await startFakeSmartRouter({
+    behavior: {
+      dispatch: async ({ frame, send, ws }) => {
+        send({ kind: "cf_dispatched", clientMessageId: frame.clientMessageId });
+        send({ kind: "stream_delta", content: "reply", seq: 1 });
+        ws.socket.end();
+        return true;
+      },
+    },
+  });
+  t.after(() => gateway.close());
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: 1 });
+  const { sessionId } = await client.request("session/new", { cwd: "/tmp/sr-reconnect", mcpServers: [] });
+  const result = await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] }, 5000);
+  assert.equal(result.stopReason, "end_turn");
+  assert.equal(gateway.frames.filter(f => f.inbound && f.type === "chat.send").length, 1);
+  assert.equal(gateway.frames.filter(f => f.inbound && f.type === "chat.subscribe").length, 2);
+});
+
 test("SmartRouter adapter uploads attachments and passes them in chat.send options", { timeout: 60000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const gateway = await startFakeSmartRouter();
