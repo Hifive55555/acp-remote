@@ -5605,6 +5605,7 @@ body.preview-tree-resizing {
   position: absolute;
   display: flex;
   flex-direction: column;
+  width: max-content;
   gap: 6px;
   padding: 8px 10px;
   border-radius: 12px;

@@ -19,6 +19,7 @@ import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import {
   PET_DRAG_THRESHOLD,
+  PET_BUBBLE_COMFORT_WIDTH,
   PET_REFRESH_INTERVAL_MS,
   PET_VIEW_MARGIN,
   PET_VIEW_SIZE,
@@ -203,7 +204,11 @@ function PetItem({
   } as CSSProperties;
 
   const bubbleStyle = bubble
-    ? ({ maxWidth: `${bubble.maxWidth}px`, maxHeight: `${bubble.maxHeight}px` } as CSSProperties)
+    ? ({
+        maxWidth: `${bubble.maxWidth}px`,
+        minWidth: `${Math.min(PET_BUBBLE_COMFORT_WIDTH, bubble.maxWidth)}px`,
+        maxHeight: `${bubble.maxHeight}px`,
+      } as CSSProperties)
     : undefined;
 
   return (
@@ -394,36 +399,23 @@ export function PetOverlay({
     });
   }, [entrySignature]);
 
-  // Initialize new pets from localStorage (or a staggered bottom-right slot)
-  // and clamp every saved position whenever the window is resized.
+  // Use a stored drag position when present; otherwise keep the pet attached
+  // to its bottom-right slot as the window resizes.
   useEffect(() => {
     const currentEntries = entriesRef.current;
-    setPositions((current) => {
+    setPositions(() => {
       const next: Record<string, PetPosition> = {};
-      let changed = Object.keys(current).length !== currentEntries.length;
       currentEntries.forEach((entry, index) => {
         const key = petEntryKey(entry.pluginId, entry.pet.id);
-        const existing = current[key];
-        if (existing) {
-          const clamped = clampPetPosition(existing, viewport, {
-            size: PET_VIEW_SIZE,
-            margin: PET_VIEW_MARGIN,
-          });
-          next[key] = clamped;
-          if (clamped.x !== existing.x || clamped.y !== existing.y) changed = true;
-        } else {
-          const stored = readStoredPetPosition(petStorage(), entry.pluginId, entry.pet.id);
-          next[key] = resolvePetPosition({
-            stored,
-            index,
-            viewport,
-            size: PET_VIEW_SIZE,
-            margin: PET_VIEW_MARGIN,
-          });
-          changed = true;
-        }
+        next[key] = resolvePetPosition({
+          stored: readStoredPetPosition(petStorage(), entry.pluginId, entry.pet.id),
+          index,
+          viewport,
+          size: PET_VIEW_SIZE,
+          margin: PET_VIEW_MARGIN,
+        });
       });
-      return changed ? next : current;
+      return next;
     });
   }, [entrySignature, viewport]);
 

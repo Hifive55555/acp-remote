@@ -51,6 +51,8 @@ export const PET_REFRESH_INTERVAL_MS = 10_000;
 export const PET_BUBBLE_GAP = 8;
 export const PET_BUBBLE_MAX_WIDTH = 200;
 export const PET_BUBBLE_MIN_WIDTH = 96;
+/** Comfortable reading width; the rendered bubble uses it when room allows. */
+export const PET_BUBBLE_COMFORT_WIDTH = 160;
 export const PET_BUBBLE_MAX_HEIGHT = 220;
 export const PET_BUBBLE_MIN_HEIGHT = 96;
 export const PET_POSITION_STORAGE_PREFIX = "acp-remote-pet-position:";
