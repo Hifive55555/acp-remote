@@ -37,6 +37,12 @@ import {
   normalizeFontFamily,
   normalizeFontSize,
 } from "./lib/appearance";
+import {
+  COLOR_THEME_STORAGE_KEY,
+  applyThemeColors,
+  collectThemePacks,
+  resolveColorTheme,
+} from "./lib/themes";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -152,6 +158,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const messageRevisionsRef = useRef<Record<string, number>>({});
   const loadingOlderRef = useRef<Record<string, boolean>>({});
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
+  const [colorThemeId, setColorThemeId] = useState(
+    () => localStorage.getItem(COLOR_THEME_STORAGE_KEY) ?? "",
+  );
   const [fontFamily, setFontFamily] = useState(() =>
     normalizeFontFamily(localStorage.getItem(FONT_FAMILY_STORAGE_KEY)),
   );
@@ -207,6 +216,17 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+
+  const themePacks = useMemo(() => collectThemePacks(snapshot.plugins), [snapshot.plugins]);
+  const colorTheme = useMemo(
+    () => resolveColorTheme(themePacks, colorThemeId, theme),
+    [themePacks, colorThemeId, theme],
+  );
+  const colorThemeColors = colorTheme?.variant.colors ?? null;
+  const colorThemeSignature = useMemo(
+    () => JSON.stringify(colorThemeColors ?? {}),
+    [colorThemeColors],
+  );
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoOpenedServer = useRef(false);
 
@@ -375,6 +395,16 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     document.documentElement.classList.toggle("dark", theme === "dark");
     localStorage.setItem("acp-remote-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    // The colors themselves are captured by the signature; snapshot objects may
+    // change identity even when the selected plugin theme did not.
+    applyThemeColors(document.documentElement.style, colorThemeColors);
+  }, [colorThemeSignature]);
+
+  useEffect(() => {
+    localStorage.setItem(COLOR_THEME_STORAGE_KEY, colorThemeId);
+  }, [colorThemeId]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1127,6 +1157,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             onPluginIdChange={setSettingsPluginId}
             theme={theme}
             onSetTheme={setTheme}
+            colorThemeId={colorThemeId}
+            onSetColorTheme={setColorThemeId}
             fontFamily={fontFamily}
             onSetFontFamily={setFontFamily}
             fontSize={fontSize}

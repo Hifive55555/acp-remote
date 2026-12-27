@@ -4,6 +4,7 @@
 > 插件源码在独立仓库 `acp-remote-extensions` 的 `plugins/official-smartrouter/`，通过 `extension.hi55555.cn` 插件市场分发。
 > SmartRouter 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`：表单型“新对话”来源 `ctx.newConversations.registerForm` 以及它与 Host 共用的表单壳/底部主操作依赖该版本；Harness 的 `creatable: false` 元数据与侧栏标题栏 `settings` 图标自 `0.1.0-beta.4` 起可用；更早的内核会在插件市场中把该插件标记为不兼容并拒绝安装/加载。
 > 0.4.0 起 SmartRouter Harness 不再出现在通用“新对话”的 Harness 列表；0.5.0 起创建会话由统一“新对话”弹窗的 SmartRouter 表单来源完成，并与 Host 共用底部主操作。侧栏卡片底部的「新建会话」「配置」按钮已移除，配置移到标题栏齿轮。适配器能力与 0.3.6 相同。
+> 另见主题插件 `official.theme-smartrouter`：它参考 SmartRouter 客户端的暖色、低对比配色（浅色 `#faf9f5` / `#c96442`，深色 `#262624` / `#d97757`），在 ACP Remote「设置 → 外观 → 配色主题」中选择，并按浅色/深色模式自动切换。
 
 ## 它解决什么问题
 

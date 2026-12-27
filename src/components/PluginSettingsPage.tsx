@@ -341,6 +341,13 @@ export function PluginSettingsPage({
                         })}
                       </div>
                     ) : null}
+                    {plugin.themes?.length ? (
+                      <div className="plugin-desc">
+                        {t("Contributed themes: {themes}", {
+                          themes: joinNames(plugin.themes.map((theme) => theme.name)),
+                        })}
+                      </div>
+                    ) : null}
                     {plugin.error ? (
                       <div className="plugin-error" role="alert">
                         <AlertTriangle size={12} />

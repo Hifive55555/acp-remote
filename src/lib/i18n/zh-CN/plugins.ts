@@ -32,6 +32,7 @@ const messages: Record<string, string> = {
   "Update available": "可更新",
   "Permissions: {permissions}": "权限声明：{permissions}",
   "Contributed harnesses: {harnesses}": "贡献的 Harness：{harnesses}",
+  "Contributed themes: {themes}": "贡献的主题：{themes}",
   "{name} (adapter)": "{name}（适配器）",
   "Invalid harness contributions: {errors}": "Harness 贡献无效：{errors}",
   Settings: "设置",

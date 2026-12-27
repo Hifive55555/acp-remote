@@ -50,6 +50,13 @@ const messages: Record<string, string> = {
   Theme: "主题",
   Light: "浅色",
   Dark: "深色",
+  "Color theme": "配色主题",
+  Default: "默认",
+  "Current theme: {theme} · {variant}": "当前主题：{theme} · {variant}",
+  "Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.":
+    "主题插件可提供浅色与深色配色，应用会按当前外观模式自动选择对应配色。",
+  "The selected theme is unavailable; using the default theme.":
+    "所选主题当前不可用，已使用默认主题。",
   "You can also click the moon / sun icon at the bottom right of the sidebar to switch quickly.":
     "也可以点击左侧栏右下角的月亮 / 太阳图标快速切换。",
   Font: "字体",

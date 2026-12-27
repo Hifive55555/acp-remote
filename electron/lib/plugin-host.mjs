@@ -9,6 +9,10 @@ import {
   HARNESS_ID_RE,
   PLUGIN_EVENTS,
 } from "./plugin-protocol.mjs";
+import {
+  MAX_PLUGIN_THEME_PACKS,
+  normalizeThemeContribution,
+} from "./theme-protocol.mjs";
 import { t } from "./i18n.mjs";
 
 const protocolWrite = process.stdout.write.bind(process.stdout);
@@ -200,6 +204,41 @@ function notifyHarnesses(state) {
     pluginId: state.entry.id,
     harnesses: [...state.harnesses.values()],
   });
+}
+
+function notifyThemes(state) {
+  if (!state.active || !readySent) return;
+  send({
+    op: "themes",
+    pluginId: state.entry.id,
+    themes: [...state.themes.values()],
+  });
+}
+
+function registerTheme(state, contribution) {
+  const normalized = normalizeThemeContribution(contribution);
+  if (!normalized.ok) {
+    throw new Error(t(normalized.error.key, normalized.error.vars));
+  }
+  const theme = normalized.theme;
+  if (state.themes.has(theme.id)) {
+    throw new Error(t("Duplicate theme pack id: {id}", { id: theme.id }));
+  }
+  if (state.themes.size >= MAX_PLUGIN_THEME_PACKS) {
+    throw new Error(
+      t("Too many theme packs in one plugin (max {max})", {
+        max: MAX_PLUGIN_THEME_PACKS,
+      }),
+    );
+  }
+  state.themes.set(theme.id, theme);
+  notifyThemes(state);
+  return () => {
+    if (state.themes.get(theme.id) === theme) {
+      state.themes.delete(theme.id);
+      notifyThemes(state);
+    }
+  };
 }
 
 const CONTRIBUTION_KINDS = Object.freeze({
@@ -394,6 +433,9 @@ function makeContext(state) {
     harnesses: Object.freeze({
       register: (contribution) => registerHarness(state, contribution),
     }),
+    themes: Object.freeze({
+      register: (contribution) => registerTheme(state, contribution),
+    }),
   });
 }
 
@@ -412,6 +454,7 @@ async function disposeState(state) {
   state.connections.clear();
   state.settings.clear();
   state.harnesses.clear();
+  state.themes.clear();
   state.active = false;
 }
 
@@ -431,6 +474,7 @@ async function loadPlugin(entry) {
     connections: new Map(),
     settings: new Map(),
     harnesses: new Map(),
+    themes: new Map(),
     cleanups: [],
     active: false,
   };
@@ -481,6 +525,7 @@ async function handleInit(msg) {
         connections: loaded ? summarize(loaded.connections) : [],
         settings: loaded ? summarize(loaded.settings) : [],
         harnesses: loaded ? [...loaded.harnesses.values()] : [],
+        themes: loaded ? [...loaded.themes.values()] : [],
       });
     } catch (error) {
       results.push({

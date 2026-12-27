@@ -14,6 +14,7 @@ const REQUIRED_RESOURCES = [
   "icon.png",
   "plugin-host/plugin-host.mjs",
   "plugin-host/plugin-protocol.mjs",
+  "plugin-host/theme-protocol.mjs",
   "plugin-host/i18n.mjs",
   "plugin-host/locale.mjs",
   "plugin-host/i18n/zh-CN/index.mjs",

@@ -220,6 +220,14 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
           }),
           action: async (action) => ({ ok: true, token: action?.values?.token || "" }),
         });
+        ctx.themes.register({
+          id: "new-year",
+          name: "New Year",
+          themes: [
+            { id: "light", name: "Light", mode: "light", colors: { background: "#fff8f0", primary: "#c62828" } },
+            { id: "dark", name: "Dark", mode: "dark", colors: { background: "#1b1211", primary: "#d93a3f" } },
+          ],
+        });
       }
     `,
   );
@@ -259,6 +267,14 @@ test("plugin manager discovers user plugins, exposes sidebar/panel slots, and pe
   );
   assert.ok(plugin.sidebar.some((item) => item.id === "side"));
   assert.ok(plugin.settings.some((item) => item.id === "config"));
+  assert.equal(plugin.themes.length, 1);
+  assert.equal(plugin.themes[0].id, "new-year");
+  assert.equal(plugin.themes[0].name, "New Year");
+  assert.deepEqual(
+    plugin.themes[0].themes.map((theme) => theme.mode),
+    ["light", "dark"],
+  );
+  assert.equal(plugin.themes[0].themes[0].colors.background, "#fff8f0");
 
   const sidebar = await manager.renderSidebar("user.hello", "side", {});
   assert.equal(sidebar.ok, true, sidebar.error);
@@ -331,6 +347,41 @@ test("plugin activation failure is isolated and reported", async () => {
   const plugin = manager.list().find((p) => p.id === "user.broken");
   assert.equal(plugin.status, "failed");
   assert.match(plugin.error, /boom/);
+  manager.dispose();
+});
+
+test("invalid theme contributions fail activation with a clear error", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugins-theme-fail-"));
+  const userDir = join(stateDir, "plugins");
+  writePlugin(
+    userDir,
+    "bad-theme",
+    { id: "user.bad-theme", name: "Bad Theme", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        ctx.themes.register({
+          id: "bad",
+          name: "Bad",
+          themes: [
+            { id: "light", mode: "light", colors: { "not-a-token": "#fff" } },
+          ],
+        });
+      }
+    `,
+  );
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0",
+  });
+  manager.load();
+  await manager.waitReady();
+  await manager.setEnabled("user.bad-theme", true);
+  const plugin = manager.list().find((p) => p.id === "user.bad-theme");
+  assert.equal(plugin.status, "failed");
+  assert.match(plugin.error, /not-a-token/);
+  assert.match(plugin.error, /token/);
+  assert.deepEqual(plugin.themes, []);
   manager.dispose();
 });
 

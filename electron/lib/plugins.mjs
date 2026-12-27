@@ -38,6 +38,10 @@ import {
   PLUGIN_API_VERSION,
   PLUGIN_EVENT_SET,
 } from "./plugin-protocol.mjs";
+import {
+  MAX_PLUGIN_THEME_PACKS,
+  normalizeThemeContribution,
+} from "./theme-protocol.mjs";
 import { SecretStore } from "./plugin-secrets.mjs";
 import { t } from "./i18n.mjs";
 import {
@@ -571,6 +575,41 @@ function cloneHarnessDescriptor(harness) {
   return clone;
 }
 
+/**
+ * Validate theme packs returned by the extension host. The host already
+ * validates `ctx.themes.register` contributions; this second pass keeps the
+ * main process safe if a host message is malformed or a plugin registers
+ * themes dynamically.
+ */
+function normalizePluginThemes(rawThemes) {
+  const list = Array.isArray(rawThemes) ? rawThemes : [];
+  if (list.length > MAX_PLUGIN_THEME_PACKS) {
+    return {
+      themes: [],
+      error: t("Plugin theme pack count exceeds the limit of {max}", {
+        max: MAX_PLUGIN_THEME_PACKS,
+      }),
+    };
+  }
+  const themes = [];
+  const seenIds = new Set();
+  for (const raw of list) {
+    const normalized = normalizeThemeContribution(raw);
+    if (!normalized.ok) {
+      return { themes: [], error: t(normalized.error.key, normalized.error.vars) };
+    }
+    if (seenIds.has(normalized.theme.id)) {
+      return {
+        themes: [],
+        error: t("Duplicate theme pack id: {id}", { id: normalized.theme.id }),
+      };
+    }
+    seenIds.add(normalized.theme.id);
+    themes.push(normalized.theme);
+  }
+  return { themes, error: null };
+}
+
 /** Reset all harness contribution state on a plugin descriptor. */
 export function clearHarnessState(plugin) {
   if (!plugin || typeof plugin !== "object") return;
@@ -976,6 +1015,7 @@ export class PluginManager {
           sidebar: [],
           connections: [],
           settings: [],
+          themes: [],
           harnesses: [],
           harnessErrors: [],
           harnessFiles: [],
@@ -1005,6 +1045,17 @@ export class PluginManager {
       sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
       connections: (plugin.connections || []).map((item) => ({ ...item })),
       settings: (plugin.settings || []).map((item) => ({ ...item })),
+      themes: (plugin.themes || []).map((theme) => ({
+        id: theme.id,
+        name: theme.name,
+        ...(theme.description ? { description: theme.description } : {}),
+        themes: theme.themes.map((variant) => ({
+          id: variant.id,
+          ...(variant.name ? { name: variant.name } : {}),
+          mode: variant.mode,
+          colors: { ...variant.colors },
+        })),
+      })),
       harnesses: (plugin.harnesses || []).map((harness) => ({
         id: harness.id,
         kind: harness.kind,
@@ -1148,6 +1199,22 @@ export class PluginManager {
     }
     this.emitChange();
     this.emitHarnessChange();
+  }
+
+  /**
+   * Re-validate a plugin's theme packs (used when a plugin registers or
+   * unregisters themes after activation).
+   */
+  updatePluginThemes(pluginId, rawThemes) {
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin || plugin.status !== "active") return;
+    const normalized = normalizePluginThemes(rawThemes);
+    if (normalized.error) {
+      this.emitLog(pluginId, "warn", normalized.error);
+      return;
+    }
+    plugin.themes = normalized.themes;
+    this.emitChange();
   }
 
   /**
@@ -1826,6 +1893,7 @@ export class PluginManager {
       plugin.sidebar = [];
       plugin.connections = [];
       plugin.settings = [];
+      plugin.themes = [];
       clearHarnessState(plugin);
     }
     this.activeIds = new Set();
@@ -1855,6 +1923,7 @@ export class PluginManager {
         plugin.sidebar = [];
         plugin.connections = [];
         plugin.settings = [];
+        plugin.themes = [];
         clearHarnessState(plugin);
       }
       this.activeIds = new Set();
@@ -1872,6 +1941,7 @@ export class PluginManager {
       plugin.sidebar = [];
       plugin.connections = [];
       plugin.settings = [];
+      plugin.themes = [];
       clearHarnessState(plugin);
     }
     this.emitChange();
@@ -1925,6 +1995,7 @@ export class PluginManager {
       plugin.sidebar = [];
       plugin.connections = [];
       plugin.settings = [];
+      plugin.themes = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -2007,6 +2078,8 @@ export class PluginManager {
         settle({ results: Array.isArray(message.results) ? message.results : [] });
       } else if (message.op === "harnesses") {
         this.updatePluginHarnesses(message.pluginId, message.harnesses);
+      } else if (message.op === "themes") {
+        this.updatePluginThemes(message.pluginId, message.themes);
       } else if (message.op === "call") {
         void this.handleCall(child, message);
       } else if (message.op === "response") {
@@ -2080,8 +2153,21 @@ export class PluginManager {
     for (const plugin of active) {
       const result = results.get(plugin.id);
       if (result && result.ok === true) {
+        const themeResult = normalizePluginThemes(result.themes);
+        if (themeResult.error) {
+          plugin.status = "failed";
+          plugin.error = themeResult.error;
+          plugin.panels = [];
+          plugin.sidebar = [];
+          plugin.connections = [];
+          plugin.settings = [];
+          plugin.themes = [];
+          clearHarnessState(plugin);
+          continue;
+        }
         plugin.status = "active";
         plugin.error = null;
+        plugin.themes = themeResult.themes;
         plugin.panels = Array.isArray(result.panels)
           ? result.panels
               .filter((panel) => panel && typeof panel.id === "string" && panel.id)
@@ -2127,6 +2213,7 @@ export class PluginManager {
         plugin.sidebar = [];
         plugin.connections = [];
         plugin.settings = [];
+        plugin.themes = [];
         clearHarnessState(plugin);
       }
     }

@@ -22,8 +22,9 @@ extraResources:
     to: host/host.mjs
   - from: build/icon.png
     to: icon.png
-  # The extension host files (plugin-host.mjs, plugin-protocol.mjs, i18n.mjs,
-  # locale.mjs and i18n/) are copied by scripts/after-pack.mjs instead of
+  # The extension host files (plugin-host.mjs, plugin-protocol.mjs,
+  # theme-protocol.mjs, i18n.mjs, locale.mjs and i18n/) are copied by
+  # scripts/after-pack.mjs instead of
   # extraResources: electron-builder excludes every source file listed in
   # extraResources from app.asar, which would strip these modules from the
   # main process bundle as well.

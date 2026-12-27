@@ -1,8 +1,8 @@
 # ACP Remote 插件系统设计与路线
 
-> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包，随后 Host 0.5.0 移除内置/自定义 Harness，Harness 全部由插件市场提供）。
+> 状态：设计稿 + Phase 1 最小实现（2026-12-26；同日补充插件面板、侧栏插件位、密钥存储、额度公社插件、SmartRouter 接入插件与静态插件市场；并补充插件贡献 Harness 与 ACP 适配器包，随后 Host 0.5.0 移除内置/自定义 Harness，Harness 全部由插件市场提供；2026-12-27 补充主题插件与设计 token，见 §4.12）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
-> 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
+> 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
 ## 1. 已确定的方向
 
@@ -20,9 +20,10 @@
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
   - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到所有已连接的 Host（本机或 SSH）——`hello` 后总是调用 `harness.sync`，不再按能力位跳过；Host 0.5.0 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）。Host 不再内置任何 Harness，也不读取 `harnesses.json`；官方 DSH / Codex / Claude / Antigravity 均由官方插件贡献（见 §4.11）；
+  - 主题插件：通过 `ctx.themes.register` 声明主题包，每个主题包可包含浅色/深色主题，渲染层按当前外观模式选择并只应用白名单设计变量（见 §4.12）；
   - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）、进入每个插件的设置页与插件市场安装/更新；插件面板（展示页）仍通过侧栏或弹窗打开。
-- 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）、`official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）和四个 Harness 插件 `official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`（见 §4.11）。
-- 连接方式插件化、主题插件、统一供应商管理（凭据/额度）仍在后续阶段；其中 Harness 已经全部由插件贡献（见 §4.9、§4.11）。
+- 插件由独立仓库（当前为 `acp-remote-extensions`，计划部署在 `extension.hi55555.cn`）维护，目前由项目维护者自行更新；发布者、签名、审核等字段已预留但不启用。官方维护的插件包括 `official.session-title`（会话自动标题）、`official.quota-commons`（额度公社）、`official.smartrouter`（SmartRouter Key、会话接入与 ACP 适配器，见 [smartrouter.md](smartrouter.md)）、`official.theme-new-year` / `official.theme-smartrouter`（主题，见 §4.12）和四个 Harness 插件 `official.harness-dsh` / `official.harness-codex` / `official.harness-claude` / `official.harness-antigravity`（见 §4.11）。
+- 连接方式插件化、统一供应商管理（凭据/额度）仍在后续阶段；Harness 已经全部由插件贡献（见 §4.9、§4.11），主题也已由插件贡献（见 §4.12）。
 
 ## 2. 可以借鉴的成熟做法
 
@@ -122,6 +123,7 @@ export default async function activate(ctx) {
 | `ctx.connections.register({ id, title, description?, render(input), action(action, input) })` | 向左侧服务器连接栏注册组件；`render` 返回 `{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，点击条目触发 `action({ type: "select", id })` |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
+| `ctx.themes.register({ id, name, description?, themes })` | 注册一个主题包（可含浅色/深色主题），返回取消注册函数；字段、token 白名单与自动选择规则见 §4.12 |
 
 API 版本保持 `1`；上述成员均为向后兼容的增量。
 
@@ -394,12 +396,49 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 
 测试：`tests/harness-market.test.mjs`（原名 `harness-dsh-market.test.mjs`）从已构建市场安装四个官方 Harness 插件，覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 Harness，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖插件运行时、跨插件冲突、`$HOME` 展开、Host patch 文件写出、密钥映射、同步与停用清理。市场构建缺失时相关测试会跳过。
 
+### 4.12 主题插件
+
+主题插件通过 `ctx.themes.register(contribution)` 声明一个**主题包**（theme pack）：一个命名集合，内含 1–8 个具体主题；每个主题指定 `mode: "light" | "dark"` 和一组设计 token 的颜色。设置 → 外观中的“配色主题”按主题包选择，应用根据当前浅色/深色模式自动使用对应变体；主题包缺少当前模式的变体时回退到它的第一个变体；插件停用、卸载、加载失败或宿主崩溃时主题贡献被清空，界面回退到内置主题。
+
+```js
+export default function activate(ctx) {
+  ctx.themes.register({
+    id: "new-year",
+    name: "过年主题色",
+    description: "朱红与鎏金的春节配色",
+    themes: [
+      {
+        id: "light",
+        name: "浅色",
+        mode: "light",
+        colors: { background: "#fdf7f2", foreground: "#3a1f1a", primary: "#c62828" },
+      },
+      {
+        id: "dark",
+        name: "深色",
+        mode: "dark",
+        colors: { background: "#1b1211", foreground: "#f7e8d9", primary: "#cc3338" },
+      },
+    ],
+  });
+}
+```
+
+- 贡献字段：`id`（主题包 id，`THEME_ID_RE`）、`name`（必填）、`description`（可选）、`themes`（非空数组）。每个主题有 `id`、`mode`、可选 `name` 与 `colors`；同一个主题包内每个 `mode` 最多一个主题，主题 id 不可重复。单个插件最多 8 个主题包；`register` 在数据无效时抛错，插件加载失败并显示具体字段。
+- 可覆盖的 token 是 `src/styles.css` 的语义设计变量：`background`、`foreground`、`card`、`card-foreground`、`muted`、`muted-foreground`、`border`、`border-strong`、`primary`、`primary-foreground`、`accent`、`accent-foreground`、`sidebar`、`sidebar-foreground`、`sidebar-accent`、`ring`、`destructive`、`ok`、`warn`、`info`、`violet`、`plugin-accent-lightness`、`shadow-sm`/`shadow-md`/`shadow-lg`、`overlay`、`commit-bar`，以及新增的 `selection`、`link`、`user-bubble`、`code-background`、`code-keyword`/`code-string`/`code-number`/`code-function`/`code-comment`/`code-meta`/`code-addition`/`code-deletion`。完整顺序以 `electron/lib/theme-protocol.mjs` 的 `THEME_TOKENS` 为准；未提供的 token 使用内置默认值。
+- 颜色值是 CSS 值（`#rgb`、`oklch(...)`、`rgb(... / ...)`、颜色混合或阴影表达式均可），最长 200 字符；校验拒绝控制字符、`;`、`{}`、`url(` 与 `expression(`。主题是纯数据，不执行插件代码，不打开任意样式表。
+- 渲染层从快照读取已启用且 active 插件的 `plugin.themes`，过滤后只把白名单 token 通过 `document.documentElement.style.setProperty("--token", value)` 写入根元素；选择保存在 localStorage 的 `acp-remote-color-theme`，键为 `<plugin id>::<theme pack id>`。切换浅色/深色时会自动切换变体，不重新下载或重启插件。
+- 宿主在 `ready` 中返回 `themes`，运行期通过 `ctx.themes.register` 的取消函数动态增删时发送 `op: "themes"`；插件管理器再次校验并写入 `plugin.themes`，随后通过状态快照通知界面。设置 → 插件卡片会显示“贡献的主题：…”。
+- 官方主题插件：`official.theme-new-year`（过年主题色，朱红/鎏金）与 `official.theme-smartrouter`（参考 SmartRouter 的暖色、低对比配色），各提供浅色与深色主题，要求 ACP Remote `>=0.1.0-beta.4`。
+
+测试：`tests/plugins.test.mjs` 覆盖主题贡献的注册、列表与无效数据导致插件加载失败；`tests/themes.test.mjs` 覆盖贡献校验、渲染层主题包收集/模式选择、token 白名单与根元素变量写入/清除。
+
 ## 5. 插件类型与内核边界
 
 | 类型 | 例子 | 形态 | 阶段 |
 | --- | --- | --- | --- |
 | 会话/事件插件 | 自动标题、通知、摘要、归档 | 事件订阅 + 核心动作/贡献点 | Phase 1（示例已有） |
-| 主题插件 | 配色、字体、圆角 | 声明式 token | 后续 |
+| 主题插件 | 配色主题包（浅色/深色、代码高亮色） | `ctx.themes.register` + 声明式 token；渲染层只应用白名单变量 | Phase 1（本分支已支持，见 §4.12） |
 | 工具插件 | A 侧工具通过桥接 MCP 暴露给 Harness | 工具注册 | 后续 |
 | Connection Provider | SSH、本机、其他接入方式 | 配置 Schema + 代码提供者 | Phase 2 |
 | Workspace Provider | A 侧文件挂载、B 侧文件、同步 | 能力声明 + 代码提供者 | Phase 2 |
@@ -484,8 +523,8 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 ## 8. 阶段路线
 
 - **Phase 0（前置整理，未做）**：把 `Controller` 对 Host 的调用抽象成会话后端接口；整理统一事件；把连接能力声明从硬编码中抽出。
-- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、Harness 全面插件化（DSH / Codex / Claude / Antigravity 官方插件，§4.11）、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
-- **Phase 2**：连接提供者（先 SSH 官方插件）、主题、工具、配置 Schema 表单、声明式 UI 贡献。
+- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、Harness 全面插件化（DSH / Codex / Claude / Antigravity 官方插件，§4.11）、主题插件与设计 token（§4.12）、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
+- **Phase 2**：连接提供者（先 SSH 官方插件）、工具、配置 Schema 表单、声明式 UI 贡献。
 - **Phase 3**：插件市场发布/发布者/签名/审核/权限分级（索引与下载已完成，见 §11）、沙箱 UI 页面、AI 编写插件的模板与校验工具。
 - **独立线**：统一供应商管理（按 §7 确认后立项）。
 
@@ -496,12 +535,13 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 3. 用 `ctx.on(event, handler)` 观察事件；需要修改会话时调用 `ctx.conversations.rename` 这类显式动作，由核心校验与持久化。
 4. 如果插件要提供配置项：调用 `ctx.settings.register(...)`，把登录凭据、Key 等表单放在返回的视图模型里；面板（`ctx.panels.register`）只放展示内容。
 5. 如果插件要贡献 Harness：调用 `ctx.harnesses.register(...)`，带适配器时把入口和所有需要的文件放进插件目录并在 `adapter.files` 里列出；密钥用 `secrets` 映射，不要写进 `env`（见 §4.9）。启用后核心会把 Harness 同步到所有已连接的 Host（`hello` 后总是调用 `harness.sync`）。
-6. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
+6. 如果插件要提供配色主题：调用 `ctx.themes.register(...)`，为主题包提供 `id`、`name` 与浅色/深色 `themes`（见 §4.12）；颜色用语义 token，不要写入任意 CSS 规则。
+7. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
 
 ## 10. 未决问题
 
 - 连接提供者和工作区提供者的具体接口形态。
-- 主题 token 的标准集合与透明覆盖方式。
+- 主题已支持按浅色/深色自动选择主题包内的变体；后续可支持为浅色/深色分别固定不同主题包、VS Code 式的细粒度颜色覆盖，以及字体/圆角等非颜色 token。
 - 模型调用服务（供自动标题等插件使用）的权限和成本控制。
 - 插件市场发布者、身份/签名、权限分级、更新与回滚策略（基础索引/下载/更新已实现，见 §11）。
 - 插件日志的持久化与界面展示。
@@ -546,7 +586,7 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 - **更新提醒**：应用启动后后台检查一次插件市场，若有已安装且兼容的插件可更新，会弹出 toast 提醒，并在左侧栏设置按钮、设置页「插件」分页和已安装插件列表中显示可更新标记；在设置页刷新市场或完成安装/更新后同步刷新提醒状态。
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
-- **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。当前官方市场发布 `official.session-title`、`official.quota-commons`、`official.smartrouter`（0.5.0，要求 ACP Remote `>=0.1.0-beta.5`）与四个官方 Harness 插件 `official.harness-dsh`（`0.2.0`）、`official.harness-codex`（`0.1.0`）、`official.harness-claude`（`0.1.0`）、`official.harness-antigravity`（`0.1.0`）；Harness 插件要求 ACP Remote `>=0.1.0-beta.2`。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
+- **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。当前官方市场发布 `official.session-title`、`official.quota-commons`、`official.smartrouter`（0.5.0，要求 ACP Remote `>=0.1.0-beta.5`）、`official.theme-new-year` 与 `official.theme-smartrouter`（要求 ACP Remote `>=0.1.0-beta.4`）与四个官方 Harness 插件 `official.harness-dsh`（`0.2.0`）、`official.harness-codex`（`0.1.0`）、`official.harness-claude`（`0.1.0`）、`official.harness-antigravity`（`0.1.0`）；Harness 插件要求 ACP Remote `>=0.1.0-beta.2`。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 
