@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 本文对应 ACP Remote `0.1.0-beta.6` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）。
+> 本文对应 ACP Remote `0.1.0-beta.6` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）；首次连接本机 Host 时增加 Harness 自动检测、官方插件自动安装与缺失 ACP 适配器自动安装。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
@@ -362,7 +362,7 @@ export default async function activate(ctx) {
 - **可信代码与 Host 范围**：启用带 Harness 的插件后，其描述符与适配器文件会被同步到所有已连接的 Host；插件代码与适配器代码在这些 Host 上执行。当前**没有按插件选择目标 Host 的授权/白名单**，也没有适配器签名、审核或沙箱；安装/启用插件等同于信任它能在这些 Host 上运行。只给特定 Host 安装插件不受支持。
 - **Harness UI 由核心统一渲染**：命令型 Harness 插件通过 `setup` 元数据获得核心生成的安装引导与启动设置页（§4.12）；插件仍不能提交任意 Harness 专属 React/HTML 页面，适配器型 Harness（如 SmartRouter）如需配置页需自行实现插件设置页。
 - **onlyA 由插件负责**：Host 只执行 `onlyA` 参数/环境策略，无法验证适配器是否真的隐藏原生工具。
-- **所有 Harness 都由插件提供**：Host 不再内置任何 Harness（DSH、Codex、Claude、Antigravity 等均已迁出），也不再读取 `harnesses.json`。升级后需在插件市场安装并启用对应 Harness 插件（16 个官方 Harness 插件的 id 与启动命令见 §4.11），且 Host 上仍要能运行对应命令；否则不会出现该 Harness，或会以 `available: false` 列出（例如 `未找到命令 dsh`）。插件不带可执行文件；安装/启用插件本身不会自动安装 CLI，需要用户在「Harness 设置」页点击一键安装（Host 0.6.0+ 且安装 npm 可用时）或按提示手动安装。
+- **所有 Harness 都由插件提供**：Host 不再内置任何 Harness（DSH、Codex、Claude、Antigravity 等均已迁出），也不再读取 `harnesses.json`。升级后需在插件市场安装并启用对应 Harness 插件（16 个官方 Harness 插件的 id 与启动命令见 §4.11），且 Host 上仍要能运行对应命令；否则不会出现该 Harness，或会以 `available: false` 列出（例如 `未找到命令 dsh`）。插件不带可执行文件；首次连接本机 Host 时，客户端会自动检测本机已安装的 Harness 并安装对应官方插件（`detection` 元数据，见 §4.11），并自动安装插件 `setup` 中声明且缺失的 npm CLI/ACP 适配器。未命中自动检测、远程 Host 或没有 npm 包的 Harness 仍需在「Harness 设置」页手动一键安装或按提示手动安装。
 - **密钥与运行中会话**：密钥只映射为环境变量；运行中会话环境不可变，没有自动重启/恢复或统一凭据切换（见 §7）。密钥缺失会导致新会话创建失败。
 - **手工 `plugin-harnesses/` 目录**：由同步独占管理，不是用户配置入口；Host 不再有 `harnesses.json` 自定义入口，新增 Harness 需要通过插件贡献。
 
@@ -410,7 +410,7 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 | `official.harness-mistral-vibe` | `0.2.0` | `mistral-vibe` | `vibe-acp` | 否 |
 | `official.harness-factory-droid` | `0.2.0` | `factory-droid` | `droid exec --output-format acp-daemon` | 否 |
 
-- 这 16 个插件都通过 `ctx.harnesses.register` 贡献命令型 Harness（不携带 ACP 适配器文件）；插件只提供 Harness 描述符，**对应的可执行命令仍需在 Host 上安装并能直接运行**，否则条目会以 `available: false` 出现（例如 `未找到命令 dsh`）。安装/启用插件不会自动安装依赖；用户可在该插件的「Harness 设置」页查看安装说明、触发一键安装（要求 Host 0.6.0+ 且有 npm）或手动安装后填写自定义命令路径（见 §4.12）。
+- 这 16 个插件都通过 `ctx.harnesses.register` 贡献命令型 Harness（不携带 ACP 适配器文件）；插件只提供 Harness 描述符，**对应的可执行命令仍需在 Host 上安装并能直接运行**，否则条目会以 `available: false` 出现（例如 `未找到命令 dsh`）。用户可在该插件的「Harness 设置」页查看安装说明、触发一键安装（要求 Host 0.6.0+ 且有 npm）或手动安装后填写自定义命令路径（见 §4.12）。首次连接本机 Host 时，客户端还会按插件的 `detection` 元数据自动安装命中的官方插件和缺失的 npm 适配器：`plugin.json` 中 `detection: { commands: [...], autoInstall: true }` 会进入市场索引；`commands` 是用于扫描本机 PATH（POSIX 上回退登录 shell）的 Harness/基础 CLI 命令名，例如 Codex 为 `["codex-acp", "codex"]`、Claude 为 `["claude-agent-acp", "claude"]`、DSH 为 `["dsh"]`。插件安装后，Host 若有该 Harness 但命令不可用，控制器会对 `setup.install` 中必装且带 `packages` 的组件调用 `harness.install`；每个插件版本的同一组件在 24 小时内最多自动尝试一次（记录在客户端 `state.json` 的 `harnessAutoInstall`），手动一键安装不受此限制。自动扫描只针对本机 Host。
 - 16 个插件都提供 `setup` 元数据：DSH、Codex、Claude、Gemini CLI、Qwen Code、Kimi Code、OpenCode、GitHub Copilot CLI、Cline、Auggie CLI 与 Factory Droid 给出 npm 包（支持一键安装到 Host 托管目录）；Antigravity、Goose、Mistral Vibe 给出官方安装脚本命令；Cursor 与 Kiro 提供安装文档链接与状态检测。Codex / Claude 的 ACP 适配器包自带兼容的 Codex / Claude 运行时；其余 CLI 内置 ACP。`setup.docs`、`setup.envHint` 与手动命令只用于引导，不会自动执行手动命令。
 - 所有官方 Harness 插件都声明 `versionArgs: ["--version"]`；DSH 的 ACP 适配就是 `dsh --profile acp` 本身。命令型 Harness 在 `--version` 不可用时回退读取已安装包的 `package.json` 版本。
 - `official.harness-auggie` 在描述符 `env` 中设置 `AUGMENT_DISABLE_AUTO_UPDATE=1`；`official.harness-factory-droid` 设置 `DROID_DISABLE_AUTO_UPDATE=true` 与 `FACTORY_DROID_AUTO_UPDATE_ENABLED=false`，用于关闭自动更新（这些值会明文写入 Host 注册表，不含密钥）。
@@ -419,9 +419,9 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
   - **之前**：Host 内置 `codex` / `claude` / `antigravity`，`dsh` 曾由 Host 内置并在仅 A 时自动追加 `--patch`；`~/.acp-remote/harnesses.json` 可注册自定义 Harness。
   - **之后**：Host 不再内置任何 Harness，也不再读取 `harnesses.json`；所有条目经 `harness.sync` 注册并以 `source: "plugin"` 出现。`id`/`kind` 只需在本次同步内唯一（跨插件重复仍会被拒绝）。
 - **兼容性**：ACP Remote `0.1.0-beta.1` 及更早版本在插件市场里会看到这些条目为“不兼容”并拒绝安装；Host 0.5.0 以下不再支持新的 Harness 同步约定（见 §4.9.6）。
-- **升级注意**：升级到 Harness 全面插件化的版本后，已有对话会因找不到 Harness 而被阻塞/标记为无法继续；本版**不会自动从市场安装**这些插件，需要用户在「设置 → 插件 → 插件市场」安装并启用对应 Harness 插件。启用后同 `id`/`kind` 的已有会话继续可用。升级到带 Harness 设置页的新版后，已安装的旧版插件（0.1.0/0.2.0）仍可使用，但没有安装引导；在插件市场更新到本版（0.2.0/0.3.0）后即可在设置页看到安装与启动设置。
+- **升级注意**：升级到 Harness 全面插件化的版本后，已有对话会因找不到 Harness 而被阻塞/标记为无法继续；本版在首次连接本机 Host 时会自动扫描本机 Harness 并安装检出的官方插件，远程 Host 则需用户在「设置 → 插件 → 插件市场」安装并启用对应 Harness 插件。启用后同 `id`/`kind` 的已有会话继续可用。升级到带 Harness 设置页的新版后，已安装的旧版插件（0.1.0/0.2.0）仍可使用，但没有安装引导；在插件市场更新到本版（0.2.0/0.3.0）后即可在设置页看到安装与启动设置。
 
-测试：`tests/harness-market.test.mjs`（原名 `harness-dsh-market.test.mjs`）从已构建市场安装官方 Harness 插件（`official.harness-*`，见 §4.11），覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 Harness，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖插件运行时、跨插件冲突、`$HOME` 展开、Host patch 文件写出、密钥映射、同步与停用清理；`tests/harness-setup.test.mjs` 覆盖 `setup` 校验、设置页渲染、按 Host 覆盖与持久化，以及通过假 npm 的 `harness.install` 端到端。市场构建缺失时相关测试会跳过。
+测试：`tests/harness-market.test.mjs`（原名 `harness-dsh-market.test.mjs`）从已构建市场安装官方 Harness 插件（`official.harness-*`，见 §4.11），覆盖 `0.1.0-beta.2` 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 Harness，以及 `0.1.0-beta.1` 下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖插件运行时、跨插件冲突、`$HOME` 展开、Host patch 文件写出、密钥映射、同步与停用清理；`tests/harness-setup.test.mjs` 覆盖 `setup` 校验、设置页渲染、按 Host 覆盖与持久化，以及通过假 npm 的 `harness.install` 端到端；`tests/harness-auto-setup.test.mjs` 覆盖市场 `detection` 归一化、本机命令扫描、自动安装对应插件与缺失 ACP 适配器，以及重复运行不重复安装。市场构建缺失时相关测试会跳过。
 
 ### 4.12 Harness 安装引导与启动设置（Host 0.6.0）
 
@@ -477,7 +477,7 @@ setup: {
 - Host 0.6.0 新增 `harness.install` RPC 与 `capabilities.harnessInstall: true`（协议仍为 2；详见 [protocol.md](protocol.md)）。控制器仅在目标 Host 在线且声明该能力时显示并调用一键安装，客户端超时 11 分钟；Host 内部 npm 超时 10 分钟。
 - 安装目标为 `<Host 用户主目录>/.acp-remote/harness-tools/<pluginId>/<harnessId>/`；Host 执行 `npm install --prefix <dir> --no-audit --no-fund --loglevel=error <packages...>`，不经过 shell，包名在控制器与 Host 两侧校验。安装成功后刷新托管 PATH 并清空 Harness 发现缓存；随后控制器调用 `harness.list` 重新探测。
 - Host 启动时、`harness.install` 成功后以及 `harness.list` 刷新时，会把**当前 `plugin-harnesses.json` 中仍存在的 Harness** 对应的托管 `node_modules/.bin` 前插到 Host 的 `PATH`；Harness 进程继承该 `PATH`，因此新命令可直接启动与探测版本。托管的 `.bin` 优先级高于系统 PATH 中同名命令。插件停用/卸载后，对应目录不再前插到 `PATH`，但磁盘文件保留（可手动删除 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/` 清理）；重新启用且 Harness 重新同步后会再次生效。
-- 一键安装会执行 npm 包安装脚本并运行第三方代码；这是明确的用户操作，只应安装信任的包。插件安装/启用本身不会触发任何安装。首次安装失败时 Host 会删除本次新建的托管目录；已有安装的更新失败时保留原目录（npm 可能已部分更新），错误信息包含 npm 输出尾部（去 ANSI、截断）。再次安装会复用同一目录。
+- 一键安装会执行 npm 包安装脚本并运行第三方代码；普通手动安装/启用插件不会触发任何安装，但首次连接本机 Host 时，自动检测命中的官方 Harness 插件会自动安装，并对其 `setup.install` 中必装且带 `packages` 的组件调用 `harness.install`（失败后同一插件版本在 24 小时内不重复自动尝试，见 §4.11）。配置可信的插件市场来源仍然重要。首次安装失败时 Host 会删除本次新建的托管目录；已有安装的更新失败时保留原目录（npm 可能已部分更新），错误信息包含 npm 输出尾部（去 ANSI、截断）。再次安装会复用同一目录。
 - npm 子进程使用最小化环境：`~/.acp-remote/env` 中只有基础/代理/CA/`npm_config_*` 等允许项会转发，密钥类变量不会传入；错误尾部会按 env 文件值和密钥变量值脱敏后再截断。包内安装脚本仍可读取被允许转发的基础环境与 Host 的 `~/.npmrc`，因此一键安装仍只应针对信任的官方包。
 - Cursor、Kiro 等没有官方 npm 包的 Harness 只提供文档与手动安装指引；用户也可以手动安装任意 CLI，然后在设置页填写完整命令路径（例如 `~/.local/bin/agent`），无需放进托管目录。托管目录由 ACP Remote 管理，卸载/清理时可直接删除对应子目录。
 - 安装只提供 CLI/ACP 适配器，不代替登录、订阅授权或 API Key 配置：各 Harness 仍按自身方式认证（ACP 认证流程、Host 终端登录，或 Host 的 `~/.acp-remote/env` / 设置页非密钥环境变量）。需要密钥的 Harness 不要把 API Key 填进启动设置或 `envHint`；本版仍没有统一凭据管理（§7）。

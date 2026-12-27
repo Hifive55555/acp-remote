@@ -477,6 +477,7 @@ if (!hasSingleInstanceLock) {
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
       locale: appLocale,
+      harnessAutoSetup: true,
     });
     draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     controller.on("state", (snapshot) => {

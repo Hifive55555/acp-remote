@@ -1,0 +1,362 @@
+// Automatic local Harness bootstrap:
+// - the market entry's detection metadata is preserved;
+// - a locally installed Harness CLI installs the matching official plugin;
+// - a missing ACP adapter is installed through harness.install automatically.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { Controller } from "../electron/lib/controller.mjs";
+import {
+  autoInstallAttemptKey,
+  findLocalCommands,
+  planHarnessAutoInstall,
+  selectDetectedMarketPlugins,
+} from "../electron/lib/harness-auto-setup.mjs";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const hostScriptPath = join(repoRoot, "host/host.mjs");
+const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
+
+function writeOctal(buffer, offset, length, value) {
+  buffer.write(value.toString(8).padStart(length - 1, "0").slice(-(length - 1)), offset, length - 1, "ascii");
+  buffer[offset + length - 1] = 0;
+}
+
+function tarHeader(name, size) {
+  const header = Buffer.alloc(512);
+  Buffer.from(name, "utf8").copy(header, 0);
+  writeOctal(header, 100, 8, 0o644);
+  writeOctal(header, 108, 8, 0);
+  writeOctal(header, 116, 8, 0);
+  writeOctal(header, 124, 12, size);
+  writeOctal(header, 136, 12, 0);
+  header.fill(0x20, 148, 156);
+  header[156] = 0x30;
+  header.write("ustar", 257, 5, "ascii");
+  header[262] = 0;
+  header.write("00", 263, 2, "ascii");
+  header.write("root", 265, 4, "ascii");
+  header.write("root", 297, 4, "ascii");
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  return header;
+}
+
+function tarGz(files) {
+  const chunks = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content, "utf8");
+    chunks.push(tarHeader(name, data.length), data);
+    const padding = (512 - (data.length % 512)) % 512;
+    if (padding) chunks.push(Buffer.alloc(padding));
+  }
+  chunks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(chunks));
+}
+
+function writeMarketPackage(marketDir, manifest, source) {
+  const files = {
+    "plugin.json": JSON.stringify({ ...manifest, main: "index.mjs" }, null, 2),
+    "index.mjs": source,
+  };
+  const data = tarGz(files);
+  const packagesDir = join(marketDir, "packages");
+  mkdirSync(packagesDir, { recursive: true });
+  const fileName = `${manifest.id}-${manifest.version}.tar.gz`;
+  writeFileSync(join(packagesDir, fileName), data);
+  return {
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    description: manifest.description || "",
+    apiVersion: manifest.apiVersion,
+    main: "index.mjs",
+    permissions: manifest.permissions || [],
+    detection: manifest.detection,
+    publisher: { id: "test", name: "Test Publisher" },
+    download: {
+      url: `packages/${fileName}`,
+      sha256: createHash("sha256").update(data).digest("hex"),
+      size: data.length,
+    },
+  };
+}
+
+function writeMarketIndex(marketDir, entries) {
+  writeFileSync(
+    join(marketDir, "index.json"),
+    JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), plugins: entries }, null, 2),
+  );
+}
+
+async function startMarketServer(marketDir, t) {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const target = join(marketDir, decodeURIComponent(url.pathname).replace(/^\/+/, ""));
+    if (!target.startsWith(marketDir) || !existsSync(target) || !statSync(target).isFile()) {
+      res.writeHead(404);
+      res.end("not found");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": target.endsWith(".json") ? "application/json" : "application/octet-stream",
+    });
+    res.end(readFileSync(target));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const address = server.address();
+  return `http://127.0.0.1:${address.port}/index.json`;
+}
+
+function isolateEnv(t, { home, path } = {}) {
+  const isolatedHome = home || mkdtempSync(join(tmpdir(), "acp-remote-auto-setup-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousPath = process.env.PATH;
+  process.env.HOME = isolatedHome;
+  process.env.USERPROFILE = isolatedHome;
+  if (path !== undefined) process.env.PATH = path;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  });
+  return isolatedHome;
+}
+
+function writeExecutable(file, source) {
+  writeFileSync(file, source);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+function writeFakeNpm(binDir, logPath) {
+  return writeExecutable(
+    join(binDir, "npm"),
+    [
+      `#!${process.execPath}`,
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      "const args = process.argv.slice(2);",
+      'const prefixIndex = args.indexOf("--prefix");',
+      "if (prefixIndex < 0 || !args[prefixIndex + 1]) process.exit(2);",
+      "const prefix = args[prefixIndex + 1];",
+      `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");`,
+      'const packages = args.filter((arg, index) => index !== prefixIndex && index !== prefixIndex + 1 && arg !== "install" && !arg.startsWith("--"));',
+      'const bin = path.join(prefix, "node_modules", ".bin");',
+      "fs.mkdirSync(bin, { recursive: true });",
+      "for (const spec of packages) {",
+      "  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@');",
+      "  const name = at === -1 ? spec : spec.slice(0, at);",
+      "  const command = name.split('/').pop();",
+      "  const version = command + ' 1.2.3';",
+      `  fs.writeFileSync(path.join(bin, command), ["#!${process.execPath}", 'if (process.argv.includes("--version")) { console.log(' + JSON.stringify(version) + '); process.exit(0); }', 'process.exit(0);', ''].join("\\n"), { mode: 0o755 });`,
+      "}",
+      'fs.writeFileSync(path.join(prefix, "installed.json"), JSON.stringify(args, null, 2));',
+      "",
+    ].join("\n"),
+  );
+}
+
+const CODEX_PLUGIN_ID = "official.harness-codex";
+const CODEX_MANIFEST = {
+  id: CODEX_PLUGIN_ID,
+  name: "Codex ACP",
+  version: "0.2.0",
+  description: "Codex ACP official Harness plugin",
+  apiVersion: 1,
+  engines: { acpRemote: ">=0.1.0-beta.2" },
+  permissions: [],
+  detection: { commands: ["codex-acp", "codex"], autoInstall: true },
+};
+
+const CODEX_PLUGIN_SOURCE = `
+export default function activate(ctx) {
+  ctx.harnesses.register({
+    id: "codex",
+    kind: "codex",
+    name: "Codex ACP",
+    command: "codex-acp",
+    args: [],
+    versionArgs: ["--version"],
+    setup: {
+      docs: "https://example.com/codex-acp",
+      install: [
+        {
+          id: "codex-acp",
+          label: "Codex ACP adapter",
+          required: true,
+          packages: ["@agentclientprotocol/codex-acp"],
+        },
+      ],
+    },
+  });
+}
+`;
+
+test("Harness auto-setup helpers: scan commands, select plugins, plan ACP installs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-auto-helper-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  writeExecutable(join(binDir, "codex"), "#!/bin/sh\nexit 0\n");
+  const found = await findLocalCommands(["codex", "missing"], {
+    env: { PATH: binDir },
+    shellFallback: false,
+  });
+  assert.deepEqual(found.map((item) => item.command), ["codex"]);
+  const entries = [
+    {
+      id: CODEX_PLUGIN_ID,
+      detection: { commands: ["codex-acp", "codex"], autoInstall: true },
+      compatible: true,
+      installed: false,
+    },
+    {
+      id: "official.harness-dsh",
+      detection: { commands: ["dsh"], autoInstall: true },
+      compatible: true,
+      installed: false,
+    },
+  ];
+  const detected = selectDetectedMarketPlugins(entries, found);
+  assert.deepEqual(detected.map((entry) => entry.id), [CODEX_PLUGIN_ID]);
+
+  const context = {
+    plugin: { id: CODEX_PLUGIN_ID, version: "0.2.0", status: "active" },
+    harnesses: [
+      {
+        id: "codex",
+        setup: {
+          install: [
+            {
+              id: "codex-acp",
+              label: "Codex ACP adapter",
+              required: true,
+              packages: ["@agentclientprotocol/codex-acp"],
+            },
+          ],
+        },
+      },
+    ],
+  };
+  assert.deepEqual(
+    planHarnessAutoInstall(context, [{ id: "codex", pluginId: CODEX_PLUGIN_ID, available: false }]),
+    [
+      {
+        harnessId: "codex",
+        componentId: "codex-acp",
+        label: "Codex ACP adapter",
+        packages: ["@agentclientprotocol/codex-acp"],
+      },
+    ],
+  );
+  assert.deepEqual(
+    planHarnessAutoInstall(context, [{ id: "codex", pluginId: CODEX_PLUGIN_ID, available: true }]),
+    [],
+  );
+  assert.equal(
+    autoInstallAttemptKey({
+      pluginId: CODEX_PLUGIN_ID,
+      pluginVersion: "0.2.0",
+      harnessId: "codex",
+      componentId: "codex-acp",
+      packages: ["@agentclientprotocol/codex-acp"],
+    }),
+    "harness-auto|official.harness-codex|0.2.0|codex|codex-acp|@agentclientprotocol/codex-acp",
+  );
+});
+
+test("Harness auto-setup: detects a local CLI, installs its plugin and ACP adapter", {
+  skip: process.platform === "win32",
+  timeout: 180000,
+}, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-auto-home-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const npmLog = join(home, "npm.log");
+  writeExecutable(join(binDir, "codex"), "#!/bin/sh\nexit 0\n");
+  writeFakeNpm(binDir, npmLog);
+  isolateEnv(t, { home, path: binDir });
+
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-auto-market-"));
+  writeMarketIndex(marketDir, [writeMarketPackage(marketDir, CODEX_MANIFEST, CODEX_PLUGIN_SOURCE)]);
+  const marketUrl = await startMarketServer(marketDir, t);
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-auto-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    pluginMarketUrl: marketUrl,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const listed = await controller.listPluginMarket();
+  assert.equal(listed.ok, true, listed.error);
+  assert.deepEqual(listed.plugins[0].detection, {
+    commands: ["codex-acp", "codex"],
+    autoInstall: true,
+  });
+
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const profileId = controller.getSnapshot().activeProfileId;
+
+  const setup = await controller.autoSetupLocalHarnesses(profileId);
+  assert.equal(setup.ok, true, setup.error);
+  assert.deepEqual(setup.installedPlugins, [CODEX_PLUGIN_ID]);
+  assert.deepEqual(setup.installedPackages, [
+    { pluginId: CODEX_PLUGIN_ID, harnessId: "codex", componentId: "codex-acp" },
+  ]);
+
+  const plugin = controller.getSnapshot().plugins.find((item) => item.id === CODEX_PLUGIN_ID);
+  assert.ok(plugin, "the detected plugin was installed from the market");
+  assert.equal(plugin.enabled, true);
+  assert.equal(plugin.status, "active", plugin.error || "");
+
+  const managedDir = join(home, ".acp-remote", "harness-tools", CODEX_PLUGIN_ID, "codex");
+  const managedCommand = join(managedDir, "node_modules", ".bin", "codex-acp");
+  assert.ok(existsSync(managedCommand), "the ACP adapter was installed into the managed dir");
+  const npmArgs = JSON.parse(readFileSync(join(managedDir, "installed.json"), "utf8"));
+  assert.ok(npmArgs.includes("@agentclientprotocol/codex-acp"));
+  const calls = readFileSync(npmLog, "utf8").trim().split("\n");
+  assert.equal(calls.length, 1, "the adapter install ran exactly once");
+
+  const hostHarness = controller
+    .connectionFor(profileId)
+    .info.harnesses.find((harness) => harness.id === "codex");
+  assert.ok(hostHarness);
+  assert.equal(hostHarness.available, true);
+  assert.equal(hostHarness.command, managedCommand);
+  assert.equal(hostHarness.version, "codex-acp 1.2.3");
+
+  // A second pass must not reinstall a Harness that is already available.
+  const second = await controller.autoSetupLocalHarnesses(profileId);
+  assert.equal(second.ok, true, second.error);
+  assert.deepEqual(second.installedPlugins, []);
+  assert.deepEqual(second.installedPackages, []);
+  assert.equal(readFileSync(npmLog, "utf8").trim().split("\n").length, 1);
+});

@@ -2034,6 +2034,7 @@ export class PluginManager {
           permissions: [...entry.permissions],
           category: entry.category,
           tags: [...entry.tags],
+          detection: entry.detection || null,
           publisher: entry.publisher,
           homepage: entry.homepage,
           license: entry.license,
