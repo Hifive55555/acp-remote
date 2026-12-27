@@ -382,6 +382,9 @@ export function Sidebar({
   api,
   onToast,
   width,
+  panelWidth,
+  overlay,
+  overlayMode,
   collapsed,
   autoCollapsed,
   expandable,
@@ -405,6 +408,12 @@ export function Sidebar({
   onToast: (text: string, error?: boolean) => void;
   /** Current width of the left sidebar (expanded or collapsed rail). */
   width: number;
+  /** Width of the expanded panel; in overlay mode the panel floats above the main area. */
+  panelWidth: number;
+  /** The expanded panel is floating over the conversation instead of taking layout width. */
+  overlay: boolean;
+  /** Narrow layout where expanded sidebars float above the conversation. */
+  overlayMode: boolean;
   /** Whether the left sidebar is collapsed (manually or to preserve the center). */
   collapsed: boolean;
   /** Collapsed automatically because the window does not fit both sidebars. */
@@ -543,7 +552,7 @@ export function Sidebar({
 
   return (
     <aside
-      className={`sidebar ${collapsed ? "collapsed" : "expanded"}`}
+      className={`sidebar ${collapsed ? "collapsed" : "expanded"} ${overlay ? "overlay" : ""} ${overlayMode ? "overlay-mode" : ""}`}
       style={{ width, minWidth: width }}
       aria-label={collapsed ? t("Sidebar collapsed") : t("Sidebar")}
     >
@@ -554,7 +563,9 @@ export function Sidebar({
           title={
             !expandable
               ? t("Window is too narrow to expand the sidebar")
-              : autoCollapsed
+              : overlayMode
+                ? t("Expand sidebar (overlays the current content)")
+                : autoCollapsed
                 ? t("Expand sidebar (the preview will collapse automatically)")
                 : t("Expand sidebar")
           }
@@ -569,7 +580,12 @@ export function Sidebar({
           <BrandMark size={17} />
         </div>
       </div>
-      <div className="sidebar-panel" aria-hidden={collapsed} inert={collapsed}>
+      <div
+        className="sidebar-panel"
+        style={{ width: panelWidth, minWidth: panelWidth }}
+        aria-hidden={collapsed}
+        inert={collapsed}
+      >
         <div className="sidebar-head">
           <div className="brand">
             <div className="brand-mark">

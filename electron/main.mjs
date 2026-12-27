@@ -119,8 +119,8 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 880,
-    // The sidebars auto-collapse on narrow windows (the left becomes a 48px
-    // rail and the preview hides), so the window only needs to keep the 560px
+    // Narrow windows use overlay sidebars over a full-width center column (the
+    // left stays a 48px rail), so the window only needs to keep the 560px
     // center column plus that rail, with a little room for the window frame.
     minWidth: 640,
     minHeight: 640,
