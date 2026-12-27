@@ -46,7 +46,7 @@ const SCROLL_FOLLOW_THRESHOLD = 80;
  * their Markdown blocks skip parsing).
  */
 const MessageRow = memo(
-  function MessageRow({ message, streaming = false }: { message: Message; streaming?: boolean }) {
+  function MessageRow({ message }: { message: Message }) {
     if (message.role === "system") {
       return (
         <div className="msg system">
@@ -66,13 +66,12 @@ const MessageRow = memo(
     return (
       <div className="msg assistant">
         <div className="msg-body">
-          <BlockList blocks={message.blocks || []} streaming={streaming} />
+          <BlockList blocks={message.blocks || []} />
         </div>
       </div>
     );
   },
   (previous, next) =>
-    previous.streaming === next.streaming &&
     previous.message.id === next.message.id &&
     previous.message.role === next.message.role &&
     previous.message.text === next.message.text &&
@@ -300,9 +299,6 @@ export function ConversationView({
   }, [conversation.messages]);
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
-
-  // `lastAssistant` is the message being streamed into when a turn is running.
-  const streamingAssistantId = conversation.status === "running" ? lastAssistant?.id ?? null : null;
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = transcriptRef.current;
@@ -571,11 +567,7 @@ export function ConversationView({
           ) : null}
 
           {conversation.messages.map((message) => (
-            <MessageRow
-              key={message.id}
-              message={message}
-              streaming={message.id === streamingAssistantId}
-            />
+            <MessageRow key={message.id} message={message} />
           ))}
 
           {running && lastAssistantEmpty && !conversation.pendingPermission && pendingQuestions.length === 0 ? (

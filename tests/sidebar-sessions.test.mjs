@@ -6,6 +6,7 @@ import {
   filterConversationsByQuery,
   groupConversationsByWorkspace,
   groupSharedConversations,
+  harnessTone,
   workspaceSessionWatermark,
 } from "../src/lib/format.ts";
 
@@ -149,6 +150,17 @@ test("sidebar search: filters conversations by title, workspace, host, and Harne
     ["beta"],
   );
   assert.deepEqual(filterConversationsByQuery(items, "sidebar login"), []);
+});
+
+test("sidebar sessions: SmartRouter harnesses use the banana tone", () => {
+  assert.equal(harnessTone("smartrouter"), "tone-banana");
+  assert.equal(harnessTone("smartrouter-conn-1"), "tone-banana");
+  assert.equal(harnessTone("SmartRouter-conn-1"), "tone-banana");
+  assert.equal(harnessTone("dsh"), "tone-blue");
+  assert.equal(harnessTone("codex"), "tone-green");
+  assert.equal(harnessTone("claude"), "tone-amber");
+  assert.equal(harnessTone("antigravity"), "tone-violet");
+  assert.equal(harnessTone("plugin-other"), "tone-gray");
 });
 
 const sidebarGroupings = {

@@ -70,26 +70,14 @@ function renderMarkdown(text: string): ReactElement {
   return element;
 }
 
-/**
- * Render Markdown (or, while a turn is still streaming, the same text as
- * plain pre-wrapped text). Plain streaming keeps per-token cost O(n) string
- * concatenation instead of a full Markdown parse; once the turn finishes the
- * `streaming` flag flips and the exact final text is rendered as Markdown, so
- * links and formatting match the non-streamed result.
- */
 export const MarkdownBlock = memo(
   function MarkdownBlock({
     text,
-    streaming = false,
     onOpenFile,
   }: {
     text: string;
-    streaming?: boolean;
     onOpenFile?: (href: string) => void;
   }) {
-    if (streaming) {
-      return <div className="markdown markdown-streaming">{text}</div>;
-    }
     const content = <div className="markdown">{renderMarkdown(text)}</div>;
     if (!onOpenFile) return content;
     return (
@@ -100,6 +88,5 @@ export const MarkdownBlock = memo(
   },
   (previous, next) =>
     previous.text === next.text &&
-    previous.streaming === next.streaming &&
     previous.onOpenFile === next.onOpenFile,
 );

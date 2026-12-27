@@ -35,7 +35,11 @@ export function envLabel(envAllow?: "A" | "B" | "AB"): string {
 }
 
 export function harnessTone(kind: string): string {
-  switch (kind) {
+  const normalized = String(kind || "").toLowerCase();
+  if (normalized === "smartrouter" || normalized.startsWith("smartrouter-")) {
+    return "tone-banana";
+  }
+  switch (normalized) {
     case "dsh":
       return "tone-blue";
     case "codex":

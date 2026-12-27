@@ -825,6 +825,9 @@ textarea {
 .tone-violet {
   background: oklch(0.56 0.17 295);
 }
+.tone-banana {
+  background: oklch(0.84 0.17 96);
+}
 .tone-gray {
   background: oklch(0.5 0 0);
 }
@@ -1108,10 +1111,10 @@ textarea {
   font-weight: 550;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: color 0.12s ease;
 }
 .ws-group-more:hover {
-  background: var(--sidebar-accent);
+  background: transparent;
   color: var(--foreground);
 }
 .ws-group-badges {
@@ -5159,13 +5162,6 @@ body.preview-tree-resizing {
 }
 .transcript-wrap > .transcript {
   min-height: 0;
-}
-
-/* Streamed assistant text renders as plain pre-wrapped text until the turn
-   ends, then switches to the Markdown block (same text, same container). */
-.markdown.markdown-streaming {
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .scroll-bottom-btn {

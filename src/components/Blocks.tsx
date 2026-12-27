@@ -289,24 +289,19 @@ function buildSegments(blocks: Block[]): Segment[] {
  * between text outputs into one parent row. A lone non-text block renders on
  * its own so revealing it still takes a single click.
  *
- * `streaming` marks the assistant message whose turn is still running; only
- * its trailing text block renders as plain text (see MarkdownBlock).
+ * Text blocks render as Markdown immediately, including while the turn is
+ * still streaming.
  */
 export const BlockList = memo(
-  function BlockList({ blocks, streaming = false }: { blocks: Block[]; streaming?: boolean }) {
+  function BlockList({ blocks }: { blocks: Block[] }) {
     const segments = buildSegments(blocks);
-    const lastIndex = segments.length - 1;
     return (
       <>
-        {segments.map((segment, index) => {
+        {segments.map((segment) => {
           const first = segment.blocks[0];
           if (first.type === "text") {
             return (
-              <MarkdownBlock
-                key={segment.key}
-                text={(first as TextBlock).text}
-                streaming={streaming && index === lastIndex}
-              />
+              <MarkdownBlock key={segment.key} text={(first as TextBlock).text} />
             );
           }
           if (segment.blocks.length === 1) {
@@ -318,7 +313,7 @@ export const BlockList = memo(
     );
   },
   (previous, next) =>
-    previous.streaming === next.streaming && blocksEqual(previous.blocks, next.blocks),
+    blocksEqual(previous.blocks, next.blocks),
 );
 
 export function AlertIcon({ size = 14 }: { size?: number }) {
