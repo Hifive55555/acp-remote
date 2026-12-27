@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeMockHarness } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
+import { groupConversationsByWorkspace } from "../src/lib/format.ts";
 
 const HOST_SCRIPT = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
 
@@ -114,6 +115,89 @@ test("lifecycle: concurrent sendPrompt calls create only one remote session", { 
     assert.equal(typeof value, "string");
     assert.ok(value.length <= 32, `cache entry should be a short fingerprint, got ${value.length} chars`);
   }
+});
+
+
+test("lifecycle: sidebar recency follows user submissions during concurrent output", { timeout: 60000 }, async (t) => {
+  const controller = await connectedLocal(t);
+  const create = async (title) => {
+    const result = await controller.createConversation({
+      harnessId: "mock",
+      localWorkspace: mkdtempSync(join(tmpdir(), "acp-remote-sidebar-ws-")),
+      filesSide: "A",
+      envAllow: "A",
+      title,
+    });
+    assert.equal(result.ok, true, result.error);
+    return controller.findConversation(result.id);
+  };
+  const first = await create("first workspace");
+  const second = await create("second workspace");
+  assert.equal(first.lastUserMessageAt, undefined);
+  assert.equal(second.lastUserMessageAt, undefined);
+
+  const pendingTurns = new Map();
+  const agent = controller.connectionFor("localhost").agent;
+  const request = agent.request.bind(agent);
+  agent.request = (method, params, timeoutMs) => {
+    if (method !== "session.prompt") return request(method, params, timeoutMs);
+    return new Promise((resolve) => pendingTurns.set(params.turnId, resolve));
+  };
+  const finish = () => {
+    for (const resolve of pendingTurns.values()) resolve({ stopReason: "end_turn" });
+    pendingTurns.clear();
+  };
+  t.after(finish);
+
+  const ensureSession = controller.ensureSession.bind(controller);
+  let resumeFirst;
+  const holdFirst = new Promise((resolve) => { resumeFirst = resolve; });
+  let delayFirst = true;
+  controller.ensureSession = async (conv) => {
+    if (conv === first && delayFirst) await holdFirst;
+    return ensureSession(conv);
+  };
+  // The earlier submission starts more slowly; that must not bump it ahead.
+  const earlier = controller.sendPrompt(first.id, "one");
+  assert.equal(first.lastUserMessageAt, undefined, "startup isn't a sent prompt");
+  await delay(10);
+  const later = await controller.sendPrompt(second.id, "two");
+  assert.equal(later.ok, true, later.error);
+  delayFirst = false;
+  resumeFirst();
+  const started = await earlier;
+  assert.equal(started.ok, true, started.error);
+  const firstAt = first.lastUserMessageAt;
+  const secondAt = second.lastUserMessageAt;
+  assert.ok(Date.parse(firstAt) < Date.parse(secondAt));
+
+  const order = () => groupConversationsByWorkspace(controller.getRendererSnapshot().conversations)
+    .map((group) => group.conversations[0].id);
+  assert.deepEqual(order(), [second.id, first.id]);
+  for (let index = 0; index < 3; index += 1) {
+    for (const [conv, turn] of [[first, started], [second, later]]) {
+      await delay(5);
+      controller.applyUpdate(conv, turn.turnId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "chunk " },
+      });
+      assert.deepEqual(order(), [second.id, first.id]);
+    }
+  }
+  assert.ok(Date.parse(first.updatedAt) > Date.parse(secondAt));
+  assert.equal(first.lastUserMessageAt, firstAt);
+  assert.equal(second.lastUserMessageAt, secondAt);
+  finish();
+  await waitFor(() => first.status === "idle" && second.status === "idle");
+  assert.deepEqual(order(), [second.id, first.id]);
+
+  const sentAgain = await controller.sendPrompt(first.id, "move this workspace up");
+  assert.equal(sentAgain.ok, true, sentAgain.error);
+  assert.deepEqual(order(), [first.id, second.id]);
+  const disk = JSON.parse(readFileSync(controller.statePath, "utf8"));
+  assert.equal(disk.conversations.find((conv) => conv.id === first.id).lastUserMessageAt, first.lastUserMessageAt);
+  finish();
+  await waitFor(() => first.status === "idle");
 });
 
 test("lifecycle: cancelTurn during startup aborts the send and releases the claim", { timeout: 60000 }, async (t) => {

@@ -108,8 +108,6 @@ type WorkspaceConversationGroup = {
   /** Machine label: "本机" for localhost chats, otherwise profile name / host name / "服务器". */
   machine: string;
   local: boolean;
-  /** Latest `updatedAt` among the conversations in this group. */
-  updatedAt: string;
   conversations: Conversation[];
 };
 
@@ -157,13 +155,53 @@ type SharedWorkspaceGroup = {
   mode: "read" | "continue";
   readOnly: boolean;
   online: boolean;
-  updatedAt: string;
   conversations: SharedConversation[];
 };
 
-function timestamp(iso: string | null | undefined): number {
-  const value = new Date(iso || "").getTime();
-  return Number.isFinite(value) ? value : 0;
+function timestamp(iso: string | undefined): number | null {
+  const time = Date.parse(iso ?? "");
+  return Number.isFinite(time) ? time : null;
+}
+
+function conversationActivityAt(conv: Conversation): number {
+  return timestamp(conv.lastUserMessageAt) ?? timestamp(conv.createdAt) ?? Number.NEGATIVE_INFINITY;
+}
+
+function workspaceActivityAt(conversations: Conversation[]): number {
+  let lastUserMessageAt: number | null = null;
+  let oldestCreatedAt: number | null = null;
+  for (const conv of conversations) {
+    const userMessageAt = timestamp(conv.lastUserMessageAt);
+    if (userMessageAt !== null && (lastUserMessageAt === null || userMessageAt > lastUserMessageAt)) {
+      lastUserMessageAt = userMessageAt;
+    }
+    const createdAt = timestamp(conv.createdAt);
+    if (createdAt !== null && (oldestCreatedAt === null || createdAt < oldestCreatedAt)) {
+      oldestCreatedAt = createdAt;
+    }
+  }
+  // Until the first prompt, use the workspace's oldest known creation time.
+  // Adding an empty conversation to an existing workspace never raises its priority.
+  return lastUserMessageAt ?? oldestCreatedAt ?? Number.NEGATIVE_INFINITY;
+}
+
+/** Keep ties independent of the source array order, which can change while streaming. */
+function compareStableKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function sortWorkspaceGroups<T extends { key: string; conversations: Conversation[] }>(
+  groups: Map<string, T>,
+): T[] {
+  const ranked = Array.from(groups.values(), (group) => {
+    group.conversations.sort(
+      (a, b) => conversationActivityAt(b) - conversationActivityAt(a) || compareStableKeys(a.id, b.id),
+    );
+    return { group, activityAt: workspaceActivityAt(group.conversations) };
+  });
+  return ranked
+    .sort((a, b) => b.activityAt - a.activityAt || compareStableKeys(a.group.key, b.group.key))
+    .map(({ group }) => group);
 }
 
 /** Stable grouping key for a conversation: local chats stay on this machine. */
@@ -174,8 +212,8 @@ function workspaceGroupKey(conv: Conversation): string {
 
 /**
  * Group conversations by workspace.
- * Groups are sorted by their latest `updatedAt` (descending); conversations
- * inside each group are sorted by `updatedAt` (descending) as well.
+ * Groups and conversations are sorted by the latest user message. Before any
+ * user message, they use workspace and conversation creation time, respectively.
  * Localhost conversations (`conv.local`) are grouped under the local workspace.
  */
 export function groupConversationsByWorkspace(
@@ -198,25 +236,18 @@ export function groupConversationsByWorkspace(
         name: baseName(workspacePath) || "未命名工作区",
         machine: local ? "本机" : profile?.name || conv.hostName || "服务器",
         local,
-        updatedAt: conv.updatedAt,
         conversations: [],
       };
       groups.set(key, group);
     }
     group.conversations.push(conv);
-    if (timestamp(conv.updatedAt) > timestamp(group.updatedAt)) group.updatedAt = conv.updatedAt;
   }
-  const result = [...groups.values()];
-  for (const group of result) {
-    group.conversations.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
-  }
-  result.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
-  return result;
+  return sortWorkspaceGroups(groups);
 }
 
 /**
  * Group shared conversations (attached from peer machines) by peer + workspace.
- * Sorted by latest `updatedAt` (descending), conversations inside sorted too.
+ * Groups and conversations use the same user-message ordering as local workspaces.
  */
 export function groupSharedConversations(sharedConversations: SharedConversation[]): SharedWorkspaceGroup[] {
   const groups = new Map<string, SharedWorkspaceGroup>();
@@ -235,7 +266,6 @@ export function groupSharedConversations(sharedConversations: SharedConversation
         mode: shared.mode,
         readOnly: shared.readOnly,
         online: shared.online,
-        updatedAt: conv.updatedAt,
         conversations: [],
       };
       groups.set(key, group);
@@ -245,12 +275,6 @@ export function groupSharedConversations(sharedConversations: SharedConversation
     // read-only only when every chat is read-only.
     group.online = group.online || shared.online;
     group.readOnly = group.readOnly && shared.readOnly;
-    if (timestamp(conv.updatedAt) > timestamp(group.updatedAt)) group.updatedAt = conv.updatedAt;
   }
-  const result = [...groups.values()];
-  for (const group of result) {
-    group.conversations.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
-  }
-  result.sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt));
-  return result;
+  return sortWorkspaceGroups(groups);
 }

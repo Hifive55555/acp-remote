@@ -2349,6 +2349,9 @@ export class Controller extends EventEmitter {
     const existing = this.runtime.get(conv.id);
     if (existing?.running) return { ok: false, error: "当前回合仍在运行" };
     if (existing?.starting) return { ok: false, error: "当前会话正在启动，请稍候" };
+    // Capture the submission time before session startup, which can take
+    // longer for some workspaces. Only record it if a prompt is accepted.
+    const submittedAt = nowIso();
 
     // Claim the conversation before ensureSession()'s first await. Two prompts
     // arriving together must not each create/resume a remote harness session.
@@ -2390,8 +2393,9 @@ export class Controller extends EventEmitter {
       const agentPrompt = historyContext ? `${historyContext}\n\n${text}` : text;
       const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
-      const userMessage = { id: randomUUID(), role: "user", text, at: nowIso() };
+      const userMessage = { id: randomUUID(), role: "user", text, at: submittedAt };
       conv.messages.push(userMessage, assistant);
+      conv.lastUserMessageAt = userMessage.at;
       this.noteMessageCount(conv, conv.messages.length);
       this.emitConversationMessages(conv.id, [userMessage, assistant]);
       // The user message is durable immediately; the assistant message is
@@ -2413,7 +2417,10 @@ export class Controller extends EventEmitter {
       this.runtime.set(conv.id, entry);
       this.flush();
       this.emitState();
-      this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
+      this.broadcastPeerEvent("conversation.changed", {
+        conversationId: conv.id,
+        lastUserMessageAt: conv.lastUserMessageAt,
+      });
       this.emitPluginEvent("turn.started", {
         conversationId: conv.id,
         turnId,
