@@ -1,0 +1,192 @@
+// Local Harness bootstrap helpers:
+// - scan the local PATH for the commands declared by market plugins;
+// - select the official plugins whose Harness is already installed;
+// - plan the npm installs that provide a missing ACP adapter / CLI.
+//
+// The desktop client runs these helpers only for the localhost Host. Remote
+// Hosts keep the previous manual Harness setup flow.
+
+import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import { resolveCommand } from "./platform.mjs";
+
+const LOGIN_SHELL_TIMEOUT_MS = 5000;
+const WHICH_MARKER = "__ACP_REMOTE_WHICH__";
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function isExecutableFile(candidate, platform, stat) {
+  try {
+    const info = stat(candidate);
+    if (!info.isFile()) return false;
+    // Windows cannot express an executable bit; PATHEXT decides.
+    if (platform !== "win32" && (info.mode & 0o111) === 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function execFileResult(file, args, options) {
+  return new Promise((resolve) => {
+    execFile(file, args, options, (error, stdout) => {
+      resolve({ ok: !error, stdout: typeof stdout === "string" ? stdout : "" });
+    });
+  });
+}
+
+/**
+ * Resolve many commands with one login-shell invocation. This keeps the
+ * desktop process responsive: missing commands are probed together instead of
+ * starting one shell per command.
+ */
+async function loginShellResolveMany(commands, env) {
+  if (!commands.length) return new Map();
+  const script = commands
+    .map(
+      (command) =>
+        `p=$(command -v ${shellQuote(command)} 2>/dev/null) && printf '${WHICH_MARKER}%s\\t%s\\n' ${shellQuote(command)} "$p"`,
+    )
+    .join("\n");
+  for (const shell of ["bash", "sh"]) {
+    const result = await execFileResult(shell, ["-lc", script], {
+      env,
+      encoding: "utf8",
+      timeout: LOGIN_SHELL_TIMEOUT_MS,
+      maxBuffer: 1024 * 1024,
+    });
+    if (!result.ok && !result.stdout) continue;
+    const resolved = new Map();
+    for (const line of result.stdout.split("\n")) {
+      if (!line.startsWith(WHICH_MARKER)) continue;
+      const body = line.slice(WHICH_MARKER.length);
+      const tab = body.indexOf("\t");
+      if (tab <= 0) continue;
+      const command = body.slice(0, tab);
+      const path = body.slice(tab + 1).trim();
+      if (command && path) resolved.set(command, path);
+    }
+    if (resolved.size) return resolved;
+  }
+  return new Map();
+}
+
+/**
+ * Resolve a list of bare command names against the local environment.
+ * On POSIX, unresolved names get the same login-shell fallback the Host uses
+ * for npm/nix global bins that a GUI process may not have on its own PATH.
+ *
+ * @returns {{command: string, path: string}[]}
+ */
+export async function findLocalCommands(commands, {
+  platform = process.platform,
+  env = process.env,
+  cwd = process.cwd(),
+  resolve = resolveCommand,
+  stat = statSync,
+  shellFallback = true,
+} = {}) {
+  const results = [];
+  const seen = new Set();
+  const unresolved = [];
+  for (const raw of Array.isArray(commands) ? commands : []) {
+    if (typeof raw !== "string") continue;
+    const command = raw.trim();
+    if (!command || seen.has(command)) continue;
+    seen.add(command);
+    let found = resolve(command, { platform, env, cwd });
+    if (
+      !found &&
+      shellFallback &&
+      platform !== "win32" &&
+      !command.includes("/") &&
+      !command.includes("\\")
+    ) {
+      unresolved.push(command);
+      continue;
+    }
+    if (found && isExecutableFile(found, platform, stat)) {
+      results.push({ command, path: found });
+    }
+  }
+  if (unresolved.length) {
+    const resolved = await loginShellResolveMany(unresolved, env);
+    for (const command of unresolved) {
+      const found = resolved.get(command);
+      if (found && isExecutableFile(found, platform, stat)) {
+        results.push({ command, path: found });
+      }
+    }
+  }
+  return results;
+}
+
+/**
+ * Pick market entries that opted into auto installation and whose detection
+ * commands exist locally. `found` may be findLocalCommands() output or names.
+ */
+export function selectDetectedMarketPlugins(entries, found) {
+  const foundCommands = new Set();
+  for (const item of Array.isArray(found) ? found : []) {
+    if (typeof item === "string" && item) foundCommands.add(item);
+    else if (item && typeof item.command === "string" && item.command) {
+      foundCommands.add(item.command);
+    }
+  }
+  return (Array.isArray(entries) ? entries : []).filter((entry) => {
+    const detection = entry?.detection;
+    if (!detection || detection.autoInstall !== true) return false;
+    if (!Array.isArray(detection.commands) || detection.commands.length === 0) return false;
+    if (entry.compatible === false) return false;
+    return detection.commands.some((command) => foundCommands.has(command));
+  });
+}
+
+/**
+ * Components whose npm packages should be installed automatically for a
+ * detected Harness that the Host still reports as unavailable. Manual-only
+ * components (commands/docs) and optional components are left to the user.
+ */
+export function planHarnessAutoInstall(context, hostHarnesses, pluginId) {
+  if (!context?.plugin || context.plugin.status !== "active") return [];
+  const own = (Array.isArray(hostHarnesses) ? hostHarnesses : []).filter(
+    (harness) => harness && harness.pluginId === (pluginId || context.plugin.id),
+  );
+  const byId = new Map(own.map((harness) => [harness.id, harness]));
+  const plan = [];
+  for (const harness of context.harnesses || []) {
+    const hostHarness = byId.get(harness.id);
+    if (!hostHarness || hostHarness.available) continue;
+    for (const component of harness.setup?.install || []) {
+      if (!component || component.required === false) continue;
+      if (!Array.isArray(component.packages) || component.packages.length === 0) continue;
+      plan.push({
+        harnessId: harness.id,
+        componentId: component.id,
+        label: component.label || component.id,
+        packages: [...component.packages],
+      });
+    }
+  }
+  return plan;
+}
+
+/** Stable state key for one automatic npm install attempt. */
+export function autoInstallAttemptKey({
+  pluginId,
+  pluginVersion,
+  harnessId,
+  componentId,
+  packages,
+}) {
+  return [
+    "harness-auto",
+    pluginId,
+    pluginVersion || "",
+    harnessId,
+    componentId,
+    [...(packages || [])].join(","),
+  ].join("|");
+}

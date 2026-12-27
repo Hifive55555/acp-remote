@@ -38,6 +38,12 @@ import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
 import { PluginManager } from "./plugins.mjs";
 import {
+  autoInstallAttemptKey,
+  findLocalCommands,
+  planHarnessAutoInstall,
+  selectDetectedMarketPlugins,
+} from "./harness-auto-setup.mjs";
+import {
   listWorkspaceDirectory,
   readWorkspaceEntry,
   resolveWorkspaceFilePath,
@@ -69,6 +75,10 @@ const PROMPT_TIMEOUT_MS = HOST_PROMPT_TIMEOUT_MS + 60_000;
 // Host session.create covers initialize (30s) + session/new (60s), plus
 // discovery/mount setup on slower servers.
 const SESSION_CREATE_TIMEOUT_MS = 150_000;
+// Do not retry an automatic npm install on every launch after it failed or
+// left the command undiscoverable; the manual Harness settings action remains
+// available at all times.
+const HARNESS_AUTO_INSTALL_RETRY_MS = 24 * 60 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // History limits
@@ -228,6 +238,20 @@ function sanitizeHarnessSettingsState(raw) {
       if (Object.keys(harnesses).length) plugins[pluginId] = harnesses;
     }
     if (Object.keys(plugins).length) out[profileId] = plugins;
+  }
+  return out;
+}
+
+function sanitizeHarnessAutoInstallState(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= 256) break;
+    if (typeof key !== "string" || !key || key.length > 1024) continue;
+    if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) continue;
+    out[key] = value;
+    count += 1;
   }
   return out;
 }
@@ -1064,6 +1088,7 @@ export class Controller extends EventEmitter {
     appVersion,
     pluginSecretCodec,
     locale,
+    harnessAutoSetup,
   }) {
     super();
     this.statePath = statePath;
@@ -1088,6 +1113,9 @@ export class Controller extends EventEmitter {
     );
     /** profileId -> promise chain serializing harness.sync per Host. */
     this.harnessSyncChains = new Map();
+    /** Desktop app opt-in: bootstrap the local Host after it connects. */
+    this.harnessAutoSetupEnabled = harnessAutoSetup === true;
+    this.harnessAutoSetupInFlight = null;
     if (typeof this.pluginManager.onHarnessChange === "function") {
       this.pluginManager.onHarnessChange(() => {
         void this.syncPluginHarnesses();
@@ -1116,6 +1144,8 @@ export class Controller extends EventEmitter {
       conversations: [],
       /** profileId -> pluginId -> harnessId -> { command?, args?, env? } launch overrides. */
       harnessSettings: {},
+      /** key -> ISO timestamp of the last automatic npm install attempt. */
+      harnessAutoInstall: {},
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
@@ -1159,6 +1189,7 @@ export class Controller extends EventEmitter {
             : null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
+          harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
         };
       }
     } catch (error) {
@@ -1169,6 +1200,7 @@ export class Controller extends EventEmitter {
         connectedProfileIds: [],
         conversations: [],
         harnessSettings: {},
+        harnessAutoInstall: {},
       };
       this.lastLoadError = errorMessage(error);
     }
@@ -2331,6 +2363,11 @@ export class Controller extends EventEmitter {
       this.syncServerConversations(rt);
       this.flush();
       this.emitState();
+      if (local && this.harnessAutoSetupEnabled) {
+        // Bootstrap the local Host in the background: scanning/installing must
+        // not delay the connection result or session creation.
+        void this.autoSetupLocalHarnesses(entry.id);
+      }
       return { ok: true, info: publicHostInfo(rt.info) };
     } catch (error) {
       if (!isCurrent()) {
@@ -4886,6 +4923,144 @@ export class Controller extends EventEmitter {
     await this.syncPluginHarnesses();
     this.emitState();
     return result;
+  }
+
+  /**
+   * Bootstrap the local Host: detect already-installed Harness CLIs, install
+   * the matching official market plugins, then install missing ACP adapters
+   * through harness.install. Runs in the background after the local Host
+   * connects; explicit calls (tests, future retry UI) reuse the same promise.
+   */
+  async autoSetupLocalHarnesses(profileId = LOCAL_PROFILE_ID) {
+    if (this.harnessAutoSetupInFlight) return this.harnessAutoSetupInFlight;
+    const run = this.runHarnessAutoSetup(profileId)
+      .catch((error) => ({ ok: false, error: errorMessage(error) }))
+      .finally(() => {
+        if (this.harnessAutoSetupInFlight === run) this.harnessAutoSetupInFlight = null;
+      });
+    this.harnessAutoSetupInFlight = run;
+    return run;
+  }
+
+  autoInstallRecentlyAttempted(key, now = Date.now()) {
+    const stamp = this.state.harnessAutoInstall?.[key];
+    if (typeof stamp !== "string") return false;
+    const at = Date.parse(stamp);
+    return Number.isFinite(at) && now - at < HARNESS_AUTO_INSTALL_RETRY_MS;
+  }
+
+  async runHarnessAutoSetup(profileId) {
+    const rt = this.connections.get(profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: t("Not connected to a server") };
+    }
+    if (!isLocalProfile(rt.profile)) {
+      return { ok: true, skipped: true, installedPlugins: [], installedPackages: [] };
+    }
+    const market = await this.pluginManager.listPluginMarket();
+    if (!market || market.ok !== true) {
+      return { ok: false, error: market?.error || t("Failed to load plugin market") };
+    }
+    const entries = (market.plugins || []).filter(
+      (entry) => entry?.detection?.autoInstall === true,
+    );
+    if (!entries.length) {
+      return { ok: true, installedPlugins: [], installedPackages: [] };
+    }
+    const commands = [...new Set(entries.flatMap((entry) => entry.detection.commands || []))];
+    const found = await findLocalCommands(commands);
+    const detected = selectDetectedMarketPlugins(entries, found);
+    if (!detected.length) {
+      return { ok: true, installedPlugins: [], installedPackages: [] };
+    }
+
+    const installedPlugins = [];
+    for (const entry of detected) {
+      if (entry.installed) continue;
+      const result = await this.installPluginFromMarket(entry.id);
+      if (result?.ok) {
+        installedPlugins.push(entry.id);
+      } else {
+        this.pluginManager.emitLog(
+          null,
+          "warn",
+          t("Automatic Harness plugin installation failed: {error}", {
+            error: result?.error || "",
+          }),
+        );
+      }
+    }
+    // The market install path syncs the Host itself. When every detected
+    // plugin was already installed, sync once so host availability reflects
+    // the current plugin state before we decide whether an adapter is needed.
+    if (!installedPlugins.length) {
+      await this.syncPluginHarnessesToHost(profileId);
+    }
+
+    const installedPackages = [];
+    for (const entry of detected) {
+      const context = this.pluginManager.harnessSettingsContext(entry.id);
+      if (!context || context.plugin.status !== "active") continue;
+      const target = this.connections.get(profileId);
+      if (!target || target.status !== "online" || !target.agent) continue;
+      if (target.info?.capabilities?.harnessInstall !== true) continue;
+      const plan = planHarnessAutoInstall(context, target.info?.harnesses || [], entry.id);
+      for (const item of plan) {
+        // Respect an explicit custom command: npm install would not affect it.
+        const override = this.harnessSettingsEntry(profileId, entry.id, item.harnessId);
+        if (override?.command) continue;
+        const key = autoInstallAttemptKey({
+          pluginId: entry.id,
+          pluginVersion: context.plugin.version,
+          harnessId: item.harnessId,
+          componentId: item.componentId,
+          packages: item.packages,
+        });
+        if (this.autoInstallRecentlyAttempted(key)) continue;
+        try {
+          const installed = await target.agent.request(
+            "harness.install",
+            { pluginId: entry.id, harnessId: item.harnessId, packages: item.packages },
+            660000,
+          );
+          this.state.harnessAutoInstall[key] = nowIso();
+          this.save();
+          if (!installed || installed.ok !== true) {
+            this.pluginManager.emitLog(
+              entry.id,
+              "warn",
+              t("Automatic Harness dependency installation failed: {label}", {
+                label: `${item.label} (${installed?.error || ""})`,
+              }),
+            );
+            continue;
+          }
+          installedPackages.push({
+            pluginId: entry.id,
+            harnessId: item.harnessId,
+            componentId: item.componentId,
+          });
+          await this.refreshHarnesses(profileId);
+        } catch (error) {
+          this.state.harnessAutoInstall[key] = nowIso();
+          this.save();
+          this.pluginManager.emitLog(
+            entry.id,
+            "warn",
+            t("Automatic Harness dependency installation failed: {label}", {
+              label: `${item.label} (${errorMessage(error)})`,
+            }),
+          );
+        }
+      }
+    }
+    this.emitState();
+    return {
+      ok: true,
+      detected: detected.map((entry) => entry.id),
+      installedPlugins,
+      installedPackages,
+    };
   }
 
   async autoConnect() {

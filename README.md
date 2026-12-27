@@ -61,7 +61,7 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 - 下载服务器按通道提供目录：`https://api.hi55555.cn/dl/acp-remote/stable/`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/beta/`（预发布版）。
 - **APT 源**：`https://api.hi55555.cn/dl/acp-remote/apt/stable`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/apt/beta`（最新版，含预发布）。
 
-安装包不包含 Harness、插件或 Node.js；先在应用内「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（16 个官方插件见 [docs/plugins.md](docs/plugins.md) §4.11，如 DSH、Codex、Claude、Antigravity、Gemini CLI），再打开该插件的「Harness 设置」：如果 Host 上还没有对应 CLI/ACP 适配器，设置页会显示检测结果、安装说明与一键安装按钮（npm 包会装到 Host 的 `~/.acp-remote/harness-tools/`，不污染全局环境）；也可以按提示手动安装，或把已安装命令的完整路径填进启动设置。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。
+安装包不包含 Harness、插件或 Node.js；首次连接本机 Host 时，应用会自动扫描本机 PATH 中已安装的 Harness 命令，安装对应的官方 Harness 插件；若 Host 上缺少官方插件声明的 npm CLI/ACP 适配器，还会通过 Host 自动安装到 `~/.acp-remote/harness-tools/`（例如 Codex 的 `codex-acp`、Claude 的 `claude-agent-acp`）。也可以按提示手动安装，或到「设置 → 插件 → 插件市场」安装插件并在该插件的「Harness 设置」中查看检测结果、手动安装或填写完整命令路径。自动扫描仅针对本机 Host；远程服务器 B 仍需按其插件设置页安装并在该服务器上准备命令。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。
 
 **Linux APT 安装**
 
@@ -126,14 +126,14 @@ pnpm dev
 Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下载上面的 Windows 安装包，也可以从源码运行：
 
 - 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm 12；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
-- **本机模式**：在「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](docs/plugins.md) §4.11；Harness 条目全部由插件提供），然后打开该插件的「Harness 设置」安装或定位对应的 CLI/ACP 适配器（npm 安装的一键安装会装到本机 Host 的 `~/.acp-remote/harness-tools/`；npm 安装的 `.cmd` 包装也可由 Host 自动找到并经 `cmd.exe` 启动）；打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
+- **本机模式**：首次连接本机 Host 时，应用会自动检测本机已安装的 Harness 并安装对应官方插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](docs/plugins.md) §4.11；Harness 条目全部由插件提供），还会自动安装插件声明且缺失的 npm CLI/ACP 适配器。也可以手动到「设置 → 插件 → 插件市场」安装插件，并在该插件的「Harness 设置」中安装或定位对应 CLI/ACP 适配器（npm 安装的一键安装会装到本机 Host 的 `~/.acp-remote/harness-tools/`；npm 安装的 `.cmd` 包装也可由 Host 自动找到并经 `cmd.exe` 启动）；打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
 - **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会按当前界面语言给出安装提示。服务器 B 仍需是 Linux（Node.js >= 18）。
 - **桥接工具**：`a_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
 - **共享挂载（文件在 A + A+B 共享）在 Windows 客户端上暂不支持**；请选“仅 A 环境”（安装并启用 `official.harness-dsh` 后的 DSH，或声明了 `onlyA` 策略的插件 Harness）或“文件在 B · 仅 B 环境”。Linux 客户端保持原有行为。
 
 完整步骤、PowerShell 差异、排错与验证清单见 **[docs/windows.md](docs/windows.md)**；协议与能力协商见 [docs/protocol.md](docs/protocol.md)。
 
-默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。先在「设置 → 插件 → 插件市场」安装对应的官方 Harness 插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](docs/plugins.md) §4.11），再打开该插件的「Harness 设置」安装或定位对应 CLI/ACP 适配器（Host 0.6.0 起支持一键安装到 `~/.acp-remote/harness-tools/`；也可以手动安装后填写完整命令路径，或追加参数/环境变量）；插件贡献的 Harness 无需手动部署适配器，由客户端在 `hello` 后同步到本机 Host 的 `~/.acp-remote/plugin-harnesses/`，用应用自带的 Node 运行。如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
+默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。首次连接本机 Host 时，应用会自动扫描本机已安装的 Harness、安装对应官方插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](docs/plugins.md) §4.11），并自动安装缺失的 npm CLI/ACP 适配器；也可以手动打开该插件的「Harness 设置」安装或定位适配器（Host 0.6.0 起支持一键安装到 `~/.acp-remote/harness-tools/`），或手动安装后填写完整命令路径、追加参数/环境变量。插件贡献的 Harness 无需手动部署适配器，由客户端在 `hello` 后同步到本机 Host 的 `~/.acp-remote/plugin-harnesses/`，用应用自带的 Node 运行。如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
 
 也可以通过「服务器设置」添加 SSH 服务器。可以**同时连接多个 Host**（本机 localhost 以及多台 SSH 服务器），各 Host 的 SSH/Host 进程与会话互不影响；左侧以一行连接图标展示每个 Host（颜色、本机/服务器图标与右下角状态点区分各连接及在线/连接中/离线/错误状态），点击图标会打开其右侧菜单，可单独刷新 Harness 或断开连接；这一行最右侧的齿轮图标打开「服务器设置」。启动时会自动重连上次仍保持连接的 Host（`connectedProfileIds` 保存在应用状态里）。添加或连接一台服务器的步骤：
 
@@ -193,7 +193,7 @@ Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下
 - Node.js **>= 18**（服务器上 `command -v node` 能找到）。
 - `sshfs` 与 `/dev/fuse`，用于把电脑 A 的工作区挂载到 B（仅“文件 A + 允许 B 环境”的会话需要；**仅 Linux 客户端可用**，Windows 客户端不支持共享挂载）。
 - **服务器 B 本身要求是 Linux**；本版本不支持 Windows 服务器。
-- 要使用的 Harness 命令已安装在服务器上并可直接运行；**Harness 条目全部由插件市场提供**（Host 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses.json`）。在客户端的「设置 → 插件 → 插件市场」安装并启用对应官方插件后，条目才会出现；只安装命令不会自动出现 Harness。新版还可在插件的「Harness 设置」里查看目标 Host 的检测状态、一键安装 npm 分发的 CLI/ACP 适配器，并按 Host 覆盖启动命令、参数与环境变量（Host 0.6.0+；见 [docs/plugins.md](docs/plugins.md) §4.12）：
+- 要使用的 Harness 命令已安装在服务器上并可直接运行；**Harness 条目全部由插件市场提供**（Host 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses.json`）。在客户端的「设置 → 插件 → 插件市场」安装并启用对应官方插件后，条目才会出现；只安装命令不会自动出现 Harness。自动扫描本机 Harness 并安装插件/适配器只针对本机 Host；连接远程服务器 B 时，仍需在服务器上准备命令，并在插件设置里手动安装或填写命令路径。新版还可在插件的「Harness 设置」里查看目标 Host 的检测状态、一键安装 npm 分发的 CLI/ACP 适配器，并按 Host 覆盖启动命令、参数与环境变量（Host 0.6.0+；见 [docs/plugins.md](docs/plugins.md) §4.12）：
   - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）← 插件 `official.harness-dsh`
   - Codex：`codex-acp`（官方适配器 `@agentclientprotocol/codex-acp`，自带兼容的 Codex 运行时；或手动安装后把 `codex-acp` 放入 PATH）← 插件 `official.harness-codex`
   - Claude：`claude-agent-acp`（官方适配器 `@agentclientprotocol/claude-agent-acp`，自带兼容的 Claude CLI；或手动安装后放入 PATH）← 插件 `official.harness-claude`
@@ -453,7 +453,7 @@ node --test tests/harness-market.test.mjs
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。
 - “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote_a` 工具的相对路径定位到 A 的工作区）；DSH（`official.harness-dsh` 插件）支持该受限模式，声明并实现 `onlyA` 策略的插件 Harness 也可支持，Codex 会明确拒绝。升级到 Harness 全面插件化的版本后，已有对话需要先安装并启用对应的 Harness 插件（DSH 为 `official.harness-dsh`）才能继续。
-- **插件 Harness**：适配器必须用 Host 的 Node 运行（Host 不会在插件启用时自动安装依赖）；启用带 Harness 的插件后，其描述符/适配器会同步到所有已连接的 Host，目前没有按插件选择 Host 的授权/白名单，也没有适配器签名或沙箱。命令型 Harness 的安装引导、一键安装（Host 0.6.0+，npm 到 `~/.acp-remote/harness-tools/`）与按 Host 的启动设置由核心统一渲染；Cursor/Kiro 等没有 npm 一键安装的 Harness 仍需按文档手动安装或填写完整命令路径；安装的 npm 包不会自动清理，一键安装会执行包内安装脚本，请只安装信任来源。仅 A 的隐藏效果由插件的 `onlyA` 策略负责，Host 无法验证。旧 Host（`0.5.0` 之前）不是 Harness 同步的兼容目标，同步失败会记录到 `harnessSyncError`；不支持 `harness.install` 的 Host 只隐藏一键安装按钮，仍可手动安装并填写命令路径。
+- **插件 Harness**：适配器必须用 Host 的 Node 运行；启用带 Harness 的插件后，其描述符/适配器会同步到所有已连接的 Host，目前没有按插件选择 Host 的授权/白名单，也没有适配器签名或沙箱。命令型 Harness 的安装引导、安装（Host 0.6.0+ 的 `harness.install`，npm 到 `~/.acp-remote/harness-tools/`）与按 Host 的启动设置由核心统一渲染。首次连接本机 Host 时，市场里声明了检测命令的官方 Harness 插件会自动安装；本机命令已存在但插件所需的 npm CLI/ACP 适配器缺失时，应用会自动调用 `harness.install`（默认 24 小时内不重复尝试失败的安装）。这会执行 npm 包内安装脚本并运行第三方代码，请只配置信任的插件市场。Cursor/Kiro 等没有 npm 一键安装的 Harness 仍需按文档手动安装或填写完整命令路径；安装的 npm 包不会自动清理。仅 A 的隐藏效果由插件的 `onlyA` 策略负责，Host 无法验证。旧 Host（`0.5.0` 之前）不是 Harness 同步的兼容目标，同步失败会记录到 `harnessSyncError`；不支持 `harness.install` 的 Host 只隐藏一键安装按钮，仍可手动安装并填写命令路径。
 - 对话标题、工作区列表等保持最小化；没有文件浏览器、diff 视图和独立终端面板（需要终端时可让 Harness 调用 `a_shell`）。
 - 远程 Harness 进程在 SSH 断开时会由 Host 结束；重新连接后发送消息会尝试用 `session/resume`（或 `session/load`）恢复该服务器上的原生会话，失败则自动新建；原生会话落后于对话日志时，发送时会按上面的规则补发缺失的历史。
 - 取消对话只清理本机记录，不删除服务器上的工作区目录。

@@ -264,4 +264,9 @@ export default {
   "Unsupported Harness settings action": "不支持的 Harness 设置操作",
   "Failed to sync Harness settings to the Host": "同步 Harness 设置到 Host 失败",
   "This plugin does not provide a configurable Harness": "该插件没有可配置的 Harness",
+  "Failed to load plugin market": "加载插件市场失败",
+  "Automatic Harness plugin installation failed: {error}":
+    "自动安装 Harness 插件失败：{error}",
+  "Automatic Harness dependency installation failed: {label}":
+    "自动安装 Harness 依赖失败：{label}",
 };

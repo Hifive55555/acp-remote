@@ -41,6 +41,28 @@ function normalizePublisher(value) {
   return { id: id || null, name: name || null, url: url || null };
 }
 
+function normalizeDetection(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const source = Array.isArray(value.commands) ? value.commands : [];
+  const commands = [];
+  for (const raw of source) {
+    if (typeof raw !== "string") continue;
+    const command = raw.trim();
+    if (
+      !command ||
+      command.length > 64 ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(command) ||
+      commands.includes(command)
+    ) {
+      continue;
+    }
+    commands.push(command);
+    if (commands.length >= 32) break;
+  }
+  if (!commands.length) return null;
+  return { commands, autoInstall: value.autoInstall === true };
+}
+
 function normalizeEntry(item, indexUrl) {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
     throw new Error(t("Market entry must be an object"));
@@ -97,6 +119,7 @@ function normalizeEntry(item, indexUrl) {
     main: cleanString(item.main, 300) || "index.mjs",
     engines,
     permissions,
+    detection: normalizeDetection(item.detection),
     download: {
       url,
       sha256: sha256.toLowerCase(),
