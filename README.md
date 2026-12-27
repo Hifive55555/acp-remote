@@ -334,6 +334,8 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |
 | `scripts/build-apt-repo.sh` | 为单个 `.deb` 生成并签名 APT 仓库 tarball（release workflow 调用） |
+| `scripts/after-pack.mjs` | electron-builder `afterPack` 钩子：把扩展宿主与共享 i18n/locale/协议模块复制到 `resources/plugin-host/`（不走 extraResources，避免被从 `app.asar` 中排除） |
+| `scripts/check-asar-imports.mjs` | 打包产物校验（`pnpm check:package`）：检查 `app.asar` 内相对 import 无落空、外部资源齐全 |
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
 | `deploy/acp-remote-downloads/` | 下载站同步服务：镜像 GitHub Releases、切换 stable/beta 链接、发布 APT 仓库与签名公钥 |
 | `signing/` | 发布公钥、指纹、下载物与 APT 仓库的签名验证说明 |

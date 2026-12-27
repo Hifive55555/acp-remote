@@ -22,20 +22,13 @@ extraResources:
     to: host/host.mjs
   - from: build/icon.png
     to: icon.png
-  - from: electron/lib/plugin-host.mjs
-    to: plugin-host/plugin-host.mjs
-  - from: electron/lib/plugin-protocol.mjs
-    to: plugin-host/plugin-protocol.mjs
-  # The extension host runs outside the asar as a standalone resource, so the
-  # shared locale/i18n modules and the Chinese message catalogue it imports
-  # need to be copied next to it.
-  - from: electron/lib/i18n.mjs
-    to: plugin-host/i18n.mjs
-  - from: electron/lib/locale.mjs
-    to: plugin-host/locale.mjs
-  - from: electron/lib/i18n
-    to: plugin-host/i18n
+  # The extension host files (plugin-host.mjs, plugin-protocol.mjs, i18n.mjs,
+  # locale.mjs and i18n/) are copied by scripts/after-pack.mjs instead of
+  # extraResources: electron-builder excludes every source file listed in
+  # extraResources from app.asar, which would strip these modules from the
+  # main process bundle as well.
 asar: true
+afterPack: scripts/after-pack.mjs
 npmRebuild: false
 compression: maximum
 # Ship only the UI locales; the other 50+ Electron locale packs are dead weight.

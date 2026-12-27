@@ -25,6 +25,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
     "pack": "pnpm build && electron-builder",
+    "check:package": "node scripts/check-asar-imports.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.mjs",
     "test": "node --env-file=tests/test.env --test --test-concurrency=1 tests/*.test.mjs"
