@@ -1,6 +1,6 @@
 # 客户端 ↔ Host 协议（Protocol v2）
 
-> 适用版本：Host `0.5.0`（`protocol: 2`），桌面客户端当前版本。
+> 适用版本：Host `0.6.0`（`protocol: 2`），桌面客户端当前版本。
 > 协议以 `host/host.mjs` 的实现为准；本文档把线上格式固定下来，方便以后用 Rust 重写 Host、做独立可执行 Host，或接入 Android / Web 客户端。
 
 客户端（电脑 A）与 Host（服务器 B，或本机 localhost 模式下由客户端拉起的 Host）之间只有一条 stdio 连接，上面跑的就是这份协议。以下所有方法名、通知名和 RPC 名都来自 `host/host.mjs`，未在代码中实现的名字不在本文档中。
@@ -19,7 +19,7 @@
 - 双方都忽略未知字段。未知方法名返回错误 `ENOTFOUND`；未知通知/未知 `id` 的响应被忽略。
 - 一条连接上可同时有多个未完成请求，靠 `id` 对应：客户端请求的 `id` 是自增整数；Host 发给客户端的桥接 RPC 使用字符串 `id`（`srv-<n>`）。
 - Host 正常退出（`bye`、管道关闭）或收到 SIGTERM/SIGINT 时执行同一套幂等清理：失败仍等待中的桥接 RPC、关闭 MCP 服务、对每个会话清理权限、尽量发 ACP `session/close` 后终止整棵 Harness 进程树、卸载活动挂载；`bye` 的响应会先写完再开始清理。退出码：`bye` / 输入关闭为 `0`，SIGTERM 为 `143`，SIGINT 为 `130`，`stdout` 写失败为 `1`。客户端应拒绝所有未完成请求。
-- **Host 端可调参数**（环境变量，默认值）：`ACP_REMOTE_MAX_FRAME_BYTES`（16 MiB）、`ACP_REMOTE_PROMPT_TIMEOUT_MS`（30 分钟）、`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`（30 秒，见 §4.9）。
+- **Host 端可调参数**（环境变量，默认值）：`ACP_REMOTE_MAX_FRAME_BYTES`（16 MiB）、`ACP_REMOTE_PROMPT_TIMEOUT_MS`（30 分钟）、`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`（30 秒，见 §4.10）。
 
 一帧的流向：
 
@@ -57,12 +57,12 @@
 
 | 错误码 | 含义 |
 | --- | --- |
-| `EINVAL` | 参数缺失或格式不对（无效路径、未知 harnessId、空消息、无效的回答动作或内容、`harness.sync` 校验失败等） |
+| `EINVAL` | 参数缺失或格式不对（无效路径、未知 harnessId、空消息、无效的回答动作或内容、`harness.sync` / `harness.install` 校验失败等） |
 | `ENOENT` | 会话 / 权限请求 / 提问请求不存在 |
-| `EUNSUPPORTED` | 当前环境不支持该操作（Harness 不支持仅 A、Harness 不可用） |
+| `EUNSUPPORTED` | 当前环境不支持该操作（Harness 不支持仅 A、Harness 不可用、`harness.install` 时 Host 没有可用的 npm） |
 | `EBUSY` | 当前会话已有回合正在运行 |
 | `ENOTFOUND` | 未知方法 |
-| `EINTERNAL` | 未带错误码的异常兜底 |
+| `EINTERNAL` | 未带错误码的异常兜底、`harness.install` 执行 npm 失败等 |
 | `EMOUNT` | `mount.create` 挂载失败（如 sshfs 超时） |
 | `EACP` | 转发 ACP 请求失败时的兜底 |
 | `EACP_SPAWN` | Harness 进程启动失败 |
@@ -72,7 +72,7 @@
 | `EACP_PROTOCOL` | Harness 返回缺少 `sessionId` 等协议错误 |
 | `EACP_UNSUPPORTED` | Harness 不支持所请求的 ACP 能力（如恢复会话） |
 
-客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`harness.sync` 60 秒、`session.create` 120 秒、`session.prompt` 31 分钟（Host 内部等 ACP 回合上限 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` / `session.questionReply` 30 秒 / 15 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
+客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`harness.sync` 60 秒、`harness.install` 11 分钟（Host 内部 npm 超时 10 分钟）、`session.create` 120 秒、`session.prompt` 31 分钟（Host 内部等 ACP 回合上限 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` / `session.questionReply` 30 秒 / 15 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
 
 ### 2.2 Host → 客户端：通知
 
@@ -171,12 +171,13 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
     "arch": "x64",
     "node": "v24.12.0",
     "home": "/root",
-    "hostVersion": "0.5.0",
+    "hostVersion": "0.6.0",
     "protocol": 2,
     "capabilities": {
       "localExec": { "shell": "bash" },
       "clientBridge": true,
       "promptAttachments": true,
+      "harnessInstall": true,
       "processTreeKill": true,
       "mount": true
     },
@@ -218,9 +219,9 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `hostname` | string | Host 机器主机名。 |
 | `platform` / `arch` / `node` | string | Host 的运行平台、架构、Node 版本（如 `linux` / `x64` / `v24.12.0`）。 |
 | `home` | string | Host 用户主目录，客户端据此拼 `~/.acp-remote/workspaces/<会话id>`。 |
-| `hostVersion` | string | Host 版本；本版本为 `"0.5.0"`。 |
+| `hostVersion` | string | Host 版本；本版本为 `"0.6.0"`。 |
 | `protocol` | integer | 协议版本；本版本为 `2`。0.3.0 之前的 Host 没有这个字段。 |
-| `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除。字段见 3.4。 |
+| `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除；0.6.0 增加 `harnessInstall`。字段见 3.4。 |
 | `harnesses` | array | 发现的 Harness 实例，字段同 `harness.list`。Host 0.5.0 起所有条目都是插件贡献的 `source: "plugin"`。 |
 | `warnings` | array | 非致命提示（例如插件 Harness 注册表解析失败、条目无效或冲突被跳过）。 |
 
@@ -230,15 +231,16 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | --- | --- | --- |
 | `localExec.shell` | string | Host 本机默认 shell 名：`bash`（非 Windows）或 `powershell`（Windows）。目前仅声明，不代表 Host 会代客户端执行命令。 |
 | `clientBridge` | boolean | Host 是否支持 `acp_remote_a` 桥接工具（向客户端发 `bridge.*` RPC）。本版本恒为 `true`。 |
-| `promptAttachments` | boolean | 仅当 Host 明确返回 `true`，客户端才能发送 `session.prompt.attachments`。可用的附件类型还取决于会话所用的 Harness（见 §4.9）。 |
+| `promptAttachments` | boolean | 仅当 Host 明确返回 `true`，客户端才能发送 `session.prompt.attachments`。可用的附件类型还取决于会话所用的 Harness（见 §4.10）。 |
+| `harnessInstall` | boolean | Host 是否支持 `harness.install`（把 Harness 的 npm 包安装到托管目录）。Host 0.6.0 起恒为 `true`；0.5.0 及更早没有该字段，客户端应按“不支持”处理。 |
 | `processTreeKill` | boolean | Host 是否能结束整棵进程树。本版本恒为 `true`：POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`、宽限期后 `SIGKILL`；Windows 上用 `taskkill /pid <pid> /T /F`（异步执行，不阻塞事件循环）。 |
 | `mount` | boolean | Host 是否能作为 B 端挂载 A 的工作区。**只有 `platform === "linux"` 且 `PATH` 上找到 `sshfs` 时为 `true`**；Windows / macOS 或缺少 `sshfs` 的 Linux 主机为 `false`。 |
 
-规范要求（v2 Host，0.5.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
+规范要求（v2 Host，0.6.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。`harnessInstall` 在 0.6.0 新增，用于门控 `harness.install`（见 §3.5、§4.4）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
 
 ### 3.5 能力协商当前如何生效
 
-当前真正用于开关功能的有两处：**共享挂载（`mount`）** 和 **ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力）。**插件 Harness 同步（`harness.sync`）不再由能力位门控**：控制器在 `hello` 成功后总是调用它。
+当前真正用于开关功能的有三处：**共享挂载（`mount`）**、**Harness 托管安装（`harnessInstall`）**，以及 **ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力）。**插件 Harness 同步（`harness.sync`）不再由能力位门控**：控制器在 `hello` 成功后总是调用它。
 
 **共享挂载（`mount`）**
 
@@ -254,6 +256,12 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - 不再门控：Host 0.5.0 移除了 `capabilities.harnessSync`，控制器在 `hello` 后总是发送 `harness.sync`；旧 Host（不支持该方法的 0.3.0 及更早版本，或仍按旧内置/自定义规则校验的 0.4.0）不是兼容目标。对旧 Host 的调用会失败（如 `ENOTFOUND` 或 `EINVAL`），错误记录在连接的 `harnessSyncError` 中；连接本身不会因此失败，但该 Host 上不会出现插件 Harness。
 - 同步成功后控制器再调用 `harness.list` 刷新列表；同步失败不会导致连接失败，错误记录在连接的 `harnessSyncError` 中，供界面或排查使用（连接流程会等本次同步尝试结束再返回）。
 
+**Harness 托管安装（`harness.install`）**
+
+- 触发条件：Host 在 `hello` 中明确返回 `capabilities.harnessInstall === true`（Host 0.6.0 及更新）。控制器据此决定是否展示/启用“一键安装”；旧 Host（0.5.0 及更早）没有该能力位，视为不支持，不发送 `harness.install`（直接调用会得到 `ENOTFOUND`）。
+- 安装目标为 Host 用户主目录下的托管工具目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`；调用参数与行为见 §4.4。安装成功后 Host 会前插托管 `.bin` 到自身 PATH 并清空发现/探测缓存；控制器随后调用 `harness.list` 刷新 Harness 列表即可看到新命令。
+- `harness.install` 只安装 npm 包，不修改 `harness.sync` 的注册表或适配器文件；命令型 Harness 的 `command` 仍需与安装出的可执行文件名匹配（或由用户在设置中填写对应命令/路径，见 §4.2 的 HOME 展开）。
+
 `localExec`、`clientBridge`、`processTreeKill` 目前是声明性信息，不参与开关判断；`protocol` 目前只做版本标记，不触发拒绝（见 §5.5）。
 
 **ACP 表单提问转发**
@@ -263,13 +271,14 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 ## 4. 方法清单
 
-`host/host.mjs` 的 `handleRequest` 共实现 16 个方法：
+`host/host.mjs` 的 `handleRequest` 共实现 17 个方法：
 
 | 方法 | 作用 | 常用客户端超时 |
 | --- | --- | --- |
 | `hello` | 握手，返回环境、协议/能力、Harness 列表 | 30 s |
 | `harness.list` | 重新发现 Harness（绕过缓存；用于客户端“刷新 Harness”） | 20 s |
 | `harness.sync` | 全量同步插件贡献的 Harness 与适配器文件（控制器在 `hello` 后总是调用，不再按能力位跳过） | 60 s |
+| `harness.install` | 用 npm 把指定 Harness 的包安装到 Host 托管目录，并让新命令可被 PATH 发现（需 `capabilities.harnessInstall`） | 11 min |
 | `workspace.list` | 只读列出工作区目录（右侧栏文件预览用） | 30 s |
 | `workspace.read` | 只读读取工作区文件（文本 / PDF / 二进制元数据） | 30 s |
 | `sftp.installKey` | 把受限 SFTP 私钥写到 B 的 `~/.acp-remote/sftp_key`，并探测 sshfs/fusermount | 15 s |
@@ -294,7 +303,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - **params**：`{}`（无参数）。
 - **result**：`{harnesses, warnings}`，与 `hello` 中的同名字段一致。
-- **缓存**：Host 缓存 Harness 探测结果（PATH 查找 + `--version`，TTL 60 秒）和 `sshfs`/`fusermount` 探测。`hello` 与 `session.create` 复用缓存；`harness.list` 总是重新探测（会清空工具探测缓存），因此客户端点击“刷新 Harness”能看到新安装或修改过的 Harness，也能看到刚通过 `harness.sync` 部署的插件 Harness。`harness.sync` 成功后会直接清空 Harness 发现缓存。
+- **缓存**：Host 缓存 Harness 探测结果（PATH 查找 + `--version`，TTL 60 秒）和 `sshfs`/`fusermount` 探测。`hello` 与 `session.create` 复用缓存；`harness.list` 总是先刷新托管工具 PATH、清空工具探测缓存再重新探测，因此客户端点击“刷新 Harness”能看到新安装或修改过的 Harness、刚通过 `harness.sync` 部署的插件 Harness，以及 `harness.install` 刚装进托管目录的 CLI。`harness.sync` 成功后会直接清空 Harness 发现缓存；`harness.install` 成功后会刷新托管 PATH 并清空 Harness 发现缓存与工具探测缓存。
+- **托管工具 PATH**：Host 启动时、`harness.sync` / `harness.install` 成功后以及 `harness.list` 刷新前，都会扫描 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/node_modules/.bin`，但**只前插当前 `plugin-harnesses.json` 注册表中仍存在的 Harness 对应的目录**（`harness.install` 成功时也会临时包含本次目标）；这些目录去重后前插到 Host 自身的 `PATH`（Windows 用 `;` 并兼容 `Path`/`PATH` 键；旧的托管项会先移除）。Harness 进程（`session.create`）继承 Host 的 `process.env`，因此安装出的命令能被发现、探测版本并启动。插件停用/卸载后对应目录不再进入 `PATH`，但磁盘文件保留。托管目录的规则见 §4.4。
 - **数量上限与容错**：
   - 插件 Harness 注册表（`~/.acp-remote/plugin-harnesses.json`）最多读取 32 项；解析失败、条目无效、与注册表中已有条目的 `id`/`kind` 冲突、适配器入口文件缺失或缺少命令的项会被跳过并写入 `warnings`。Host 0.5.0 不再读取 `~/.acp-remote/harnesses.json`，也没有内置 Harness。
 - **发现顺序**：只读取插件 Harness 注册表，按注册表顺序返回；同一注册表内出现重复 `id` 或 `kind` 时，后出现的项被跳过并告警。
@@ -306,9 +316,9 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `kind` | Harness 类型（插件描述符声明的 kind，例如官方 `official.harness-dsh` 的 `dsh`、`official.harness-codex` 的 `codex`）。 |
 | `name` | 显示名。 |
 | `source` | `"plugin"`（由 `harness.sync` 部署的插件 Harness；Host 0.5.0 起所有 Harness 都是该来源，不再有 `"builtin"` / `"custom"`）。 |
-| `command` | 找到时的可执行路径；找不到时为原始命令名（Windows 上可能是 `dsh.cmd` 的完整路径）。适配器型插件 Harness 为 Host 解析到的 Node 可执行文件；启动命令与参数已解析到 `command`/`args`。 |
+| `command` | 找到时的可执行路径；找不到时为展开 HOME 后的命令名（Windows 上可能是 `dsh.cmd` 的完整路径）。命令型 Harness 的 `command` 在查找前会把 `$HOME`、`${HOME}` 与前导 `~/`（或 `~\`）展开为 Host 用户主目录（纯字符串替换，不经过 shell，其它变量/通配符/命令替换不展开）；适配器型 Harness 的 `command` 不受此影响，始终是 Host 解析到的 Node 可执行文件。启动命令与参数已解析到 `command`/`args`。 |
 | `args` | 启动参数数组。适配器型插件 Harness 为 `[适配器入口绝对路径, ...描述符 args]`。 |
-| `available` | 是否找到可执行文件/适配器入口可用；`false` 时 `error` 给出原因（如 `未找到命令 dsh`）。插件适配器入口缺失时该项在发现阶段被跳过，而不是以 `available: false` 出现。 |
+| `available` | 是否找到可执行文件/适配器入口可用；`false` 时 `error` 给出原因（如 `未找到命令 dsh`、`命令是目录，不是可执行文件`、`命令没有执行权限`）。命令型 Harness 只接受普通可执行文件（POSIX 需有执行位）；目录、无执行权限文件或驱动路径不会被当作可用。插件适配器入口缺失时该项在发现阶段被跳过，而不是以 `available: false` 出现。 |
 | `version` | 版本字符串，可能为 `null`。插件 Harness 声明 `version` 时优先使用；适配器型未声明时用 `node <入口> ...versionArgs` 探测（没有 `versionArgs` 则为 `null`）；命令型用 `versionArgs`（默认 `["--version"]`）探测，`--version` 不可用时回退读取已安装包的 `package.json` 版本。 |
 | `env` | 插件 Harness 可能带：附加环境变量。键必须是标识符形式（`[A-Za-z_][A-Za-z0-9_]*`），值只接受字符串/数字/布尔并统一转成字符串；其它条目被忽略，最多 100 项。插件 Harness 写入注册表的 `env` 为明文，不应包含密钥。 |
 | `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）。插件 Harness 取 `onlyA` 策略是否存在（`Boolean(onlyA)`，官方 `official.harness-dsh` 为 `true`，其余官方 Harness 插件均为 `false`）。 |
@@ -342,18 +352,44 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **副作用**：
   - 适配器文件写到 `~/.acp-remote/plugin-harnesses/<pluginId>/<相对路径>`（尽量 `0600`）；注册表写到 `~/.acp-remote/plugin-harnesses.json`（`0600`），内容为 `{ version: 1, harnesses: [{ pluginId, pluginVersion, harness }] }`，只保存描述符，不含文件内容与密钥值。
   - 全量替换：旧文件、旧插件目录和不再属于期望集合的条目会被移除；`harnesses: []` 会删除注册表并清空 `plugin-harnesses/` 目录内容（目录本身可能保留为空）。
+  - 不触碰托管工具目录 `~/.acp-remote/harness-tools/`（由 `harness.install` 管理），也不改动 Host 的托管 PATH。
   - 成功后清空 Host 的 Harness 发现缓存，后续 `hello`/`harness.list`/`session.create` 立即看到新集合。
 - **原子性与失败**：先校验全部输入再写盘；部署时先把文件写入 staging 目录与临时注册表，再交换目录与注册表，任一步失败会回滚并保留同步前的状态。校验失败返回 `EINVAL`（中文 `message`，不修改任何文件）；部署阶段失败返回 `EINTERNAL`（保留旧状态）。
 - **错误**：`EINVAL`（参数缺失/形状不对/超限/路径不安全/哈希不一致/本次请求内 `id`/`kind` 重复/`onlyA` 策略缺失/`adapter` 与 `command` 并存等）、`EINTERNAL`（部署失败）。未知字段被忽略（向后兼容）。
-- **注意**：`harness.sync` 的请求、注册表和响应都不包含插件密钥值；Host 不记录请求中的 `env` 值。它只替换注册表和适配器文件，不会终止或迁移正在运行的会话。
+- **注意**：`harness.sync` 的请求、注册表和响应都不包含插件密钥值；但描述符里的 `env`（插件默认值与按 Host 的启动覆盖）会明文写入 Host 注册表，并通过 `hello`/`harness.list` 返回（见 §4.2），因此不能放 API Key 等密钥（密钥仍应使用插件的 `secrets` 映射，或放 Host 的 `~/.acp-remote/env`）。同步只替换注册表和适配器文件，不会终止或迁移正在运行的会话。
 
-### 4.4 `workspace.list` / `workspace.read`
+### 4.4 `harness.install`
+
+把指定插件 Harness 的 npm 包安装到 Host 的托管工具目录，并让安装出的命令可被后续 Harness 发现与会话启动使用。需要 Host 声明 `capabilities.harnessInstall === true`（Host 0.6.0 起）。
+
+- **params**：`{ pluginId, harnessId, packages }`。
+  - `pluginId`：必填字符串，匹配 `^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$`；`harnessId`：必填字符串，匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`。两者直接作为托管目录的路径段，校验不通过返回 `EINVAL`。
+  - `packages`：必填数组，**1–8** 项，每项为长度 ≤**200** 字符的 npm 包 spec。接受 `pkg`、`@scope/pkg`、`pkg@version`、`@scope/pkg@version`、`pkg@latest` 等（版本部分可含常见 semver 范围字符，如 `^`、`~`、`<`、`>`、`=`、`*`）。拒绝：空数组或超过 8 项、非字符串项、空字符串、超长项、含空白或控制字符、shell 元字符、路径（如 `../x`、`file:./x`、`/abs`）、URL、以 `-` 开头的参数（如 `--prefix`），以及含多个 `/` 或非法包名的 spec。
+- **result**：`{ ok: true, dir, packages }`。`dir` 为本次安装的托管目录绝对路径；`packages` 为请求中的包 spec 数组（原样返回）。
+- **托管目录**：`~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`（由 `os.homedir()` 解析）。安装使用 npm 本地前缀，等价于在 `dir` 下执行：
+
+  ```
+  npm install --prefix <dir> --no-audit --no-fund --loglevel=error <packages...>
+  ```
+
+  npm 由 Host 在自身 `PATH` 中查找（Windows 上通过 PATHEXT 解析 `npm.cmd`），通过 `buildSpawnSpec` 直接启动且不经过 shell；设置 10 分钟超时与输出上限（每个输出流保留尾部约 1 MiB 字符）。npm 子进程使用**最小化环境**：只转发 `PATH`、`HOME`/`USERPROFILE`、临时目录、平台基础变量、代理/CA 设置、`NODE_*` 证书/选项、`NIX_*`/`NVM_*`/`XDG_*` 与 `npm_config_*` 等必要项；`~/.acp-remote/env` 中只有名称属于这些允许项的变量会按白名单转发，其余变量（如 API Key）不会传入。Host 只回传 npm 输出的末尾片段，并在截断前按 env 文件值与常见密钥变量值（名称含 key/token/secret/password/auth 等）做脱敏（替换为 `[redacted]`）。
+- **副作用与发现**：
+  - 成功后刷新托管 PATH（见 §4.2），清空 Harness 发现缓存与工具探测缓存，使后续 `harness.list` 能发现新命令、`session.create` 能启动之。控制器在安装成功后应调用 `harness.list` 刷新界面。
+  - 命令型 Harness 的 `command` 必须与安装出的可执行文件名一致（例如 `@deepseek-ai/dsh` 提供 `dsh`）；也可以使用 `$HOME`/`~` 路径指向 `~/.local/bin` 等非托管位置（见 §4.2）。
+  - 安装本身不改动 `harness.sync` 的注册表、适配器文件或已有会话；`harness.sync` 也不会清理托管目录。
+  - 若安装前托管目录不存在，失败时 Host 会删除本次新建的目录（避免部分 `node_modules/.bin` 被 PATH 发现）；若目录已存在（之前成功安装/更新），则不会清除已有安装，npm 可能已部分更新，错误信息会带上目标路径。重新安装到同一目录是覆盖/增量更新，不是原子替换。
+- **错误**：
+  - `EINVAL`：参数形状/正则/包 spec 校验失败（在创建目录或调用 npm 之前返回，不产生文件）。
+  - `EUNSUPPORTED`：Host 的 `PATH` 上找不到 npm（例如未安装 Node.js/npm）；提示先在 Host 安装。能力位 `harnessInstall` 只表示方法存在，不表示 npm 已安装。
+  - `EINTERNAL`：创建目录或执行 npm 失败（非零退出、信号、超时或无法启动 npm）。`message` 包含 `dir` 与去 ANSI、脱敏、截断到约 2000 字符的 npm 输出尾部；不会主动输出 `~/.acp-remote/env` 或常见密钥变量，但仍应只安装信任的包（包内安装脚本可以读取允许转发的环境与 `~/.npmrc`）。
+
+### 4.5 `workspace.list` / `workspace.read`
 
 `workspace.list` 的 params 为 `{root, path?}`，result 为 `{path, entries:[{name, path, type}]}`；
 `workspace.read` 的 params 为 `{root, path}`，result 为 `{file}`（`kind` 为 `text`/`pdf`/`binary`）。
 两个方法都只允许 `root` 内的路径（含符号链接检查），拒绝目录穿越与越界路径；文本上限 4 MB，PDF 上限 25 MB。
 
-### 4.5 `sftp.installKey`
+### 4.6 `sftp.installKey`
 
 当前 Linux 共享挂载路径的一部分：客户端把一把只允许 SFTP 的私钥写给 B，后续 `mount.create` 让 B 上的 `sshfs` 用它连回 A 的 sshd。
 
@@ -362,7 +398,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **副作用**：写入 B 的 `~/.acp-remote/sftp_key`（权限 `0600`）。
 - **错误**：`EINVAL`（无效私钥：缺少私钥头、缺少 `-----END OPENSSH PRIVATE KEY-----` 结尾，或超过 64 KiB）。
 
-### 4.6 `mount.create`
+### 4.7 `mount.create`
 
 - **params**：`{mountPoint, user, path, port}`。
   - `mountPoint`：B 上的挂载目录，必须是绝对路径，且位于 `~/.acp-remote/workspaces/` 之内（Host 会按需创建）。
@@ -374,14 +410,14 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **说明**：同一个挂载点上的 `mount.create` / `mount.remove` / 关闭清理按挂载点串行执行。若该挂载点已记录为相同源路径和隧道端口且当前仍挂载，直接复用（幂等）。否则先卸载同路径已有挂载（失败则返回 `EMOUNT`，不会继续叠加挂载），再执行 `sshfs <user>@127.0.0.1:<path> <mountPoint> -p <port>`（`BatchMode=yes`、`StrictHostKeyChecking=no`、`reconnect` 等）。挂载探测异步轮询 `/proc/mounts`，最多等 20 秒；sshfs 以退出码 0 退出（已 daemon 化）时继续轮询到截止时间，非 0 退出会再宽限约 1 秒确认。超时/失败会终止 sshfs 并尝试卸载残留挂载；成功后记录在 Host 的活动挂载表里，`bye` / 断开时自动卸载。
 - **错误**：`EINVAL`（参数/路径/端口非法）、`EUNSUPPORTED`（B 上没有 sshfs 或未安装私钥）、`EMOUNT`（挂载超时、sshfs 报错或挂载点已有无法卸载的挂载，`message` 附 stderr 尾部）。
 
-### 4.7 `mount.remove`
+### 4.8 `mount.remove`
 
 - **params**：`{mountPoint}`（必须在 `~/.acp-remote/workspaces/` 内）。
 - **result**：`{ok: true}`。
 - **说明**：按 `fusermount3 -u/-uz`、`fusermount -u`、`umount`、`umount -l` 依次异步尝试卸载（每条命令超时 4 秒），直到 `/proc/mounts` 中消失；不依赖也不重建挂载目录。
 - **错误**：`EINVAL`（挂载点非法）、`EMOUNT`（所有卸载方式尝试后仍挂载）。
 
-### 4.8 `session.create`
+### 4.9 `session.create`
 
 - **params**：
   - `harnessId`（必填）：`hello`/`harness.list` 中的实例 id（全部由插件贡献；Host 0.5.0 不再有内置或自定义 Harness），必须 `available`。
@@ -415,7 +451,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **only-A patch 副作用**：每次 `envAllow === "A"` 的会话启动前，Host 都会创建/刷新 `~/.acp-remote/patches/only-a.yml`（禁用 DSH 原生工具插件的 profile overlay）；该文件由 Host 维护，不随插件同步，也不写入插件目录。Host 不按 Harness `kind` 判断，也不会自动向 Harness 参数追加 `--patch`；需要该 overlay 的 Harness 应在 `onlyA.args` 中用 `$HOME` 引用它（官方 `official.harness-dsh` 即如此）。
 - **错误**：`EINVAL`（缺参数、cwd 无法创建、`env` 非对象）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
 
-### 4.9 `session.prompt`
+### 4.10 `session.prompt`
 
 - **params** 为 `{sessionId, text?, attachments?, turnId?}`。至少提供一段非空白文本或一个附件。省略 `turnId` 时由 Host 生成 UUID。
 - **附件**为 `{name, mimeType, data}[]`。仅传文件名，最长 255 字符，禁止路径分隔符、控制字符和 `.`、`..`。所有文件的 `data` 均为非空标准 base64，包含必要的尾部填充。每次最多 4 个文件，解码后合计不超过 2 MiB，其中文本合计不超过 256 KiB。
@@ -427,41 +463,41 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时（成功、失败或取消）把该回合残留的权限与提问请求以 `cancelled` 回复给 Harness，并给客户端发 `session.interactionClosed`。Host 等 ACP 结果的上限为 30 分钟（`ACP_REMOTE_PROMPT_TIMEOUT_MS`）：超时后先向 Harness 发 ACP `session/cancel`，再最多等 30 秒（`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`）让 Harness 回复；Harness 确认回复 `EACP_TIMEOUT`，仍未回复也返回 `EACP_TIMEOUT`，但该会话保持占用（返回 `EBUSY`）直到 Harness 真正回复或进程退出，避免旧回合与新回合重叠。Harness 中途退出返回 `EACP_DISCONNECTED`。
 - **错误**包括 `ENOENT`（会话不存在）、`EINVAL`（消息为空或附件无效、超限）、`EUNSUPPORTED`（Harness 未声明所需能力）、`EBUSY`、`EACP_TIMEOUT`、`EACP_DISCONNECTED`、`EACP_RPC`、`EACP`。
 
-### 4.10 `session.cancel`
+### 4.11 `session.cancel`
 
 - **params**：`{sessionId}`。
 - **result**：`{ok: true}`。
 - **行为**：向 Harness 发 ACP `session/cancel` 通知（不等待回合结束；回合以 `session.prompt` 的 `stopReason: "cancelled"` 或 `session.event` 结束）。会话已断开时返回 `EACP_DISCONNECTED`。
 - **错误**：`ENOENT`、`EACP_DISCONNECTED`。
 
-### 4.11 `session.permissionReply`
+### 4.12 `session.permissionReply`
 
 - **params**：`{sessionId, requestId, optionId?}`。`requestId` 来自 `session.permission` 通知；`optionId` 为所选项，省略/空值表示取消。
 - **result**：`{ok: true}`。
 - **行为**：向 Harness 回 ACP `session/request_permission` 的结果：`{outcome:{outcome:"selected", optionId}}` 或 `{outcome:{outcome:"cancelled"}}`。请求不存在（已回复、已取消、会话关闭）时返回 `ENOENT`。每个会话同时挂起的权限请求最多 128 个，超出时 Harness 的该请求直接收到 JSON-RPC 错误而不是新增挂起项。
 - **错误**：`ENOENT`。
 
-### 4.12 `session.setOption`
+### 4.13 `session.setOption`
 
 - **params**：`{sessionId, configId, value}`。`configId` 来自 `configOptions` 的 `id`；`value` 为字符串或布尔值（布尔值时 Host 给 ACP 载荷加 `type: "boolean"`）。
 - **result**：`{configOptions}`，为更新后的归一化选项列表。
 - **行为**：转发 ACP `session/set_config_option`（30 秒超时）；Harness 返回的新 `configOptions` 会替换本地缓存。运行中 Harness 也可能通过 `session.event` 的 `config_option_update` 主动更新。
 - **错误**：`ENOENT`、`EINVAL`（缺 `configId`）、`EACP_TIMEOUT`、`EACP_*`。
 
-### 4.13 `session.close`
+### 4.14 `session.close`
 
 - **params**：`{sessionId}`。
 - **result**：`{ok: true}`。
 - **行为**：从 Host 会话表移除该会话，撤销桥接 id 并拒绝该会话仍挂起的桥接 RPC，把挂起的权限请求以 `cancelled` 回复，尽量向 Harness 发 ACP `session/close`（3 秒超时，等待其响应），然后终止整棵 Harness 进程树并等待退出：**Windows 上执行 `taskkill /pid <pid> /T /F`**；POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`，宽限 1.5 秒后 `SIGKILL`。关闭中的会话不会重复执行关闭逻辑。Host 整体退出时（`bye`、管道关闭、信号）复用同一套关闭逻辑，并额外卸载活动挂载、关闭 MCP 服务和清空发送队列。
 - **错误**：`ENOENT`。
 
-### 4.14 `bye`
+### 4.15 `bye`
 
 - **params**：`{}`（无参数）。
 - **result**：`{ok: true}`。
 - **行为**：Host 先写出并把响应刷到管道，再开始清理：拒绝挂起桥接 RPC、关闭 MCP HTTP 服务、逐个关闭所有会话（ACP `session/close` + 终止进程树）、卸载所有活动挂载、刷完剩余输出，最后以退出码 0 退出。客户端发完 `bye` 后即可关闭连接，不依赖 Host 后续再发消息。
 
-### 4.15 `session.questionReply`
+### 4.16 `session.questionReply`
 
 - **params**：`{sessionId, requestId, action, content?}`。`requestId` 来自 `session.question`；`action` 为 `"accept"`、`"decline"` 或 `"cancel"`；`content` 仅在 `accept` 时使用，是 `{字段名: string | number | boolean | string[]}` 对象（键对应 `requestedSchema.properties`，可缺省）。
 - **result**：`{ok: true}`。
@@ -477,9 +513,10 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `0.2.0` 及更早 | 无此字段 | **legacy Host**：没有协议版本号，也没有 `capabilities`。 |
 | `0.3.0` | `2` | 有 `protocol` 与 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`），没有 `harnessSync` 与 `harness.sync`。 |
 | `0.4.0` | `2` | 在 0.3.0 基础上增加 `capabilities.harnessSync` 与 `harness.sync`；Host 仍有内置与 `harnesses.json` 自定义 Harness（历史行为）。 |
-| `0.5.0` | `2` | 本文档描述的协议：移除 `capabilities.harnessSync`、内置 Harness 与 `harnesses.json` 自定义入口，所有 Harness 只来自插件贡献（`source: "plugin"`）；保留 `harness.sync`，但不再由能力位门控。方法、通知与载荷只增不改。 |
+| `0.5.0` | `2` | 移除 `capabilities.harnessSync`、内置 Harness 与 `harnesses.json` 自定义入口，所有 Harness 只来自插件贡献（`source: "plugin"`）；保留 `harness.sync`，但不再由能力位门控。方法、通知与载荷只增不改。 |
+| `0.6.0` | `2` | 本文档描述的协议：在 0.5.0 基础上增加 `capabilities.harnessInstall` 与 `harness.install`，新增托管工具目录 `~/.acp-remote/harness-tools/` 及 PATH 前插，命令型 Harness 的 `command` 支持 `$HOME`/`${HOME}`/前导 `~/` 展开。`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
 
-协议版本 2 是第一个在 `hello` 中显式带版本号的版本；此前的线上格式与 v2 的方法/通知基本一致，只是没有 `protocol`、`capabilities` 和 `clientCapabilities`。Host `0.5.0` 仍保持 `protocol: 2`；Harness 同步不再通过 `capabilities.harnessSync` 门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5、§5.5）。
+协议版本 2 是第一个在 `hello` 中显式带版本号的版本；此前的线上格式与 v2 的方法/通知基本一致，只是没有 `protocol`、`capabilities` 和 `clientCapabilities`。Host `0.5.0` 与 `0.6.0` 都保持 `protocol: 2`；Harness 同步不再通过 `capabilities.harnessSync` 门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5、§5.5）；`harness.install` 则由 `capabilities.harnessInstall` 门控。
 
 ### 5.2 新客户端 + 旧 Host（0.3.0 及更早 / legacy）
 
@@ -488,6 +525,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - 能力相关功能保持历史行为：
   - 非 Windows 客户端在“文件在 A + 环境含 B”时仍会照常尝试共享挂载；B 没有 sshfs 时在 `sftp.installKey` / `mount.create` 阶段报原有错误。
   - Windows 客户端仍然不允许共享挂载（由客户端平台判断，不依赖 Host 的 `capabilities`）。
+- Harness 托管安装不可用：旧 Host 没有 `capabilities.harnessInstall`，控制器不展示/不调用一键安装；手动安装命令或填写自定义命令路径仍可使用（旧 Host 不展开命令里的 `$HOME`/`~/`，需填绝对路径或依赖 PATH）。直接向 0.5.0 及更早 Host 调用 `harness.install` 会得到 `ENOTFOUND`。
 - 旧 Host（0.4.0 及更早）不是 Harness 同步的兼容目标：客户端在 `hello` 后仍会调用 `harness.sync`，0.4.0 会按旧规则校验（可能因旧内置/自定义约定返回 `EINVAL`），0.3.0 及更早会返回 `ENOTFOUND`；同步失败记录到连接的 `harnessSyncError`，不导致连接失败，但该 Host 上不会得到插件 Harness。连接、已有会话、挂载与桥接照旧；插件的面板、侧栏与密钥存储仍在电脑 A 本地工作。客户端重连时会按现有 Host 上传逻辑把 `~/.acp-remote/host.mjs` 更新到当前版本。
 - 旧 Host 的 `hello` 不返回 `protocol`/`capabilities`，客户端界面按 legacy 处理（不因能力字段缺失而额外禁用功能）。
 
@@ -495,7 +533,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - 旧客户端（0.2.0 及更早）发 `hello` 时不带 `clientCapabilities`，Host 容忍并正常响应；响应里多出的 `protocol`、`capabilities` 等字段被旧客户端忽略（按旧字段/方法未变推导，分支内未用 0.2.0 客户端端到端实测）。
 - 0.4.0 客户端只认识旧的 `capabilities.harnessSync` 能力位；Host 0.5.0 不再返回该字段，因此它不会调用 `harness.sync`。0.3.0 客户端不认识 `harness.sync` 或 `session.create.env`，同样不会调用同步；连接新 Host 时行为与连接旧 Host 相同，只是忽略新字段。
-- 旧方法的名字与载荷均未变（`harness.sync` 是新增方法，旧客户端不会调用）；新增的 `session.questionReply`、`session.question`、`session.interactionClosed` 只有在新客户端声明 `elicitation.form` 后才会出现，旧客户端连接新 Host 应仍可用。
+- 旧客户端不认识 `capabilities.harnessInstall` 与 `harness.install`，不会调用托管安装；Host 0.6.0 的托管 PATH 只影响 Host 自身启动的 Harness 进程，不改变旧客户端已有方法的行为。
+- 旧方法的名字与载荷均未变（`harness.sync` 与 `harness.install` 是新增方法，旧客户端不会调用）；新增的 `session.questionReply`、`session.question`、`session.interactionClosed` 只有在新客户端声明 `elicitation.form` 后才会出现，旧客户端连接新 Host 应仍可用。
 - 如果 Host 上已有其他客户端通过 `harness.sync` 部署的插件 Harness，旧客户端会在 `hello`/`harness.list` 里看到 `source: "plugin"` 的项；它忽略 `pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等未知字段，`secrets` 映射的环境变量不会被注入（因为没有 `session.create.env`），但 Harness 描述符里的 `env` 与 `onlyA` 策略仍由 Host 正常应用。
 - 旧客户端（0.2.0）不会根据 `capabilities.mount: false` 提前禁用界面选项，但真正挂载时仍会得到原有错误（`EUNSUPPORTED` 等）。
 
@@ -503,16 +542,17 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 - **客户端 → Host 的 `clientCapabilities`**：缺失、`null`、数组或非对象 → Host 忽略（`null`/数组/非对象会写一条 stderr 诊断），`hello` 仍成功；对象中的未知字段被静默忽略；Host 只读取 `elicitation.form`（缺失/非对象按不支持提问处理）。
 - **Host → 客户端的 `protocol`**：缺失或不是整数 → 视为 `null`（按 legacy 处理）；任何整数（包括 `0`、`1`、`>2`）都原样保留，不报错。
-- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments` 五个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
-- **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。
+- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments`、`harnessInstall` 六个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
+- **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。Harness 托管安装以“明确声明支持”为准：只有 `capabilities.harnessInstall === true` 才提供一键安装，字段缺失或非 `true` 按不支持处理。
 - **Harness 项的新增字段**：`source: "plugin"`、`pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等对旧客户端是未知字段，按未知字段忽略（`onlyA` 由 Host 应用，不依赖客户端理解）；`secrets` 只有新客户端会解析并转为 `session.create.env`。
 - **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 32 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
+- **`harness.install` 的输入与失败**：`pluginId`/`harnessId` 不合法、`packages` 不是 1–8 项合法包 spec → 返回 `EINVAL`，Host 不创建目录也不调用 npm；Host 找不到 npm → `EUNSUPPORTED`；npm 执行失败/超时 → `EINTERNAL`，错误信息包含目标目录与去 ANSI、截断约 2000 字符的输出尾部。失败时可能留下部分 `node_modules`，不会删除此前成功安装的文件。
 - **未知方法/通知/字段**：未知方法返回 `ENOTFOUND`；未知通知被客户端忽略；未知字段双方都忽略（向前兼容）。
 
 ### 5.5 协议版本不匹配
 
-- 本版本**没有硬性拒绝分支**：客户端不会因为 `protocol` 不等于 2 而拒绝连接；缺失/非整数按 legacy 处理，大整数原样接受。`mount` 等能力仍通过 `capabilities` 字段判断；插件 Harness 同步不再看能力字段，而是每次 `hello` 后直接调用 `harness.sync`。
-- Host `0.4.0` 与 `0.5.0` 都保持 `protocol: 2`：0.4.0 增加的 `capabilities.harnessSync` 与 `harness.sync` 是历史增量；0.5.0 移除 `harnessSync`、把 Harness 来源统一为插件并保留 `harness.sync`，既有字段含义不变。不支持新 Harness 约定的旧 Host 不属于兼容目标。
+- 本版本**没有硬性拒绝分支**：客户端不会因为 `protocol` 不等于 2 而拒绝连接；缺失/非整数按 legacy 处理，大整数原样接受。`mount`、`harnessInstall` 等能力仍通过 `capabilities` 字段判断；插件 Harness 同步不再看能力字段，而是每次 `hello` 后直接调用 `harness.sync`。
+- Host `0.4.0`、`0.5.0` 与 `0.6.0` 都保持 `protocol: 2`：0.4.0 增加的 `capabilities.harnessSync` 与 `harness.sync` 是历史增量；0.5.0 移除 `harnessSync`、把 Harness 来源统一为插件并保留 `harness.sync`；0.6.0 增加 `capabilities.harnessInstall`、`harness.install` 与托管工具目录/PATH/命令 HOME 展开，既有字段含义不变。不支持新 Harness 约定的旧 Host 不属于同步兼容目标；不支持 `harness.install` 的旧 Host 仍可手动安装。
 - 因此：新 Host 连旧客户端、旧 Host 连新客户端都能完成 `hello` 与既有流程；两端有差异时，`capabilities` 描述的能力以“是否明确声明支持”为准，不支持的功能在操作时返回明确错误；Harness 同步是例外——旧 Host 不是兼容目标，同步失败会记录到 `harnessSyncError`，不会阻塞连接。
 - 给未来实现者的建议：如果未来协议 3 要改帧格式、删方法或改语义，必须提升 `protocol` 并保证 v2 端要么继续兼容、要么在 `hello` 阶段明确返回错误，而不是让旧端在后续方法上静默失败。
 
@@ -520,12 +560,20 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 | 客户端 | Host | 行为 |
 | --- | --- | --- |
-| 新客户端（0.5.0） | `0.5.0` 及更新 | `hello` 后与插件变更时总是调用 `harness.sync`，随后刷新 `harness.list`；插件 Harness 出现在列表并可创建会话，`secrets` 映射在创建/恢复会话时解析为 `env`。 |
+| 新客户端（0.6.0） | `0.5.0` 及更新 | `hello` 后与插件变更时总是调用 `harness.sync`，随后刷新 `harness.list`；插件 Harness 出现在列表并可创建会话，`secrets` 映射在创建/恢复会话时解析为 `env`。 |
 | 新客户端 | `0.4.0` | `hello` 后仍调用 `harness.sync`，但 0.4.0 按旧规则（内置/自定义冲突）校验，可能返回 `EINVAL`；失败记录到 `harnessSyncError`，不阻塞连接。客户端重连时会自动上传新版 `host.mjs`。 |
 | 新客户端 | `0.3.0` 及更早（无 `harness.sync`） | 调用 `harness.sync` 得到 `ENOTFOUND`/失败并记录到 `harnessSyncError`；连接、已有会话、挂载与桥接照旧；插件 Harness 不可用。旧 Host 不再是 Harness 同步兼容目标。 |
 | 旧客户端（0.4.0 及更早） | `0.5.0` 及更新 | 不会调用 `harness.sync`（0.4.0 因 Host 不再返回旧的 `harnessSync` 能力位而跳过；0.3.0/0.2.0 不认识该方法）；若 Host 上已有其他客户端部署的插件 Harness，会作为普通 Harness 项列出，但不注入 `secrets` 对应的 `env`；`env` 与 `onlyA` 策略仍生效。 |
 
 > 说明：离线 Host 收不到同步，会保留上一次部署的插件 Harness；重新连接后的首次同步会把它修正为当前期望状态。旧 Host 不支持新的 Harness 约定，同步失败记录在 `harnessSyncError`，不视为连接错误，但也不再保证插件 Harness 可用。
+
+**Harness 托管安装（`harness.install`）的兼容性**：
+
+| 客户端 | Host | 行为 |
+| --- | --- | --- |
+| 新客户端（0.6.0） | `0.6.0` 及更新 | `hello` 返回 `capabilities.harnessInstall: true`；用户可对声明了 `setup.install[].packages` 的 Harness 一键安装，成功后可调用 `harness.list` 看到新命令。 |
+| 新客户端（0.6.0） | `0.5.0` 及更早 | 没有 `capabilities.harnessInstall`，不展示/不调用一键安装；手动安装与填写命令路径仍可用；直接调用 `harness.install` 得到 `ENOTFOUND`。 |
+| 旧客户端（0.5.0 及更早） | `0.6.0` 及更新 | 不认识 `capabilities.harnessInstall` 与 `harness.install`，不会调用托管安装；既有方法、会话与挂载行为不变。 |
 
 ## 6. Host 内部相关协议（不经过客户端链路）
 
@@ -536,10 +584,10 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: "2.0"` 的一行一个 JSON；Host 的读取器会跳过 `Content-Length:` 行，但不支持真正的头部分帧）。单个输出帧上限 16 MiB（`ACP_REMOTE_MAX_FRAME_BYTES`），超过时 Host 记录日志、以 `EACP_PROTOCOL` 结束该会话的挂起请求并终止 Harness 进程树；无法解析的行被丢弃并限频写 `stderr`，不会让 Host 崩溃。
 
 - Host 发起的 ACP 请求：
-  - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}}, elicitation?:{form:{}}}`（仅当客户端在 `hello` 声明 `elicitation.form` 时带 `elicitation`），`clientInfo: {name:"acp-remote", version:"0.5.0"}`；
+  - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}}, elicitation?:{form:{}}}`（仅当客户端在 `hello` 声明 `elicitation.form` 时带 `elicitation`），`clientInfo: {name:"acp-remote", version:"0.6.0"}`；
   - `session/new`：`{cwd, mcpServers}`（`mcpServers` 里是本会话的 `acp_remote_a` HTTP 端点）；
   - `session/resume` 或 `session/load`（按 Harness 在 `agentCapabilities` 里声明的能力选择）。Host 在发请求前就设置 ACP 会话 id，`session/load` 在响应前重放的 `session/update` 历史事件会正常转发为 `session.event`；
-  - `session/prompt` 发送 `{sessionId, prompt:[...]}`，内容块见 §4.9。
+  - `session/prompt` 发送 `{sessionId, prompt:[...]}`，内容块见 §4.10。
   - `session/set_config_option`：`{sessionId, configId, value, type?}`；
   - `session/close`（关闭会话时发送并等待响应，3 秒超时；超时后继续终止进程树）。
 - Host 发出的 ACP 通知：`session/cancel`。
@@ -556,7 +604,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 
 ## 7. 给未来实现者
 
-- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + 完整 `capabilities`）、§4 的 16 个方法和 §2 的通知/RPC，客户端无需改动。其中 `harness.sync` 需要按 §4.3 实现严格校验、全量替换与 `~/.acp-remote/plugin-harnesses*` 落盘（含失败回滚），`hello`/`harness.list` 需合并插件注册表中的 Harness。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`supportsFormElicitation`、`normalizeElicitationContent`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
+- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + 完整 `capabilities`）、§4 的 17 个方法和 §2 的通知/RPC，客户端无需改动。其中 `harness.sync` 需要按 §4.3 实现严格校验、全量替换与 `~/.acp-remote/plugin-harnesses*` 落盘（含失败回滚），`hello`/`harness.list` 需合并插件注册表中的 Harness；`harness.install` 需要按 §4.4 实现包 spec 校验、无 shell 的 npm 本地前缀安装、托管目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`、PATH 前插与截断错误输出；命令型 Harness 的 `command` 还需支持 `$HOME`/`${HOME}`/前导 `~/` 展开。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`refreshManagedHarnessPath`、`supportsFormElicitation`、`normalizeElicitationContent`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
 - **客户端传输替换**：`electron/lib/transport.mjs` 定义了 `OpenSshConnection`（系统 `ssh`）和 `InProcessConnection`（本机子进程），`createConnection(profile, options)` 按 profile 选择；`HostAgent` 通过该连接启动 Host。换成 SSH 库或网关时，从这两个实现入手。注意：目前的服务器探测、Host 上传（`electron/lib/host-client.mjs` 的 `ensureHostScript`）和 `electron/lib/ssh.mjs` 的 `probeServer` 仍直接使用系统 `ssh`，接 Android/Web 时还需要把这些路径收进连接接口。
 - **Android / Web 客户端**：`clientCapabilities` 的 `platform` 可填新平台名；`mount` 按该平台是否有能力提供文件访问填 `true/false`；本版本 `fileService` 固定 `false`，阶段 3 的客户端 SFTP 服务上线后才可能为 `true`。Web 网关可以在浏览器与 Host 之间转发同一份换行 JSON 帧。
 - **阶段 3 的 `fileService`**：计划用客户端自带的 SFTP 服务（只监听 `127.0.0.1`）经现有 SSH 反向隧道给 B 的 `sshfs` 使用，替代 `sftp.installKey` + A 的 sshd；届时可新增能力字段/方法（需要升 `protocol`），不要改现有字段含义。
@@ -570,6 +618,8 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 **hello 和 capabilities**：见面先互相报一下“我是谁、我会什么”。Host 报 `protocol: 2` 和自己的能力，尤其是 `mount`（能不能挂载电脑 A 的目录）；客户端报自己的平台和是否支持挂载。界面和控制器只做双方都支持的事，做不到的就明确说明原因，而不是等操作到一半才失败。插件 Harness 同步不看能力位：连上后总是同步。
 
 **插件 Harness 同步（harness.sync）**：插件在电脑 A 上贡献 Harness 与自包含的适配器文件；客户端把当前所有已启用插件的完整清单发给每台已连接的 Host（`hello` 成功后总是发，不再检查旧的能力位）。Host 校验后把适配器文件放到自己的 `~/.acp-remote/plugin-harnesses/`，并用一份只含描述符（不含文件内容和密钥值）的注册表记住它们，之后 `hello`/`harness.list` 就会列出这些 `source: "plugin"` 的 Harness（Host 0.5.0 起不再有内置 Harness，也不再读 `harnesses.json`）。创建会话时，客户端才按 `secrets` 映射把插件密钥解析成环境变量，随 `session.create.env` 发过去；密钥值不会写进 Host 的注册表或文件。旧 Host 不支持这个约定，不是兼容目标：同步失败会记录在该连接的 `harnessSyncError` 里，连接本身不受影响，但不会出现插件 Harness。
+
+**Harness 托管安装（harness.install）**：有些 Harness 是 npm 上的命令行工具，装在电脑 A 上没用，必须装在真正运行 Harness 的 Host 上。Host 0.6.0 在 `hello` 里声明 `capabilities.harnessInstall: true`，客户端就可以请它在 Host 上执行 `npm install --prefix <托管目录> ...`，把包装进 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`；Host 会把该目录的 `node_modules/.bin` 前插到自己的 `PATH`，所以下一次发现 Harness 或启动会话时，新命令就像手装在机器上一样可用。安装包名会被严格校验，npm 直接启动、不经过 shell；失败时只把 npm 输出末尾的一小段告诉客户端，方便排查又不会刷屏。旧 Host 没有这个能力位，界面就退回手动安装指引。
 
 **为什么先发 `clientCapabilities`**：当前版本真正拍板的是客户端（它知道自己是 Windows 还是 Linux），所以 Host 暂时只需要声明自己的能力并接受客户端的声明。把字段先定下来，以后 Android/Web 或新 Host 就能直接使用，不用重改协议。
 

@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { Controller } from "../electron/lib/controller.mjs";
 import { closeSshControlMaster } from "../electron/lib/ssh.mjs";
 import { resolveCommandOnPath } from "../host/host.mjs";
+import { HARNESS_SETTINGS_ID } from "../electron/lib/plugin-protocol.mjs";
 import { findSshd, startSshd } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -36,7 +37,7 @@ const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 const OFFICIAL_HARNESS_PLUGINS = [
   {
     id: "official.harness-codex",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "codex",
       kind: "codex",
@@ -50,7 +51,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-claude",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "claude",
       kind: "claude",
@@ -64,7 +65,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-antigravity",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "antigravity",
       kind: "antigravity",
@@ -78,7 +79,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-gemini",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "gemini",
       kind: "gemini",
@@ -92,7 +93,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-qwen",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "qwen",
       kind: "qwen",
@@ -106,7 +107,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kimi",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "kimi",
       kind: "kimi",
@@ -120,7 +121,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-opencode",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "opencode",
       kind: "opencode",
@@ -134,7 +135,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cursor",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "cursor",
       kind: "cursor",
@@ -148,7 +149,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-copilot",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "copilot",
       kind: "copilot",
@@ -162,7 +163,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kiro",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "kiro",
       kind: "kiro",
@@ -176,7 +177,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-goose",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "goose",
       kind: "goose",
@@ -190,7 +191,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cline",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "cline",
       kind: "cline",
@@ -204,7 +205,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-auggie",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "auggie",
       kind: "auggie",
@@ -219,7 +220,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-mistral-vibe",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "mistral-vibe",
       kind: "mistral-vibe",
@@ -233,7 +234,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-factory-droid",
-    version: "0.1.0",
+    version: "0.2.0",
     harness: {
       id: "factory-droid",
       kind: "factory-droid",
@@ -251,7 +252,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.2.0",
+    version: "0.3.0",
     harness: {
       id: "dsh",
       kind: "dsh",
@@ -571,6 +572,10 @@ test("all 16 official harness plugins install from the built market and appear a
     assert.equal(plugin.enabled, true, expected.id);
     assert.deepEqual(plugin.harnessErrors, [], expected.id);
     assert.deepEqual(plugin.harnesses, [pluginHarnessMetadata(expected.harness)], expected.id);
+    assert.ok(
+      plugin.settings.some((setting) => setting.id === HARNESS_SETTINGS_ID),
+      `${expected.id} exposes the core Harness settings page`,
+    );
   }
 
   const contributions = controller.pluginManager.harnessContributions();
@@ -740,6 +745,25 @@ test("official harness stubs use PATH discovery and start with their declared ar
     assert.equal(harness.available, false, `${harnessId} is unavailable when ${command} is not on PATH`);
     assert.match(harness.error || "", new RegExp(`未找到命令 ${command}`), harnessId);
   }
+
+  // The missing-command state exposes install guidance and one-click install
+  // actions from the plugin's setup metadata (Host 0.6.0 advertises install).
+  const geminiSettings = await controller.renderPluginSettings(
+    "official.harness-gemini",
+    HARNESS_SETTINGS_ID,
+    {},
+  );
+  assert.equal(geminiSettings.ok, true, geminiSettings.error);
+  assert.ok(
+    geminiSettings.view.actions.some(
+      (action) => action.id === "install" || String(action.id).startsWith("install:"),
+    ),
+    "missing Gemini shows a one-click install action",
+  );
+  assert.ok(
+    JSON.stringify(geminiSettings.view).includes("@google/gemini-cli"),
+    "the settings page includes the plugin's npm package",
+  );
 
   // 2) Reconnect with only the stub directory on PATH: all 15 stub harnesses
   // become available while real dsh stays unavailable.

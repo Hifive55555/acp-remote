@@ -774,7 +774,7 @@ test("host discovery: only plugin-registry harnesses are listed; legacy custom h
   t.after(() => host.stop());
 
   const hello = await host.request("hello");
-  assert.equal(hello.hostVersion, "0.5.0");
+  assert.equal(hello.hostVersion, "0.6.0");
   assert.equal(
     Object.prototype.hasOwnProperty.call(hello.capabilities, "harnessSync"),
     false,

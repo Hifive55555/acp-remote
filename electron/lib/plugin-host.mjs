@@ -160,6 +160,12 @@ function normalizeHarnessContribution(contribution) {
   if (contribution.secrets !== undefined && contribution.secrets !== null) {
     normalized.secrets = cloneTransferable(contribution.secrets);
   }
+  // Optional setup/installation metadata is consumed by the core settings UI;
+  // it is validated there (not sent to the Host) so malformed metadata can be
+  // reported per harness without taking the plugin down.
+  if (contribution.setup !== undefined && contribution.setup !== null) {
+    normalized.setup = cloneTransferable(contribution.setup);
+  }
   if (hasAdapter) {
     const adapter = cloneTransferable(contribution.adapter);
     if (isPlainObject(adapter) && typeof adapter.entry === "string" && adapter.entry) {

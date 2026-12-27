@@ -165,4 +165,101 @@ export default {
     "会话标题已由用户或其他插件设置，插件不能覆盖",
   "No saved servers": "没有已保存的服务器",
   "Connection failed": "连接失败",
+
+  // Harness setup / launch settings
+  Unknown: "未知",
+  Offline: "离线",
+  Online: "在线",
+  Ready: "就绪",
+  Required: "必装",
+  Optional: "可选",
+  "Target Host": "目标 Host",
+  "Default command": "默认命令",
+  "Resolved command": "解析到的命令",
+  Version: "版本",
+  Status: "状态",
+  "Not synced on this Host": "此 Host 尚未同步该 Harness",
+  "Not available": "不可用",
+  "Launch settings": "启动设置",
+  Customized: "已自定义",
+  "Plugin defaults": "插件默认值",
+  "Managed tools directory": "托管安装目录",
+  "Harness status": "Harness 状态",
+  "Install CLI / ACP adapter": "安装 CLI / ACP 适配器",
+  "Install {label}": "安装 {label}",
+  Recheck: "重新检测",
+  "Installation docs": "安装文档",
+  "Reset launch settings": "恢复默认设置",
+  "Command path": "命令路径",
+  "Extra arguments": "附加参数",
+  "Environment variables": "环境变量",
+  "Save launch settings": "保存启动设置",
+  "Command path cannot exceed {max} characters": "命令路径不能超过 {max} 个字符",
+  "Command path must not contain NUL, CR, or LF characters":
+    "命令路径不能包含 NUL、CR 或 LF 字符",
+  "Extra arguments may contain at most {max} items (plugin defaults use {base})":
+    "附加参数最多 {max} 项（插件默认值已占用 {base} 项）",
+  "Each argument cannot exceed {max} characters": "每个参数不能超过 {max} 个字符",
+  "Invalid environment line: {line}": "环境变量行无效：{line}",
+  "Environment variable {key} cannot exceed {max} characters":
+    "环境变量 {key} 不能超过 {max} 个字符",
+  "Environment variable {key} is duplicated": "环境变量 {key} 重复",
+  "Environment variables may contain at most {max} items (plugin defaults use {base})":
+    "环境变量最多 {max} 项（插件默认值已占用 {base} 项）",
+  "Host is offline. You can still save launch settings; installation and detection require a connected Host.":
+    "目标 Host 当前离线。仍可保存启动设置；安装与检测需要先连接 Host。",
+  "The Host does not list this Harness yet. Run Recheck; if you just enabled or updated the plugin, reconnect the Host.":
+    "目标 Host 尚未列出此 Harness。请点击“重新检测”；如果刚启用或更新了插件，请重新连接 Host。",
+  "Harness sync failed: {error}": "Harness 同步失败：{error}",
+  "Command {command} was not found on {host}. Install the CLI/ACP adapter below, or enter a custom command path and save.":
+    "在 {host} 上未找到命令 {command}。请安装下面的 CLI/ACP 适配器，或填写自定义命令路径后保存。",
+  "Custom command {command} was not found on {host}. Fix it under Launch settings, or reset to the plugin defaults.":
+    "在 {host} 上未找到自定义命令 {command}。请在“启动设置”中修正，或恢复插件默认值。",
+  "This Host does not support one-click installation. Reconnect to update the Host, or run the install command manually.":
+    "当前 Host 不支持一键安装。请重新连接以更新 Host，或按下面的命令手动安装。",
+  "No installation guide is provided by this plugin. Install a CLI that provides {command} on the Host, or set a custom command path below.":
+    "该插件没有提供安装说明。请在 Host 上安装提供 {command} 的 CLI，或在下方填写自定义命令路径。",
+  "One-click install runs npm on {host} and installs packages under the ACP Remote managed tools directory. Only install packages you trust.":
+    "一键安装会在 {host} 上运行 npm，并将包安装到 ACP Remote 托管目录；请只安装你信任的包。",
+  "A custom command is set, so one-click install is hidden. Fix or reset the command path above, or install the component manually.":
+    "当前设置了自定义命令，因此不显示一键安装。请先修正或恢复上面的命令路径，或手动安装组件。",
+  "Install the following components on {host}, then click Recheck. Some components can also be installed in one click when the Host supports it.":
+    "请在 {host} 上安装以下组件，然后点击“重新检测”。Host 支持时，部分组件也可一键安装。",
+  "Install the following components on {host}, then click Recheck.":
+    "请在 {host} 上安装以下组件，然后点击“重新检测”。",
+  "Manual install command: {command}": "手动安装命令：{command}",
+  "One-click install uses the managed tools directory and does not modify the global npm prefix.":
+    "一键安装使用托管目录，不会修改全局 npm 前缀。",
+  "Values are stored in plaintext; do not put API keys or tokens here.":
+    "这些值会明文保存，请不要填写 API Key 或 Token。",
+  "Launch settings are stored in plaintext; do not put API keys or tokens here.":
+    "启动设置会明文保存在本机状态与 Host 注册表中，请不要填写 API Key 或 Token。",
+  "Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.":
+    "这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+  "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here.":
+    "每行一个 KEY=value；以 # 开头的行为注释。这些值会明文保存，请不要填写 API Key 或 Token。",
+  "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.":
+    "每行一个 KEY=value；以 # 开头的行为注释。这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+  "These settings apply only to {host}. Leave a field empty to use the plugin defaults.":
+    "这些设置只作用于 {host}；留空则使用插件默认值。",
+  "Resolved on the target Host. Enter a command name or full path (~ and $HOME are expanded); leave empty for the plugin default.":
+    "在目标 Host 上解析。可填写命令名或完整路径（支持 ~ 与 $HOME 展开）；留空使用插件默认值。",
+  "Resolved on the target Host. Enter a command name or path to an executable file (~ and $HOME are expanded); leave empty for the plugin default.":
+    "在目标 Host 上解析。可填写命令名或可执行文件的路径（支持 ~ 与 $HOME 展开）；留空使用插件默认值。",
+  "One argument per line; appended after the default arguments.":
+    "每行一个参数，追加在默认参数之后。",
+  "{plugin}: install the Harness CLI or ACP adapter and customize how it starts on each Host.":
+    "{plugin}：安装 Harness CLI 或 ACP 适配器，并自定义它在各 Host 上的启动方式。",
+  "Missing Host": "缺少 Host",
+  "Host is not connected": "Host 未连接",
+  "Package installation is not supported by this Host": "当前 Host 不支持包安装",
+  "Missing install component": "缺少安装组件",
+  "This component has no one-click installer": "该组件没有一键安装方式",
+  "Installation failed": "安装失败",
+  "Installation failed: {error}": "安装失败：{error}",
+  "The packages were installed, but refreshing the Harness list failed: {error}":
+    "包已安装，但刷新 Harness 列表失败：{error}",
+  "Unsupported Harness settings action": "不支持的 Harness 设置操作",
+  "Failed to sync Harness settings to the Host": "同步 Harness 设置到 Host 失败",
+  "This plugin does not provide a configurable Harness": "该插件没有可配置的 Harness",
 };

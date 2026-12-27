@@ -19,6 +19,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -101,6 +102,9 @@ const ZH_CN = {
     "插件 {pluginId} 的 Harness {id} 缺少适配器入口文件 {entry}，已跳过",
   "Plugin {pluginId} harness {id} is missing a command, skipped": "插件 {pluginId} 的 Harness {id} 缺少命令，已跳过",
   "Command not found: {command}": "未找到命令 {command}",
+  "Command is a directory, not an executable: {command}": "命令是目录，不是可执行文件：{command}",
+  "Command is not executable (missing execute permission): {command}":
+    "命令没有执行权限：{command}",
 
   "{label} must be an array of strings": "{label} 必须是字符串数组",
   "{label} must contain at most {max} items": "{label} 最多 {max} 项",
@@ -151,6 +155,20 @@ const ZH_CN = {
   "Duplicate harness id: {id}": "harness id 重复: {id}",
   "Duplicate harness kind: {kind}": "harness kind 重复: {kind}",
   "Failed to deploy plugin harnesses: {error}": "部署插件 Harness 失败: {error}",
+  "harness.install params must be an object": "harness.install 的 params 必须是对象",
+  "harness.install pluginId is invalid": "harness.install 的 pluginId 无效",
+  "harness.install harnessId is invalid": "harness.install 的 harnessId 无效",
+  "harness.install.packages must contain between {min} and {max} items":
+    "harness.install.packages 必须包含 {min} 到 {max} 项",
+  "harness.install.packages contains an invalid package spec: {spec}":
+    "harness.install.packages 包含无效的包名: {spec}",
+  "npm is not available on this Host; install Node.js/npm first":
+    "Host 上没有可用的 npm，请先安装 Node.js/npm",
+  "Failed to run npm ({command}): {error}": "无法运行 npm（{command}）: {error}",
+  "npm install timed out after {seconds} seconds": "npm install 在 {seconds} 秒后超时",
+  "npm install exited with code {code}": "npm install 退出码为 {code}",
+  "npm install was terminated by signal {signal}": "npm install 被信号 {signal} 终止",
+  "Failed to install Harness packages into {dir}: {detail}": "安装 Harness 依赖到 {dir} 失败: {detail}",
 
   "Mount point must be an absolute path": "挂载点必须是绝对路径",
   "Mount point must be inside ~/.acp-remote/workspaces": "挂载点必须位于 ~/.acp-remote/workspaces 内",
@@ -261,7 +279,7 @@ function t(key, vars) {
 }
 
 export const HOST_PROTOCOL = 2;
-export const HOST_VERSION = "0.5.0";
+export const HOST_VERSION = "0.6.0";
 
 // Protocol/behavior limits. Keep in sync with docs/protocol.md.
 const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
@@ -278,6 +296,13 @@ const MAX_PLUGIN_HARNESS_VERSION_CHARS = 200;
 const MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS = 200;
 const MAX_PLUGIN_SECRET_KEY_CHARS = 200;
 const MAX_PLUGIN_RELATIVE_PATH_CHARS = 200;
+const MAX_INSTALL_PACKAGES = 8;
+const MAX_INSTALL_PACKAGE_CHARS = 200;
+const NPM_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_NPM_OUTPUT_CHARS = 1024 * 1024;
+const MAX_NPM_ERROR_CHARS = 2000;
+const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
+const NPM_PACKAGE_VERSION_RE = /^[A-Za-z0-9^~<>=*][A-Za-z0-9._+~^<>=*-]*$/;
 const HARNESS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -310,6 +335,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     localExec: { shell: platform === "win32" ? "powershell" : "bash" },
     clientBridge: true,
     promptAttachments: true,
+    harnessInstall: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
   };
@@ -519,13 +545,21 @@ function pathextExtensions(env) {
  */
 export function resolveCommandOnPath(
   command,
-  { platform = process.platform, envPath = process.env.PATH || "", env = process.env, exists = existsSync, cwd = process.cwd() } = {},
+  {
+    platform = process.platform,
+    envPath = process.env.PATH || "",
+    env = process.env,
+    exists = existsSync,
+    isFile,
+    cwd = process.cwd(),
+  } = {},
 ) {
   if (typeof command !== "string" || !command) return null;
   const pathApi = pathApiFor(platform);
   const check = (candidate) => {
     try {
-      return Boolean(exists(candidate));
+      if (!exists(candidate)) return false;
+      return isFile ? Boolean(isFile(candidate)) : true;
     } catch {
       return false;
     }
@@ -726,8 +760,39 @@ async function terminateProcessTree(proc, { graceMs = KILL_GRACE_MS, platform = 
   await waitForExit(proc, 500);
 }
 
+/** A resolved command must be a regular executable file (not a directory). */
+function isExecutableCommandFile(candidate) {
+  try {
+    const stat = statSync(candidate);
+    if (!stat.isFile()) return false;
+    // Windows cannot express an executable bit; PATHEXT/extensions decide.
+    if (process.platform !== "win32" && (stat.mode & 0o111) === 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Explain why an explicit path command cannot be used, if it exists at all. */
+function pathCommandProblem(command) {
+  if (typeof command !== "string" || !command) return null;
+  if (!(command.includes("/") || command.includes("\\") || isAbsolute(command))) return null;
+  try {
+    const stat = statSync(resolve(command));
+    if (stat.isDirectory()) {
+      return t("Command is a directory, not an executable: {command}", { command });
+    }
+    if (process.platform !== "win32" && (stat.mode & 0o111) === 0) {
+      return t("Command is not executable (missing execute permission): {command}", { command });
+    }
+  } catch {
+    /* not found; use the generic message */
+  }
+  return null;
+}
+
 function whichSync(command) {
-  const resolved = resolveCommandOnPath(command);
+  const resolved = resolveCommandOnPath(command, { isFile: isExecutableCommandFile });
   if (resolved) return resolved;
   // Fall back to a login shell: npm/nix global bins often live on the profile
   // PATH, which a non-interactive SSH session may not include. Windows has no
@@ -740,7 +805,8 @@ function whichSync(command) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    return out.split("\n").pop() || null;
+    const candidate = out.split("\n").pop() || "";
+    return candidate && isExecutableCommandFile(candidate) ? candidate : null;
   } catch {
     try {
       const out = execFileSync("sh", ["-lc", `command -v ${shQuote(command)}`], {
@@ -748,12 +814,16 @@ function whichSync(command) {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }).trim();
-      return out.split("\n").pop() || null;
+      const candidate = out.split("\n").pop() || "";
+      return candidate && isExecutableCommandFile(candidate) ? candidate : null;
     } catch {
       return null;
     }
   }
 }
+
+/** Env keys loaded from ~/.acp-remote/env; excluded from npm child processes. */
+const hostEnvFileKeys = new Set();
 
 /** Optional KEY=VALUE env file: ~/.acp-remote/env (e.g. DEEPSEEK_API_KEY=...). */
 function loadEnvFile() {
@@ -772,7 +842,10 @@ function loadEnvFile() {
       ) {
         value = value.slice(1, -1);
       }
-      if (process.env[match[1]] === undefined) process.env[match[1]] = value;
+      if (process.env[match[1]] === undefined) {
+        process.env[match[1]] = value;
+        hostEnvFileKeys.add(match[1].toLowerCase());
+      }
     }
   } catch (error) {
     log("failed to read env file", error.message);
@@ -1054,7 +1127,10 @@ function discoverPluginHarnesses() {
         );
         continue;
       }
-      const target = whichSync(rawHarness.command);
+      // Command-type Harness paths may use $HOME/${HOME} or a leading ~/. Expand
+      // them before lookup; this is plain string substitution, never a shell.
+      const expandedCommand = expandHomePath(rawHarness.command);
+      const target = whichSync(expandedCommand);
       const available = Boolean(target);
       const versionArgs = declaredVersionArgs.length ? declaredVersionArgs : ["--version"];
       let version = declaredVersion;
@@ -1065,7 +1141,7 @@ function discoverPluginHarnesses() {
         name,
         source: "plugin",
         pluginId,
-        command: target || rawHarness.command,
+        command: target || expandedCommand,
         args: [...declaredArgs],
         available,
         version,
@@ -1073,7 +1149,11 @@ function discoverPluginHarnesses() {
         supportsOnlyA: Boolean(onlyA),
         versionArgs,
       };
-      if (!available) harness.error = t("Command not found: {command}", { command: rawHarness.command });
+      if (!available) {
+        harness.error =
+          pathCommandProblem(expandedCommand) ||
+          t("Command not found: {command}", { command: expandedCommand });
+      }
     }
     if (onlyA) harness.onlyA = onlyA;
     if (secrets) harness.secrets = secrets;
@@ -1132,7 +1212,12 @@ export function discoverHarnesses({ fresh = false } = {}) {
   if (!fresh && harnessDiscoveryCache && now - harnessDiscoveryCache.at < DISCOVERY_TTL_MS) {
     return cloneHarnessResult(harnessDiscoveryCache.result);
   }
-  if (fresh) toolProbeCache.clear();
+  if (fresh) {
+    // Pick up installs made outside harness.install (or on a previous run) and
+    // re-probe tools before refreshing the harness list.
+    refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
+    toolProbeCache.clear();
+  }
   const result = discoverPluginHarnesses();
   harnessDiscoveryCache = { at: now, result };
   return cloneHarnessResult(result);
@@ -1582,6 +1667,489 @@ function deployPluginHarnesses(entries) {
 }
 
 // ---------------------------------------------------------------------------
+// Managed Harness tools: npm packages installed into
+// ~/.acp-remote/harness-tools/<pluginId>/<harnessId>/ by harness.install.
+// Their node_modules/.bin directories are prepended to the Host PATH so
+// command-type plugin Harnesses (and AcpSession children, which inherit
+// process.env) can resolve newly installed CLIs.
+// ---------------------------------------------------------------------------
+
+const harnessToolsRootDir = () => join(homedir(), ".acp-remote", "harness-tools");
+
+/** Managed install directory for one plugin Harness (ids are pre-validated). */
+function harnessToolDir(pluginId, harnessId) {
+  return join(harnessToolsRootDir(), pluginId, harnessId);
+}
+
+function isManagedHarnessBinEntry(entry, rootDir, platform) {
+  const pathApi = pathApiFor(platform);
+  if (typeof entry !== "string" || !entry || !pathApi.isAbsolute(entry)) return false;
+  try {
+    let root = pathApi.resolve(rootDir);
+    let target = pathApi.resolve(entry);
+    if (platform === "win32") {
+      root = root.toLowerCase();
+      target = target.toLowerCase();
+    }
+    const rel = pathApi.relative(root, target);
+    if (!rel || rel.startsWith("..") || pathApi.isAbsolute(rel)) return false;
+    const parts = rel.split(pathApi.sep);
+    return (
+      parts.length === 4 &&
+      PLUGIN_ID_RE.test(parts[0]) &&
+      HARNESS_ID_RE.test(parts[1]) &&
+      parts[2] === "node_modules" &&
+      parts[3] === ".bin"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Existing <root>/<pluginId>/<harnessId>/node_modules/.bin directories,
+ * sorted. When `managedHarnessKeys` is provided (a Set of
+ * `${pluginId}/${harnessId}`), directories for harnesses that are no longer in
+ * the synced registry are left out; the files remain on disk.
+ */
+function listManagedHarnessBinDirs(rootDir = harnessToolsRootDir(), managedHarnessKeys = null) {
+  const found = [];
+  let pluginEntries;
+  try {
+    pluginEntries = readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return found;
+  }
+  for (const pluginEntry of pluginEntries) {
+    if (!pluginEntry.isDirectory() || !PLUGIN_ID_RE.test(pluginEntry.name)) continue;
+    const pluginDir = join(rootDir, pluginEntry.name);
+    let harnessEntries;
+    try {
+      harnessEntries = readdirSync(pluginDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const harnessEntry of harnessEntries) {
+      if (!harnessEntry.isDirectory() || !HARNESS_ID_RE.test(harnessEntry.name)) continue;
+      if (
+        managedHarnessKeys &&
+        !managedHarnessKeys.has(`${pluginEntry.name}/${harnessEntry.name}`)
+      ) {
+        continue;
+      }
+      const binDir = join(pluginDir, harnessEntry.name, "node_modules", ".bin");
+      try {
+        if (statSync(binDir).isDirectory()) found.push(binDir);
+      } catch {
+        /* not installed yet */
+      }
+    }
+  }
+  found.sort();
+  return found;
+}
+
+/**
+ * Managed bin dirs may only be prepended for harnesses that are still in the
+ * Host's synced plugin-harness registry. A disabled/uninstalled plugin must not
+ * keep shadowing system commands (or leak stale installs) through the Host PATH.
+ */
+function registeredManagedHarnessKeys() {
+  const keys = new Set();
+  const registry = readPluginHarnessRegistry();
+  for (const entry of registry.entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const pluginId = entry.pluginId;
+    const harnessId = entry.harness?.id;
+    if (typeof pluginId === "string" && typeof harnessId === "string") {
+      keys.add(`${pluginId}/${harnessId}`);
+    }
+  }
+  return keys;
+}
+
+function findPathEnvKey(env, platform) {
+  if (platform !== "win32") return "PATH";
+  return Object.keys(env).find((key) => key.toLowerCase() === "path") || "Path";
+}
+
+/**
+ * Rebuild the Host PATH with managed Harness bin directories prepended. Any
+ * stale managed entries (under the tools root, or from a previous refresh) are
+ * removed first, so repeated calls neither duplicate entries nor keep removed
+ * installs. Windows uses ";" and honors an existing "Path"/"PATH" key.
+ */
+export function refreshManagedHarnessPath({
+  env = process.env,
+  platform = process.platform,
+  rootDir = harnessToolsRootDir(),
+  managedBinDirs,
+  managedHarnessKeys = null,
+} = {}) {
+  const current = (managedBinDirs ?? listManagedHarnessBinDirs(rootDir, managedHarnessKeys)).filter(
+    (entry) => typeof entry === "string" && entry,
+  );
+  const sep = platform === "win32" ? ";" : ":";
+  const key = findPathEnvKey(env, platform);
+  const raw = typeof env[key] === "string" ? env[key] : "";
+  const existing = raw ? raw.split(sep) : [];
+  const kept = existing.filter((entry) => entry && !isManagedHarnessBinEntry(entry, rootDir, platform));
+  const next = [...new Set(current), ...kept];
+  // Leave an unset PATH alone when there are no managed tools to add.
+  if (!raw && current.length === 0) return current;
+  const joined = next.join(sep);
+  if (env[key] !== joined) env[key] = joined;
+  return current;
+}
+
+function isValidNpmPackageSpec(spec) {
+  if (typeof spec !== "string" || !spec || spec.length > MAX_INSTALL_PACKAGE_CHARS) return false;
+  // No whitespace/control characters, paths, URLs or option-looking specs.
+  if (/[\s\x00-\x1f\x7f]/.test(spec) || spec.includes("\\") || spec.includes("://")) return false;
+  if (/^[-.~\/]/.test(spec)) return false;
+  let name = spec;
+  let version = null;
+  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  if (at !== -1) {
+    name = spec.slice(0, at);
+    version = spec.slice(at + 1);
+  }
+  if (!NPM_PACKAGE_NAME_RE.test(name)) return false;
+  if (version !== null && !NPM_PACKAGE_VERSION_RE.test(version)) return false;
+  return true;
+}
+
+function validateHarnessInstallParams(params) {
+  if (!isPlainObject(params)) throw acpError("EINVAL", t("harness.install params must be an object"));
+  const { pluginId, harnessId, packages } = params;
+  if (typeof pluginId !== "string" || !PLUGIN_ID_RE.test(pluginId)) {
+    throw acpError("EINVAL", t("harness.install pluginId is invalid"));
+  }
+  if (typeof harnessId !== "string" || !HARNESS_ID_RE.test(harnessId)) {
+    throw acpError("EINVAL", t("harness.install harnessId is invalid"));
+  }
+  if (!Array.isArray(packages)) {
+    throw acpError(
+      "EINVAL",
+      t("{label} must be an array of strings", { label: "harness.install.packages" }),
+    );
+  }
+  if (packages.length < 1 || packages.length > MAX_INSTALL_PACKAGES) {
+    throw acpError(
+      "EINVAL",
+      t("harness.install.packages must contain between {min} and {max} items", {
+        min: 1,
+        max: MAX_INSTALL_PACKAGES,
+      }),
+    );
+  }
+  const normalized = [];
+  for (const spec of packages) {
+    if (typeof spec !== "string") {
+      throw acpError("EINVAL", t("Each entry of {label} must be a string", { label: "harness.install.packages" }));
+    }
+    if (spec.length > MAX_INSTALL_PACKAGE_CHARS) {
+      throw acpError(
+        "EINVAL",
+        t("Each entry of {label} must be at most {max} characters", {
+          label: "harness.install.packages",
+          max: MAX_INSTALL_PACKAGE_CHARS,
+        }),
+      );
+    }
+    if (!isValidNpmPackageSpec(spec)) {
+      throw acpError(
+        "EINVAL",
+        t("harness.install.packages contains an invalid package spec: {spec}", { spec }),
+      );
+    }
+    normalized.push(spec);
+  }
+  return { pluginId, harnessId, packages: normalized };
+}
+
+// npm child processes get a minimal allowlisted environment: no API keys or
+// other secrets from ~/.acp-remote/env (or arbitrary exported Host variables).
+// Only paths, home/temp dirs, proxies, CA settings, Node/Nix/npm config and
+// platform basics are forwarded. Error output is additionally redacted below.
+const NPM_ENV_ALLOWED_KEYS = new Set([
+  "path",
+  "home",
+  "userprofile",
+  "homedrive",
+  "homepath",
+  "appdata",
+  "localappdata",
+  "temp",
+  "tmp",
+  "tmpdir",
+  "systemroot",
+  "windir",
+  "comspec",
+  "pathext",
+  "os",
+  "processor_architecture",
+  "processor_architew6432",
+  "number_of_processors",
+  "programfiles",
+  "programfiles(x86)",
+  "commonprogramfiles",
+  "commonprogramfiles(x86)",
+  "programdata",
+  "user",
+  "username",
+  "logname",
+  "shell",
+  "pwd",
+  "shlvl",
+  "term",
+  "colorterm",
+  "lang",
+  "lc_all",
+  "lc_ctype",
+  "ci",
+  "no_color",
+  "force_color",
+  "node_options",
+  "node_path",
+  "node_extra_ca_certs",
+  "node_tls_reject_unauthorized",
+  "node_use_env_proxy",
+  "ssl_cert_file",
+  "ssl_cert_dir",
+  "curl_ca_bundle",
+  "requests_ca_bundle",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "socks_proxy",
+  "ftp_proxy",
+]);
+
+const NPM_ENV_ALLOWED_PREFIXES = ["npm_config_", "nvm_", "nix_", "lc_", "xdg_"];
+
+function isAllowedNpmEnvKey(key) {
+  const lower = key.toLowerCase();
+  if (NPM_ENV_ALLOWED_KEYS.has(lower)) return true;
+  return NPM_ENV_ALLOWED_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+/**
+ * Build the environment for an npm install. The directory containing the
+ * resolved npm executable is prepended to PATH so `#!/usr/bin/env node` shims
+ * still find their Node when npm was located through a login-shell fallback.
+ */
+function npmInstallEnv(npm) {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === "string" && isAllowedNpmEnvKey(key)) env[key] = value;
+  }
+  const pathKey = findPathEnvKey(env, process.platform);
+  const sep = process.platform === "win32" ? ";" : ":";
+  const npmDir = dirname(npm);
+  const entries = (env[pathKey] || "").split(sep).filter(Boolean);
+  if (!entries.includes(npmDir)) entries.unshift(npmDir);
+  env[pathKey] = entries.join(sep);
+  return env;
+}
+
+/** Values that must never be echoed in npm error tails. */
+function npmSecretValues() {
+  const values = new Set();
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value !== "string" || value.length < 6) continue;
+    const lower = key.toLowerCase();
+    const isSecretName = /(?:key|token|secret|passw|credential|auth|cookie)/i.test(key);
+    if (hostEnvFileKeys.has(lower) || isSecretName) values.add(value);
+  }
+  return [...values].sort((a, b) => b.length - a.length);
+}
+
+function redactSecrets(text, secrets) {
+  let out = String(text || "");
+  for (const secret of secrets) {
+    if (!secret || secret.length < 6) continue;
+    out = out.split(secret).join("[redacted]");
+  }
+  return out;
+}
+
+const ANSI_ESCAPE_RE = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g;
+
+function stripAnsiOutput(text) {
+  return String(text || "")
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(/\r\n?/g, "\n");
+}
+
+/** Last ~2000 characters of sanitized/redacted npm output for error messages. */
+function npmOutputTail(stdout, stderr, secrets = []) {
+  const combined = [stdout, stderr].filter((part) => typeof part === "string" && part).join("\n");
+  const cleaned = stripAnsiOutput(redactSecrets(combined, secrets)).trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= MAX_NPM_ERROR_CHARS) return cleaned;
+  return `…${cleaned.slice(-(MAX_NPM_ERROR_CHARS - 1))}`;
+}
+
+/**
+ * Run npm with captured output, a hard timeout and a bounded output buffer.
+ * Uses buildSpawnSpec + spawn without a shell; on timeout the whole process
+ * tree is terminated. Keeps the tail of stdout/stderr so failures can include
+ * the useful end of npm's diagnostics without unbounded memory use.
+ */
+function runNpmInstall(command, args, { cwd, timeoutMs, env = process.env } = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const spec = buildSpawnSpec(command, args);
+    const detached = process.platform !== "win32";
+    let child;
+    try {
+      child = spawn(spec.file, spec.args, {
+        cwd,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
+        detached,
+      });
+    } catch (error) {
+      rejectPromise(error);
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+    let fallbackTimer = null;
+    const append = (current, chunk) => {
+      const next = current + chunk;
+      return next.length > MAX_NPM_OUTPUT_CHARS ? next.slice(-MAX_NPM_OUTPUT_CHARS) : next;
+    };
+    const finish = (error, outcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(fallbackTimer);
+      if (error) rejectPromise(error);
+      else resolvePromise(outcome);
+    };
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk) => {
+      stdout = append(stdout, chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr = append(stderr, chunk);
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code, signal) => finish(null, { code, signal, stdout, stderr, timedOut }));
+    timer = setTimeout(() => {
+      timedOut = true;
+      Promise.resolve(terminateProcessTree(child, { detached }))
+        .catch(() => {})
+        .finally(() => {
+          if (settled) return;
+          // Settle even if the close event is lost after the tree is killed.
+          fallbackTimer = setTimeout(
+            () => finish(null, { code: child.exitCode, signal: child.signalCode, stdout, stderr, timedOut: true }),
+            1000,
+          );
+        });
+    }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+async function installHarnessPackages(params) {
+  const { pluginId, harnessId, packages } = validateHarnessInstallParams(params);
+  const npm = whichSync("npm");
+  if (!npm) {
+    throw acpError(
+      "EUNSUPPORTED",
+      t("npm is not available on this Host; install Node.js/npm first"),
+    );
+  }
+  const npmEnv = npmInstallEnv(npm);
+  const npmSecrets = npmSecretValues();
+  const dir = harnessToolDir(pluginId, harnessId);
+  const existedBefore = existsSync(dir);
+  // A failed first install must not leave a partial node_modules/.bin behind
+  // for PATH discovery. If a previous successful install exists, keep it so a
+  // failed update does not wipe a working CLI.
+  const cleanupFreshDir = () => {
+    if (existedBefore) return;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* best effort */
+    }
+  };
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    cleanupFreshDir();
+    throw acpError(
+      "EINTERNAL",
+      t("Failed to install Harness packages into {dir}: {detail}", {
+        dir,
+        detail: error?.message || String(error),
+      }),
+    );
+  }
+  const args = ["install", "--prefix", dir, "--no-audit", "--no-fund", "--loglevel=error", ...packages];
+  let outcome;
+  try {
+    outcome = await runNpmInstall(npm, args, {
+      cwd: dir,
+      timeoutMs: NPM_INSTALL_TIMEOUT_MS,
+      env: npmEnv,
+    });
+  } catch (error) {
+    cleanupFreshDir();
+    throw acpError(
+      "EINTERNAL",
+      t("Failed to install Harness packages into {dir}: {detail}", {
+        dir,
+        detail: t("Failed to run npm ({command}): {error}", {
+          command: npm,
+          error: redactSecrets(error?.message || String(error), npmSecrets),
+        }),
+      }),
+    );
+  }
+  if (outcome.timedOut || outcome.code !== 0) {
+    const detail = [];
+    if (outcome.timedOut) {
+      detail.push(
+        t("npm install timed out after {seconds} seconds", {
+          seconds: Math.round(NPM_INSTALL_TIMEOUT_MS / 1000),
+        }),
+      );
+    } else if (outcome.signal) {
+      detail.push(t("npm install was terminated by signal {signal}", { signal: outcome.signal }));
+    } else {
+      detail.push(t("npm install exited with code {code}", { code: outcome.code }));
+    }
+    const tail = npmOutputTail(outcome.stdout, outcome.stderr, npmSecrets);
+    if (tail) detail.push(tail);
+    cleanupFreshDir();
+    throw acpError(
+      "EINTERNAL",
+      t("Failed to install Harness packages into {dir}: {detail}", { dir, detail: detail.join("\n") }),
+    );
+  }
+  // Make the new node_modules/.bin visible to discovery/version probes and to
+  // AcpSession children (they inherit process.env), then drop both caches.
+  const managedKeys = registeredManagedHarnessKeys();
+  managedKeys.add(`${pluginId}/${harnessId}`);
+  refreshManagedHarnessPath({ managedHarnessKeys: managedKeys });
+  harnessDiscoveryCache = null;
+  toolProbeCache.clear();
+  return { ok: true, dir, packages: [...packages] };
+}
+
+// ---------------------------------------------------------------------------
 // Environment restriction: "only A" hides the harness's native tools on B so
 // the model can only act through the computer-A bridge. Harnesses advertise
 // their strategy through onlyA.args/onlyA.env; DSH's strategy references the
@@ -1625,6 +2193,21 @@ function ensureOnlyAPatchFile() {
   }
   onlyAPatchFile = file;
   return file;
+}
+
+/**
+ * Expand `$HOME` / `${HOME}` and a leading `~/` (or `~\`) in a command path to
+ * the Host home directory. Only those forms are substituted; nothing is passed
+ * to a shell, so globbing, command substitution and other variables are
+ * untouched.
+ */
+function expandHomePath(value) {
+  const home = homedir();
+  let expanded = value.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, () => home);
+  if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+    expanded = home + expanded.slice(1);
+  }
+  return expanded;
 }
 
 /**
@@ -2127,6 +2710,8 @@ class AcpSession {
   }
 
   start() {
+    // process.env carries the managed harness-tools .bin dirs (refreshed at
+    // startup and after harness.install), so installed CLIs resolve here too.
     const env = { ...process.env, ...(this.harness.env || {}) };
     const spec = buildSpawnSpec(this.harness.command, this.harness.args || []);
     // POSIX: detached puts the harness in its own process group so the whole
@@ -3197,8 +3782,18 @@ async function handleRequest(msg) {
         // the previously synced state in place.
         const entries = validatePluginHarnessSync(params);
         deployPluginHarnesses(entries);
+        // Keep managed .bin dirs limited to the harnesses in the new registry.
+        refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
         harnessDiscoveryCache = null;
         send({ id, result: { ok: true, harnesses: entries.map((entry) => entry.harness.id) } });
+        return;
+      }
+      case "harness.install": {
+        // Install npm packages for one plugin Harness into the managed tools
+        // directory, then prepend its node_modules/.bin to the Host PATH and
+        // invalidate discovery caches so the next harness.list sees it.
+        const result = await installHarnessPackages(params);
+        send({ id, result });
         return;
       }
       case "workspace.list": {
@@ -3682,6 +4277,9 @@ function handleIncomingLine(rawLine) {
 }
 
 function main() {
+  // Managed npm-installed Harness CLIs must be on PATH before discovery and
+  // before AcpSession children inherit process.env.
+  refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
   outboxBackpressureHandler = (paused) => {
     try {
       if (paused) process.stdin.pause();

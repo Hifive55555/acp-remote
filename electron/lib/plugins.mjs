@@ -24,17 +24,27 @@ import {
   HARNESS_ENV_NAME_RE,
   HARNESS_ID_RE,
   HARNESS_SECRET_KEY_RE,
+  HARNESS_SETTINGS_ID,
+  HARNESS_SETUP_COMPONENT_ID_RE,
   MAX_HARNESS_ARGS,
   MAX_HARNESS_ARG_CHARS,
   MAX_HARNESS_CONNECTION_ID_CHARS,
   MAX_HARNESS_ENV_ENTRIES,
   MAX_HARNESS_NAME_CHARS,
   MAX_HARNESS_PATH_CHARS,
+  MAX_HARNESS_SETUP_COMMAND_CHARS,
+  MAX_HARNESS_SETUP_DESCRIPTION_CHARS,
+  MAX_HARNESS_SETUP_DOCS_CHARS,
+  MAX_HARNESS_SETUP_INSTALL_COMPONENTS,
+  MAX_HARNESS_SETUP_INSTALL_PACKAGES,
+  MAX_HARNESS_SETUP_LABEL_CHARS,
+  MAX_HARNESS_SETUP_PACKAGE_CHARS,
   MAX_HARNESS_VERSION_CHARS,
   MAX_PLUGIN_HARNESSES,
   MAX_PLUGIN_HARNESS_FILES,
   MAX_PLUGIN_HARNESS_FILE_BYTES,
   MAX_PLUGIN_HARNESS_TOTAL_BYTES,
+  NPM_PACKAGE_SPEC_RE,
   PLUGIN_API_VERSION,
   PLUGIN_EVENT_SET,
 } from "./plugin-protocol.mjs";
@@ -242,6 +252,245 @@ function normalizeHarnessSecrets(value) {
     assignOwn(out, key, entry);
   }
   return { ok: true, value: out };
+}
+
+function isHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validate the optional `setup` metadata that plugins attach to a Harness
+ * contribution. It drives the core-rendered installation guide and is never
+ * sent to a Host, so it is intentionally kept separate from the synced
+ * descriptor.
+ */
+export function normalizeHarnessSetup(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (!isPlainObject(raw)) return { ok: false, error: t("setup must be an object") };
+  const setup = {};
+
+  if (raw.docs !== undefined && raw.docs !== null) {
+    if (typeof raw.docs !== "string") {
+      return { ok: false, error: t("setup.docs must be a string") };
+    }
+    const docs = raw.docs.trim();
+    if (docs) {
+      if (docs.length > MAX_HARNESS_SETUP_DOCS_CHARS) {
+        return {
+          ok: false,
+          error: t("setup.docs cannot exceed {max} characters (currently {current})", {
+            max: MAX_HARNESS_SETUP_DOCS_CHARS,
+            current: docs.length,
+          }),
+        };
+      }
+      if (!isHttpUrl(docs)) {
+        return { ok: false, error: t("setup.docs must be an http(s) URL") };
+      }
+      setup.docs = docs;
+    }
+  }
+
+  if (raw.envHint !== undefined && raw.envHint !== null) {
+    if (typeof raw.envHint !== "string") {
+      return { ok: false, error: t("setup.envHint must be a string") };
+    }
+    const envHint = raw.envHint.trim();
+    if (envHint) {
+      if (envHint.length > MAX_HARNESS_SETUP_DESCRIPTION_CHARS) {
+        return {
+          ok: false,
+          error: t("setup.envHint cannot exceed {max} characters (currently {current})", {
+            max: MAX_HARNESS_SETUP_DESCRIPTION_CHARS,
+            current: envHint.length,
+          }),
+        };
+      }
+      setup.envHint = envHint;
+    }
+  }
+
+  if (raw.install !== undefined && raw.install !== null) {
+    if (!Array.isArray(raw.install)) {
+      return { ok: false, error: t("setup.install must be an array") };
+    }
+    if (raw.install.length > MAX_HARNESS_SETUP_INSTALL_COMPONENTS) {
+      return {
+        ok: false,
+        error: t("setup.install may contain at most {max} items (currently {current})", {
+          max: MAX_HARNESS_SETUP_INSTALL_COMPONENTS,
+          current: raw.install.length,
+        }),
+      };
+    }
+    const ids = new Set();
+    const install = [];
+    for (let index = 0; index < raw.install.length; index += 1) {
+      const item = raw.install[index];
+      if (!isPlainObject(item)) {
+        return { ok: false, error: t("setup.install[{index}] must be an object", { index }) };
+      }
+      if (typeof item.id !== "string" || !HARNESS_SETUP_COMPONENT_ID_RE.test(item.id)) {
+        return {
+          ok: false,
+          error: t("setup.install[{index}].id is invalid: {id} (must match {pattern})", {
+            index,
+            id: JSON.stringify(item.id),
+            pattern: HARNESS_SETUP_COMPONENT_ID_RE,
+          }),
+        };
+      }
+      if (ids.has(item.id)) {
+        return { ok: false, error: t("Duplicate setup.install id: {id}", { id: item.id }) };
+      }
+      ids.add(item.id);
+      if (typeof item.label !== "string" || !item.label.trim()) {
+        return {
+          ok: false,
+          error: t("setup.install[{index}].label must be a non-empty string", { index }),
+        };
+      }
+      const label = item.label.trim();
+      if (label.length > MAX_HARNESS_SETUP_LABEL_CHARS) {
+        return {
+          ok: false,
+          error: t("setup.install[{index}].label cannot exceed {max} characters", {
+            index,
+            max: MAX_HARNESS_SETUP_LABEL_CHARS,
+          }),
+        };
+      }
+      const component = { id: item.id, label, required: true };
+      if (item.description !== undefined && item.description !== null) {
+        if (typeof item.description !== "string") {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].description must be a string", { index }),
+          };
+        }
+        const description = item.description.trim();
+        if (description) {
+          if (description.length > MAX_HARNESS_SETUP_DESCRIPTION_CHARS) {
+            return {
+              ok: false,
+              error: t("setup.install[{index}].description cannot exceed {max} characters", {
+                index,
+                max: MAX_HARNESS_SETUP_DESCRIPTION_CHARS,
+              }),
+            };
+          }
+          component.description = description;
+        }
+      }
+      if (item.required !== undefined && item.required !== null) {
+        if (typeof item.required !== "boolean") {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].required must be a boolean", { index }),
+          };
+        }
+        component.required = item.required;
+      }
+      for (const field of ["command", "windowsCommand"]) {
+        const value = item[field];
+        if (value === undefined || value === null) continue;
+        if (typeof value !== "string") {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].{field} must be a string", { index, field }),
+          };
+        }
+        const command = value.trim();
+        if (!command) continue;
+        if (command.length > MAX_HARNESS_SETUP_COMMAND_CHARS) {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].{field} cannot exceed {max} characters", {
+              index,
+              field,
+              max: MAX_HARNESS_SETUP_COMMAND_CHARS,
+            }),
+          };
+        }
+        if (/[\0\r\n]/.test(command)) {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].{field} must not contain NUL, CR, or LF characters", {
+              index,
+              field,
+            }),
+          };
+        }
+        component[field] = command;
+      }
+      if (item.packages !== undefined && item.packages !== null) {
+        if (!Array.isArray(item.packages)) {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].packages must be an array of strings", { index }),
+          };
+        }
+        if (item.packages.length > MAX_HARNESS_SETUP_INSTALL_PACKAGES) {
+          return {
+            ok: false,
+            error: t(
+              "setup.install[{index}].packages may contain at most {max} items (currently {current})",
+              { index, max: MAX_HARNESS_SETUP_INSTALL_PACKAGES, current: item.packages.length },
+            ),
+          };
+        }
+        const packages = [];
+        const seenPackages = new Set();
+        for (let packageIndex = 0; packageIndex < item.packages.length; packageIndex += 1) {
+          const value = item.packages[packageIndex];
+          if (typeof value !== "string" || !value.trim()) {
+            return {
+              ok: false,
+              error: t("setup.install[{index}].packages[{packageIndex}] must be a non-empty string", {
+                index,
+                packageIndex,
+              }),
+            };
+          }
+          const spec = value.trim();
+          if (
+            spec.length > MAX_HARNESS_SETUP_PACKAGE_CHARS ||
+            !NPM_PACKAGE_SPEC_RE.test(spec)
+          ) {
+            return {
+              ok: false,
+              error: t(
+                "setup.install[{index}].packages[{packageIndex}] is not a valid npm package spec: {value}",
+                { index, packageIndex, value: JSON.stringify(value) },
+              ),
+            };
+          }
+          if (seenPackages.has(spec)) {
+            return {
+              ok: false,
+              error: t("setup.install[{index}].packages has duplicate package: {value}", {
+                index,
+                value: spec,
+              }),
+            };
+          }
+          seenPackages.add(spec);
+          packages.push(spec);
+        }
+        if (packages.length) component.packages = packages;
+      }
+      install.push(component);
+    }
+    if (install.length) setup.install = install;
+  }
+
+  if (!setup.docs && !setup.envHint && !setup.install) return { ok: true, value: undefined };
+  return { ok: true, value: setup };
 }
 
 /**
@@ -546,12 +795,18 @@ export function normalizePluginHarness(plugin, raw) {
   if (onlyA) harness.onlyA = onlyA;
   if (adapter) harness.adapter = adapter;
   if (secrets) harness.secrets = secrets;
+  const setupResult = normalizeHarnessSetup(raw.setup);
+  if (!setupResult.ok) return failOne(setupResult.error);
+  if (setupResult.value) harness.setup = setupResult.value;
   return { ok: true, harness, files };
 }
 
 /** Deep-enough copy of a public harness descriptor returned to the controller. */
 function cloneHarnessDescriptor(harness) {
   const clone = { ...harness };
+  // Setup metadata stays on the client (settings UI); only the launch
+  // descriptor is synced to a Host.
+  delete clone.setup;
   clone.args = [...(harness.args || [])];
   if (Array.isArray(harness.versionArgs)) clone.versionArgs = [...harness.versionArgs];
   if (harness.env) clone.env = { ...harness.env };
@@ -984,32 +1239,85 @@ export class PluginManager {
   }
 
   list() {
-    return this.plugins.map((plugin) => ({
-      id: plugin.id,
-      name: plugin.name,
-      version: plugin.version,
-      description: plugin.description,
-      source: plugin.source,
-      dir: plugin.dir,
-      apiVersion: plugin.apiVersion,
-      permissions: [...(plugin.permissions || [])],
-      enabled: plugin.enabled,
-      panels: (plugin.panels || []).map((panel) => ({ ...panel })),
-      sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
-      connections: (plugin.connections || []).map((item) => ({ ...item })),
-      settings: (plugin.settings || []).map((item) => ({ ...item })),
-      harnesses: (plugin.harnesses || []).map((harness) => ({
-        id: harness.id,
-        kind: harness.kind,
-        name: harness.name,
-        supportsOnlyA: Boolean(harness.supportsOnlyA),
-        adapter: Boolean(harness.adapter),
-      })),
-      harnessErrors: [...(plugin.harnessErrors || [])],
-      valid: plugin.valid,
-      status: plugin.status,
-      error: plugin.error,
-    }));
+    return this.plugins.map((plugin) => {
+      const hasCommandHarness = (plugin.harnesses || []).some(
+        (harness) => harness && !harness.adapter,
+      );
+      const settings = (plugin.settings || [])
+        .filter((item) => item.id !== HARNESS_SETTINGS_ID)
+        .map((item) => ({ ...item }));
+      if (hasCommandHarness) {
+        settings.push({
+          id: HARNESS_SETTINGS_ID,
+          title: t("Harness setup"),
+          description: t("Install the Harness CLI or ACP adapter and customize its launch settings."),
+        });
+      }
+      return {
+        id: plugin.id,
+        name: plugin.name,
+        version: plugin.version,
+        description: plugin.description,
+        source: plugin.source,
+        dir: plugin.dir,
+        apiVersion: plugin.apiVersion,
+        permissions: [...(plugin.permissions || [])],
+        enabled: plugin.enabled,
+        panels: (plugin.panels || []).map((panel) => ({ ...panel })),
+        sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
+        connections: (plugin.connections || []).map((item) => ({ ...item })),
+        settings,
+        harnesses: (plugin.harnesses || []).map((harness) => ({
+          id: harness.id,
+          kind: harness.kind,
+          name: harness.name,
+          supportsOnlyA: Boolean(harness.supportsOnlyA),
+          adapter: Boolean(harness.adapter),
+        })),
+        harnessErrors: [...(plugin.harnessErrors || [])],
+        valid: plugin.valid,
+        status: plugin.status,
+        error: plugin.error,
+      };
+    });
+  }
+
+  /**
+   * Core-facing Harness details for the built-in setup/settings page. Unlike
+   * `list()` this carries command/args/env and the optional `setup` metadata,
+   * but only for command-type harnesses (adapter harnesses are managed by
+   * their own plugins).
+   */
+  harnessSettingsContext(pluginId) {
+    const plugin = this.plugins.find((item) => item.id === pluginId) || null;
+    if (!plugin) return null;
+    const active = plugin.status === "active";
+    return {
+      plugin: {
+        id: plugin.id,
+        name: plugin.name,
+        version: plugin.version,
+        description: plugin.description,
+        status: plugin.status,
+        error: plugin.error || null,
+      },
+      harnesses: active
+        ? (plugin.harnesses || [])
+            .filter((harness) => harness && !harness.adapter)
+            .map((harness) => ({
+              id: harness.id,
+              kind: harness.kind,
+              name: harness.name,
+              description: harness.description || "",
+              command: harness.command,
+              args: [...(harness.args || [])],
+              versionArgs: [...(harness.versionArgs || [])],
+              env: harness.env ? { ...harness.env } : undefined,
+              supportsOnlyA: Boolean(harness.supportsOnlyA),
+              setup: harness.setup || null,
+            }))
+        : [],
+    };
   }
 
   load() {
