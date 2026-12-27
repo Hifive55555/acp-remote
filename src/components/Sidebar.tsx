@@ -8,7 +8,6 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  PanelRightOpen,
   Pencil,
   Plus,
   RefreshCw,
@@ -386,7 +385,6 @@ export function Sidebar({
   onToast,
   width,
   panelWidth,
-  onOpenPreview,
   collapsed,
   autoCollapsed,
   expandable,
@@ -412,7 +410,6 @@ export function Sidebar({
   width: number;
   /** Width of the expanded panel, including full-width narrow mode. */
   panelWidth: number;
-  onOpenPreview?: () => void;
   /** Whether the left sidebar is collapsed (manually or to preserve the center). */
   collapsed: boolean;
   /** Collapsed automatically because the window does not fit both sidebars. */
@@ -595,17 +592,6 @@ export function Sidebar({
             </div>
           </div>
           <div className="sidebar-head-actions">
-            {onOpenPreview ? (
-              <button
-                type="button"
-                className="icon-btn sidebar-switch-btn"
-                title={t("Open File Preview")}
-                aria-label={t("Open File Preview")}
-                onClick={onOpenPreview}
-              >
-                <PanelRightOpen size={15} />
-              </button>
-            ) : null}
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"

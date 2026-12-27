@@ -8,7 +8,6 @@ import {
   Folder,
   FolderOpen,
   Info,
-  PanelLeftOpen,
   PanelRightClose,
   RefreshCw,
 } from "lucide-react";
@@ -111,7 +110,6 @@ export function PreviewSidebar({
   onWidthChange,
   onClose,
   fullscreen,
-  onOpenLeft,
   openFileRequest,
   onOpenFileRequestHandled,
 }: {
@@ -124,7 +122,6 @@ export function PreviewSidebar({
   onWidthChange: (width: number) => void;
   onClose: () => void;
   fullscreen: boolean;
-  onOpenLeft?: () => void;
   /** A file requested by a link in the transcript; opened once per request. */
   openFileRequest?: { path: string; token: number } | null;
   onOpenFileRequestHandled?: () => void;
@@ -507,17 +504,6 @@ export function PreviewSidebar({
         />
       ) : null}
       <div className="preview-topbar">
-        {onOpenLeft ? (
-          <button
-            type="button"
-            className="icon-btn sidebar-switch-btn"
-            title={t("Expand sidebar")}
-            aria-label={t("Expand sidebar")}
-            onClick={onOpenLeft}
-          >
-            <PanelLeftOpen size={15} />
-          </button>
-        ) : null}
         <div className="preview-topbar-info">
           {selectedFile ? (
             <>

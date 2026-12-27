@@ -124,7 +124,7 @@ function createWindow() {
     width: 1320,
     height: 880,
     // Narrow windows show the conversation or one full-width sidebar.
-    minWidth: 400,
+    minWidth: 320,
     minHeight: 640,
     show: false,
     title: "ACP Remote",

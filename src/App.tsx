@@ -958,7 +958,6 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         onToast={showToast}
         width={layout.leftWidth}
         panelWidth={layout.leftPanelWidth}
-        onOpenPreview={activeSidebar === "left" && layout.rightAvailable ? togglePreview : undefined}
         collapsed={layout.leftCollapsed}
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
@@ -1032,7 +1031,6 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
               onWidthChange={setRightWidth}
               onClose={collapsePreview}
               fullscreen={activeSidebar === "right"}
-              onOpenLeft={activeSidebar === "right" ? toggleLeftSidebar : undefined}
               openFileRequest={
                 previewFileRequest && previewFileRequest.conversationId === selected.id
                   ? { path: previewFileRequest.path, token: previewFileRequest.token }

@@ -298,7 +298,7 @@ test(
   assert.equal(state.windowOptions.webPreferences.nodeIntegration, false);
   assert.equal(
     state.windowOptions.minWidth,
-    400,
+    320,
     "the window minimum width matches the full-width sidebar layout",
   );
   assert.equal(typeof state.onHeaders, "function", "CSP response hook is installed");

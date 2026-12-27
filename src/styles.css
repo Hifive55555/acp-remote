@@ -197,8 +197,7 @@ textarea {
   gap: 4px;
   flex: none;
 }
-.sidebar-collapse-btn,
-.sidebar-switch-btn {
+.sidebar-collapse-btn {
   width: 26px;
   height: 26px;
   flex: none;
