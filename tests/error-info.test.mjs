@@ -21,8 +21,8 @@ test("error-info: classifies harness config parse failures with actionable facts
   assert.equal(info.code, "EACP_DISCONNECTED");
 });
 
-test("error-info: English is available and unsupported explicit locales fall back to it", () => {
-  const info = classifyError(CONFIG_ERROR, "EACP_DISCONNECTED", "en");
+test("error-info: English is the default and unsupported locales fall back to it", () => {
+  const info = classifyError(CONFIG_ERROR, "EACP_DISCONNECTED");
   assert.equal(info.kind, "harness-config");
   assert.equal(info.label, "Harness configuration error");
   assert.equal(info.title, "Harness configuration file could not be parsed; the process exited");
@@ -78,4 +78,27 @@ test("error-info: errorBrief uses locale punctuation", () => {
   assert.match(zh, /^模型服务错误：/);
   const en = errorBrief("invalid api key", null, "en");
   assert.match(en, /^Model service error: /);
+});
+
+test("error-info: classifies English backend messages", () => {
+  assert.equal(
+    classifyError("Harness process exited (code=1, signal=null)", "EACP_DISCONNECTED", "en").kind,
+    "acp-internal",
+  );
+  assert.equal(
+    classifyError("Command not found", "EACP_UNSUPPORTED", "en").kind,
+    "harness-unavailable",
+  );
+  assert.equal(
+    classifyError("Host is not connected; reconnect to the server first", null, "en").kind,
+    "connection",
+  );
+  assert.equal(
+    classifyError("SSH client (ssh) not found. On Windows, install the OpenSSH Client.", null, "en").kind,
+    "connection",
+  );
+  assert.equal(classifyError("Unknown method: foo", null, "en").kind, "host");
+  assert.equal(classifyError("Message cannot be empty", null, "en").kind, "input");
+  assert.equal(classifyError("Conversation not found", null, "en").kind, "input");
+  assert.equal(classifyError("permission denied", null, "en").kind, "permission");
 });

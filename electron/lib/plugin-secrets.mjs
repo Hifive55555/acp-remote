@@ -4,12 +4,13 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { t } from "./i18n.mjs";
 
 const KEY_RE = /^[A-Za-z0-9_.:-]{1,120}$/;
 
 export class SecretStore {
   constructor({ file, codec = null, log } = {}) {
-    if (!file) throw new Error("SecretStore 需要 file");
+    if (!file) throw new Error(t("SecretStore requires file"));
     this.file = file;
     this.codec = codec || null;
     this.log = typeof log === "function" ? log : () => {};
@@ -30,7 +31,11 @@ export class SecretStore {
           ? parsed.values
           : {};
     } catch (error) {
-      this.log("warn", null, `无法读取插件密钥存储：${error?.message || error}`);
+      this.log(
+        "warn",
+        null,
+        t("Unable to read plugin secret store: {error}", { error: error?.message || error }),
+      );
       this.values = {};
     }
     return this;
@@ -47,7 +52,11 @@ export class SecretStore {
       writeFileSync(tmp, JSON.stringify({ version: 1, values: this.values }, null, 2), { mode: 0o600 });
       renameSync(tmp, this.file);
     } catch (error) {
-      this.log("error", null, `保存插件密钥失败：${error?.message || error}`);
+      this.log(
+        "error",
+        null,
+        t("Failed to save plugin secrets: {error}", { error: error?.message || error }),
+      );
     }
   }
 
@@ -66,7 +75,14 @@ export class SecretStore {
       try {
         return this.codec.decrypt(entry.value);
       } catch (error) {
-        this.log("warn", pluginId, `无法解密插件密钥 ${key}：${error?.message || error}`);
+        this.log(
+          "warn",
+          pluginId,
+          t("Unable to decrypt plugin secret {key}: {error}", {
+            key,
+            error: error?.message || error,
+          }),
+        );
         return null;
       }
     }
@@ -75,8 +91,10 @@ export class SecretStore {
 
   set(pluginId, key, value) {
     this.ensureLoaded();
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !KEY_RE.test(key)) throw new Error(`无效的密钥名：${String(key)}`);
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !KEY_RE.test(key)) {
+      throw new Error(t("Invalid secret name: {key}", { key: String(key) }));
+    }
     if (value === null || value === undefined) return this.delete(pluginId, key);
     const text = String(value);
     let entry = { enc: "plain", value: text };
@@ -84,7 +102,13 @@ export class SecretStore {
       try {
         entry = { enc: "safeStorage", value: this.codec.encrypt(text) };
       } catch (error) {
-        this.log("warn", pluginId, `加密插件密钥失败，改为本地明文存储：${error?.message || error}`);
+        this.log(
+          "warn",
+          pluginId,
+          t("Failed to encrypt plugin secret; storing it in plaintext locally instead: {error}", {
+            error: error?.message || error,
+          }),
+        );
       }
     }
     this.values[pluginId] = { ...this.scope(pluginId), [key]: entry };

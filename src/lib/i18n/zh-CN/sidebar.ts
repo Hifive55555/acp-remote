@@ -26,6 +26,7 @@ const messages: Record<string, string> = {
   "Window is too narrow to expand the sidebar": "窗口宽度不足，无法展开左侧栏",
   "Expand sidebar (the preview will collapse automatically)": "展开左侧栏（将自动收起右侧预览）",
   "Expand sidebar": "展开左侧栏",
+  "Expand sidebar (overlays the current content)": "展开左侧栏（覆盖在当前内容上）",
   "Open File Preview": "打开文件预览",
   "Remote Harness workspace": "远程 Harness 工作台",
   "Collapse sidebar": "收起左侧栏",

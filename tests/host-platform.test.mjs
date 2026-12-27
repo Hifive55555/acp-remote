@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   HOST_PROTOCOL,
+  HOST_VERSION,
   buildSpawnSpec,
   hostCapabilities,
   killProcessTree,
@@ -10,6 +11,10 @@ import {
 
 test("HOST_PROTOCOL is 2", () => {
   assert.equal(HOST_PROTOCOL, 2);
+});
+
+test("HOST_VERSION is 0.5.0", () => {
+  assert.equal(HOST_VERSION, "0.5.0");
 });
 
 test("resolveCommandOnPath finds bare commands on a POSIX PATH", () => {
@@ -271,6 +276,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
   assert.deepEqual(hostCapabilities({ platform: "win32" }), {
     localExec: { shell: "powershell" },
     clientBridge: true,
+    promptAttachments: true,
     processTreeKill: true,
     mount: false,
   });
@@ -280,12 +286,14 @@ test("hostCapabilities reports platform-specific capabilities", () => {
   assert.deepEqual(hostCapabilities({ platform: "linux", hasSshfs: true }), {
     localExec: { shell: "bash" },
     clientBridge: true,
+    promptAttachments: true,
     processTreeKill: true,
     mount: true,
   });
   assert.equal(hostCapabilities({ platform: "linux", hasSshfs: false }).mount, false);
   assert.equal(hostCapabilities({ platform: "linux" }).mount, false);
   assert.equal(hostCapabilities({ platform: "darwin", hasSshfs: true }).mount, false);
+  assert.equal(hostCapabilities({ platform: "darwin" }).mount, false);
 });
 
 test("killProcessTree sends SIGTERM on POSIX", () => {

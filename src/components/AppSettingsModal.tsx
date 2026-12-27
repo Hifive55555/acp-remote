@@ -37,6 +37,10 @@ export function AppSettingsModal({
   snapshot,
   api,
   onConnectServer,
+  pluginId,
+  onPluginIdChange,
+  pluginUpdateCount,
+  onPluginUpdateCountChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -51,6 +55,10 @@ export function AppSettingsModal({
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
+  pluginId: string | null;
+  onPluginIdChange: (pluginId: string | null) => void;
+  pluginUpdateCount: number;
+  onPluginUpdateCountChange: (count: number) => void;
 }) {
   const language = useLanguagePreference();
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
@@ -139,6 +147,9 @@ export function AppSettingsModal({
           >
             <Puzzle size={14} />
             {t(SETTINGS_TITLES.plugins)}
+            {pluginUpdateCount > 0 ? (
+              <span className="settings-nav-count update">{pluginUpdateCount}</span>
+            ) : null}
           </button>
           <button
             type="button"
@@ -237,7 +248,15 @@ export function AppSettingsModal({
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
             {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} /> : null}
-            {tab === "plugins" ? <PluginSettingsPage snapshot={snapshot} api={api} /> : null}
+            {tab === "plugins" ? (
+              <PluginSettingsPage
+                snapshot={snapshot}
+                api={api}
+                selectedPluginId={pluginId}
+                onSelectPluginId={onPluginIdChange}
+                onPluginUpdateCountChange={onPluginUpdateCountChange}
+              />
+            ) : null}
             {tab === "about" ? <UpdateSettingsPage api={api} /> : null}
           </div>
         </div>

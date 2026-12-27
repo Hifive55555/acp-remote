@@ -1,8 +1,9 @@
 import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
+import { PluginDonutChart, PluginGaugeCard } from "./PluginVisuals";
 import { Spinner } from "./ui";
 
 type FormSection = Extract<PluginPanelSection, { type: "form" }>;
@@ -87,6 +88,9 @@ export function PluginPanelView({
   onBack,
   backLabel = t("Back to plugins"),
   onActionComplete,
+  onConversationOpen,
+  onOpenPanel,
+  kind = "panel",
 }: {
   pluginId: string;
   panelId: string;
@@ -95,19 +99,26 @@ export function PluginPanelView({
   onBack: () => void;
   backLabel?: string;
   onActionComplete?: () => void;
+  onConversationOpen?: (conversationId: string) => void;
+  onOpenPanel?: (panelId: string) => void;
+  kind?: "panel" | "settings";
 }) {
   const [input, setInput] = useState<Record<string, unknown>>({});
   const [view, setView] = useState<PluginPanelViewModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formResetKey, setFormResetKey] = useState(0);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const load = useCallback(
     async (nextInput: Record<string, unknown>) => {
       setLoading(true);
       setError(null);
       try {
-        const result = await api.renderPluginPanel(pluginId, panelId, nextInput);
+        const result =
+          kind === "settings"
+            ? await api.renderPluginSettings(pluginId, panelId, nextInput)
+            : await api.renderPluginPanel(pluginId, panelId, nextInput);
         if (result.ok && result.view) {
           setView(result.view);
           const controls = result.view.controls || [];
@@ -129,25 +140,28 @@ export function PluginPanelView({
         setLoading(false);
       }
     },
-    [api, pluginId, panelId],
+    [api, pluginId, panelId, kind],
   );
 
   useEffect(() => {
     void load({});
     // Only load once per opened panel; input changes trigger their own reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pluginId, panelId]);
+  }, [pluginId, panelId, kind]);
 
   const submitForm = useCallback(
     async (section: FormSection, values: Record<string, string>): Promise<string | null> => {
       try {
-        const result = await api.pluginPanelAction(
-          pluginId,
-          panelId,
-          { type: "submit", id: section.id, values },
-          input,
-        );
+        const action = { type: "submit", id: section.id, values };
+        const result =
+          kind === "settings"
+            ? await api.pluginSettingsAction(pluginId, panelId, action, input)
+            : await api.pluginPanelAction(pluginId, panelId, action, input);
         if (!result.ok) return result.error || t("Failed to save");
+        if (result.conversationId && onConversationOpen) {
+          onConversationOpen(result.conversationId);
+          return null;
+        }
         setFormResetKey((key) => key + 1);
         await load(input);
         onActionComplete?.();
@@ -156,7 +170,53 @@ export function PluginPanelView({
         return err instanceof Error ? err.message : String(err);
       }
     },
-    [api, pluginId, panelId, input, load, onActionComplete],
+    [api, pluginId, panelId, input, load, onActionComplete, onConversationOpen, kind],
+  );
+
+  const runPanelAction = useCallback(
+    async (actionId: string, values: Record<string, string> = {}, openPanel?: string) => {
+      if (busyAction) return;
+      if (openPanel) {
+        onOpenPanel?.(openPanel);
+        return;
+      }
+      setBusyAction(actionId);
+      setError(null);
+      try {
+        const action = { type: "submit", id: actionId, values };
+        const result =
+          kind === "settings"
+            ? await api.pluginSettingsAction(pluginId, panelId, action, input)
+            : await api.pluginPanelAction(pluginId, panelId, action, input);
+        if (!result.ok) {
+          setError(result.error || t("Plugin action failed"));
+          return;
+        }
+        if (result.conversationId) {
+          onConversationOpen?.(result.conversationId);
+          return;
+        }
+        setFormResetKey((key) => key + 1);
+        await load(input);
+        onActionComplete?.();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [
+      api,
+      pluginId,
+      panelId,
+      input,
+      load,
+      onActionComplete,
+      onConversationOpen,
+      onOpenPanel,
+      busyAction,
+      kind,
+    ],
   );
 
   const renderSection = (section: PluginPanelSection, index: number) => {
@@ -221,6 +281,26 @@ export function PluginPanelView({
             </div>
           </div>
         );
+      case "gauges":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            {section.hint ? <div className="field-hint">{section.hint}</div> : null}
+            <div className="plugin-gauges">
+              {(section.items ?? []).map((item, itemIndex) => (
+                <PluginGaugeCard key={`${item.label}-${itemIndex}`} item={item} />
+              ))}
+            </div>
+          </div>
+        );
+      case "donut":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            {section.hint ? <div className="field-hint">{section.hint}</div> : null}
+            <PluginDonutChart items={section.items ?? []} center={section.center} />
+          </div>
+        );
       case "table":
         return (
           <div className="plugin-section" key={index}>
@@ -262,6 +342,45 @@ export function PluginPanelView({
             onSubmit={(values) => submitForm(section, values)}
           />
         );
+      case "list":
+        return (
+          <div className="plugin-section" key={index}>
+            {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
+            {section.hint ? <div className="field-hint">{section.hint}</div> : null}
+            <div className="plugin-list">
+              {section.items.map((item, itemIndex) => {
+                const content = (
+                  <div className="plugin-list-main">
+                    <div className="plugin-list-title">{item.title}</div>
+                    {item.subtitle ? <div className="plugin-list-sub">{item.subtitle}</div> : null}
+                  </div>
+                );
+                const meta = item.meta ? <span className="plugin-list-meta">{item.meta}</span> : null;
+                if (!item.action) {
+                  return (
+                    <div className="plugin-list-item" key={item.id ?? `${item.title}-${itemIndex}`}>
+                      {content}
+                      {meta}
+                    </div>
+                  );
+                }
+                const actionId = item.action.id;
+                return (
+                  <button
+                    type="button"
+                    className="plugin-list-item clickable"
+                    key={item.id ?? `${item.title}-${itemIndex}`}
+                    disabled={Boolean(busyAction)}
+                    onClick={() => void runPanelAction(actionId, item.action?.values || {})}
+                  >
+                    {content}
+                    {meta}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
       default:
         return null;
     }
@@ -270,7 +389,10 @@ export function PluginPanelView({
   const sections = view?.sections ?? [];
 
   return (
-    <div className="plugin-panel">
+    <div
+      className="plugin-panel"
+      style={view?.accent ? ({ "--plugin-accent": view.accent } as CSSProperties) : undefined}
+    >
       <div className="plugin-panel-head">
         <button type="button" className="btn ghost sm" onClick={onBack}>
           <ArrowLeft size={13} />
@@ -288,6 +410,24 @@ export function PluginPanelView({
         </button>
       </div>
       {view?.description ? <div className="field-hint">{view.description}</div> : null}
+      {view?.actions?.length ? (
+        <div className="plugin-panel-actions">
+          {view.actions.map((action) => (
+            <button
+              type="button"
+              className={`btn sm ${action.primary ? "primary" : ""}`}
+              key={action.id}
+              disabled={Boolean(busyAction) || loading}
+              onClick={() =>
+                void runPanelAction(action.id, action.values || {}, action.openPanel)
+              }
+            >
+              {busyAction === action.id ? <Spinner size={12} /> : null}
+              {action.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {view?.controls?.length ? (
         <div className="plugin-panel-controls">
           {view.controls.map((control) => (

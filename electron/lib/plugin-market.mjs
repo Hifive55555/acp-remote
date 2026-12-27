@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { t } from "./i18n.mjs";
 
 export const DEFAULT_PLUGIN_MARKET_URL = "https://extension.hi55555.cn/index.json";
 
@@ -42,14 +43,18 @@ function normalizePublisher(value) {
 
 function normalizeEntry(item, indexUrl) {
   if (!item || typeof item !== "object" || Array.isArray(item)) {
-    throw new Error("市场条目必须是对象");
+    throw new Error(t("Market entry must be an object"));
   }
   const id = cleanString(item.id, 160);
-  if (!id || !ID_RE.test(id)) throw new Error("缺少有效的插件 id");
+  if (!id || !ID_RE.test(id)) throw new Error(t("Missing valid plugin id"));
   const version = cleanString(item.version, 80);
-  if (!SEMVER_RE.test(version)) throw new Error(`插件 ${id} 的 version 无效`);
+  if (!SEMVER_RE.test(version)) {
+    throw new Error(t("Plugin {id} has an invalid version", { id }));
+  }
   const apiVersion = item.apiVersion;
-  if (!Number.isInteger(apiVersion)) throw new Error(`插件 ${id} 缺少有效的 apiVersion`);
+  if (!Number.isInteger(apiVersion)) {
+    throw new Error(t("Plugin {id} is missing a valid apiVersion", { id }));
+  }
   const download = item.download && typeof item.download === "object" ? item.download : {};
   const rawUrl =
     typeof download.url === "string"
@@ -57,14 +62,16 @@ function normalizeEntry(item, indexUrl) {
       : typeof item.downloadUrl === "string"
         ? item.downloadUrl
         : "";
-  if (!rawUrl.trim()) throw new Error(`插件 ${id} 缺少下载地址`);
+  if (!rawUrl.trim()) throw new Error(t("Plugin {id} is missing a download URL", { id }));
   let url;
   try {
     url = new URL(rawUrl, indexUrl).href;
   } catch {
-    throw new Error(`插件 ${id} 的下载地址无效`);
+    throw new Error(t("Plugin {id} has an invalid download URL", { id }));
   }
-  if (!/^https?:\/\//i.test(url)) throw new Error(`插件 ${id} 的下载地址必须是 http(s)`);
+  if (!/^https?:\/\//i.test(url)) {
+    throw new Error(t("Plugin {id} download URL must be http(s)", { id }));
+  }
   const sha256 =
     typeof download.sha256 === "string"
       ? download.sha256.trim()
@@ -72,7 +79,7 @@ function normalizeEntry(item, indexUrl) {
         ? item.sha256.trim()
         : "";
   if (!SHA256_RE.test(sha256)) {
-    throw new Error(`插件 ${id} 缺少有效的 sha256 校验值`);
+    throw new Error(t("Plugin {id} is missing a valid sha256 checksum", { id }));
   }
   const engines = item.engines && typeof item.engines === "object" && !Array.isArray(item.engines)
     ? { acpRemote: typeof item.engines.acpRemote === "string" ? item.engines.acpRemote : null }
@@ -106,10 +113,10 @@ function normalizeEntry(item, indexUrl) {
 /** Normalize a market index document. Invalid entries are skipped with warnings. */
 export function normalizeMarketIndex(raw, indexUrl) {
   if (!raw || typeof raw !== "object") {
-    throw new Error("插件市场索引必须是 JSON 对象");
+    throw new Error(t("Plugin market index must be a JSON object"));
   }
   const list = Array.isArray(raw) ? raw : Array.isArray(raw.plugins) ? raw.plugins : null;
-  if (!list) throw new Error("插件市场索引缺少 plugins 数组");
+  if (!list) throw new Error(t("Plugin market index is missing the plugins array"));
   const warnings = [];
   const plugins = [];
   const seen = new Set();
@@ -117,14 +124,20 @@ export function normalizeMarketIndex(raw, indexUrl) {
     try {
       const entry = normalizeEntry(item, indexUrl);
       if (seen.has(entry.id)) {
-        warnings.push(`插件市场索引中 ${entry.id} 重复，已忽略后续条目`);
+        warnings.push(
+          t("Duplicate plugin id {id} in plugin market index; later entries were ignored", {
+            id: entry.id,
+          }),
+        );
         continue;
       }
       seen.add(entry.id);
       plugins.push(entry);
     } catch (error) {
       warnings.push(
-        `忽略无效的市场条目：${error && error.message ? error.message : String(error)}`,
+        t("Ignoring invalid market entry: {error}", {
+          error: error && error.message ? error.message : String(error),
+        }),
       );
     }
   }
@@ -140,12 +153,12 @@ export async function fetchMarketIndex(
   indexUrl = DEFAULT_PLUGIN_MARKET_URL,
   { fetchImpl = globalThis.fetch, timeoutMs = 20000 } = {},
 ) {
-  if (typeof fetchImpl !== "function") throw new Error("当前环境不支持网络请求");
+  if (typeof fetchImpl !== "function") throw new Error(t("Network requests are not supported in this environment"));
   let url;
   try {
     url = new URL(indexUrl).href;
   } catch {
-    throw new Error(`插件市场地址无效：${indexUrl}`);
+    throw new Error(t("Invalid plugin market URL: {url}", { url: indexUrl }));
   }
   let response;
   try {
@@ -155,14 +168,20 @@ export async function fetchMarketIndex(
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
-    throw new Error(`无法连接插件市场：${error?.message ? String(error.message) : String(error)}`);
+    throw new Error(
+      t("Unable to connect to plugin market: {error}", {
+        error: error?.message ? String(error.message) : String(error),
+      }),
+    );
   }
-  if (!response.ok) throw new Error(`插件市场返回 HTTP ${response.status}`);
+  if (!response.ok) {
+    throw new Error(t("Plugin market returned HTTP {status}", { status: response.status }));
+  }
   let raw;
   try {
     raw = await response.json();
   } catch {
-    throw new Error("插件市场索引不是有效的 JSON");
+    throw new Error(t("Plugin market index is not valid JSON"));
   }
   return normalizeMarketIndex(raw, url);
 }
@@ -172,7 +191,7 @@ export async function downloadPluginPackage(
   archivePath,
   { fetchImpl = globalThis.fetch, timeoutMs = 30000 } = {},
 ) {
-  if (typeof fetchImpl !== "function") throw new Error("当前环境不支持网络请求");
+  if (typeof fetchImpl !== "function") throw new Error(t("Network requests are not supported in this environment"));
   let response;
   try {
     response = await fetchImpl(entry.download.url, {
@@ -181,22 +200,28 @@ export async function downloadPluginPackage(
     });
   } catch (error) {
     throw new Error(
-      `下载插件包失败：${error?.message ? String(error.message) : String(error)}`,
+      t("Failed to download plugin package: {error}", {
+        error: error?.message ? String(error.message) : String(error),
+      }),
     );
   }
-  if (!response.ok) throw new Error(`下载插件包失败：HTTP ${response.status}`);
+  if (!response.ok) {
+    throw new Error(
+      t("Failed to download plugin package: HTTP {status}", { status: response.status }),
+    );
+  }
   const contentLength = Number(response.headers?.get?.("content-length") ?? 0);
   if (Number.isFinite(contentLength) && contentLength > MAX_PACKAGE_BYTES) {
-    throw new Error("插件包过大");
+    throw new Error(t("Plugin package is too large"));
   }
   const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > MAX_PACKAGE_BYTES) throw new Error("插件包过大");
+  if (buffer.length > MAX_PACKAGE_BYTES) throw new Error(t("Plugin package is too large"));
   const sha256 = createHash("sha256").update(buffer).digest("hex");
   if (sha256 !== entry.download.sha256) {
-    throw new Error("插件包 SHA-256 校验失败");
+    throw new Error(t("Plugin package SHA-256 verification failed"));
   }
   if (entry.download.size && buffer.length !== entry.download.size) {
-    throw new Error("插件包大小与市场索引不一致");
+    throw new Error(t("Plugin package size does not match the market index"));
   }
   mkdirSync(dirname(archivePath), { recursive: true });
   writeFileSync(archivePath, buffer);
@@ -230,10 +255,10 @@ function normalizeArchivePath(raw) {
   while (value.startsWith("./")) value = value.slice(2);
   if (!value || value === ".") return null;
   if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) {
-    throw new Error("插件包包含绝对路径");
+    throw new Error(t("Plugin package contains an absolute path"));
   }
   const parts = value.split("/").filter((part) => part && part !== ".");
-  if (parts.some((part) => part === "..")) throw new Error("插件包包含不安全的路径");
+  if (parts.some((part) => part === "..")) throw new Error(t("Plugin package contains an unsafe path"));
   return parts.length ? parts.join("/") : null;
 }
 
@@ -244,21 +269,25 @@ export function findPluginPackageRoot(extractDir) {
     .map((entry) => join(extractDir, entry.name))
     .filter((dir) => existsSync(join(dir, "plugin.json")));
   if (candidates.length === 1) return candidates[0];
-  if (candidates.length === 0) throw new Error("插件包内没有 plugin.json");
-  throw new Error("插件包根目录不明确：发现多个包含 plugin.json 的目录");
+  if (candidates.length === 0) throw new Error(t("Plugin package does not contain plugin.json"));
+  throw new Error(t("Plugin package root directory is ambiguous: multiple directories contain plugin.json"));
 }
 
 /** Extract a .tar.gz plugin package (root files or a single top-level folder). */
 export function extractPluginPackage(archivePath, extractDir) {
   const compressed = readFileSync(archivePath);
-  if (compressed.length > MAX_PACKAGE_BYTES) throw new Error("插件包过大");
+  if (compressed.length > MAX_PACKAGE_BYTES) throw new Error(t("Plugin package is too large"));
   let tar;
   try {
     tar = gunzipSync(compressed, { maxOutputLength: MAX_UNPACKED_BYTES });
   } catch (error) {
-    throw new Error(`无法解压插件包：${error?.message ? String(error.message) : String(error)}`);
+    throw new Error(
+      t("Unable to extract plugin package: {error}", {
+        error: error?.message ? String(error.message) : String(error),
+      }),
+    );
   }
-  if (tar.length > MAX_UNPACKED_BYTES) throw new Error("插件包解压后过大");
+  if (tar.length > MAX_UNPACKED_BYTES) throw new Error(t("Plugin package is too large after extraction"));
   mkdirSync(extractDir, { recursive: true });
   let offset = 0;
   let paxPath = null;
@@ -271,7 +300,7 @@ export function extractPluginPackage(archivePath, extractDir) {
     const prefix = readHeaderString(header, 345, 155);
     const sizeText = readHeaderString(header, 124, 12);
     const size = Number.parseInt(sizeText, 8) || 0;
-    if (size < 0 || offset + size > tar.length) throw new Error("插件包格式损坏");
+    if (size < 0 || offset + size > tar.length) throw new Error(t("Plugin package format is corrupted"));
     const content = tar.subarray(offset, offset + size);
     offset += Math.ceil(size / 512) * 512;
     const type = String.fromCharCode(header[156] || 48);
@@ -290,12 +319,12 @@ export function extractPluginPackage(archivePath, extractDir) {
     paxPath = null;
     longName = null;
     if (type !== "0" && type !== "\0" && type !== "5") {
-      throw new Error(`插件包包含不支持的文件类型：${type}`);
+      throw new Error(t("Plugin package contains an unsupported file type: {type}", { type }));
     }
     const relativePath = normalizeArchivePath(rawName);
     if (!relativePath) continue;
     const target = resolve(extractDir, relativePath);
-    if (!isInside(extractDir, target)) throw new Error("插件包包含越界路径");
+    if (!isInside(extractDir, target)) throw new Error(t("Plugin package contains an out-of-bounds path"));
     if (type === "5" || rawName.endsWith("/")) {
       mkdirSync(target, { recursive: true });
     } else {

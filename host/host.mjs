@@ -14,8 +14,18 @@
 // Zero dependencies. Node.js >= 18.
 
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import {
   mkdir as mkdirAsync,
   readFile as readFileAsync,
@@ -39,16 +49,247 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// ---------------------------------------------------------------------------
+// Inline i18n. This file is uploaded and executed as a standalone script on
+// remote servers, so it cannot import the client's locale/i18n modules. The
+// rules mirror electron/lib/locale.mjs: any Chinese base language maps to
+// Simplified Chinese, any English base language maps to English, and anything
+// else falls back to English. ACP_REMOTE_LOCALE (set by the client per
+// connection) wins over the Intl system locale. English is the source language
+// and the fallback; the dictionary maps the English keys back to the original
+// Chinese copy.
+// ---------------------------------------------------------------------------
+
+function matchHostLocale(tag) {
+  if (typeof tag !== "string") return null;
+  const normalized = tag.trim().toLowerCase().replace(/_/g, "-");
+  if (!normalized) return null;
+  const base = normalized.split("-")[0];
+  if (base === "zh") return "zh-CN";
+  if (base === "en") return "en";
+  return null;
+}
+
+function resolveHostLocale() {
+  const override = matchHostLocale(process.env.ACP_REMOTE_LOCALE);
+  if (override) return override;
+  let systemLanguage = null;
+  try {
+    systemLanguage = Intl.DateTimeFormat().resolvedOptions().locale;
+  } catch {
+    /* use the fallback */
+  }
+  return matchHostLocale(systemLanguage) || "en";
+}
+
+// Resolve once at startup, before any t() call can run.
+let hostLocale = resolveHostLocale();
+
+// Keys are the English source strings; values are the original Chinese copy.
+const ZH_CN = {
+  "Plugin harness registry exceeds {max} entries; ignored the remaining {ignored}":
+    "插件 Harness 注册表超过 {max} 项，已忽略其余 {ignored} 项",
+  "Failed to parse the plugin harness registry {file}: {error}": "无法解析插件 Harness 注册表 {file}: {error}",
+  "Invalid plugin harness registry entry (pluginId), skipped": "插件 Harness 注册表项无效（pluginId），已跳过",
+  "Plugin {pluginId} has an invalid harness entry, skipped": "插件 {pluginId} 的 Harness 项无效，已跳过",
+  "Plugin {pluginId} has an invalid harness id/kind, skipped": "插件 {pluginId} 的 Harness id/kind 无效，已跳过",
+  "Plugin {pluginId} harness {id} (kind={kind}) conflicts with an existing harness, skipped":
+    "插件 {pluginId} 的 Harness {id}（kind={kind}）与已有 Harness 冲突，已跳过",
+  "Plugin {pluginId} harness {id} has an invalid adapter entry path, skipped":
+    "插件 {pluginId} 的 Harness {id} 适配器入口路径无效，已跳过",
+  "Plugin {pluginId} harness {id} is missing adapter entry file {entry}, skipped":
+    "插件 {pluginId} 的 Harness {id} 缺少适配器入口文件 {entry}，已跳过",
+  "Plugin {pluginId} harness {id} is missing a command, skipped": "插件 {pluginId} 的 Harness {id} 缺少命令，已跳过",
+  "Command not found: {command}": "未找到命令 {command}",
+
+  "{label} must be an array of strings": "{label} 必须是字符串数组",
+  "{label} must contain at most {max} items": "{label} 最多 {max} 项",
+  "Each entry of {label} must be a string": "{label} 的每一项必须是字符串",
+  "Each entry of {label} must be at most {max} characters": "{label} 的每一项不能超过 {max} 个字符",
+  "{label} must be an object": "{label} 必须是对象",
+  "{label} contains an invalid environment variable name {key}": "{label} 包含无效的环境变量名 {key}",
+  "The value of {label}.{key} must be a string, number, or boolean":
+    "{label}.{key} 的值必须是字符串、数字或布尔值",
+  "harness.secrets.{name} must be a valid secret name": "harness.secrets.{name} 必须是有效的密钥名",
+  "harness.adapter.entry must be a safe relative path": "harness.adapter.entry 必须是安全的相对路径",
+  "harness.adapter.files must be an array of paths": "harness.adapter.files 必须是路径数组",
+  "harness.adapter.files contains an invalid path {path}": "harness.adapter.files 包含无效路径 {path}",
+  "An adapter harness must provide files": "adapter Harness 必须提供 files",
+  "files must be an array": "files 必须是数组",
+  "files must contain at most {max} files": "files 最多 {max} 个文件",
+  "Each entry of files must be an object": "files 的每一项必须是对象",
+  "files contains an invalid path {path}": "files 包含无效路径 {path}",
+  "files contains a duplicate path {path}": "files 包含重复路径 {path}",
+  "The content of file {path} must be a string": "文件 {path} 的 content 必须是字符串",
+  "Invalid sha256 for file {path}": "文件 {path} 的 sha256 无效",
+  "File {path} exceeds the per-file limit of {max} bytes": "文件 {path} 超过单文件上限 {max} 字节",
+  "Harness files exceed the total size limit of {max} bytes": "Harness 文件总大小超过上限 {max} 字节",
+  "The sha256 of file {path} does not match its content": "文件 {path} 的 sha256 与内容不一致",
+  "harness.adapter.entry must appear in files: {entry}": "harness.adapter.entry 必须出现在 files 中: {entry}",
+  "{path} from harness.adapter.files is not provided in files":
+    "harness.adapter.files 中的 {path} 未在 files 中提供",
+  "harnesses[{index}].harness must be an object": "harnesses[{index}].harness 必须是对象",
+  "harnesses[{index}].harness.id is invalid": "harnesses[{index}].harness.id 无效",
+  "harnesses[{index}].harness.kind is invalid": "harnesses[{index}].harness.kind 无效",
+  "harness {id} name must be a non-empty string of at most {max} characters":
+    "harness {id} 的 name 必须是非空字符串且不超过 {max} 个字符",
+  "harness {id} description must be a string": "harness {id} 的 description 必须是字符串",
+  "harness {id} supportsOnlyA must be a boolean": "harness {id} 的 supportsOnlyA 必须是布尔值",
+  "harness {id} {field}": "harness {id} 的 {field}",
+  "harness {id} version must be a valid string": "harness {id} 的 version 必须是有效字符串",
+  "harness {id} declares supportsOnlyA=true and must provide non-empty onlyA.args or onlyA.env":
+    "harness {id} 声明 supportsOnlyA=true 时必须提供非空的 onlyA.args 或 onlyA.env",
+  "adapter harness {id} cannot also provide command": "adapter Harness {id} 不能同时提供 command",
+  "harness {id} command must be a non-empty string": "harness {id} 的 command 必须是非空字符串",
+  "harness {id} pluginConnectionId is invalid": "harness {id} 的 pluginConnectionId 无效",
+  "Missing harnesses array": "缺少 harnesses 数组",
+  "harnesses must be an array": "harnesses 必须是数组",
+  "Too many plugin harnesses: the limit is {max}": "插件 Harness 数量超过上限 {max}",
+  "harnesses[{index}] must be an object": "harnesses[{index}] 必须是对象",
+  "harnesses[{index}].pluginId is invalid": "harnesses[{index}].pluginId 无效",
+  "harnesses[{index}].pluginVersion is invalid": "harnesses[{index}].pluginVersion 无效",
+  "Duplicate harness id: {id}": "harness id 重复: {id}",
+  "Duplicate harness kind: {kind}": "harness kind 重复: {kind}",
+  "Failed to deploy plugin harnesses: {error}": "部署插件 Harness 失败: {error}",
+
+  "Mount point must be an absolute path": "挂载点必须是绝对路径",
+  "Mount point must be inside ~/.acp-remote/workspaces": "挂载点必须位于 ~/.acp-remote/workspaces 内",
+  "Mount point already has a mount that cannot be unmounted: {mountPoint}":
+    "挂载点已有无法卸载的挂载: {mountPoint}",
+  "Failed to mount computer A's workspace: {detail}": "挂载电脑 A 的工作区失败: {detail}",
+  "Failed to mount computer A's workspace (sshfs did not finish mounting before the timeout)":
+    "挂载电脑 A 的工作区失败（sshfs 未在超时内完成挂载）",
+  "Failed to unmount the mount point (still mounted): {mountPoint}":
+    "卸载挂载点失败（仍处于挂载状态）: {mountPoint}",
+  "Server does not have sshfs installed; install it first (for example apt-get install sshfs)":
+    "服务器上没有安装 sshfs，请先在服务器安装（例如 apt-get install sshfs）",
+  "The SFTP private key has not been installed (call sftp.installKey first)":
+    "尚未安装 SFTP 私钥（请先调用 sftp.installKey）",
+  "Invalid SFTP private key": "无效的 SFTP 私钥",
+  "Invalid SFTP username": "无效的 SFTP 用户名",
+  "The workspace path on computer A must be an absolute path": "电脑 A 上的工作区路径必须是绝对路径",
+  "Invalid reverse tunnel port": "无效的反向隧道端口",
+
+  "{method} was not sent: too many bridge requests": "{method} 未被发送：桥接请求过多",
+  "{method} timed out while running on computer A": "{method} 在电脑 A 上执行超时",
+  "Bridge session closed": "桥接会话已关闭",
+  "Connection closed": "连接已关闭",
+  "Failed to start {command}: {error}": "无法启动 {command}: {error}",
+  "Harness process exited (code={code}, signal={signal})": "harness 进程已退出 (code={code}, signal={signal})",
+  "Harness output frame exceeds {max} bytes; session closed":
+    "harness 输出单帧超过 {max} 字节，已关闭会话",
+  "Harness connection closed": "harness 连接已关闭",
+  "Request permission": "请求权限",
+  "Your answer is needed": "需要你的回答",
+  "Harness is not running": "harness 未运行",
+  "{method} timed out": "{method} 超时",
+  "This session is already running a turn": "当前会话正在执行一个回合",
+  "session/prompt timed out (cancellation requested; the harness has not acknowledged)":
+    "session/prompt 超时（已请求取消，Harness 尚未确认）",
+  "harness session/new did not return a sessionId": "harness 的 session/new 未返回 sessionId",
+  "This harness does not support resuming sessions": "该 harness 不支持恢复会话",
+  "Session closed": "会话已关闭",
+  "Session not found": "会话不存在",
+
+  "\n… (content truncated; original length {length} characters)":
+    "\n…（内容过长已截断，原文 {length} 字符）",
+  "Terminal {id}": "终端 {id}",
+
+  "The message must be text": "消息必须是文本",
+  "Each message can include at most {max} files": "每条消息最多附带 {max} 个文件",
+  "Invalid attachment name": "附件名称无效",
+  "Attachment content must not be empty": "附件内容不能为空",
+  "Total attachment size cannot exceed 2 MiB": "附件总大小不能超过 2 MiB",
+  "Invalid attachment encoding": "附件编码无效",
+  "The current Harness does not support image attachments": "当前 Harness 不支持图片附件",
+  "The current Harness does not support audio attachments": "当前 Harness 不支持音频附件",
+  "Total text attachment size cannot exceed 256 KiB": "文本附件总大小不能超过 256 KiB",
+  "Text attachments must be UTF-8 encoded and contain no null characters":
+    "文本附件必须为 UTF-8 编码且不含空字符",
+  "The current Harness does not support PDF attachments": "当前 Harness 不支持 PDF 附件",
+  "Unsupported attachment type": "不支持的附件类型",
+  "The message cannot be empty": "消息不能为空",
+
+  "File or directory does not exist": "文件或目录不存在",
+  "No permission to read the file or directory": "没有权限读取该文件或目录",
+  "The path is not a valid directory": "路径不是有效的目录",
+  "Invalid workspace directory": "工作区目录无效",
+  "The path must be a string": "路径必须是字符串",
+  "The path cannot be the workspace root": "路径不能是工作区根目录",
+  "The path is outside the workspace": "路径超出工作区范围",
+  "The path escapes the workspace through a symbolic link": "路径通过符号链接超出了工作区范围",
+  "Unknown size": "未知大小",
+  "The path is not a directory": "路径不是目录",
+  "The path is a directory and cannot be previewed as a file": "路径是目录，不能作为文件预览",
+  "Previewing this file type is not supported": "不支持预览此类型的文件",
+  "PDF file is too large ({size}); only files up to {limit} can be previewed":
+    "PDF 文件过大（{size}），仅支持预览不超过 {limit} 的文件",
+  "File is too large ({size}); only text files up to {limit} can be previewed":
+    "文件过大（{size}），仅支持预览不超过 {limit} 的文本文件",
+
+  "The answer content must be an object": "回答内容必须是对象",
+  "Answer content is too long: {key}": "回答内容过长: {key}",
+  "Answer content is not a valid number: {key}": "回答内容不是有效数字: {key}",
+  "Answer content has too many items: {key}": "回答内容项过多: {key}",
+  "Answer content lists may only contain strings: {key}": "回答内容的列表只能包含字符串: {key}",
+  "Answer content type is not supported: {key}": "回答内容类型不支持: {key}",
+
+  "Missing harnessId": "缺少 harnessId",
+  "Missing cwd": "缺少 cwd",
+  "env must be an object": "env 必须是对象",
+  "The session limit ({max}) has been reached; close some sessions first":
+    "会话数量已达上限（{max}），请先关闭部分会话",
+  "The specified harness instance is unavailable": "指定的 harness 实例不可用",
+  "This Harness cannot run while hiding server B's native tools; the A-only environment is not supported":
+    "该 Harness 不能在隐藏服务器 B 原生工具的情况下运行，不支持“仅 A 环境”",
+  "Failed to create workspace directory {cwd}: {error}": "无法创建工作区目录 {cwd}: {error}",
+  "Session is disconnected": "会话已断开",
+  "The permission request does not exist or has already ended": "权限请求不存在或已结束",
+  "The question request does not exist or has already ended": "提问请求不存在或已结束",
+  "Invalid question reply action: {action}": "无效的提问回复动作: {action}",
+  "Missing configId": "缺少 configId",
+};
+
+/** Translate an English message key with the Host's active locale. */
+function t(key, vars) {
+  const template = hostLocale === "zh-CN" ? ZH_CN[key] ?? key : key;
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (whole, name) => {
+    const value = vars[name];
+    return value === undefined || value === null ? whole : String(value);
+  });
+}
+
 export const HOST_PROTOCOL = 2;
-export const HOST_VERSION = "0.3.0";
+export const HOST_VERSION = "0.5.0";
 
 // Protocol/behavior limits. Keep in sync with docs/protocol.md.
 const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
 const DISCOVERY_TTL_MS = 60_000;
-const MAX_CUSTOM_HARNESSES = 32;
 const MAX_HARNESS_ENV_ENTRIES = 100;
+const MAX_PLUGIN_HARNESSES = 16;
+const MAX_PLUGIN_HARNESS_FILES = 16;
+const MAX_PLUGIN_HARNESS_FILE_BYTES = 1_048_576;
+const MAX_PLUGIN_HARNESS_TOTAL_BYTES = 8_388_608;
+const MAX_HARNESS_ARG_ITEMS = 64;
+const MAX_HARNESS_ARG_CHARS = 1000;
+const MAX_PLUGIN_HARNESS_NAME_CHARS = 120;
+const MAX_PLUGIN_HARNESS_VERSION_CHARS = 200;
+const MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS = 200;
+const MAX_PLUGIN_SECRET_KEY_CHARS = 200;
+const MAX_PLUGIN_RELATIVE_PATH_CHARS = 200;
+const HARNESS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MAX_PENDING_PERMISSIONS = 128;
 const MAX_SESSIONS = 64;
+const MAX_INITIAL_COMMAND_SESSIONS = 4;
+const MAX_AVAILABLE_COMMANDS = 256;
+const MAX_PROMPT_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const AUDIO_TYPES = new Set(["audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4"]);
 const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MOUNT_CMD_TIMEOUT_MS = 4000;
 const MOUNT_TIMEOUT_MS = 20_000;
@@ -68,6 +309,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
   return {
     localExec: { shell: platform === "win32" ? "powershell" : "bash" },
     clientBridge: true,
+    promptAttachments: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
   };
@@ -77,38 +319,6 @@ export const HOST_WORKSPACE_ROOT = () => join(homedir(), ".acp-remote", "workspa
 
 const HOST_WORKSPACE_TEXT_PREVIEW_LIMIT = 4 * 1024 * 1024;
 const HOST_WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
-
-const KNOWN_HARNESSES = [
-  {
-    kind: "dsh",
-    name: "DeepSeek Harness",
-    command: "dsh",
-    args: ["--profile", "acp"],
-    versionArgs: ["--version"],
-    supportsOnlyA: true,
-  },
-  {
-    kind: "codex",
-    name: "Codex ACP",
-    command: "codex-acp",
-    args: [],
-    versionArgs: ["--version"],
-  },
-  {
-    kind: "claude",
-    name: "Claude Agent ACP",
-    command: "claude-agent-acp",
-    args: [],
-    versionArgs: ["--version"],
-  },
-  {
-    kind: "antigravity",
-    name: "Antigravity CLI",
-    command: "agy",
-    args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
-    versionArgs: ["--version"],
-  },
-];
 
 const log = (...parts) => {
   try {
@@ -601,7 +811,11 @@ function versionOf(binary, versionArgs) {
   }
 }
 
-/** Some ACP adapters (codex-acp) have no --version flag; read their package.json. */
+/**
+ * Some ACP adapter launchers (e.g. codex-acp) have no --version flag. When
+ * --version fails, walk up from the resolved binary and read the package.json
+ * of the installed adapter package.
+ */
 function packageVersionNear(binary) {
   try {
     let dir = dirname(realpathSync(binary));
@@ -609,9 +823,7 @@ function packageVersionNear(binary) {
       const pkg = join(dir, "package.json");
       if (existsSync(pkg)) {
         const parsed = JSON.parse(readFileSync(pkg, "utf8"));
-        if (parsed && typeof parsed.version === "string" && String(parsed.name || "").includes("codex-acp")) {
-          return parsed.version;
-        }
+        if (parsed && typeof parsed.version === "string" && parsed.version) return parsed.version;
       }
       const parent = dirname(dir);
       if (parent === dir) break;
@@ -623,37 +835,254 @@ function packageVersionNear(binary) {
   return null;
 }
 
-function readCustomHarnesses() {
-  const file = join(homedir(), ".acp-remote", "harnesses.json");
-  if (!existsSync(file)) return { list: [], warnings: [] };
-  try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
-    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.harnesses) ? parsed.harnesses : [];
-    const warnings = [];
-    let bounded = list;
-    if (list.length > MAX_CUSTOM_HARNESSES) {
-      bounded = list.slice(0, MAX_CUSTOM_HARNESSES);
-      warnings.push(`自定义 Harness 数量超过 ${MAX_CUSTOM_HARNESSES}，已忽略其余 ${list.length - MAX_CUSTOM_HARNESSES} 项`);
-    }
-    return { list: bounded, warnings };
-  } catch (error) {
-    return { list: [], warnings: [`无法解析 ${file}: ${error.message}`] };
-  }
-}
-
-/** Validate custom harness env: plain object with identifier keys and scalar values. */
+/** Lenient harness env parser used by discovery: identifier keys, scalar values. */
 function normalizeHarnessEnv(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const out = {};
   let count = 0;
   for (const [key, value] of Object.entries(raw)) {
     if (count >= MAX_HARNESS_ENV_ENTRIES) break;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    if (!ENV_NAME_RE.test(key)) continue;
     if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") continue;
     out[key] = String(value);
     count += 1;
   }
   return count ? out : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Harness adapter plugins: active plugins contribute harnesses that the
+// Controller syncs to every Host through harness.sync. Adapter files are
+// deployed under ~/.acp-remote/plugin-harnesses/<pluginId>/ and a small
+// registry (no file contents, no secret values) records the active set.
+// ---------------------------------------------------------------------------
+
+const pluginHarnessRootDir = () => join(homedir(), ".acp-remote", "plugin-harnesses");
+const pluginHarnessRegistryFile = () => join(homedir(), ".acp-remote", "plugin-harnesses.json");
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Relative adapter path: non-empty, forward slashes only, no traversal or
+ * drive/absolute prefixes. Used for both adapter.entry and deployed files.
+ */
+function isSafePluginRelativePath(value) {
+  if (typeof value !== "string" || !value || value.length > MAX_PLUGIN_RELATIVE_PATH_CHARS) return false;
+  if (/[\\\0\r\n]/.test(value)) return false;
+  if (value.startsWith("/") || value.endsWith("/")) return false;
+  if (/^[A-Za-z]:/.test(value)) return false;
+  for (const segment of value.split("/")) {
+    if (!segment || segment === "." || segment === "..") return false;
+  }
+  return true;
+}
+
+function pluginHarnessTreePath(baseDir, pluginId, relativePath) {
+  return join(baseDir, pluginId, ...relativePath.split("/"));
+}
+
+function pluginHarnessFilePath(pluginId, relativePath) {
+  return pluginHarnessTreePath(pluginHarnessRootDir(), pluginId, relativePath);
+}
+
+function isRegularFile(file) {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Lenient onlyA strategy parser used by discovery. */
+function normalizeOnlyAStrategy(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  const args = Array.isArray(raw.args)
+    ? raw.args
+        .filter((item) => typeof item === "string" && item.length <= MAX_HARNESS_ARG_CHARS)
+        .slice(0, MAX_HARNESS_ARG_ITEMS)
+    : [];
+  const env = normalizeHarnessEnv(raw.env);
+  if (!args.length && !env) return undefined;
+  return { args, ...(env ? { env } : {}) };
+}
+
+/** Lenient plugin secret mapping parser ({ ENV_NAME: secretKey }) for discovery. */
+function normalizePluginSecretMapping(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  const out = {};
+  let count = 0;
+  for (const [name, key] of Object.entries(raw)) {
+    if (count >= MAX_HARNESS_ENV_ENTRIES) break;
+    if (!ENV_NAME_RE.test(name)) continue;
+    if (typeof key !== "string" || !key || key.length > MAX_PLUGIN_SECRET_KEY_CHARS || /[\0\r\n]/.test(key)) continue;
+    out[name] = key;
+    count += 1;
+  }
+  return count ? out : undefined;
+}
+
+function readPluginHarnessRegistry() {
+  const file = pluginHarnessRegistryFile();
+  if (!existsSync(file)) return { entries: [], warnings: [] };
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    const list = isPlainObject(parsed) && Array.isArray(parsed.harnesses) ? parsed.harnesses : [];
+    const warnings = [];
+    let bounded = list;
+    if (list.length > MAX_PLUGIN_HARNESSES) {
+      bounded = list.slice(0, MAX_PLUGIN_HARNESSES);
+      warnings.push(
+        t("Plugin harness registry exceeds {max} entries; ignored the remaining {ignored}", {
+          max: MAX_PLUGIN_HARNESSES,
+          ignored: list.length - MAX_PLUGIN_HARNESSES,
+        }),
+      );
+    }
+    return { entries: bounded, warnings };
+  } catch (error) {
+    return {
+      entries: [],
+      warnings: [t("Failed to parse the plugin harness registry {file}: {error}", { file, error: error.message })],
+    };
+  }
+}
+
+/**
+ * Discover the harnesses deployed by the controller's harness.sync. Entries
+ * that are malformed, collide on id/kind, or whose adapter entry is missing
+ * from disk are skipped with a warning instead of failing discovery.
+ */
+function discoverPluginHarnesses() {
+  const warnings = [];
+  const harnesses = [];
+  const usedIds = new Set();
+  const usedKinds = new Set();
+  const registry = readPluginHarnessRegistry();
+  warnings.push(...registry.warnings);
+  for (const rawEntry of registry.entries) {
+    const pluginId = isPlainObject(rawEntry) ? rawEntry.pluginId : undefined;
+    if (typeof pluginId !== "string" || !PLUGIN_ID_RE.test(pluginId)) {
+      warnings.push(t("Invalid plugin harness registry entry (pluginId), skipped"));
+      continue;
+    }
+    const rawHarness = rawEntry.harness;
+    if (!isPlainObject(rawHarness)) {
+      warnings.push(t("Plugin {pluginId} has an invalid harness entry, skipped", { pluginId }));
+      continue;
+    }
+    const id = rawHarness.id;
+    const kind = rawHarness.kind;
+    if (typeof id !== "string" || !HARNESS_ID_RE.test(id) || typeof kind !== "string" || !HARNESS_ID_RE.test(kind)) {
+      warnings.push(t("Plugin {pluginId} has an invalid harness id/kind, skipped", { pluginId }));
+      continue;
+    }
+    if (usedIds.has(id) || usedKinds.has(kind)) {
+      warnings.push(
+        t("Plugin {pluginId} harness {id} (kind={kind}) conflicts with an existing harness, skipped", {
+          pluginId,
+          id,
+          kind,
+        }),
+      );
+      continue;
+    }
+    const name = typeof rawHarness.name === "string" && rawHarness.name ? rawHarness.name : id;
+    const declaredArgs = Array.isArray(rawHarness.args)
+      ? rawHarness.args.filter((item) => typeof item === "string")
+      : [];
+    const declaredVersionArgs = Array.isArray(rawHarness.versionArgs)
+      ? rawHarness.versionArgs.filter((item) => typeof item === "string")
+      : [];
+    const declaredVersion =
+      typeof rawHarness.version === "string" && rawHarness.version ? rawHarness.version : null;
+    const env = normalizeHarnessEnv(rawHarness.env);
+    const onlyA = normalizeOnlyAStrategy(rawHarness.onlyA);
+    const secrets = normalizePluginSecretMapping(rawHarness.secrets);
+    const pluginConnectionId =
+      typeof rawHarness.pluginConnectionId === "string" &&
+      rawHarness.pluginConnectionId.trim() &&
+      rawHarness.pluginConnectionId.trim().length <= MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS &&
+      !/[\x00-\x1f\x7f]/.test(rawHarness.pluginConnectionId)
+        ? rawHarness.pluginConnectionId.trim()
+        : undefined;
+    let harness;
+    if (rawHarness.adapter !== undefined) {
+      const entry = isPlainObject(rawHarness.adapter) ? rawHarness.adapter.entry : undefined;
+      if (!isSafePluginRelativePath(entry)) {
+        warnings.push(
+          t("Plugin {pluginId} harness {id} has an invalid adapter entry path, skipped", { pluginId, id }),
+        );
+        continue;
+      }
+      const adapterPath = pluginHarnessFilePath(pluginId, entry);
+      if (!isRegularFile(adapterPath)) {
+        warnings.push(
+          t("Plugin {pluginId} harness {id} is missing adapter entry file {entry}, skipped", {
+            pluginId,
+            id,
+            entry,
+          }),
+        );
+        continue;
+      }
+      const node = whichSync(process.execPath) || process.execPath;
+      let version = declaredVersion;
+      if (version === null && declaredVersionArgs.length) {
+        version = versionOf(node, [adapterPath, ...declaredVersionArgs]);
+      }
+      harness = {
+        id,
+        kind,
+        name,
+        source: "plugin",
+        pluginId,
+        command: node,
+        args: [adapterPath, ...declaredArgs],
+        available: true,
+        version,
+        env,
+        supportsOnlyA: Boolean(onlyA),
+        adapterPath,
+        versionArgs: declaredVersionArgs,
+      };
+    } else {
+      if (typeof rawHarness.command !== "string" || !rawHarness.command) {
+        warnings.push(
+          t("Plugin {pluginId} harness {id} is missing a command, skipped", { pluginId, id }),
+        );
+        continue;
+      }
+      const target = whichSync(rawHarness.command);
+      const available = Boolean(target);
+      const versionArgs = declaredVersionArgs.length ? declaredVersionArgs : ["--version"];
+      let version = declaredVersion;
+      if (version === null && available) version = versionOf(target, versionArgs);
+      harness = {
+        id,
+        kind,
+        name,
+        source: "plugin",
+        pluginId,
+        command: target || rawHarness.command,
+        args: [...declaredArgs],
+        available,
+        version,
+        env,
+        supportsOnlyA: Boolean(onlyA),
+        versionArgs,
+      };
+      if (!available) harness.error = t("Command not found: {command}", { command: rawHarness.command });
+    }
+    if (onlyA) harness.onlyA = onlyA;
+    if (secrets) harness.secrets = secrets;
+    if (pluginConnectionId) harness.pluginConnectionId = pluginConnectionId;
+    usedIds.add(id);
+    usedKinds.add(kind);
+    harnesses.push(harness);
+  }
+  return { harnesses, warnings };
 }
 
 // Probe results (sshfs/fusermount) are cached alongside harness discovery.
@@ -668,64 +1097,26 @@ function cachedWhich(command) {
   return value;
 }
 
-function discoverHarnessesUncached() {
-  const warnings = [];
-  const custom = readCustomHarnesses();
-  warnings.push(...custom.warnings);
-  const definitions = [
-    ...KNOWN_HARNESSES.map((def) => ({ ...def, source: "builtin" })),
-    ...custom.list.map((item, index) => ({
-      id: typeof item.id === "string" && item.id ? item.id : undefined,
-      kind: typeof item.kind === "string" && item.kind ? item.kind : `custom-${index + 1}`,
-      name: typeof item.name === "string" && item.name ? item.name : item.kind || `Custom ${index + 1}`,
-      command: item.command,
-      args: Array.isArray(item.args) ? item.args.map(String) : [],
-      versionArgs: Array.isArray(item.versionArgs) ? item.versionArgs.map(String) : ["--version"],
-      env: normalizeHarnessEnv(item.env),
-      supportsOnlyA: item.supportsOnlyA === true,
-      source: "custom",
-    })),
-  ];
-
-  const used = new Set();
-  const harnesses = [];
-  for (const def of definitions) {
-    if (typeof def.command !== "string" || !def.command) continue;
-    let id = def.id || def.kind;
-    let n = 2;
-    while (used.has(id)) id = `${def.kind}-${n++}`;
-    used.add(id);
-    const target = whichSync(def.command);
-    const available = Boolean(target);
-    const harness = {
-      id,
-      kind: def.kind,
-      name: def.name,
-      source: def.source,
-      command: target || def.command,
-      args: def.args,
-      available,
-      version: available ? versionOf(target, def.versionArgs) : null,
-      env: def.env,
-      supportsOnlyA: Boolean(def.supportsOnlyA),
-    };
-    if (!available) {
-      harness.error = `未找到命令 ${def.command}`;
-    }
-    harnesses.push(harness);
-  }
-  return { harnesses, warnings };
-}
-
 let harnessDiscoveryCache = null; // { at, result }
 
 function cloneHarnessResult(result) {
   return {
-    harnesses: result.harnesses.map((harness) => ({
-      ...harness,
-      args: Array.isArray(harness.args) ? [...harness.args] : [],
-      env: harness.env ? { ...harness.env } : undefined,
-    })),
+    harnesses: result.harnesses.map((harness) => {
+      const copy = {
+        ...harness,
+        args: Array.isArray(harness.args) ? [...harness.args] : [],
+        env: harness.env ? { ...harness.env } : undefined,
+      };
+      if (Array.isArray(harness.versionArgs)) copy.versionArgs = [...harness.versionArgs];
+      if (harness.secrets) copy.secrets = { ...harness.secrets };
+      if (harness.onlyA) {
+        copy.onlyA = {
+          args: Array.isArray(harness.onlyA.args) ? [...harness.onlyA.args] : [],
+          ...(harness.onlyA.env ? { env: { ...harness.onlyA.env } } : {}),
+        };
+      }
+      return copy;
+    }),
     warnings: [...result.warnings],
   };
 }
@@ -742,7 +1133,7 @@ export function discoverHarnesses({ fresh = false } = {}) {
     return cloneHarnessResult(harnessDiscoveryCache.result);
   }
   if (fresh) toolProbeCache.clear();
-  const result = discoverHarnessesUncached();
+  const result = discoverPluginHarnesses();
   harnessDiscoveryCache = { at: now, result };
   return cloneHarnessResult(result);
 }
@@ -755,12 +1146,450 @@ function acpError(code, message) {
 }
 
 // ---------------------------------------------------------------------------
-// Environment restriction: "only A" hides the harness's native tools on B so
-// the model can only act through the computer-A bridge (DSH via a profile
-// overlay). Harnesses that cannot hide native tools report supportsOnlyA=false.
+// harness.sync: strict validation and atomic-ish deployment
 // ---------------------------------------------------------------------------
 
-const DSH_ONLY_A_PATCH = [
+function invalidHarnessSync(message) {
+  return acpError("EINVAL", message);
+}
+
+function normalizePluginStringArray(raw, label) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw invalidHarnessSync(t("{label} must be an array of strings", { label }));
+  if (raw.length > MAX_HARNESS_ARG_ITEMS) {
+    throw invalidHarnessSync(
+      t("{label} must contain at most {max} items", { label, max: MAX_HARNESS_ARG_ITEMS }),
+    );
+  }
+  return raw.map((item) => {
+    if (typeof item !== "string") throw invalidHarnessSync(t("Each entry of {label} must be a string", { label }));
+    if (item.length > MAX_HARNESS_ARG_CHARS) {
+      throw invalidHarnessSync(
+        t("Each entry of {label} must be at most {max} characters", {
+          label,
+          max: MAX_HARNESS_ARG_CHARS,
+        }),
+      );
+    }
+    return item;
+  });
+}
+
+function normalizePluginHarnessEnvStrict(raw, label) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) throw invalidHarnessSync(t("{label} must be an object", { label }));
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
+    throw invalidHarnessSync(
+      t("{label} must contain at most {max} items", { label, max: MAX_HARNESS_ENV_ENTRIES }),
+    );
+  }
+  const out = {};
+  for (const [key, value] of entries) {
+    if (!ENV_NAME_RE.test(key)) {
+      throw invalidHarnessSync(t("{label} contains an invalid environment variable name {key}", { label, key }));
+    }
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      throw invalidHarnessSync(
+        t("The value of {label}.{key} must be a string, number, or boolean", { label, key }),
+      );
+    }
+    out[key] = String(value);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizePluginOnlyAStrict(raw) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw invalidHarnessSync(t("{label} must be an object", { label: "harness.onlyA" }));
+  }
+  const args = normalizePluginStringArray(raw.args, "harness.onlyA.args");
+  const env = normalizePluginHarnessEnvStrict(raw.env, "harness.onlyA.env");
+  if (!args.length && !env) return undefined;
+  return { args, ...(env ? { env } : {}) };
+}
+
+function normalizePluginSecretsStrict(raw) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw invalidHarnessSync(t("{label} must be an object", { label: "harness.secrets" }));
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
+    throw invalidHarnessSync(
+      t("{label} must contain at most {max} items", { label: "harness.secrets", max: MAX_HARNESS_ENV_ENTRIES }),
+    );
+  }
+  const out = {};
+  for (const [name, key] of entries) {
+    if (!ENV_NAME_RE.test(name)) {
+      throw invalidHarnessSync(
+        t("{label} contains an invalid environment variable name {key}", {
+          label: "harness.secrets",
+          key: name,
+        }),
+      );
+    }
+    if (typeof key !== "string" || !key || key.length > MAX_PLUGIN_SECRET_KEY_CHARS || /[\0\r\n]/.test(key)) {
+      throw invalidHarnessSync(t("harness.secrets.{name} must be a valid secret name", { name }));
+    }
+    out[name] = key;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizePluginAdapterStrict(raw) {
+  if (raw === undefined) return undefined;
+  if (!isPlainObject(raw)) {
+    throw invalidHarnessSync(t("{label} must be an object", { label: "harness.adapter" }));
+  }
+  if (!isSafePluginRelativePath(raw.entry)) {
+    throw invalidHarnessSync(t("harness.adapter.entry must be a safe relative path"));
+  }
+  let files;
+  if (raw.files !== undefined) {
+    if (!Array.isArray(raw.files)) {
+      throw invalidHarnessSync(t("harness.adapter.files must be an array of paths"));
+    }
+    if (raw.files.length > MAX_PLUGIN_HARNESS_FILES) {
+      throw invalidHarnessSync(
+        t("{label} must contain at most {max} items", {
+          label: "harness.adapter.files",
+          max: MAX_PLUGIN_HARNESS_FILES,
+        }),
+      );
+    }
+    for (const path of raw.files) {
+      if (!isSafePluginRelativePath(path)) {
+        throw invalidHarnessSync(
+          t("harness.adapter.files contains an invalid path {path}", { path: String(path) }),
+        );
+      }
+    }
+    files = [...raw.files];
+  }
+  return { entry: raw.entry, files };
+}
+
+function normalizePluginHarnessFilesStrict(rawFiles, adapter) {
+  if (rawFiles === undefined) {
+    if (adapter) throw invalidHarnessSync(t("An adapter harness must provide files"));
+    return [];
+  }
+  if (!Array.isArray(rawFiles)) throw invalidHarnessSync(t("files must be an array"));
+  if (rawFiles.length > MAX_PLUGIN_HARNESS_FILES) {
+    throw invalidHarnessSync(t("files must contain at most {max} files", { max: MAX_PLUGIN_HARNESS_FILES }));
+  }
+  const seen = new Set();
+  const files = [];
+  let totalBytes = 0;
+  for (const item of rawFiles) {
+    if (!isPlainObject(item)) throw invalidHarnessSync(t("Each entry of files must be an object"));
+    const path = item.path;
+    if (!isSafePluginRelativePath(path)) {
+      throw invalidHarnessSync(t("files contains an invalid path {path}", { path: String(path) }));
+    }
+    if (seen.has(path)) throw invalidHarnessSync(t("files contains a duplicate path {path}", { path }));
+    seen.add(path);
+    if (typeof item.content !== "string") {
+      throw invalidHarnessSync(t("The content of file {path} must be a string", { path }));
+    }
+    if (typeof item.sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(item.sha256)) {
+      throw invalidHarnessSync(t("Invalid sha256 for file {path}", { path }));
+    }
+    const content = Buffer.from(item.content, "utf8");
+    if (content.length > MAX_PLUGIN_HARNESS_FILE_BYTES) {
+      throw invalidHarnessSync(
+        t("File {path} exceeds the per-file limit of {max} bytes", { path, max: MAX_PLUGIN_HARNESS_FILE_BYTES }),
+      );
+    }
+    totalBytes += content.length;
+    if (totalBytes > MAX_PLUGIN_HARNESS_TOTAL_BYTES) {
+      throw invalidHarnessSync(
+        t("Harness files exceed the total size limit of {max} bytes", { max: MAX_PLUGIN_HARNESS_TOTAL_BYTES }),
+      );
+    }
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    if (sha256 !== item.sha256.toLowerCase()) {
+      throw invalidHarnessSync(t("The sha256 of file {path} does not match its content", { path }));
+    }
+    files.push({ path, content, sha256 });
+  }
+  if (adapter) {
+    if (!seen.has(adapter.entry)) {
+      throw invalidHarnessSync(t("harness.adapter.entry must appear in files: {entry}", { entry: adapter.entry }));
+    }
+    for (const path of adapter.files || []) {
+      if (!seen.has(path)) {
+        throw invalidHarnessSync(t("{path} from harness.adapter.files is not provided in files", { path }));
+      }
+    }
+  }
+  return files;
+}
+
+function normalizePluginHarnessStrict(raw, index) {
+  if (!isPlainObject(raw)) {
+    throw invalidHarnessSync(t("harnesses[{index}].harness must be an object", { index }));
+  }
+  if (typeof raw.id !== "string" || !HARNESS_ID_RE.test(raw.id)) {
+    throw invalidHarnessSync(t("harnesses[{index}].harness.id is invalid", { index }));
+  }
+  if (typeof raw.kind !== "string" || !HARNESS_ID_RE.test(raw.kind)) {
+    throw invalidHarnessSync(t("harnesses[{index}].harness.kind is invalid", { index }));
+  }
+  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > MAX_PLUGIN_HARNESS_NAME_CHARS) {
+    throw invalidHarnessSync(
+      t("harness {id} name must be a non-empty string of at most {max} characters", {
+        id: raw.id,
+        max: MAX_PLUGIN_HARNESS_NAME_CHARS,
+      }),
+    );
+  }
+  if (raw.description !== undefined && typeof raw.description !== "string") {
+    throw invalidHarnessSync(t("harness {id} description must be a string", { id: raw.id }));
+  }
+  if (raw.supportsOnlyA !== undefined && typeof raw.supportsOnlyA !== "boolean") {
+    throw invalidHarnessSync(t("harness {id} supportsOnlyA must be a boolean", { id: raw.id }));
+  }
+  const args = normalizePluginStringArray(raw.args, t("harness {id} {field}", { id: raw.id, field: "args" }));
+  const versionArgs = normalizePluginStringArray(
+    raw.versionArgs,
+    t("harness {id} {field}", { id: raw.id, field: "versionArgs" }),
+  );
+  let version;
+  if (raw.version !== undefined) {
+    if (typeof raw.version !== "string" || !raw.version.trim() || raw.version.length > MAX_PLUGIN_HARNESS_VERSION_CHARS) {
+      throw invalidHarnessSync(t("harness {id} version must be a valid string", { id: raw.id }));
+    }
+    version = raw.version;
+  }
+  const env = normalizePluginHarnessEnvStrict(raw.env, t("harness {id} {field}", { id: raw.id, field: "env" }));
+  const onlyA = normalizePluginOnlyAStrict(raw.onlyA);
+  if (raw.supportsOnlyA === true && !onlyA) {
+    throw invalidHarnessSync(
+      t("harness {id} declares supportsOnlyA=true and must provide non-empty onlyA.args or onlyA.env", {
+        id: raw.id,
+      }),
+    );
+  }
+  const secrets = normalizePluginSecretsStrict(raw.secrets);
+  const adapter = normalizePluginAdapterStrict(raw.adapter);
+  let command;
+  if (adapter) {
+    if (raw.command !== undefined) {
+      throw invalidHarnessSync(t("adapter harness {id} cannot also provide command", { id: raw.id }));
+    }
+  } else {
+    if (typeof raw.command !== "string" || !raw.command.trim()) {
+      throw invalidHarnessSync(t("harness {id} command must be a non-empty string", { id: raw.id }));
+    }
+    command = raw.command;
+  }
+  const harness = {
+    id: raw.id,
+    kind: raw.kind,
+    name: raw.name,
+    args,
+    supportsOnlyA: Boolean(onlyA),
+  };
+  if (raw.description !== undefined) harness.description = raw.description;
+  if (command !== undefined) harness.command = command;
+  if (versionArgs.length) harness.versionArgs = versionArgs;
+  if (version !== undefined) harness.version = version;
+  let pluginConnectionId;
+  if (raw.pluginConnectionId !== undefined) {
+    if (
+      typeof raw.pluginConnectionId !== "string" ||
+      !raw.pluginConnectionId.trim() ||
+      raw.pluginConnectionId.trim().length > MAX_PLUGIN_HARNESS_CONNECTION_ID_CHARS ||
+      /[\x00-\x1f\x7f]/.test(raw.pluginConnectionId)
+    ) {
+      throw invalidHarnessSync(t("harness {id} pluginConnectionId is invalid", { id: raw.id }));
+    }
+    pluginConnectionId = raw.pluginConnectionId.trim();
+  }
+  if (pluginConnectionId) harness.pluginConnectionId = pluginConnectionId;
+  if (env) harness.env = env;
+  if (onlyA) harness.onlyA = onlyA;
+  if (adapter) harness.adapter = { entry: adapter.entry };
+  if (secrets) harness.secrets = secrets;
+  return { harness, adapter };
+}
+
+function validatePluginHarnessSync(params) {
+  const list = params?.harnesses;
+  if (list === undefined) throw invalidHarnessSync(t("Missing harnesses array"));
+  if (!Array.isArray(list)) throw invalidHarnessSync(t("harnesses must be an array"));
+  if (list.length > MAX_PLUGIN_HARNESSES) {
+    throw invalidHarnessSync(t("Too many plugin harnesses: the limit is {max}", { max: MAX_PLUGIN_HARNESSES }));
+  }
+  const seenIds = new Set();
+  const seenKinds = new Set();
+  const entries = [];
+  for (let index = 0; index < list.length; index++) {
+    const entry = list[index];
+    if (!isPlainObject(entry)) {
+      throw invalidHarnessSync(t("harnesses[{index}] must be an object", { index }));
+    }
+    if (typeof entry.pluginId !== "string" || !PLUGIN_ID_RE.test(entry.pluginId)) {
+      throw invalidHarnessSync(t("harnesses[{index}].pluginId is invalid", { index }));
+    }
+    let pluginVersion = null;
+    if (entry.pluginVersion !== undefined && entry.pluginVersion !== null) {
+      if (typeof entry.pluginVersion !== "string" || entry.pluginVersion.length > MAX_PLUGIN_HARNESS_VERSION_CHARS) {
+        throw invalidHarnessSync(t("harnesses[{index}].pluginVersion is invalid", { index }));
+      }
+      pluginVersion = entry.pluginVersion;
+    }
+    const { harness, adapter } = normalizePluginHarnessStrict(entry.harness, index);
+    if (seenIds.has(harness.id)) throw invalidHarnessSync(t("Duplicate harness id: {id}", { id: harness.id }));
+    if (seenKinds.has(harness.kind)) {
+      throw invalidHarnessSync(t("Duplicate harness kind: {kind}", { kind: harness.kind }));
+    }
+    seenIds.add(harness.id);
+    seenKinds.add(harness.kind);
+    const files = normalizePluginHarnessFilesStrict(entry.files, adapter);
+    entries.push({ pluginId: entry.pluginId, pluginVersion, harness, files });
+  }
+  return entries;
+}
+
+/**
+ * Replace the deployed plugin harness tree and registry with the desired set.
+ * Files are staged first, then the old directory and registry are moved aside
+ * and swapped in; any failure restores the previous state. Registry contains
+ * only descriptors (secret mapping names, no values and no file contents).
+ */
+function deployPluginHarnesses(entries) {
+  const root = join(homedir(), ".acp-remote");
+  const baseDir = pluginHarnessRootDir();
+  const registryFile = pluginHarnessRegistryFile();
+  const registryText =
+    entries.length === 0
+      ? null
+      : JSON.stringify(
+          {
+            version: 1,
+            harnesses: entries.map(({ pluginId, pluginVersion, harness }) => ({
+              pluginId,
+              pluginVersion,
+              harness,
+            })),
+          },
+          null,
+          2,
+        ) + "\n";
+  const suffix = randomUUID();
+  const stageDir = join(root, `.plugin-harnesses.stage-${suffix}`);
+  const backupDir = join(root, `.plugin-harnesses.backup-${suffix}`);
+  const registryTemp = join(root, `.plugin-harnesses.json.tmp-${suffix}`);
+  const registryBackup = join(root, `.plugin-harnesses.json.bak-${suffix}`);
+  let stageCreated = false;
+  let baseBackedUp = false;
+  let baseInstalled = false;
+  let registryBackedUp = false;
+  let registryInstalled = false;
+  try {
+    mkdirSync(root, { recursive: true });
+    mkdirSync(stageDir, { recursive: true });
+    stageCreated = true;
+    for (const entry of entries) {
+      for (const file of entry.files) {
+        const target = pluginHarnessTreePath(stageDir, entry.pluginId, file.path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, file.content, { mode: 0o600 });
+        try {
+          chmodSync(target, 0o600);
+        } catch {
+          /* best effort on filesystems without POSIX modes */
+        }
+      }
+    }
+    if (registryText !== null) {
+      writeFileSync(registryTemp, registryText, { mode: 0o600 });
+      try {
+        chmodSync(registryTemp, 0o600);
+      } catch {
+        /* best effort */
+      }
+    }
+    if (existsSync(baseDir)) {
+      renameSync(baseDir, backupDir);
+      baseBackedUp = true;
+    }
+    renameSync(stageDir, baseDir);
+    stageCreated = false;
+    baseInstalled = true;
+    if (existsSync(registryFile)) {
+      renameSync(registryFile, registryBackup);
+      registryBackedUp = true;
+    }
+    if (registryText !== null) {
+      renameSync(registryTemp, registryFile);
+      registryInstalled = true;
+    }
+    if (baseBackedUp) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        /* best effort cleanup */
+      }
+      baseBackedUp = false;
+    }
+    if (registryBackedUp) {
+      try {
+        rmSync(registryBackup, { force: true });
+      } catch {
+        /* best effort cleanup */
+      }
+      registryBackedUp = false;
+    }
+  } catch (error) {
+    try {
+      if (registryInstalled) rmSync(registryFile, { force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (registryBackedUp) renameSync(registryBackup, registryFile);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (baseInstalled) rmSync(baseDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (baseBackedUp) renameSync(backupDir, baseDir);
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (stageCreated) rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (existsSync(registryTemp)) rmSync(registryTemp, { force: true });
+    } catch {
+      /* ignore */
+    }
+    throw acpError("EINTERNAL", t("Failed to deploy plugin harnesses: {error}", { error: error?.message || error }));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Environment restriction: "only A" hides the harness's native tools on B so
+// the model can only act through the computer-A bridge. Harnesses advertise
+// their strategy through onlyA.args/onlyA.env; DSH's strategy references the
+// Host-owned profile overlay below. Harnesses that cannot hide native tools
+// report supportsOnlyA=false.
+// ---------------------------------------------------------------------------
+
+const ONLY_A_PATCH = [
   "# Generated by acp-remote: disable native tools so only computer-A tools remain.",
   ...[
     "tool-bash",
@@ -783,18 +1612,32 @@ const DSH_ONLY_A_PATCH = [
 
 let onlyAPatchFile = null;
 
-function onlyAPatchPath() {
+/** Ensure the Host-owned DSH only-A profile overlay exists and return its path. */
+function ensureOnlyAPatchFile() {
   if (onlyAPatchFile) return onlyAPatchFile;
   const dir = join(homedir(), ".acp-remote", "patches");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "only-a.yml");
   try {
-    if (readFileSync(file, "utf8") !== DSH_ONLY_A_PATCH) writeFileSync(file, DSH_ONLY_A_PATCH);
+    if (readFileSync(file, "utf8") !== ONLY_A_PATCH) writeFileSync(file, ONLY_A_PATCH);
   } catch {
-    writeFileSync(file, DSH_ONLY_A_PATCH);
+    writeFileSync(file, ONLY_A_PATCH);
   }
   onlyAPatchFile = file;
   return file;
+}
+
+/**
+ * Expand `$HOME` / `${HOME}` in harness argument strings to the Host home
+ * directory. Only those two variables are substituted; nothing is passed to a
+ * shell, so globbing, command substitution and other variables are untouched.
+ */
+function expandHomeArgs(args) {
+  if (!Array.isArray(args) || !args.length) return [];
+  const home = homedir();
+  return args.map((arg) =>
+    typeof arg === "string" ? arg.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, () => home) : arg,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -882,13 +1725,13 @@ async function unmountPath(mountPoint) {
 /** Validate a mount point path. Does not create the directory. */
 function workspaceMountPoint(value) {
   if (typeof value !== "string" || !isAbsolute(value) || value.includes("\0")) {
-    throw acpError("EINVAL", "挂载点必须是绝对路径");
+    throw acpError("EINVAL", t("Mount point must be an absolute path"));
   }
   const base = resolve(HOST_WORKSPACE_ROOT());
   const target = resolve(value);
   const rel = relative(base, target);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-    throw acpError("EINVAL", "挂载点必须位于 ~/.acp-remote/workspaces 内");
+    throw acpError("EINVAL", t("Mount point must be inside ~/.acp-remote/workspaces"));
   }
   return target;
 }
@@ -1036,13 +1879,13 @@ const MAX_BRIDGE_PENDING = 256;
 function callClient(method, params, timeoutMs = 30000, bridgeId = null) {
   return new Promise((resolve, reject) => {
     if (bridge.pending.size >= MAX_BRIDGE_PENDING) {
-      reject(new Error(`${method} 未被发送：桥接请求过多`));
+      reject(new Error(t("{method} was not sent: too many bridge requests", { method })));
       return;
     }
     const id = `srv-${bridge.nextId++}`;
     const timer = setTimeout(() => {
       bridge.pending.delete(id);
-      reject(new Error(`${method} 在电脑 A 上执行超时`));
+      reject(new Error(t("{method} timed out while running on computer A", { method })));
     }, timeoutMs);
     bridge.pending.set(id, { resolve, reject, timer, bridgeId });
     send({ type: "rpc", id, method, params });
@@ -1057,7 +1900,7 @@ function dropBridge(bridgeId) {
     if (entry.bridgeId !== bridgeId) continue;
     bridge.pending.delete(id);
     clearTimeout(entry.timer);
-    entry.reject(new Error("桥接会话已关闭"));
+    entry.reject(new Error(t("Bridge session closed")));
   }
 }
 
@@ -1236,6 +2079,24 @@ function startMcpServer() {
   });
 }
 
+function normalizeAvailableCommands(commands) {
+  const result = [];
+  const seen = new Set();
+  for (const command of commands) {
+    const name = command?.name;
+    if (typeof name !== "string" || !name || name.length > 128 || /[\s\x00-\x1f\x7f]/u.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    const hint = command.input?.hint;
+    result.push({
+      name,
+      description: typeof command.description === "string" ? command.description.slice(0, 512) : "",
+      ...(typeof hint === "string" ? { input: { hint: hint.slice(0, 256) } } : {}),
+    });
+    if (result.length === MAX_AVAILABLE_COMMANDS) break;
+  }
+  return result;
+}
+
 class AcpSession {
   constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false }) {
     this.id = id;
@@ -1252,6 +2113,8 @@ class AcpSession {
     this.agentInfo = null;
     this.capabilities = null;
     this.configOptions = [];
+    this.initialCommands = new Map();
+    this.availableCommandsVersion = 0;
     this.currentTurnId = null;
     this.permissions = new Map();
     /** requestId -> { acpId, turnId } for pending ACP `elicitation/create` requests. */
@@ -1281,7 +2144,12 @@ class AcpSession {
 
     this.proc.on("error", (error) => {
       log("harness spawn error", error.message);
-      this.failAll(acpError("EACP_SPAWN", `无法启动 ${this.harness.command}: ${error.message}`));
+      this.failAll(
+        acpError(
+          "EACP_SPAWN",
+          t("Failed to start {command}: {error}", { command: this.harness.command, error: error.message }),
+        ),
+      );
     });
     this.proc.on("exit", (code, signal) => {
       log("harness exited", code, signal);
@@ -1290,7 +2158,10 @@ class AcpSession {
       this.failAll(
         acpError(
           "EACP_DISCONNECTED",
-          `harness 进程已退出 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
+          t("Harness process exited (code={code}, signal={signal})", {
+            code: code ?? "null",
+            signal: signal ?? "null",
+          }) +
             (stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ""),
         ),
       );
@@ -1328,7 +2199,12 @@ class AcpSession {
     log(
       `harness output frame exceeded ${MAX_FRAME_BYTES} bytes (got ${length}); closing session ${this.id}`,
     );
-    this.failAll(acpError("EACP_PROTOCOL", `harness 输出单帧超过 ${MAX_FRAME_BYTES} 字节，已关闭会话`));
+    this.failAll(
+      acpError(
+        "EACP_PROTOCOL",
+        t("Harness output frame exceeds {max} bytes; session closed", { max: MAX_FRAME_BYTES }),
+      ),
+    );
     this.alive = false;
     void terminateProcessTree(this.proc, { graceMs: 200, detached: this.detached }).catch(() => {});
   }
@@ -1397,7 +2273,7 @@ class AcpSession {
 
   write(message) {
     if (!this.alive || !this.proc?.stdin?.writable) {
-      throw acpError("EACP_DISCONNECTED", "harness 连接已关闭");
+      throw acpError("EACP_DISCONNECTED", t("Harness connection closed"));
     }
     this.proc.stdin.write(JSON.stringify(message) + "\n");
   }
@@ -1478,7 +2354,7 @@ class AcpSession {
             requestId,
             toolCall: {
               toolCallId: toolCall.toolCallId ?? null,
-              title: typeof toolCall.title === "string" ? toolCall.title : "请求权限",
+              title: typeof toolCall.title === "string" ? toolCall.title : t("Request permission"),
               kind: typeof toolCall.kind === "string" ? toolCall.kind : "other",
               status: typeof toolCall.status === "string" ? toolCall.status : null,
               rawInput: truncateJson(toolCall.rawInput, 4000),
@@ -1499,8 +2375,31 @@ class AcpSession {
     // Notification.
     if (msg.method === "session/update") {
       const params = msg.params || {};
-      if (params.sessionId && params.sessionId !== this.acpSessionId) return;
       let update = params.update;
+      if (update?.sessionUpdate === "available_commands_update") {
+        const { sessionId } = params;
+        if (typeof sessionId !== "string" || !sessionId || !Array.isArray(update.availableCommands)) return;
+        if (this.acpSessionId && sessionId !== this.acpSessionId) return;
+        const availableCommands = normalizeAvailableCommands(update.availableCommands);
+        if (!this.registered) {
+          // session/new can publish commands before yielding the native id.
+          // Keep only each id's latest list until session.create responds.
+          if (sessionId.length > 1024) return;
+          this.initialCommands.delete(sessionId);
+          this.initialCommands.set(sessionId, availableCommands);
+          if (this.initialCommands.size > MAX_INITIAL_COMMAND_SESSIONS) {
+            this.initialCommands.delete(this.initialCommands.keys().next().value);
+          }
+          return;
+        }
+        update = {
+          sessionUpdate: "available_commands_update",
+          availableCommands,
+          availableCommandsVersion: ++this.availableCommandsVersion,
+        };
+      } else if (params.sessionId && params.sessionId !== this.acpSessionId) {
+        return;
+      }
       if (update && typeof update === "object") {
         if (update.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
           this.configOptions = normalizeConfigOptions(update.configOptions);
@@ -1591,7 +2490,7 @@ class AcpSession {
         message:
           typeof params.message === "string" && params.message
             ? params.message.slice(0, 4000)
-            : "需要你的回答",
+            : t("Your answer is needed"),
         requestedSchema: JSON.parse(schemaJson),
         toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : null,
       },
@@ -1601,13 +2500,13 @@ class AcpSession {
   request(method, params, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
       if (!this.alive || !this.proc?.stdin?.writable) {
-        reject(acpError("EACP_DISCONNECTED", "harness 未运行"));
+        reject(acpError("EACP_DISCONNECTED", t("Harness is not running")));
         return;
       }
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(acpError("EACP_TIMEOUT", `${method} 超时`));
+        reject(acpError("EACP_TIMEOUT", t("{method} timed out", { method })));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -1630,14 +2529,14 @@ class AcpSession {
    * a reply that arrives later still clears currentTurnId, so a new prompt
    * cannot overlap a still-running turn.
    */
-  startPromptTurn(turnId, text, timeoutMs = PROMPT_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
+  startPromptTurn(turnId, prompt, timeoutMs = PROMPT_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
     return new Promise((resolve, reject) => {
       if (!this.alive || this.closing) {
-        reject(acpError("EACP_DISCONNECTED", "harness 未运行"));
+        reject(acpError("EACP_DISCONNECTED", t("Harness is not running")));
         return;
       }
       if (this.currentTurnId) {
-        reject(acpError("EBUSY", "当前会话正在执行一个回合"));
+        reject(acpError("EBUSY", t("This session is already running a turn")));
         return;
       }
       this.currentTurnId = turnId;
@@ -1662,7 +2561,10 @@ class AcpSession {
           entry.timedOut = true;
           finish(
             reject,
-            acpError("EACP_TIMEOUT", "session/prompt 超时（已请求取消，Harness 尚未确认）"),
+            acpError(
+              "EACP_TIMEOUT",
+              t("session/prompt timed out (cancellation requested; the harness has not acknowledged)"),
+            ),
           );
         }, cancelGraceMs);
       }, timeoutMs);
@@ -1690,7 +2592,7 @@ class AcpSession {
           jsonrpc: "2.0",
           id,
           method: "session/prompt",
-          params: { sessionId: this.acpSessionId, prompt: [{ type: "text", text }] },
+          params: { sessionId: this.acpSessionId, prompt },
         });
       } catch (error) {
         this.pending.delete(id);
@@ -1730,7 +2632,7 @@ class AcpSession {
       60000,
     );
     if (!result || typeof result.sessionId !== "string" || !result.sessionId) {
-      throw acpError("EACP_PROTOCOL", "harness 的 session/new 未返回 sessionId");
+      throw acpError("EACP_PROTOCOL", t("harness session/new did not return a sessionId"));
     }
     this.acpSessionId = result.sessionId;
     this.configOptions = normalizeConfigOptions(result.configOptions);
@@ -1744,7 +2646,7 @@ class AcpSession {
       capabilities.sessionCapabilities?.loadSession ||
       capabilities.loadSession;
     if (!supported) {
-      throw acpError("EACP_UNSUPPORTED", "该 harness 不支持恢复会话");
+      throw acpError("EACP_UNSUPPORTED", t("This harness does not support resuming sessions"));
     }
     const method = capabilities.sessionCapabilities?.resume ? "session/resume" : "session/load";
     // session/load replays history as session/update notifications *before*
@@ -1773,7 +2675,7 @@ class AcpSession {
         this.currentTurnId = null;
         for (const entry of this.pending.values()) {
           clearTimeout(entry.timer);
-          entry.reject(acpError("EACP_DISCONNECTED", "会话已关闭"));
+          entry.reject(acpError("EACP_DISCONNECTED", t("Session closed")));
         }
         this.pending.clear();
         try {
@@ -1807,7 +2709,7 @@ const HOST_TOOL_TITLE_LIMIT = 500;
 
 function truncateHostText(value, limit) {
   if (typeof value !== "string" || value.length <= limit) return value;
-  const note = `\n…（内容过长已截断，原文 ${value.length} 字符）`;
+  const note = t("\n… (content truncated; original length {length} characters)", { length: value.length });
   if (limit <= note.length) return value.slice(0, Math.max(0, limit));
   return value.slice(0, limit - note.length) + note;
 }
@@ -1833,7 +2735,7 @@ function summarizeToolContentForClient(content) {
     else if (nested && typeof nested === "object") {
       if (typeof nested.text === "string") parts.push(nested.text);
       else if (nested.type === "terminal" && typeof nested.terminalId === "string") {
-        parts.push(`终端 ${nested.terminalId}`);
+        parts.push(t("Terminal {id}", { id: nested.terminalId }));
       }
     }
   }
@@ -1908,29 +2810,105 @@ export function normalizeConfigOptions(options) {
 // Client protocol
 // ---------------------------------------------------------------------------
 
+/** Validate the entire prompt before starting a turn. Never resolve an
+ * attachment as a filesystem path, even for localhost sessions. */
+export function buildPromptBlocks({ text = "", attachments = [] }, capabilities) {
+  if (typeof text !== "string") throw acpError("EINVAL", t("The message must be text"));
+  if (!Array.isArray(attachments) || attachments.length > MAX_PROMPT_ATTACHMENTS) {
+    throw acpError(
+      "EINVAL",
+      t("Each message can include at most {max} files", { max: MAX_PROMPT_ATTACHMENTS }),
+    );
+  }
+  // Agents may inspect only the first block to recognize a slash command.
+  const prompt = text.trim() ? [{ type: "text", text }] : [];
+  let totalBytes = 0;
+  let textBytes = 0;
+  for (const attachment of attachments) {
+    const { name, mimeType, data } = attachment ?? {};
+    if (
+      typeof name !== "string" || name.length > 255 || ["", ".", ".."].includes(name.trim()) ||
+      /[\/\\\x00-\x1f\x7f\ud800-\udfff]/u.test(name)
+    ) {
+      throw acpError("EINVAL", t("Invalid attachment name"));
+    }
+    if (typeof data !== "string" || !data) throw acpError("EINVAL", t("Attachment content must not be empty"));
+    if (data.length > Math.ceil((MAX_ATTACHMENT_BYTES - totalBytes) / 3) * 4) {
+      throw acpError("EINVAL", t("Total attachment size cannot exceed 2 MiB"));
+    }
+    const bytes = Buffer.from(data, "base64");
+    // Buffer.from silently skips malformed characters and accepts base64url.
+    if (bytes.toString("base64") !== data) throw acpError("EINVAL", t("Invalid attachment encoding"));
+    totalBytes += bytes.length;
+    if (totalBytes > MAX_ATTACHMENT_BYTES) {
+      throw acpError("EINVAL", t("Total attachment size cannot exceed 2 MiB"));
+    }
+
+    if (IMAGE_TYPES.has(mimeType) || AUDIO_TYPES.has(mimeType)) {
+      const type = IMAGE_TYPES.has(mimeType) ? "image" : "audio";
+      if (capabilities?.[type] !== true) {
+        throw acpError(
+          "EUNSUPPORTED",
+          type === "image"
+            ? t("The current Harness does not support image attachments")
+            : t("The current Harness does not support audio attachments"),
+        );
+      }
+      prompt.push({ type, mimeType, data });
+      continue;
+    }
+
+    const uri = `acp-attachment://${randomUUID()}/${encodeURIComponent(name)}`;
+    if (mimeType === "text/plain") {
+      textBytes += bytes.length;
+      if (textBytes > MAX_TEXT_ATTACHMENT_BYTES) {
+        throw acpError("EINVAL", t("Total text attachment size cannot exceed 256 KiB"));
+      }
+      const content = bytes.toString("utf8");
+      if (bytes.includes(0) || !Buffer.from(content).equals(bytes)) {
+        throw acpError("EINVAL", t("Text attachments must be UTF-8 encoded and contain no null characters"));
+      }
+      if (capabilities?.embeddedContext === true) {
+        prompt.push({ type: "resource", resource: { uri, mimeType, text: content } });
+      } else {
+        prompt.push({ type: "text", text: `--- 附件：${name} ---\n${content}\n--- 附件结束 ---` });
+      }
+    } else if (mimeType === "application/pdf") {
+      if (capabilities?.embeddedContext !== true) {
+        throw acpError("EUNSUPPORTED", t("The current Harness does not support PDF attachments"));
+      }
+      prompt.push({ type: "resource", resource: { uri, mimeType, blob: data } });
+    } else {
+      throw acpError("EINVAL", t("Unsupported attachment type"));
+    }
+  }
+  if (!prompt.length) throw acpError("EINVAL", t("The message cannot be empty"));
+  return prompt;
+}
+
 function hostWorkspaceError(error) {
   if (error?.acpRemote) return error;
-  if (error?.code === "ENOENT") return acpError("ENOENT", "文件或目录不存在");
+  if (error?.code === "ENOENT") return acpError("ENOENT", t("File or directory does not exist"));
   if (error?.code === "EACCES" || error?.code === "EPERM") {
-    return acpError("EACCES", "没有权限读取该文件或目录");
+    return acpError("EACCES", t("No permission to read the file or directory"));
   }
-  if (error?.code === "ENOTDIR") return acpError("EINVAL", "路径不是有效的目录");
+  if (error?.code === "ENOTDIR") return acpError("EINVAL", t("The path is not a valid directory"));
   return error instanceof Error ? error : acpError("EINVAL", String(error));
 }
 
 function hostWorkspacePath(root, relativePath, allowRoot) {
-  if (typeof root !== "string" || !root.trim()) throw acpError("EINVAL", "工作区目录无效");
+  if (typeof root !== "string" || !root.trim()) throw acpError("EINVAL", t("Invalid workspace directory"));
   if (relativePath != null && typeof relativePath !== "string") {
-    throw acpError("EINVAL", "路径必须是字符串");
+    throw acpError("EINVAL", t("The path must be a string"));
   }
   const resolvedRoot = resolve(root);
   const requested = typeof relativePath === "string" && relativePath.trim() ? relativePath.trim() : ".";
   const target = resolve(resolvedRoot, requested);
   const rel = relative(resolvedRoot, target);
   if (rel === "") {
-    if (!allowRoot) throw acpError("EINVAL", "路径不能是工作区根目录");
+    if (!allowRoot) throw acpError("EINVAL", t("The path cannot be the workspace root"));
   } else if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw acpError("EINVAL", "路径超出工作区范围");
+    throw acpError("EINVAL", t("The path is outside the workspace"));
   }
   return { resolvedRoot, target };
 }
@@ -1947,7 +2925,7 @@ async function hostRealWorkspacePath(root, relativePath, allowRoot) {
   }
   const rel = relative(realRoot, realTarget);
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw acpError("EACCES", "路径通过符号链接超出了工作区范围");
+    throw acpError("EACCES", t("The path escapes the workspace through a symbolic link"));
   }
   return { resolvedRoot, target, realTarget };
 }
@@ -1966,7 +2944,7 @@ function hostLooksBinary(buffer) {
 }
 
 function formatHostSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return "未知大小";
+  if (!Number.isFinite(bytes) || bytes < 0) return t("Unknown size");
   const units = ["B", "KB", "MB", "GB"];
   let size = bytes;
   let unit = 0;
@@ -1991,7 +2969,7 @@ export async function listHostWorkspace(params = {}) {
     } catch (error) {
       throw hostWorkspaceError(error);
     }
-    if (!info.isDirectory()) throw acpError("EINVAL", "路径不是目录");
+    if (!info.isDirectory()) throw acpError("EINVAL", t("The path is not a directory"));
     let dirents;
     try {
       dirents = await readdirAsync(realTarget, { withFileTypes: true });
@@ -2040,15 +3018,20 @@ export async function readHostWorkspace(params = {}) {
     } catch (error) {
       throw hostWorkspaceError(error);
     }
-    if (info.isDirectory()) throw acpError("EINVAL", "路径是目录，不能作为文件预览");
-    if (!info.isFile()) throw acpError("EINVAL", "不支持预览此类型的文件");
+    if (info.isDirectory()) {
+      throw acpError("EINVAL", t("The path is a directory and cannot be previewed as a file"));
+    }
+    if (!info.isFile()) throw acpError("EINVAL", t("Previewing this file type is not supported"));
     const name = basename(target);
     const path = toPosixWorkspacePath(resolvedRoot, target);
     if (extname(name).toLowerCase() === ".pdf") {
       if (info.size > HOST_WORKSPACE_PDF_PREVIEW_LIMIT) {
         throw acpError(
           "E2BIG",
-          `PDF 文件过大（${formatHostSize(info.size)}），仅支持预览不超过 ${formatHostSize(HOST_WORKSPACE_PDF_PREVIEW_LIMIT)} 的文件`,
+          t("PDF file is too large ({size}); only files up to {limit} can be previewed", {
+            size: formatHostSize(info.size),
+            limit: formatHostSize(HOST_WORKSPACE_PDF_PREVIEW_LIMIT),
+          }),
         );
       }
       const buffer = await readFileAsync(realTarget);
@@ -2064,7 +3047,10 @@ export async function readHostWorkspace(params = {}) {
     if (info.size > HOST_WORKSPACE_TEXT_PREVIEW_LIMIT) {
       throw acpError(
         "E2BIG",
-        `文件过大（${formatHostSize(info.size)}），仅支持预览不超过 ${formatHostSize(HOST_WORKSPACE_TEXT_PREVIEW_LIMIT)} 的文本文件`,
+        t("File is too large ({size}); only text files up to {limit} can be previewed", {
+          size: formatHostSize(info.size),
+          limit: formatHostSize(HOST_WORKSPACE_TEXT_PREVIEW_LIMIT),
+        }),
       );
     }
     const buffer = await readFileAsync(realTarget);
@@ -2113,14 +3099,14 @@ export function supportsFormElicitation(clientCapabilities) {
 export function normalizeElicitationContent(content) {
   if (content === undefined || content === null) return {};
   if (typeof content !== "object" || Array.isArray(content)) {
-    throw acpError("EINVAL", "回答内容必须是对象");
+    throw acpError("EINVAL", t("The answer content must be an object"));
   }
   const result = {};
   for (const [key, value] of Object.entries(content)) {
     if (!key || value === undefined || value === null) continue;
     if (typeof value === "string") {
       if (value.length > MAX_ELICITATION_STRING_CHARS) {
-        throw acpError("EINVAL", `回答内容过长: ${key}`);
+        throw acpError("EINVAL", t("Answer content is too long: {key}", { key }));
       }
       result[key] = value;
       continue;
@@ -2130,28 +3116,30 @@ export function normalizeElicitationContent(content) {
       continue;
     }
     if (typeof value === "number") {
-      if (!Number.isFinite(value)) throw acpError("EINVAL", `回答内容不是有效数字: ${key}`);
+      if (!Number.isFinite(value)) {
+        throw acpError("EINVAL", t("Answer content is not a valid number: {key}", { key }));
+      }
       result[key] = value;
       continue;
     }
     if (Array.isArray(value)) {
       if (value.length > MAX_ELICITATION_ARRAY_ITEMS) {
-        throw acpError("EINVAL", `回答内容项过多: ${key}`);
+        throw acpError("EINVAL", t("Answer content has too many items: {key}", { key }));
       }
       if (!value.every((item) => typeof item === "string")) {
-        throw acpError("EINVAL", `回答内容的列表只能包含字符串: ${key}`);
+        throw acpError("EINVAL", t("Answer content lists may only contain strings: {key}", { key }));
       }
       result[key] = value;
       continue;
     }
-    throw acpError("EINVAL", `回答内容类型不支持: ${key}`);
+    throw acpError("EINVAL", t("Answer content type is not supported: {key}", { key }));
   }
   return result;
 }
 
 function requireSession(id) {
   const session = sessions.get(id);
-  if (!session) throw acpError("ENOENT", "会话不存在");
+  if (!session) throw acpError("ENOENT", t("Session not found"));
   return session;
 }
 
@@ -2203,6 +3191,16 @@ async function handleRequest(msg) {
         send({ id, result: { harnesses, warnings } });
         return;
       }
+      case "harness.sync": {
+        // Full desired-state replacement of plugin-contributed harnesses. All
+        // validation happens before touching disk; a failed deployment leaves
+        // the previously synced state in place.
+        const entries = validatePluginHarnessSync(params);
+        deployPluginHarnesses(entries);
+        harnessDiscoveryCache = null;
+        send({ id, result: { ok: true, harnesses: entries.map((entry) => entry.harness.id) } });
+        return;
+      }
       case "workspace.list": {
         const result = await listHostWorkspace(params);
         send({ id, result });
@@ -2221,7 +3219,7 @@ async function handleRequest(msg) {
           !key.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----") ||
           !key.trimEnd().endsWith("-----END OPENSSH PRIVATE KEY-----")
         ) {
-          throw acpError("EINVAL", "无效的 SFTP 私钥");
+          throw acpError("EINVAL", t("Invalid SFTP private key"));
         }
         const dir = join(homedir(), ".acp-remote");
         mkdirSync(dir, { recursive: true });
@@ -2237,21 +3235,26 @@ async function handleRequest(msg) {
         const { mountPoint, user, path, port } = params;
         const mountDir = workspaceMountPoint(mountPoint);
         if (typeof user !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(user)) {
-          throw acpError("EINVAL", "无效的 SFTP 用户名");
+          throw acpError("EINVAL", t("Invalid SFTP username"));
         }
         if (typeof path !== "string" || !isAbsolute(path) || /[\0\r\n]/.test(path)) {
-          throw acpError("EINVAL", "电脑 A 上的工作区路径必须是绝对路径");
+          throw acpError("EINVAL", t("The workspace path on computer A must be an absolute path"));
         }
         const tunnelPort = Number(port);
         if (!Number.isInteger(tunnelPort) || tunnelPort < 1 || tunnelPort > 65535) {
-          throw acpError("EINVAL", "无效的反向隧道端口");
+          throw acpError("EINVAL", t("Invalid reverse tunnel port"));
         }
         const sshfs = cachedWhich("sshfs");
         if (!sshfs) {
-          throw acpError("EUNSUPPORTED", "服务器上没有安装 sshfs，请先在服务器安装（例如 apt-get install sshfs）");
+          throw acpError(
+            "EUNSUPPORTED",
+            t("Server does not have sshfs installed; install it first (for example apt-get install sshfs)"),
+          );
         }
         const keyFile = join(homedir(), ".acp-remote", "sftp_key");
-        if (!existsSync(keyFile)) throw acpError("EINVAL", "尚未安装 SFTP 私钥（请先调用 sftp.installKey）");
+        if (!existsSync(keyFile)) {
+          throw acpError("EINVAL", t("The SFTP private key has not been installed (call sftp.installKey first)"));
+        }
         await withMountLock(mountDir, async () => {
           // Idempotent: already mounted with the same source/port -> reuse.
           const existing = activeMounts.get(mountDir);
@@ -2266,7 +3269,10 @@ async function handleRequest(msg) {
           }
           const cleared = await unmountPath(mountDir);
           if (!cleared.ok) {
-            throw acpError("EMOUNT", `挂载点已有无法卸载的挂载: ${mountDir}`);
+            throw acpError(
+              "EMOUNT",
+              t("Mount point already has a mount that cannot be unmounted: {mountPoint}", { mountPoint: mountDir }),
+            );
           }
           await mkdirAsync(mountDir, { recursive: true });
           const args = [
@@ -2313,7 +3319,9 @@ async function handleRequest(msg) {
             const detail = stderr.trim().slice(-500);
             throw acpError(
               "EMOUNT",
-              `挂载电脑 A 的工作区失败${detail ? `: ${detail}` : "（sshfs 未在超时内完成挂载）"}`,
+              detail
+                ? t("Failed to mount computer A's workspace: {detail}", { detail })
+                : t("Failed to mount computer A's workspace (sshfs did not finish mounting before the timeout)"),
             );
           }
           activeMounts.set(mountDir, { port: tunnelPort, path });
@@ -2327,7 +3335,10 @@ async function handleRequest(msg) {
         await withMountLock(mountDir, async () => {
           const result = await unmountPath(mountDir);
           if (!result.ok) {
-            throw acpError("EMOUNT", `卸载挂载点失败（仍处于挂载状态）: ${mountDir}`);
+            throw acpError(
+              "EMOUNT",
+              t("Failed to unmount the mount point (still mounted): {mountPoint}", { mountPoint: mountDir }),
+            );
           }
           send({ id, result: { ok: true } });
         });
@@ -2335,28 +3346,59 @@ async function handleRequest(msg) {
       }
       case "session.create": {
         const { harnessId, cwd, resumeNativeId, envAllow } = params;
-        if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", "缺少 harnessId");
-        if (typeof cwd !== "string" || !cwd) throw acpError("EINVAL", "缺少 cwd");
+        if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", t("Missing harnessId"));
+        if (typeof cwd !== "string" || !cwd) throw acpError("EINVAL", t("Missing cwd"));
+        let sessionEnv;
+        if (params.env !== undefined) {
+          if (!isPlainObject(params.env)) throw acpError("EINVAL", t("env must be an object"));
+          sessionEnv = normalizeHarnessEnv(params.env);
+        }
         if (sessions.size >= MAX_SESSIONS) {
-          throw acpError("EBUSY", `会话数量已达上限（${MAX_SESSIONS}），请先关闭部分会话`);
+          throw acpError(
+            "EBUSY",
+            t("The session limit ({max}) has been reached; close some sessions first", { max: MAX_SESSIONS }),
+          );
         }
         const { harnesses } = discoverHarnesses();
         const harness = harnesses.find((h) => h.id === harnessId);
-        if (!harness || !harness.available) throw acpError("EUNSUPPORTED", "指定的 harness 实例不可用");
-        const sessionHarness = { ...harness, args: [...(harness.args || [])] };
+        if (!harness || !harness.available) {
+          throw acpError("EUNSUPPORTED", t("The specified harness instance is unavailable"));
+        }
+        const sessionHarness = { ...harness, args: expandHomeArgs(harness.args) };
         if (envAllow === "A") {
           if (!harness.supportsOnlyA) {
-            throw acpError("EUNSUPPORTED", "该 Harness 不能在隐藏服务器 B 原生工具的情况下运行，不支持“仅 A 环境”");
+            throw acpError(
+              "EUNSUPPORTED",
+              t(
+                "This Harness cannot run while hiding server B's native tools; the A-only environment is not supported",
+              ),
+            );
           }
-          if (harness.kind === "dsh") {
-            sessionHarness.args.push("--patch", onlyAPatchPath());
-          }
+          // The official.harness-dsh plugin points --patch at this Host-owned
+          // overlay; keep it in sync before any only-A session starts.
+          ensureOnlyAPatchFile();
+          const onlyAArgs = expandHomeArgs(harness.onlyA?.args);
+          if (onlyAArgs.length) sessionHarness.args.push(...onlyAArgs);
         }
+        // Env precedence: host env (added in AcpSession.start) < harness.env <
+        // onlyA.env (only when envAllow === "A") < per-session env from the
+        // Controller's secret resolution. Never log these values.
+        const onlyAEnv = envAllow === "A" && harness.onlyA?.env ? harness.onlyA.env : undefined;
+        const mergedEnv = {
+          ...(harness.env || {}),
+          ...(onlyAEnv || {}),
+          ...(sessionEnv || {}),
+        };
+        if (Object.keys(mergedEnv).length) sessionHarness.env = mergedEnv;
+        else delete sessionHarness.env;
         // Files-on-B workspaces may not exist yet; create the directory for them.
         try {
           mkdirSync(cwd, { recursive: true });
         } catch (error) {
-          throw acpError("EINVAL", `无法创建工作区目录 ${cwd}: ${error.message}`);
+          throw acpError(
+            "EINVAL",
+            t("Failed to create workspace directory {cwd}: {error}", { cwd, error: error.message }),
+          );
         }
         const sessionId = randomUUID();
         // Give the agent a localhost MCP endpoint whose tools execute on the
@@ -2392,13 +3434,17 @@ async function handleRequest(msg) {
           const init = await session.initialize();
           let created;
           if (resumeNativeId) {
-            await session.resumeSession(resumeNativeId);
-            created = { sessionId: resumeNativeId };
+            created = await session.resumeSession(resumeNativeId);
           } else {
             created = await session.newSession();
           }
           sessions.set(sessionId, session);
           session.registered = true;
+          // An explicit empty update clears commands, even if the adapter
+          // provided a list in its new/resume response.
+          const availableCommands = session.initialCommands.get(session.acpSessionId)
+            ?? (Array.isArray(created.availableCommands) ? normalizeAvailableCommands(created.availableCommands) : undefined);
+          session.initialCommands.clear();
           send({
             id,
             result: {
@@ -2407,6 +3453,8 @@ async function handleRequest(msg) {
               agentInfo: session.agentInfo,
               capabilities: session.capabilities,
               configOptions: session.configOptions,
+              availableCommands,
+              availableCommandsVersion: session.availableCommandsVersion,
               initResult: init ?? null,
               bridge: bridgeId ? { id: bridgeId, tools: A_TOOLS.map((t) => t.name) } : null,
             },
@@ -2420,13 +3468,13 @@ async function handleRequest(msg) {
       }
       case "session.prompt": {
         const session = requireSession(params.sessionId);
-        if (typeof params.text !== "string" || !params.text.trim()) throw acpError("EINVAL", "消息不能为空");
-        if (session.currentTurnId) throw acpError("EBUSY", "当前会话正在执行一个回合");
+        if (session.currentTurnId) throw acpError("EBUSY", t("This session is already running a turn"));
+        const prompt = buildPromptBlocks(params, session.capabilities?.promptCapabilities);
         const turnId = params.turnId || randomUUID();
         try {
           const result = await session.startPromptTurn(
             turnId,
-            params.text,
+            prompt,
             PROMPT_TIMEOUT_MS,
             PROMPT_CANCEL_GRACE_MS,
           );
@@ -2441,7 +3489,7 @@ async function handleRequest(msg) {
       }
       case "session.cancel": {
         const session = requireSession(params.sessionId);
-        if (!session.alive) throw acpError("EACP_DISCONNECTED", "会话已断开");
+        if (!session.alive) throw acpError("EACP_DISCONNECTED", t("Session is disconnected"));
         session.notify("session/cancel", { sessionId: session.acpSessionId });
         send({ id, result: { ok: true } });
         return;
@@ -2450,7 +3498,7 @@ async function handleRequest(msg) {
         const session = requireSession(params.sessionId);
         const perm = session.permissions.get(params.requestId);
         session.permissions.delete(params.requestId);
-        if (!perm) throw acpError("ENOENT", "权限请求不存在或已结束");
+        if (!perm) throw acpError("ENOENT", t("The permission request does not exist or has already ended"));
         const optionId = typeof params.optionId === "string" && params.optionId ? params.optionId : null;
         session.write({
           jsonrpc: "2.0",
@@ -2465,10 +3513,10 @@ async function handleRequest(msg) {
       case "session.questionReply": {
         const session = requireSession(params.sessionId);
         const question = session.questions.get(params.requestId);
-        if (!question) throw acpError("ENOENT", "提问请求不存在或已结束");
+        if (!question) throw acpError("ENOENT", t("The question request does not exist or has already ended"));
         const action = params.action;
         if (action !== "accept" && action !== "decline" && action !== "cancel") {
-          throw acpError("EINVAL", `无效的提问回复动作: ${String(action)}`);
+          throw acpError("EINVAL", t("Invalid question reply action: {action}", { action: String(action) }));
         }
         const result =
           action === "accept" ? { action, content: normalizeElicitationContent(params.content) } : { action };
@@ -2480,7 +3528,7 @@ async function handleRequest(msg) {
       case "session.setOption": {
         const session = requireSession(params.sessionId);
         const { configId, value } = params;
-        if (typeof configId !== "string" || !configId) throw acpError("EINVAL", "缺少 configId");
+        if (typeof configId !== "string" || !configId) throw acpError("EINVAL", t("Missing configId"));
         const payload = { sessionId: session.acpSessionId, configId, value };
         if (typeof value === "boolean") payload.type = "boolean";
         const result = await session.request("session/set_config_option", payload, 30000);
@@ -2560,7 +3608,7 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
     bridge.ids.clear();
     for (const entry of bridge.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error("连接已关闭"));
+      entry.reject(new Error(t("Connection closed")));
     }
     bridge.pending.clear();
     try {

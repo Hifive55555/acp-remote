@@ -14,11 +14,16 @@ export { DEFAULT_LOCALE, SUPPORTED_LOCALES, matchLocale, resolveLocale };
 export const LANGUAGE_STORAGE_KEY = "acp-remote-language";
 
 /**
- * The renderer's ordered system language preferences. Node tests importing
- * renderer helpers fall back to Intl.
+ * System language preferences exposed by the preload bridge. A plain browser
+ * preview (and the Node tests importing renderer helpers) falls back to
+ * `navigator.languages` / `Intl`.
  */
 function detectSystemLanguages(): string[] {
   if (typeof window !== "undefined") {
+    const bridge = window.acpRemote;
+    if (Array.isArray(bridge?.systemLanguages) && bridge.systemLanguages.length > 0) {
+      return [...bridge.systemLanguages];
+    }
     const languages = window.navigator?.languages;
     if (Array.isArray(languages) && languages.length > 0) return [...languages];
     if (window.navigator?.language) return [window.navigator.language];

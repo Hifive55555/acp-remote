@@ -12,6 +12,7 @@ import { createServer } from "node:net";
 import { randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { hostname as osHostname } from "node:os";
+import { t } from "../i18n.mjs";
 import {
   PEER_PROTOCOL,
   PeerError,
@@ -150,7 +151,12 @@ export class PeerServer extends EventEmitter {
       } catch {
         /* ignore */
       }
-      throw new PeerError("EDISCOVERY", "无法监听局域网发现端口，请检查端口是否被占用或被系统保留");
+      throw new PeerError(
+        "EDISCOVERY",
+        t(
+          "Cannot listen on the LAN discovery port. Check whether the port is in use or reserved by the system.",
+        ),
+      );
     }
   }
 
@@ -248,7 +254,7 @@ export class PeerServer extends EventEmitter {
 
   approvePairing(pairingId) {
     const p = this.pending.get(pairingId);
-    if (!p) return { ok: false, error: "配对请求不存在或已过期" };
+    if (!p) return { ok: false, error: t("The pairing request does not exist or has expired") };
     p.approved = true;
     this.emit("state");
     return { ok: true };
@@ -256,10 +262,10 @@ export class PeerServer extends EventEmitter {
 
   rejectPairing(pairingId) {
     const p = this.pending.get(pairingId);
-    if (!p) return { ok: false, error: "配对请求不存在或已过期" };
+    if (!p) return { ok: false, error: t("The pairing request does not exist or has expired") };
     try {
       p.conn?.socket?.write(
-        encodeFrame({ t: "pair.error", code: "EREJECTED", message: "对方拒绝了配对请求" }),
+        encodeFrame({ t: "pair.error", code: "EREJECTED", message: t("The other computer rejected the pairing request") }),
       );
     } catch {
       /* ignore */
@@ -515,15 +521,19 @@ export class PeerServer extends EventEmitter {
       (msg.name !== undefined && !isBoundedString(msg.name, 0, 64)) ||
       (msg.platform !== undefined && !isBoundedString(msg.platform, 0, 24))
     ) {
-      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对请求格式无效" });
+      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: t("Invalid pairing request format") });
       return;
     }
     if (this.pending.size >= PAIR_LIMIT && !this.pending.has(pairingId)) {
-      this.sendPlain(conn, { t: "pair.error", code: "EBUSY", message: "待处理的配对请求过多，请稍后再试" });
+      this.sendPlain(conn, {
+        t: "pair.error",
+        code: "EBUSY",
+        message: t("Too many pending pairing requests. Try again later."),
+      });
       return;
     }
     if (this.pending.has(pairingId)) {
-      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对 id 重复" });
+      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: t("Duplicate pairing id") });
       return;
     }
     let pendingFromIp = 0;
@@ -531,7 +541,11 @@ export class PeerServer extends EventEmitter {
       if (pending.address === conn.address) pendingFromIp += 1;
     }
     if (pendingFromIp >= PAIR_LIMIT_PER_IP) {
-      this.sendPlain(conn, { t: "pair.error", code: "EBUSY", message: "待处理的配对请求过多，请稍后再试" });
+      this.sendPlain(conn, {
+        t: "pair.error",
+        code: "EBUSY",
+        message: t("Too many pending pairing requests. Try again later."),
+      });
       return;
     }
     const eph = generateEphemeral();
@@ -541,7 +555,10 @@ export class PeerServer extends EventEmitter {
       code: makePairCode(),
       approved: false,
       peerId: peerIdFromPublicKey(msg.identityPub),
-      name: typeof msg.name === "string" && msg.name.trim() ? msg.name.trim().slice(0, 64) : "未知电脑",
+      name:
+        typeof msg.name === "string" && msg.name.trim()
+          ? msg.name.trim().slice(0, 64)
+          : t("Unknown computer"),
       platform: typeof msg.platform === "string" ? msg.platform.slice(0, 24) : "unknown",
       identityPub: msg.identityPub,
       ephPriv: eph.privateKey,
@@ -575,17 +592,25 @@ export class PeerServer extends EventEmitter {
   onPairConfirm(conn, msg) {
     const pairingId = typeof msg.pairingId === "string" ? msg.pairingId : "";
     if (!pairingId || pairingId.length > 64) {
-      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对请求格式无效" });
+      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: t("Invalid pairing request format") });
       return;
     }
     const pending = this.pending.get(pairingId);
     if (!pending) {
-      this.sendPlain(conn, { t: "pair.error", code: "EPAIR_EXPIRED", message: "配对请求不存在或已过期" });
+      this.sendPlain(conn, {
+        t: "pair.error",
+        code: "EPAIR_EXPIRED",
+        message: t("The pairing request does not exist or has expired"),
+      });
       return;
     }
     if (pending.expiresAt <= Date.now()) {
       this.pending.delete(pairingId);
-      this.sendPlain(conn, { t: "pair.error", code: "EPAIR_EXPIRED", message: "配对请求不存在或已过期" });
+      this.sendPlain(conn, {
+        t: "pair.error",
+        code: "EPAIR_EXPIRED",
+        message: t("The pairing request does not exist or has expired"),
+      });
       try {
         pending.conn?.socket?.destroy();
       } catch {
@@ -595,11 +620,19 @@ export class PeerServer extends EventEmitter {
       return;
     }
     if (pending.conn !== conn) {
-      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对连接与请求不一致" });
+      this.sendPlain(conn, {
+        t: "pair.error",
+        code: "EINVAL",
+        message: t("The pairing connection does not match the request"),
+      });
       return;
     }
     if (!pending.approved) {
-      this.sendPlain(conn, { t: "pair.error", code: "EPAIR_PENDING", message: "对方尚未允许这次配对，请先在对方电脑上点“允许”" });
+      this.sendPlain(conn, {
+        t: "pair.error",
+        code: "EPAIR_PENDING",
+        message: t("The other computer has not allowed this pairing yet. Click “Allow” on it first."),
+      });
       return;
     }
     let key;
@@ -607,7 +640,7 @@ export class PeerServer extends EventEmitter {
       const shared = sharedSecret(pending.ephPriv, pending.clientEphPub);
       key = pairKey(shared, pairingId);
     } catch {
-      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: "配对密钥协商失败" });
+      this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: t("Pairing key negotiation failed") });
       return;
     }
     const expected = pairConfirmProof(key, pairingId, pending.code);
@@ -620,13 +653,13 @@ export class PeerServer extends EventEmitter {
         this.sendPlain(conn, {
           t: "pair.error",
           code: "EBADCODE",
-          message: "配对码错误次数过多，请重新发起配对",
+          message: t("Too many incorrect pairing codes. Start pairing again."),
         });
         setTimeout(() => conn.socket.end(), 50).unref?.();
         this.emit("state");
         return;
       }
-      this.sendPlain(conn, { t: "pair.error", code: "EBADCODE", message: "配对码不正确" });
+      this.sendPlain(conn, { t: "pair.error", code: "EBADCODE", message: t("Incorrect pairing code") });
       return;
     }
     const token = randomBytes(32).toString("base64url");
@@ -665,7 +698,11 @@ export class PeerServer extends EventEmitter {
 
   onHello(conn, msg) {
     if (msg.v !== PEER_PROTOCOL) {
-      this.sendPlain(conn, { t: "hello.error", code: "EPROTO", message: `不兼容的对等协议版本: ${msg.v}` });
+      this.sendPlain(conn, {
+        t: "hello.error",
+        code: "EPROTO",
+        message: t("Incompatible peer protocol version: {version}", { version: msg.v }),
+      });
       return;
     }
     if (
@@ -675,12 +712,16 @@ export class PeerServer extends EventEmitter {
       !isBoundedString(msg.nonce, 1, 128) ||
       (msg.listen !== undefined && (msg.listen === null || typeof msg.listen !== "object"))
     ) {
-      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "握手参数不完整" });
+      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: t("Incomplete handshake parameters") });
       return;
     }
     const trust = this.store.getPeer(msg.peerId);
     if (!trust || trust.identityPub !== msg.identityPub) {
-      this.sendPlain(conn, { t: "hello.error", code: "ENOTRUSTED", message: "尚未与这台电脑配对，请先完成配对" });
+      this.sendPlain(conn, {
+        t: "hello.error",
+        code: "ENOTRUSTED",
+        message: t("This computer is not paired yet. Pair first."),
+      });
       return;
     }
     const clientFeatures = Array.isArray(msg.features)
@@ -722,12 +763,16 @@ export class PeerServer extends EventEmitter {
   onHelloAuth(conn, msg) {
     const pending = conn.hello;
     if (!pending) {
-      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "未开始握手" });
+      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: t("The handshake has not started") });
       return;
     }
     conn.hello = null;
     if (!isBoundedString(msg.proof, 0, 256) || !isBoundedString(msg.sig, 0, 512)) {
-      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "握手校验参数无效" });
+      this.sendPlain(conn, {
+        t: "hello.error",
+        code: "EINVAL",
+        message: t("Invalid handshake verification parameters"),
+      });
       try {
         conn.socket.end();
       } catch {
@@ -742,13 +787,13 @@ export class PeerServer extends EventEmitter {
       key = sessionKey(shared, pending.aNonce, pending.bNonce);
       keys = directionKeys(key);
     } catch {
-      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: "握手密钥协商失败" });
+      this.sendPlain(conn, { t: "hello.error", code: "EINVAL", message: t("Handshake key negotiation failed") });
       return;
     }
     const expectedProof = authProof(key, pending.transcript, pending.trust.token);
     const sigOk = verifyText(pending.trust.identityPub, pending.transcript, msg.sig);
     if (!safeEqual(msg.proof, expectedProof) || !sigOk) {
-      this.sendPlain(conn, { t: "hello.error", code: "EAUTH", message: "对端身份校验失败" });
+      this.sendPlain(conn, { t: "hello.error", code: "EAUTH", message: t("Peer identity verification failed") });
       setTimeout(() => conn.socket.end(), 30).unref?.();
       return;
     }
@@ -815,7 +860,10 @@ export class PeerServer extends EventEmitter {
         this.sendEncrypted(conn, {
           t: "res",
           id,
-          error: { code: "ETOOBIG", message: "响应超过对等协议的最大帧大小，请缩小请求范围" },
+          error: {
+            code: "ETOOBIG",
+            message: t("The response exceeds the peer protocol's maximum frame size. Reduce the request scope."),
+          },
         });
       }
     } catch (error) {

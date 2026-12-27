@@ -97,6 +97,9 @@ export function ServerSettingsPage({
                           : status === "error" && conn?.error
                             ? ` · ${t("Connection failed: {error}", { error: conn.error })}`
                             : ` · ${t("Not connected")}`}
+                      {conn?.harnessSyncError
+                        ? ` · ${t("Harness sync failed: {error}", { error: conn.harnessSyncError })}`
+                        : ""}
                     </div>
                   </div>
                   {online ? <Wifi size={13} style={{ color: "var(--ok)", flex: "none" }} /> : null}

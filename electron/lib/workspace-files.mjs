@@ -5,6 +5,7 @@
 import { readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { isPathInside, resolveWorkspacePath } from "./platform.mjs";
+import { t } from "./i18n.mjs";
 
 export const WORKSPACE_TEXT_PREVIEW_LIMIT = 4 * 1024 * 1024;
 export const WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
@@ -16,12 +17,12 @@ function errorMessage(error) {
 function toFriendlyError(error) {
   switch (error?.code) {
     case "ENOENT":
-      return new Error("文件或目录不存在");
+      return new Error(t("File or directory does not exist"));
     case "EACCES":
     case "EPERM":
-      return new Error("没有权限读取该文件或目录");
+      return new Error(t("No permission to read this file or directory"));
     case "ENOTDIR":
-      return new Error("路径不是有效的目录");
+      return new Error(t("Path is not a valid directory"));
     default:
       return error instanceof Error ? error : new Error(errorMessage(error));
   }
@@ -29,7 +30,7 @@ function toFriendlyError(error) {
 
 function normalizeRelativePath(relativePath) {
   if (relativePath == null || relativePath === "") return "";
-  if (typeof relativePath !== "string") throw new Error("路径必须是字符串");
+  if (typeof relativePath !== "string") throw new Error(t("Path must be a string"));
   const trimmed = relativePath.trim();
   if (!trimmed) return "";
   return trimmed;
@@ -50,7 +51,7 @@ function looksBinary(buffer) {
 }
 
 function formatSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 0) return "未知大小";
+  if (!Number.isFinite(bytes) || bytes < 0) return t("Unknown size");
   const units = ["B", "KB", "MB", "GB"];
   let size = bytes;
   let unit = 0;
@@ -62,7 +63,7 @@ function formatSize(bytes) {
 }
 
 async function resolveRealWorkspacePath(root, relativePath, { allowRoot }) {
-  if (typeof root !== "string" || !root.trim()) throw new Error("工作区目录无效");
+  if (typeof root !== "string" || !root.trim()) throw new Error(t("Invalid workspace directory"));
   const resolvedRoot = resolve(root);
   const target = resolveWorkspacePath(resolvedRoot, relativePath || ".", { allowRoot });
   let realRoot;
@@ -74,7 +75,7 @@ async function resolveRealWorkspacePath(root, relativePath, { allowRoot }) {
     throw toFriendlyError(error);
   }
   if (!isPathInside(realRoot, realTarget)) {
-    throw new Error("路径通过符号链接超出了工作区范围");
+    throw new Error(t("Path leaves the workspace through a symbolic link"));
   }
   return { resolvedRoot, realRoot, target, realTarget };
 }
@@ -99,7 +100,7 @@ export async function listWorkspaceDirectory(root, relativePath = "") {
     } catch (error) {
       throw toFriendlyError(error);
     }
-    if (!info.isDirectory()) throw new Error("路径不是目录");
+    if (!info.isDirectory()) throw new Error(t("Path is not a directory"));
 
     let dirents;
     try {
@@ -141,7 +142,7 @@ export async function listWorkspaceDirectory(root, relativePath = "") {
 export async function readWorkspaceEntry(root, relativePath) {
   try {
     const requested = normalizeRelativePath(relativePath);
-    if (!requested) throw new Error("缺少文件路径");
+    if (!requested) throw new Error(t("Missing file path"));
     const { resolvedRoot, realTarget, target } = await resolveRealWorkspacePath(root, requested, {
       allowRoot: false,
     });
@@ -151,8 +152,8 @@ export async function readWorkspaceEntry(root, relativePath) {
     } catch (error) {
       throw toFriendlyError(error);
     }
-    if (info.isDirectory()) throw new Error("路径是目录，不能作为文件预览");
-    if (!info.isFile()) throw new Error("不支持预览此类型的文件");
+    if (info.isDirectory()) throw new Error(t("Path is a directory and cannot be previewed as a file"));
+    if (!info.isFile()) throw new Error(t("Preview is not supported for this file type"));
 
     const name = basename(target);
     const path = toPosixRelative(resolvedRoot, target);
@@ -160,7 +161,10 @@ export async function readWorkspaceEntry(root, relativePath) {
     if (extension === ".pdf") {
       if (info.size > WORKSPACE_PDF_PREVIEW_LIMIT) {
         throw new Error(
-          `PDF 文件过大（${formatSize(info.size)}），仅支持预览不超过 ${formatSize(WORKSPACE_PDF_PREVIEW_LIMIT)} 的文件`,
+          t("PDF file too large ({size}); only files up to {limit} can be previewed", {
+            size: formatSize(info.size),
+            limit: formatSize(WORKSPACE_PDF_PREVIEW_LIMIT),
+          }),
         );
       }
       const buffer = await readFile(realTarget);
@@ -175,7 +179,10 @@ export async function readWorkspaceEntry(root, relativePath) {
     }
     if (info.size > WORKSPACE_TEXT_PREVIEW_LIMIT) {
       throw new Error(
-        `文件过大（${formatSize(info.size)}），仅支持预览不超过 ${formatSize(WORKSPACE_TEXT_PREVIEW_LIMIT)} 的文本文件`,
+        t("File too large ({size}); only text files up to {limit} can be previewed", {
+          size: formatSize(info.size),
+          limit: formatSize(WORKSPACE_TEXT_PREVIEW_LIMIT),
+        }),
       );
     }
     const buffer = await readFile(realTarget);

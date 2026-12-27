@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSshd, writeMockHarness } from "./helpers.mjs";
+import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
@@ -17,17 +17,11 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-function renameMockHarness(home, name) {
-  const file = join(home, ".acp-remote", "harnesses.json");
-  const list = JSON.parse(readFileSync(file, "utf8"));
-  list[0].name = name;
-  writeFileSync(file, JSON.stringify(list, null, 2));
-}
-
-function makeController(stateDir) {
+function makeController(stateDir, officialPluginsDir = undefined) {
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   controller.load();
   return controller;
@@ -47,10 +41,12 @@ test("multiple Hosts stay connected and new conversations choose their Host", { 
     sshd1.stop();
     sshd2.stop();
   });
-  writeMockHarness(sshd1.home, { scenario: "basic", supportsOnlyA: true });
-  writeMockHarness(sshd2.home, { scenario: "basic", supportsOnlyA: true });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
 
-  const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-state-multi-")));
+  const controller = makeController(
+    mkdtempSync(join(tmpdir(), "acp-remote-state-multi-")),
+    officialPluginsDir,
+  );
   t.after(() => controller.dispose());
 
   const connected1 = await controller.connectProfile({ ...sshd1.profile, name: "server one" });
@@ -132,10 +128,12 @@ test("disconnecting one Host only pauses its conversations; switching Host is ex
     sshd1.stop();
     sshd2.stop();
   });
-  writeMockHarness(sshd1.home, { scenario: "basic", supportsOnlyA: true });
-  writeMockHarness(sshd2.home, { scenario: "basic", supportsOnlyA: true });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
 
-  const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-state-offline-")));
+  const controller = makeController(
+    mkdtempSync(join(tmpdir(), "acp-remote-state-offline-")),
+    officialPluginsDir,
+  );
   t.after(() => controller.dispose());
   const connected1 = await controller.connectProfile({ ...sshd1.profile, name: "server one" });
   assert.equal(connected1.ok, true, connected1.error);
@@ -220,10 +218,12 @@ test("a conversation whose files live on the old server cannot switch Host", { t
     sshd1.stop();
     sshd2.stop();
   });
-  writeMockHarness(sshd1.home, { scenario: "basic" });
-  writeMockHarness(sshd2.home, { scenario: "basic" });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
 
-  const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-state-bmove-")));
+  const controller = makeController(
+    mkdtempSync(join(tmpdir(), "acp-remote-state-bmove-")),
+    officialPluginsDir,
+  );
   t.after(() => controller.dispose());
   const connected1 = await controller.connectProfile({ ...sshd1.profile, name: "server one" });
   assert.equal(connected1.ok, true, connected1.error);
@@ -261,9 +261,12 @@ test("a conversation whose files live on the old server cannot switch Host", { t
 test("a conversation whose harness disappeared from its server is blocked with a clear reason", { timeout: 120000, skip: process.platform === "win32" }, async (t) => {
   const sshd = await startSshd();
   t.after(() => sshd.stop());
-  writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
 
-  const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-state-gone-")));
+  const controller = makeController(
+    mkdtempSync(join(tmpdir(), "acp-remote-state-gone-")),
+    officialPluginsDir,
+  );
   t.after(() => controller.dispose());
   const connected = await controller.connectProfile({ ...sshd.profile, name: "loopback test" });
   assert.equal(connected.ok, true, connected.error);
@@ -277,7 +280,9 @@ test("a conversation whose harness disappeared from its server is blocked with a
   });
   assert.equal(created.ok, true, created.error);
 
-  unlinkSync(join(sshd.home, ".acp-remote", "harnesses.json"));
+  // Removing the Host's synced plugin-Harness registry makes the mock Harness
+  // disappear on its next discovery (there are no built-in Harnesses anymore).
+  unlinkSync(join(sshd.home, ".acp-remote", "plugin-harnesses.json"));
   const refreshed = await controller.refreshHarnesses();
   assert.equal(refreshed.ok, true, refreshed.error);
 
@@ -297,14 +302,17 @@ test("a local-workspace conversation switches between localhost and a remote Hos
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
   });
-  writeMockHarness(localHome, { scenario: "basic", supportsOnlyA: true });
+  // One plugin root is synced to both Hosts, so the mock Harness keeps the
+  // same name on localhost and on the remote server.
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
 
   const sshd = await startSshd();
   t.after(() => sshd.stop());
-  writeMockHarness(sshd.home, { scenario: "basic", supportsOnlyA: true });
-  renameMockHarness(sshd.home, "Mock Remote");
 
-  const controller = makeController(mkdtempSync(join(tmpdir(), "acp-remote-state-local-switch-")));
+  const controller = makeController(
+    mkdtempSync(join(tmpdir(), "acp-remote-state-local-switch-")),
+    officialPluginsDir,
+  );
   t.after(() => controller.dispose());
   const localDir = mkdtempSync(join(tmpdir(), "acp-remote-ws-local-switch-"));
 
@@ -349,6 +357,7 @@ test("a local-workspace conversation switches between localhost and a remote Hos
   assert.equal(conv.workspaceLocal, localDir);
   assert.equal(conv.workspaceRemote, localDir);
   assert.match(conv.harnessLabel, /^Mock ACP Agent/);
+  assert.equal(conv.harnessKind, "mock", "the mock harness kind travels to localhost");
   const sentLocal = await controller.sendPrompt(created.id, "on localhost");
   assert.equal(sentLocal.ok, true, sentLocal.error);
   await waitFor(() => {
@@ -364,7 +373,8 @@ test("a local-workspace conversation switches between localhost and a remote Hos
   assert.equal(conv.local, false);
   assert.equal(conv.envAllow, "A", "only-A environment is preserved for a remote server");
   assert.equal(conv.workspaceRemote, `${sshd.home}/.acp-remote/workspaces/${created.id}`);
-  assert.match(conv.harnessLabel, /^Mock Remote/);
+  assert.match(conv.harnessLabel, /^Mock ACP Agent/);
+  assert.equal(conv.harnessKind, "mock", "the mock harness kind travels back to the remote Host");
   const sentBack = await controller.sendPrompt(created.id, "back on remote");
   assert.equal(sentBack.ok, true, sentBack.error);
   await waitFor(() => {
@@ -380,12 +390,11 @@ test("autoConnect reconnects every remembered Host and keeps the active selectio
     sshd1.stop();
     sshd2.stop();
   });
-  writeMockHarness(sshd1.home, { scenario: "basic" });
-  writeMockHarness(sshd2.home, { scenario: "basic" });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-autoconnect-"));
   const statePath = join(stateDir, "state.json");
 
-  const first = makeController(stateDir);
+  const first = makeController(stateDir, officialPluginsDir);
   const c1 = await first.connectProfile({ ...sshd1.profile, name: "server one" });
   assert.equal(c1.ok, true, c1.error);
   const p1 = first.getSnapshot().activeProfileId;
@@ -403,6 +412,7 @@ test("autoConnect reconnects every remembered Host and keeps the active selectio
   const second = new Controller({
     statePath,
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
   });
   second.load();
   t.after(() => second.dispose());

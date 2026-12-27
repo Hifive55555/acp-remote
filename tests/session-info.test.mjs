@@ -7,6 +7,9 @@ import {
   sessionInfo,
 } from "../src/lib/session-info.ts";
 
+// These assertions cover the original Chinese UI copy.
+setLocale("zh-CN");
+
 test("session info: context percentage rounds and ignores missing or invalid usage", () => {
   assert.equal(contextUsagePercent(null), null);
   assert.equal(contextUsagePercent({ contextUsed: null, contextSize: 100, cost: null }), null);

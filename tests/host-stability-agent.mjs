@@ -146,6 +146,22 @@ rl.on("line", (line) => {
         jsonrpc: "2.0",
         method: "session/update",
         params: {
+          sessionId: msg.params.sessionId,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [
+              null, { name: "invalid name" }, { name: "x".repeat(129) },
+              { name: "review:$plan", description: "d".repeat(600), input: { hint: "h".repeat(300) }, extra: true },
+              { name: "review:$plan" },
+              ...Array.from({ length: 300 }, (_, i) => ({ name: "cmd" + i })),
+            ],
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
           sessionId: msg.params?.sessionId || "hs-session-1",
           update: {
             sessionUpdate: "agent_message_chunk",

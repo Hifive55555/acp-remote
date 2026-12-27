@@ -38,6 +38,7 @@ import {
 import { t, useLocale } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
 import type { SettingsTab } from "./AppSettingsModal";
+import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
@@ -79,7 +80,7 @@ export type NewConversationTarget = {
 type SidebarActions = {
   select: (id: string) => void;
   newConversation: (target?: NewConversationTarget) => void;
-  openSettings: (tab?: SettingsTab) => void;
+  openSettings: (tab?: SettingsTab, pluginId?: string) => void;
   deleteConversation: (id: string) => void;
   renameConversation: (id: string) => void;
   reconnect: (profileId: string) => void;
@@ -390,12 +391,13 @@ export function Sidebar({
   autoCollapsed,
   expandable,
   onToggle,
+  pluginUpdateCount,
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onNew: (target?: NewConversationTarget) => void;
-  onOpenSettings: (tab?: SettingsTab) => void;
+  onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string) => void;
   onReconnect: (profileId: string) => void;
@@ -418,8 +420,11 @@ export function Sidebar({
   /** Whether expanding the sidebar can still preserve the center width. */
   expandable: boolean;
   onToggle: () => void;
+  pluginUpdateCount: number;
 }) {
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
+  const [pluginScope, setPluginScope] = useState<PluginConnectionScope>(null);
+  const [sidebarRefreshToken, setSidebarRefreshToken] = useState(0);
   const [openMenu, setOpenMenu] = useState<{
     kind: MenuKind;
     id: string;
@@ -463,19 +468,22 @@ export function Sidebar({
     () => ({
       select: (id) => latestHandlers.current.onSelect(id),
       newConversation: (target) => latestHandlers.current.onNew(target),
-      openSettings: (tab) => latestHandlers.current.onOpenSettings(tab),
+      openSettings: (tab, pluginId) => latestHandlers.current.onOpenSettings(tab, pluginId),
       deleteConversation: (id) => latestHandlers.current.onDelete(id),
       renameConversation: (id) => latestHandlers.current.onRename(id),
       reconnect: (profileId) => latestHandlers.current.onReconnect(profileId),
       disconnect: (profileId) => latestHandlers.current.onDisconnect(profileId),
       refresh: (profileId) => latestHandlers.current.onRefresh(profileId),
       toggleTheme: () => latestHandlers.current.onToggleTheme(),
-      toggleMenu: (kind, id, anchor) =>
+      toggleMenu: (kind, id, anchor) => {
+        setPluginScope(null);
+        setSidebarRefreshToken((token) => token + 1);
         setOpenMenu((current) =>
           current && current.kind === kind && current.id === id
             ? null
             : { kind, id, anchor },
-        ),
+        );
+      },
       closeMenu: () => setOpenMenu(null),
       openPeerSharing: () => latestHandlers.current.onOpenSettings("peers"),
       toast: (text, error) => latestHandlers.current.onToast(text, error),
@@ -509,9 +517,20 @@ export function Sidebar({
   }, [openMenu]);
 
   const locale = useLocale();
+  const scopedConversations = useMemo(
+    () =>
+      pluginScope
+        ? conversations.filter(
+            (conv) =>
+              conv.pluginId === pluginScope.pluginId &&
+              conv.pluginConnectionId === pluginScope.itemId,
+          )
+        : conversations,
+    [conversations, pluginScope],
+  );
   const localGroups = useMemo(
-    () => groupConversationsByWorkspace(conversations, profiles),
-    [conversations, profiles, locale],
+    () => groupConversationsByWorkspace(scopedConversations, profiles),
+    [scopedConversations, profiles, locale],
   );
   const profilesById = useMemo(() => {
     const map = new Map<string, ServerProfile>();
@@ -632,6 +651,19 @@ export function Sidebar({
               );
             })}
 
+            <PluginConnectionEntries
+              snapshot={snapshot}
+              api={api}
+              scope={pluginScope}
+              onSelectScope={(next) => {
+                setPluginScope(next);
+                setSidebarRefreshToken((token) => token + 1);
+              }}
+              onRefreshSidebar={() => setSidebarRefreshToken((token) => token + 1)}
+              onToast={actions.toast}
+              refreshToken={sidebarRefreshToken}
+            />
+
             {peers.map((peer) => {
               const menuOpen = openMenu?.kind === "peer" && openMenu.id === peer.id;
               const statusText = peerStatusText(peer);
@@ -684,7 +716,20 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-label">
-          <span>{t("My workspaces")}</span>
+          <span>{pluginScope ? pluginScope.label : t("My workspaces")}</span>
+          {pluginScope ? (
+            <button
+              type="button"
+              className="sidebar-label-clear"
+              title={t("Show all workspaces")}
+              onClick={() => {
+                setPluginScope(null);
+                setSidebarRefreshToken((token) => token + 1);
+              }}
+            >
+              {t("All")}
+            </button>
+          ) : null}
         </div>
 
         <div className="chat-list">
@@ -802,17 +847,36 @@ export function Sidebar({
           )}
         </div>
 
-        <SidebarPluginWidgets snapshot={snapshot} api={api} />
+        <SidebarPluginWidgets
+          snapshot={snapshot}
+          selectedId={selectedId}
+          api={api}
+          onSelect={onSelect}
+          refreshToken={sidebarRefreshToken}
+          onDataChanged={() => setSidebarRefreshToken((token) => token + 25)}
+          onOpenPluginSettings={(pluginId) => actions.openSettings("plugins", pluginId)}
+        />
 
         <div className="sidebar-foot">
           <button
             type="button"
             className="sidebar-settings-btn"
             onClick={() => actions.openSettings()}
-            title={t("Settings")}
+            title={
+              pluginUpdateCount > 0
+                ? pluginUpdateCount === 1
+                  ? t("Settings (1 plugin update available)")
+                  : t("Settings ({count} plugin updates available)", {
+                      count: pluginUpdateCount,
+                    })
+                : t("Settings")
+            }
           >
             <Settings size={14} />
             {t("Settings")}
+            {pluginUpdateCount > 0 ? (
+              <span className="sidebar-settings-badge">{pluginUpdateCount}</span>
+            ) : null}
           </button>
           <button
             type="button"

@@ -5,29 +5,56 @@
 // down the Electron main process; the host is NOT a security sandbox.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  HARNESS_ENV_NAME_RE,
+  HARNESS_ID_RE,
+  HARNESS_SECRET_KEY_RE,
+  MAX_HARNESS_ARGS,
+  MAX_HARNESS_ARG_CHARS,
+  MAX_HARNESS_CONNECTION_ID_CHARS,
+  MAX_HARNESS_ENV_ENTRIES,
+  MAX_HARNESS_NAME_CHARS,
+  MAX_HARNESS_PATH_CHARS,
+  MAX_HARNESS_VERSION_CHARS,
+  MAX_PLUGIN_HARNESSES,
+  MAX_PLUGIN_HARNESS_FILES,
+  MAX_PLUGIN_HARNESS_FILE_BYTES,
+  MAX_PLUGIN_HARNESS_TOTAL_BYTES,
   PLUGIN_API_VERSION,
   PLUGIN_EVENT_SET,
 } from "./plugin-protocol.mjs";
 import { SecretStore } from "./plugin-secrets.mjs";
+import { t } from "./i18n.mjs";
 import {
   DEFAULT_PLUGIN_MARKET_URL,
   downloadPluginPackage,
   extractPluginPackage,
   fetchMarketIndex,
 } from "./plugin-market.mjs";
+
+export {
+  HARNESS_ENV_NAME_RE,
+  HARNESS_ID_RE,
+  MAX_PLUGIN_HARNESSES,
+  MAX_PLUGIN_HARNESS_FILES,
+  MAX_PLUGIN_HARNESS_FILE_BYTES,
+  MAX_PLUGIN_HARNESS_TOTAL_BYTES,
+};
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
@@ -48,6 +75,501 @@ function readDefaultAppVersion() {
 function isInside(root, target) {
   const rel = relative(resolve(root), resolve(target));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function isPlainObject(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function assignOwn(target, key, value) {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/**
+ * Validate a harness adapter-relative path. Returns null when valid, otherwise
+ * a localized, actionable error string.
+ */
+function validateHarnessRelativePath(value, label) {
+  if (typeof value !== "string" || !value) return t("{label} must be a non-empty string", { label });
+  if (value.length > MAX_HARNESS_PATH_CHARS) {
+    return t("{label} cannot exceed {max} characters (currently {current})", {
+      label,
+      max: MAX_HARNESS_PATH_CHARS,
+      current: value.length,
+    });
+  }
+  if (value.includes("\\")) {
+    return t("{label} can only use forward slashes / and must not contain backslashes: {value}", {
+      label,
+      value,
+    });
+  }
+  if (/[\0\r\n]/.test(value)) {
+    return t("{label} must not contain NUL, CR, or LF characters", { label });
+  }
+  if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) {
+    return t("{label} must be a relative path without a drive letter: {value}", { label, value });
+  }
+  const segments = value.split("/");
+  if (segments.some((segment) => segment === "")) {
+    return t("{label} must not start or end with /, or contain //: {value}", { label, value });
+  }
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return t("{label} must not contain . or .. path segments: {value}", { label, value });
+  }
+  return null;
+}
+
+/** Validate + normalize args/versionArgs/onlyA.args. */
+function normalizeHarnessStringArray(value, field, { fallback = [] } = {}) {
+  if (value === undefined || value === null) return { ok: true, value: fallback };
+  if (!Array.isArray(value)) {
+    return { ok: false, error: t("{field} must be an array of strings", { field }) };
+  }
+  if (value.length > MAX_HARNESS_ARGS) {
+    return {
+      ok: false,
+      error: t("{field} may contain at most {max} items (currently {current})", {
+        field,
+        max: MAX_HARNESS_ARGS,
+        current: value.length,
+      }),
+    };
+  }
+  const out = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index];
+    if (typeof item !== "string") {
+      return { ok: false, error: t("{field}[{index}] must be a string", { field, index }) };
+    }
+    if (item.length > MAX_HARNESS_ARG_CHARS) {
+      return {
+        ok: false,
+        error: t("{field}[{index}] cannot exceed {max} characters", {
+          field,
+          index,
+          max: MAX_HARNESS_ARG_CHARS,
+        }),
+      };
+    }
+    out.push(item);
+  }
+  return { ok: true, value: out };
+}
+
+/** Validate + normalize an env object: identifier keys, scalar values. */
+function normalizeHarnessEnvObject(value, field) {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (!isPlainObject(value)) return { ok: false, error: t("{field} must be an object", { field }) };
+  const entries = Object.entries(value);
+  if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
+    return {
+      ok: false,
+      error: t("{field} may contain at most {max} entries (currently {current})", {
+        field,
+        max: MAX_HARNESS_ENV_ENTRIES,
+        current: entries.length,
+      }),
+    };
+  }
+  const out = {};
+  for (const [key, entry] of entries) {
+    if (!HARNESS_ENV_NAME_RE.test(key)) {
+      return {
+        ok: false,
+        error: t("{field} has an invalid environment variable name: {key} (must match {pattern})", {
+          field,
+          key: JSON.stringify(key),
+          pattern: HARNESS_ENV_NAME_RE,
+        }),
+      };
+    }
+    if (typeof entry !== "string" && typeof entry !== "number" && typeof entry !== "boolean") {
+      return {
+        ok: false,
+        error: t("{field}.{key} must be a string, number, or boolean", { field, key }),
+      };
+    }
+    assignOwn(out, key, String(entry));
+  }
+  return { ok: true, value: out };
+}
+
+/** Validate + normalize a secrets mapping: env name -> SecretStore key name. */
+function normalizeHarnessSecrets(value) {
+  if (value === undefined || value === null) return { ok: true, value: null };
+  if (!isPlainObject(value)) {
+    return {
+      ok: false,
+      error: t("secrets must be an object mapping environment variable names to secret names"),
+    };
+  }
+  const entries = Object.entries(value);
+  if (entries.length > MAX_HARNESS_ENV_ENTRIES) {
+    return {
+      ok: false,
+      error: t("secrets may contain at most {max} entries (currently {current})", {
+        max: MAX_HARNESS_ENV_ENTRIES,
+        current: entries.length,
+      }),
+    };
+  }
+  const out = {};
+  for (const [key, entry] of entries) {
+    if (!HARNESS_ENV_NAME_RE.test(key)) {
+      return {
+        ok: false,
+        error: t("secrets has an invalid environment variable name: {key} (must match {pattern})", {
+          key: JSON.stringify(key),
+          pattern: HARNESS_ENV_NAME_RE,
+        }),
+      };
+    }
+    if (typeof entry !== "string" || !entry) {
+      return { ok: false, error: t("secrets.{key} must be a non-empty secret name", { key }) };
+    }
+    if (!HARNESS_SECRET_KEY_RE.test(entry)) {
+      return {
+        ok: false,
+        error: t(
+          "secrets.{key} has an invalid secret name: {entry} (only letters, digits, . _ : - are allowed, up to 120 characters)",
+          { key, entry: JSON.stringify(entry) },
+        ),
+      };
+    }
+    assignOwn(out, key, entry);
+  }
+  return { ok: true, value: out };
+}
+
+/**
+ * Validate a single harness contribution from a plugin and resolve its adapter
+ * files inside the plugin directory. Pure with respect to plugin state: it only
+ * reads the plugin directory to verify and hash adapter files.
+ *
+ * Returns `{ ok: true, harness, files }` where `harness` is the public
+ * normalized descriptor sent to the Host and `files` is metadata only
+ * (`[{ path, sha256, size }]`, contents are read on demand by
+ * harnessContributions()).
+ */
+export function normalizePluginHarness(plugin, raw) {
+  const pluginId =
+    plugin && typeof plugin === "object" && typeof plugin.id === "string" ? plugin.id : "";
+  const prefix = pluginId ? t('Harness of plugin "{pluginId}"', { pluginId }) : t("Harness");
+  const fail = (message) => ({ ok: false, error: message });
+  if (!isPlainObject(raw)) return fail(t("{prefix} definition must be an object", { prefix }));
+  const failOne = (message) => {
+    const label = typeof raw.id === "string" && raw.id ? `Harness "${raw.id}"` : prefix;
+    return fail(t("{label} is invalid: {message}", { label, message }));
+  };
+  if (typeof raw.id !== "string" || !HARNESS_ID_RE.test(raw.id)) {
+    return fail(
+      t("{prefix} id is invalid: {id} (must match {pattern})", {
+        prefix,
+        id: JSON.stringify(raw.id),
+        pattern: HARNESS_ID_RE,
+      }),
+    );
+  }
+  const id = raw.id;
+  if (typeof raw.kind !== "string" || !HARNESS_ID_RE.test(raw.kind)) {
+    return failOne(
+      t("kind is invalid: {kind} (must match {pattern})", {
+        kind: JSON.stringify(raw.kind),
+        pattern: HARNESS_ID_RE,
+      }),
+    );
+  }
+  const kind = raw.kind;
+  if (typeof raw.name !== "string" || !raw.name.trim()) {
+    return failOne(t("name must be a non-empty string"));
+  }
+  const name = raw.name.trim();
+  if (name.length > MAX_HARNESS_NAME_CHARS) {
+    return failOne(
+      t("name cannot exceed {max} characters (currently {current})", {
+        max: MAX_HARNESS_NAME_CHARS,
+        current: name.length,
+      }),
+    );
+  }
+
+  let description;
+  if (raw.description !== undefined && raw.description !== null) {
+    if (typeof raw.description !== "string") return failOne(t("description must be a string"));
+    if (raw.description.trim()) description = raw.description.trim();
+  }
+
+  const argsResult = normalizeHarnessStringArray(raw.args, "args", { fallback: [] });
+  if (!argsResult.ok) return failOne(argsResult.error);
+  const args = argsResult.value;
+
+  const versionArgsResult = normalizeHarnessStringArray(raw.versionArgs, "versionArgs", {
+    fallback: [],
+  });
+  if (!versionArgsResult.ok) return failOne(versionArgsResult.error);
+  const versionArgs = versionArgsResult.value;
+
+  let pluginConnectionId;
+  if (raw.pluginConnectionId !== undefined && raw.pluginConnectionId !== null) {
+    if (typeof raw.pluginConnectionId !== "string" || !raw.pluginConnectionId.trim()) {
+      return failOne(t("pluginConnectionId must be a non-empty string"));
+    }
+    pluginConnectionId = raw.pluginConnectionId.trim();
+    if (pluginConnectionId.length > MAX_HARNESS_CONNECTION_ID_CHARS) {
+      return failOne(
+        t("pluginConnectionId cannot exceed {max} characters", {
+          max: MAX_HARNESS_CONNECTION_ID_CHARS,
+        }),
+      );
+    }
+    if (/[\x00-\x1f\x7f]/.test(pluginConnectionId)) {
+      return failOne(t("pluginConnectionId must not contain control characters"));
+    }
+  }
+
+  let version;
+  if (raw.version !== undefined && raw.version !== null) {
+    if (typeof raw.version !== "string") return failOne(t("version must be a string"));
+    if (raw.version.trim()) {
+      version = raw.version.trim();
+      if (version.length > MAX_HARNESS_VERSION_CHARS) {
+        return failOne(
+          t("version cannot exceed {max} characters (currently {current})", {
+            max: MAX_HARNESS_VERSION_CHARS,
+            current: version.length,
+          }),
+        );
+      }
+      if (/[\0\r\n]/.test(version)) {
+        return failOne(t("version must not contain NUL, CR, or LF characters"));
+      }
+    }
+  }
+
+  const envResult = normalizeHarnessEnvObject(raw.env, "env");
+  if (!envResult.ok) return failOne(envResult.error);
+  const env = envResult.value && Object.keys(envResult.value).length ? envResult.value : undefined;
+
+  const secretsResult = normalizeHarnessSecrets(raw.secrets);
+  if (!secretsResult.ok) return failOne(secretsResult.error);
+  const secrets =
+    secretsResult.value && Object.keys(secretsResult.value).length ? secretsResult.value : undefined;
+
+  let supportsOnlyA = false;
+  if (raw.supportsOnlyA !== undefined && raw.supportsOnlyA !== null) {
+    if (typeof raw.supportsOnlyA !== "boolean") {
+      return failOne(t("supportsOnlyA must be a boolean"));
+    }
+    supportsOnlyA = raw.supportsOnlyA;
+  }
+  let onlyA = null;
+  if (raw.onlyA !== undefined && raw.onlyA !== null) {
+    if (!isPlainObject(raw.onlyA)) return failOne(t("onlyA must be an object"));
+    const onlyAArgsResult = normalizeHarnessStringArray(raw.onlyA.args, "onlyA.args", {
+      fallback: [],
+    });
+    if (!onlyAArgsResult.ok) return failOne(onlyAArgsResult.error);
+    const onlyAEnvResult = normalizeHarnessEnvObject(raw.onlyA.env, "onlyA.env");
+    if (!onlyAEnvResult.ok) return failOne(onlyAEnvResult.error);
+    const onlyAArgs = onlyAArgsResult.value;
+    const onlyAEnv = onlyAEnvResult.value;
+    const hasStrategy =
+      onlyAArgs.length > 0 || Boolean(onlyAEnv && Object.keys(onlyAEnv).length > 0);
+    if (hasStrategy) {
+      onlyA = { args: onlyAArgs };
+      if (onlyAEnv && Object.keys(onlyAEnv).length) onlyA.env = onlyAEnv;
+    }
+  }
+  if (supportsOnlyA && !onlyA) {
+    return failOne(
+      t("When supportsOnlyA is true, a non-empty onlyA.args or onlyA.env is required"),
+    );
+  }
+
+  const hasAdapter = raw.adapter !== undefined && raw.adapter !== null;
+  let adapter;
+  let command;
+  const files = [];
+  if (hasAdapter) {
+    if (raw.command !== undefined && raw.command !== null) {
+      return failOne(t("command cannot be provided when using adapter"));
+    }
+    if (!isPlainObject(raw.adapter)) return failOne(t("adapter must be an object"));
+    const entryError = validateHarnessRelativePath(raw.adapter.entry, "adapter.entry");
+    if (entryError) return failOne(entryError);
+    const entry = raw.adapter.entry;
+    if (
+      raw.adapter.files !== undefined &&
+      raw.adapter.files !== null &&
+      !Array.isArray(raw.adapter.files)
+    ) {
+      return failOne(t("adapter.files must be an array of strings"));
+    }
+    const declared =
+      raw.adapter.files === undefined || raw.adapter.files === null
+        ? [entry]
+        : raw.adapter.files.slice();
+    for (let index = 0; index < declared.length; index += 1) {
+      const fileError = validateHarnessRelativePath(
+        declared[index],
+        `adapter.files[${index}]`,
+      );
+      if (fileError) return failOne(fileError);
+    }
+    if (!declared.includes(entry)) declared.push(entry);
+    if (declared.length > MAX_PLUGIN_HARNESS_FILES) {
+      return failOne(
+        t("Adapter file count exceeds the limit of {max} (currently {current})", {
+          max: MAX_PLUGIN_HARNESS_FILES,
+          current: declared.length,
+        }),
+      );
+    }
+    const seenPaths = new Set();
+    for (const relativePath of declared) {
+      if (seenPaths.has(relativePath)) {
+        return failOne(t("Duplicate adapter file path: {path}", { path: relativePath }));
+      }
+      seenPaths.add(relativePath);
+    }
+    const dirInput =
+      typeof plugin === "string"
+        ? plugin
+        : plugin && typeof plugin === "object" && typeof plugin.dir === "string"
+          ? plugin.dir
+          : "";
+    if (!dirInput) return failOne(t("Missing plugin directory; cannot validate adapter files"));
+    const pluginDir = resolve(dirInput);
+    let pluginDirReal;
+    try {
+      pluginDirReal = realpathSync(pluginDir);
+    } catch {
+      return failOne(t("Plugin directory does not exist: {dir}", { dir: dirInput }));
+    }
+    let totalBytes = 0;
+    for (const relativePath of declared) {
+      const absPath = resolve(pluginDir, ...relativePath.split("/"));
+      if (!isInside(pluginDir, absPath)) {
+        return failOne(
+          t("Adapter file path is outside the plugin directory: {path}", { path: relativePath }),
+        );
+      }
+      let realPath;
+      try {
+        realPath = realpathSync(absPath);
+      } catch {
+        return failOne(t("Adapter file does not exist: {path}", { path: relativePath }));
+      }
+      if (!isInside(pluginDirReal, realPath)) {
+        return failOne(
+          t(
+            "Adapter file must be inside the plugin directory (symlinks pointing outside the plugin directory are not allowed): {path}",
+            { path: relativePath },
+          ),
+        );
+      }
+      let stat;
+      try {
+        stat = statSync(realPath);
+      } catch {
+        return failOne(t("Adapter file does not exist: {path}", { path: relativePath }));
+      }
+      if (!stat.isFile()) {
+        return failOne(t("Adapter file must be a regular file: {path}", { path: relativePath }));
+      }
+      if (stat.size > MAX_PLUGIN_HARNESS_FILE_BYTES) {
+        return failOne(
+          t("Adapter file exceeds the single-file size limit ({max} bytes): {path}", {
+            max: MAX_PLUGIN_HARNESS_FILE_BYTES,
+            path: relativePath,
+          }),
+        );
+      }
+      let buffer;
+      try {
+        buffer = readFileSync(realPath);
+      } catch (error) {
+        return failOne(
+          t("Unable to read adapter file {path}: {error}", {
+            path: relativePath,
+            error: error?.message || error,
+          }),
+        );
+      }
+      if (buffer.length > MAX_PLUGIN_HARNESS_FILE_BYTES) {
+        return failOne(
+          t("Adapter file exceeds the single-file size limit ({max} bytes): {path}", {
+            max: MAX_PLUGIN_HARNESS_FILE_BYTES,
+            path: relativePath,
+          }),
+        );
+      }
+      // Files are shipped to the Host as UTF-8 text; reject binary content up
+      // front instead of failing the whole Host sync with a sha256 mismatch.
+      if (!Buffer.from(buffer.toString("utf8"), "utf8").equals(buffer)) {
+        return failOne(t("Adapter file must be UTF-8 text: {path}", { path: relativePath }));
+      }
+      totalBytes += buffer.length;
+      if (totalBytes > MAX_PLUGIN_HARNESS_TOTAL_BYTES) {
+        return failOne(
+          t("Adapter files exceed the total size limit ({max} bytes)", {
+            max: MAX_PLUGIN_HARNESS_TOTAL_BYTES,
+          }),
+        );
+      }
+      files.push({
+        path: relativePath,
+        sha256: createHash("sha256").update(buffer).digest("hex"),
+        size: buffer.length,
+      });
+    }
+    adapter = { entry };
+  } else {
+    if (typeof raw.command !== "string" || !raw.command.trim()) {
+      return failOne(t("Must provide an adapter or a non-empty command"));
+    }
+    command = raw.command.trim();
+  }
+
+  const harness = { id, kind, name };
+  if (description !== undefined) harness.description = description;
+  if (command !== undefined) harness.command = command;
+  harness.args = args;
+  if (versionArgs.length) harness.versionArgs = versionArgs;
+  if (version !== undefined) harness.version = version;
+  if (pluginConnectionId !== undefined) harness.pluginConnectionId = pluginConnectionId;
+  if (env) harness.env = env;
+  harness.supportsOnlyA = supportsOnlyA;
+  if (onlyA) harness.onlyA = onlyA;
+  if (adapter) harness.adapter = adapter;
+  if (secrets) harness.secrets = secrets;
+  return { ok: true, harness, files };
+}
+
+/** Deep-enough copy of a public harness descriptor returned to the controller. */
+function cloneHarnessDescriptor(harness) {
+  const clone = { ...harness };
+  clone.args = [...(harness.args || [])];
+  if (Array.isArray(harness.versionArgs)) clone.versionArgs = [...harness.versionArgs];
+  if (harness.env) clone.env = { ...harness.env };
+  if (harness.onlyA) {
+    clone.onlyA = { args: [...(harness.onlyA.args || [])] };
+    if (harness.onlyA.env) clone.onlyA.env = { ...harness.onlyA.env };
+  }
+  if (harness.adapter) clone.adapter = { ...harness.adapter };
+  if (harness.secrets) clone.secrets = { ...harness.secrets };
+  return clone;
+}
+
+/** Reset all harness contribution state on a plugin descriptor. */
+export function clearHarnessState(plugin) {
+  if (!plugin || typeof plugin !== "object") return;
+  plugin.harnesses = [];
+  plugin.harnessErrors = [];
+  plugin.harnessFiles = [];
 }
 
 export function parseSemver(value) {
@@ -143,48 +665,60 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
   const errors = [];
   const warnings = [];
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
-    return { errors: ["plugin.json 必须是 JSON 对象"], warnings, manifest: null };
+    return { errors: [t("plugin.json must be a JSON object")], warnings, manifest: null };
   }
   const id = typeof manifest.id === "string" ? manifest.id.trim() : "";
-  if (!id) errors.push("缺少 id");
-  else if (!ID_RE.test(id)) errors.push("id 只能包含字母、数字、. _ - @");
+  if (!id) errors.push(t("Missing id"));
+  else if (!ID_RE.test(id)) errors.push(t("id may only contain letters, digits, . _ - @"));
   const name =
-    typeof manifest.name === "string" && manifest.name.trim() ? manifest.name.trim() : id || "未命名插件";
+    typeof manifest.name === "string" && manifest.name.trim()
+      ? manifest.name.trim()
+      : id || t("Unnamed plugin");
   const version =
     typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
   const description = typeof manifest.description === "string" ? manifest.description : "";
   const apiVersion = manifest.apiVersion;
-  if (!Number.isInteger(apiVersion)) errors.push("apiVersion 必须是整数");
+  if (!Number.isInteger(apiVersion)) errors.push(t("apiVersion must be an integer"));
   else if (apiVersion !== PLUGIN_API_VERSION) {
-    errors.push(`不支持的插件 API 版本 ${apiVersion}，当前支持 ${PLUGIN_API_VERSION}`);
+    errors.push(
+      t("Unsupported plugin API version {apiVersion}; currently supports {supported}", {
+        apiVersion,
+        supported: PLUGIN_API_VERSION,
+      }),
+    );
   }
   const main = typeof manifest.main === "string" ? manifest.main.trim() : "";
   let mainPath = null;
-  if (!main) errors.push("缺少 main");
-  else if (isAbsolute(main)) errors.push("main 必须是相对插件目录的路径");
+  if (!main) errors.push(t("Missing main"));
+  else if (isAbsolute(main)) errors.push(t("main must be a path relative to the plugin directory"));
   else if (dir) {
     mainPath = resolve(dir, main);
     if (!isInside(dir, mainPath)) {
-      errors.push("main 必须位于插件目录内");
+      errors.push(t("main must be inside the plugin directory"));
       mainPath = null;
     } else if (!existsSync(mainPath)) {
-      errors.push(`入口文件不存在：${main}`);
+      errors.push(t("Entry file does not exist: {main}", { main }));
     }
   }
   let engines = null;
   if (manifest.engines !== undefined) {
     if (!manifest.engines || typeof manifest.engines !== "object" || Array.isArray(manifest.engines)) {
-      errors.push("engines 必须是对象");
+      errors.push(t("engines must be an object"));
     } else {
       const range = manifest.engines.acpRemote;
       if (range !== undefined) {
         if (typeof range !== "string" || !range.trim()) {
-          errors.push("engines.acpRemote 必须是非空字符串");
+          errors.push(t("engines.acpRemote must be a non-empty string"));
         } else {
           if (appVersion && !satisfiesVersion(appVersion, range)) {
-            errors.push(`需要 acpRemote ${range}，当前为 ${appVersion}`);
+            errors.push(
+              t("Requires acpRemote {required}, currently {version}", {
+                required: range,
+                version: appVersion,
+              }),
+            );
           } else if (!appVersion) {
-            warnings.push("缺少宿主版本，无法检查 engines.acpRemote");
+            warnings.push(t("Missing host version; cannot check engines.acpRemote"));
           }
           engines = { acpRemote: range };
         }
@@ -197,7 +731,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       !Array.isArray(manifest.permissions) ||
       manifest.permissions.some((item) => typeof item !== "string")
     ) {
-      warnings.push("permissions 必须是字符串数组，已忽略");
+      warnings.push(t("permissions must be an array of strings and was ignored"));
     } else {
       permissions = [...manifest.permissions];
     }
@@ -232,7 +766,7 @@ export class PluginManager {
     log,
     onChange,
   } = {}) {
-    if (!stateDir) throw new Error("PluginManager 需要 stateDir");
+    if (!stateDir) throw new Error(t("PluginManager requires stateDir"));
     this.stateDir = stateDir;
     this.userPluginsDir = userPluginsDir || join(stateDir, "plugins");
     this.officialPluginsDir = officialPluginsDir || null;
@@ -247,6 +781,7 @@ export class PluginManager {
     };
     this.changeListeners = new Set();
     if (typeof onChange === "function") this.changeListeners.add(onChange);
+    this.harnessChangeListeners = new Set();
     this.secrets = new SecretStore({
       file: join(stateDir, "plugin-secrets.json"),
       codec: secretCodec || null,
@@ -276,6 +811,27 @@ export class PluginManager {
     return () => this.changeListeners.delete(fn);
   }
 
+  onHarnessChange(fn) {
+    if (typeof fn !== "function") return () => {};
+    this.harnessChangeListeners.add(fn);
+    return () => this.harnessChangeListeners.delete(fn);
+  }
+
+  /**
+   * Notify listeners that the set of contributed harnesses may have changed.
+   * Called after a plugin host (re)start settles and after a terminal failure,
+   * never during transitional loading.
+   */
+  emitHarnessChange() {
+    for (const listener of [...this.harnessChangeListeners]) {
+      try {
+        listener();
+      } catch {
+        /* listeners must not break harness contribution lifecycle */
+      }
+    }
+  }
+
   setCoreCall(fn) {
     this.coreCall = typeof fn === "function" ? fn : null;
   }
@@ -303,7 +859,11 @@ export class PluginManager {
     try {
       if (existsSync(this.statePath)) parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
     } catch (error) {
-      this.emitLog(null, "warn", `无法读取插件状态文件：${error.message || error}`);
+      this.emitLog(
+        null,
+        "warn",
+        t("Unable to read plugin state file: {error}", { error: error.message || error }),
+      );
     }
     const enabled = parsed && typeof parsed === "object" ? parsed.enabled : null;
     this.enabled =
@@ -321,7 +881,11 @@ export class PluginManager {
       writeFileSync(tmp, JSON.stringify({ version: 1, enabled: this.enabled }, null, 2), { mode: 0o600 });
       renameSync(tmp, this.statePath);
     } catch (error) {
-      this.emitLog(null, "error", `保存插件状态失败：${error.message || error}`);
+      this.emitLog(
+        null,
+        "error",
+        t("Failed to save plugin state: {error}", { error: error.message || error }),
+      );
     }
   }
 
@@ -359,7 +923,7 @@ export class PluginManager {
         try {
           raw = JSON.parse(readFileSync(manifestPath, "utf8"));
         } catch (error) {
-          errors.push(`无法解析 plugin.json：${error.message}`);
+          errors.push(t("Unable to parse plugin.json: {error}", { error: error.message }));
         }
         let validated = { errors: [], warnings: [], manifest: null };
         if (raw !== null) {
@@ -369,7 +933,11 @@ export class PluginManager {
         const manifest = validated.manifest || {};
         const id =
           typeof manifest.id === "string" && manifest.id ? manifest.id : `${root.source}:${entry.name}`;
-        if (seen.has(id)) errors.push(`插件 id 重复：${id} 已被前面的插件使用`);
+        if (seen.has(id)) {
+          errors.push(
+            t("Duplicate plugin id: {id} is already used by an earlier plugin", { id }),
+          );
+        }
         else seen.add(id);
         const valid = errors.length === 0;
         const descriptor = {
@@ -399,6 +967,11 @@ export class PluginManager {
           enabled: false,
           panels: [],
           sidebar: [],
+          connections: [],
+          settings: [],
+          harnesses: [],
+          harnessErrors: [],
+          harnessFiles: [],
           status: valid ? "disabled" : "invalid",
           error: valid ? null : errors.join("; "),
         };
@@ -423,6 +996,16 @@ export class PluginManager {
       enabled: plugin.enabled,
       panels: (plugin.panels || []).map((panel) => ({ ...panel })),
       sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
+      connections: (plugin.connections || []).map((item) => ({ ...item })),
+      settings: (plugin.settings || []).map((item) => ({ ...item })),
+      harnesses: (plugin.harnesses || []).map((harness) => ({
+        id: harness.id,
+        kind: harness.kind,
+        name: harness.name,
+        supportsOnlyA: Boolean(harness.supportsOnlyA),
+        adapter: Boolean(harness.adapter),
+      })),
+      harnessErrors: [...(plugin.harnessErrors || [])],
       valid: plugin.valid,
       status: plugin.status,
       error: plugin.error,
@@ -434,7 +1017,11 @@ export class PluginManager {
     this.readState();
     this.scan();
     this.hostPromise = this.restartHost().catch((error) => {
-      this.emitLog(null, "error", `插件宿主启动失败：${error?.message || error}`);
+      this.emitLog(
+        null,
+        "error",
+        t("Failed to start plugin host: {error}", { error: error?.message || error }),
+      );
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
     });
   }
@@ -452,52 +1039,266 @@ export class PluginManager {
   restart() {
     this.hostPromise = this.restartHost().catch((error) => {
       const message = error?.message ? String(error.message) : String(error);
-      this.emitLog(null, "error", `插件宿主启动失败：${message}`);
+      this.emitLog(null, "error", t("Failed to start plugin host: {error}", { error: message }));
       return { ok: false, error: message };
     });
     return this.hostPromise;
   }
 
   async setEnabled(pluginId, enabled) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (!plugin.valid) return { ok: false, error: "插件配置无效，不能启用" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (!plugin.valid) return { ok: false, error: t("Plugin configuration is invalid and cannot be enabled") };
     this.enabled[plugin.id] = enabled === true;
     this.saveState();
     return this.restart();
   }
 
   getSecret(pluginId, key) {
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !key) throw new Error(t("Missing secret name"));
     return this.secrets.get(pluginId, key);
   }
 
   setSecret(pluginId, key, value) {
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !key) throw new Error(t("Missing secret name"));
     this.secrets.set(pluginId, key, value);
     return true;
   }
 
   deleteSecret(pluginId, key) {
-    if (typeof pluginId !== "string" || !pluginId) throw new Error("缺少插件 id");
-    if (typeof key !== "string" || !key) throw new Error("缺少密钥名");
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    if (typeof key !== "string" || !key) throw new Error(t("Missing secret name"));
     this.secrets.delete(pluginId, key);
     return true;
   }
 
+  /**
+   * Re-validate a plugin's runtime harness contributions (used by plugins that
+   * register Harnesses dynamically, e.g. SmartRouter connections).
+   */
+  updatePluginHarnesses(pluginId, rawHarnesses) {
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin || plugin.status !== "active") return;
+    const others = this.plugins.filter((item) => item.id !== pluginId && item.status === "active");
+    const acceptedIds = new Map();
+    const acceptedKinds = new Map();
+    let acceptedTotal = 0;
+    for (const other of others) {
+      for (const harness of Array.isArray(other.harnesses) ? other.harnesses : []) {
+        if (!harness || typeof harness.id !== "string" || typeof harness.kind !== "string") continue;
+        acceptedIds.set(harness.id, other.id);
+        acceptedKinds.set(harness.kind, other.id);
+        acceptedTotal += 1;
+      }
+    }
+    plugin.harnesses = [];
+    plugin.harnessErrors = [];
+    plugin.harnessFiles = [];
+    const list = Array.isArray(rawHarnesses) ? rawHarnesses : [];
+    for (const raw of list) {
+      const normalized = normalizePluginHarness(plugin, raw);
+      if (!normalized.ok) {
+        plugin.harnessErrors.push(normalized.error);
+        continue;
+      }
+      const { harness, files } = normalized;
+      if (acceptedIds.has(harness.id)) {
+        plugin.harnessErrors.push(
+          t('Harness id "{id}" conflicts with the harness from plugin "{pluginId}"', {
+            id: harness.id,
+            pluginId: acceptedIds.get(harness.id),
+          }),
+        );
+        continue;
+      }
+      if (acceptedKinds.has(harness.kind)) {
+        plugin.harnessErrors.push(
+          t('Harness kind "{kind}" conflicts with the harness from plugin "{pluginId}"', {
+            kind: harness.kind,
+            pluginId: acceptedKinds.get(harness.kind),
+          }),
+        );
+        continue;
+      }
+      if (acceptedTotal >= MAX_PLUGIN_HARNESSES) {
+        plugin.harnessErrors.push(
+          t('Plugin harness count exceeds the limit of {max}; ignoring "{id}"', {
+            max: MAX_PLUGIN_HARNESSES,
+            id: harness.id,
+          }),
+        );
+        continue;
+      }
+      acceptedIds.set(harness.id, plugin.id);
+      acceptedKinds.set(harness.kind, plugin.id);
+      acceptedTotal += 1;
+      plugin.harnesses.push(harness);
+      plugin.harnessFiles.push({ id: harness.id, files });
+    }
+    this.emitChange();
+    this.emitHarnessChange();
+  }
+
+  /**
+   * Snapshot of the harnesses contributed by active plugins, with adapter file
+   * contents read from disk now and verified against the sha256 recorded at
+   * restart time. A harness whose adapter file disappeared or changed is
+   * skipped and reported in `errors` instead of being synced.
+   */
+  harnessContributions() {
+    const items = [];
+    const errors = [];
+    for (const plugin of this.plugins) {
+      if (plugin.status !== "active") continue;
+      const harnesses = Array.isArray(plugin.harnesses) ? plugin.harnesses : [];
+      const fileEntries = Array.isArray(plugin.harnessFiles) ? plugin.harnessFiles : [];
+      for (const harness of harnesses) {
+        if (!harness || typeof harness !== "object") continue;
+        const item = {
+          pluginId: plugin.id,
+          pluginVersion: plugin.version,
+          harness: cloneHarnessDescriptor(harness),
+          files: [],
+        };
+        if (!harness.adapter) {
+          items.push(item);
+          continue;
+        }
+        const entry = fileEntries.find((candidate) => candidate && candidate.id === harness.id);
+        const metas = Array.isArray(entry?.files) ? entry.files : [];
+        if (metas.length === 0) {
+          errors.push(
+            t('Plugin "{pluginId}" harness "{harnessId}" is missing adapter file metadata', {
+              pluginId: plugin.id,
+              harnessId: harness.id,
+            }),
+          );
+          continue;
+        }
+        let pluginDir;
+        try {
+          pluginDir = realpathSync(resolve(plugin.dir));
+        } catch {
+          errors.push(
+            t('Plugin "{pluginId}" harness "{harnessId}" cannot read the plugin directory', {
+              pluginId: plugin.id,
+              harnessId: harness.id,
+            }),
+          );
+          continue;
+        }
+        let failure = null;
+        const files = [];
+        for (const meta of metas) {
+          if (!meta || typeof meta.path !== "string") continue;
+          if (typeof meta.sha256 !== "string" || !meta.sha256) {
+            failure = t("Missing checksum: {path}", { path: meta.path });
+            break;
+          }
+          const absPath = resolve(pluginDir, ...meta.path.split("/"));
+          if (!isInside(pluginDir, absPath)) {
+            failure = t("Path is outside the plugin directory: {path}", { path: meta.path });
+            break;
+          }
+          let realPath;
+          let stat;
+          try {
+            realPath = realpathSync(absPath);
+            stat = statSync(realPath);
+          } catch {
+            failure = t("File is missing: {path}", { path: meta.path });
+            break;
+          }
+          if (!isInside(pluginDir, realPath)) {
+            failure = t("File points outside the plugin directory: {path}", { path: meta.path });
+            break;
+          }
+          if (!stat.isFile()) {
+            failure = t("Not a regular file: {path}", { path: meta.path });
+            break;
+          }
+          if (stat.size > MAX_PLUGIN_HARNESS_FILE_BYTES) {
+            failure = t("File exceeds the size limit: {path}", { path: meta.path });
+            break;
+          }
+          let buffer;
+          try {
+            buffer = readFileSync(realPath);
+          } catch (error) {
+            failure = t("Unable to read {path}: {error}", {
+              path: meta.path,
+              error: error?.message || error,
+            });
+            break;
+          }
+          const sha256 = createHash("sha256").update(buffer).digest("hex");
+          if (
+            sha256 !== meta.sha256 ||
+            (typeof meta.size === "number" && buffer.length !== meta.size)
+          ) {
+            failure = t("File contents have changed: {path}", { path: meta.path });
+            break;
+          }
+          files.push({ path: meta.path, content: buffer.toString("utf8"), sha256 });
+        }
+        if (failure) {
+          errors.push(
+            t('Plugin "{pluginId}" harness "{harnessId}" adapter files are unavailable ({failure})', {
+              pluginId: plugin.id,
+              harnessId: harness.id,
+              failure,
+            }),
+          );
+          continue;
+        }
+        item.files = files;
+        items.push(item);
+      }
+    }
+    return { items, errors };
+  }
+
+  /**
+   * Resolve a `{ ENV_NAME: secretKey }` mapping against this plugin's secrets.
+   * Returns the env object to merge into session.create and the names of the
+   * env vars whose secret is missing. Never logs secret values.
+   */
+  resolveHarnessEnv(pluginId, mapping) {
+    const env = {};
+    const missing = [];
+    if (typeof pluginId !== "string" || !pluginId) return { env, missing };
+    if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) {
+      return { env, missing };
+    }
+    for (const [envName, secretKey] of Object.entries(mapping)) {
+      if (!HARNESS_ENV_NAME_RE.test(envName)) continue;
+      if (typeof secretKey !== "string" || !secretKey) continue;
+      if (!HARNESS_SECRET_KEY_RE.test(secretKey)) continue;
+      let value = null;
+      try {
+        value = this.secrets.get(pluginId, secretKey);
+      } catch {
+        value = null;
+      }
+      if (typeof value === "string") assignOwn(env, envName, value);
+      else missing.push(envName);
+    }
+    return { env, missing };
+  }
+
   requestHost(method, payload) {
     if (!this.ready || !this.child?.stdin?.writable) {
-      return Promise.reject(new Error("插件宿主未运行"));
+      return Promise.reject(new Error(t("Plugin host is not running")));
     }
     const child = this.child;
     const id = `req-${++this.requestSeq}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
-        reject(new Error("插件请求超时"));
+        reject(new Error(t("Plugin request timed out")));
       }, 60000);
       this.pendingRequests.set(id, { resolve, reject, timer });
       this.writeChild(child, { op: "request", id, method, payload });
@@ -505,11 +1306,11 @@ export class PluginManager {
   }
 
   async renderPanel(pluginId, panelId, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof panelId !== "string" || !panelId) return { ok: false, error: "缺少面板 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof panelId !== "string" || !panelId) return { ok: false, error: t("Missing panel id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const view = await this.requestHost("panel.render", {
         pluginId,
@@ -517,7 +1318,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!view || typeof view !== "object" || Array.isArray(view)) {
-        return { ok: false, error: "插件返回的页面数据无效" };
+        return { ok: false, error: t("Plugin returned invalid page data") };
       }
       return { ok: true, view };
     } catch (error) {
@@ -526,11 +1327,11 @@ export class PluginManager {
   }
 
   async panelAction(pluginId, panelId, action, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof panelId !== "string" || !panelId) return { ok: false, error: "缺少面板 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof panelId !== "string" || !panelId) return { ok: false, error: t("Missing panel id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const result = await this.requestHost("panel.action", {
         pluginId,
@@ -539,7 +1340,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        return { ok: false, error: "插件返回的操作结果无效" };
+        return { ok: false, error: t("Plugin returned an invalid action result") };
       }
       return result;
     } catch (error) {
@@ -548,11 +1349,11 @@ export class PluginManager {
   }
 
   async renderSidebar(pluginId, sidebarId, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: "缺少侧栏组件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: t("Missing sidebar component id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const view = await this.requestHost("sidebar.render", {
         pluginId,
@@ -560,7 +1361,7 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!view || typeof view !== "object" || Array.isArray(view)) {
-        return { ok: false, error: "插件返回的侧栏数据无效" };
+        return { ok: false, error: t("Plugin returned invalid sidebar data") };
       }
       return { ok: true, view };
     } catch (error) {
@@ -569,11 +1370,11 @@ export class PluginManager {
   }
 
   async sidebarAction(pluginId, sidebarId, action, input) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
-    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: "缺少侧栏组件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof sidebarId !== "string" || !sidebarId) return { ok: false, error: t("Missing sidebar component id") };
     const plugin = this.plugins.find((item) => item.id === pluginId);
-    if (!plugin) return { ok: false, error: "插件不存在" };
-    if (plugin.status !== "active") return { ok: false, error: "插件未启用或未加载成功" };
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
       const result = await this.requestHost("sidebar.action", {
         pluginId,
@@ -582,7 +1383,97 @@ export class PluginManager {
         input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
       });
       if (!result || typeof result !== "object" || Array.isArray(result)) {
-        return { ok: false, error: "插件返回的操作结果无效" };
+        return { ok: false, error: t("Plugin returned an invalid action result") };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async renderConnections(pluginId, connectionId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof connectionId !== "string" || !connectionId) {
+      return { ok: false, error: t("Missing connection bar component id") };
+    }
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    try {
+      const view = await this.requestHost("connections.render", {
+        pluginId,
+        connectionId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: t("Plugin returned invalid connection bar data") };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async renderSettings(pluginId, settingsId, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: t("Missing settings page id") };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    try {
+      const view = await this.requestHost("settings.render", {
+        pluginId,
+        settingsId,
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!view || typeof view !== "object" || Array.isArray(view)) {
+        return { ok: false, error: t("Plugin returned invalid settings page data") };
+      }
+      return { ok: true, view };
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async connectionAction(pluginId, connectionId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof connectionId !== "string" || !connectionId) {
+      return { ok: false, error: t("Missing connection bar component id") };
+    }
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    try {
+      const result = await this.requestHost("connections.action", {
+        pluginId,
+        connectionId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: t("Plugin returned an invalid action result") };
+      }
+      return result;
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async settingsAction(pluginId, settingsId, action, input) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (typeof settingsId !== "string" || !settingsId) return { ok: false, error: t("Missing settings page id") };
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    try {
+      const result = await this.requestHost("settings.action", {
+        pluginId,
+        settingsId,
+        action: action && typeof action === "object" ? action : {},
+        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        return { ok: false, error: t("Plugin returned an invalid action result") };
       }
       return result;
     } catch (error) {
@@ -608,10 +1499,16 @@ export class PluginManager {
         let incompatibleReason = null;
         if (entry.apiVersion !== PLUGIN_API_VERSION) {
           compatible = false;
-          incompatibleReason = `需要插件 API 版本 ${entry.apiVersion}，当前支持 ${PLUGIN_API_VERSION}`;
+          incompatibleReason = t(
+            "Requires plugin API version {required}, currently supports {supported}",
+            { required: entry.apiVersion, supported: PLUGIN_API_VERSION },
+          );
         } else if (entry.engines?.acpRemote && !satisfiesVersion(this.appVersion, entry.engines.acpRemote)) {
           compatible = false;
-          incompatibleReason = `需要 ACP Remote ${entry.engines.acpRemote}，当前为 ${this.appVersion}`;
+          incompatibleReason = t("Requires ACP Remote {required}, currently {version}", {
+            required: entry.engines.acpRemote,
+            version: this.appVersion,
+          });
         }
         return {
           id: entry.id,
@@ -647,20 +1544,23 @@ export class PluginManager {
   }
 
   async installMarketPlugin(pluginId, { enable = true } = {}) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "缺少插件 id" };
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (this.marketBusy.has(pluginId)) {
-      return { ok: false, error: "该插件正在安装或更新中" };
+      return { ok: false, error: t("This plugin is already being installed or updated") };
     }
     this.marketBusy.add(pluginId);
     let stagingDir = null;
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
-      if (!entry) return { ok: false, error: "插件市场中不存在该插件" };
+      if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
       if (entry.apiVersion !== PLUGIN_API_VERSION) {
         return {
           ok: false,
-          error: `插件需要 API 版本 ${entry.apiVersion}，当前支持 ${PLUGIN_API_VERSION}`,
+          error: t("Plugin requires API version {required}, currently supports {supported}", {
+            required: entry.apiVersion,
+            supported: PLUGIN_API_VERSION,
+          }),
         };
       }
       if (
@@ -669,7 +1569,10 @@ export class PluginManager {
       ) {
         return {
           ok: false,
-          error: `插件需要 ACP Remote ${entry.engines.acpRemote}，当前为 ${this.appVersion}`,
+          error: t("Plugin requires ACP Remote {required}, currently {version}", {
+            required: entry.engines.acpRemote,
+            version: this.appVersion,
+          }),
         };
       }
       const existing = this.plugins.find((item) => item.id === pluginId) || null;
@@ -679,7 +1582,12 @@ export class PluginManager {
         if (installedParsed && entryParsed) {
           const cmp = compareSemver(installedParsed, entryParsed);
           if (cmp > 0) {
-            return { ok: false, error: `已安装更高版本 ${existing.version}` };
+            return {
+              ok: false,
+              error: t("A higher version is already installed: {version}", {
+                version: existing.version,
+              }),
+            };
           }
           if (cmp === 0) {
             return {
@@ -687,7 +1595,7 @@ export class PluginManager {
               installed: false,
               updated: false,
               version: existing.version,
-              message: "已是最新版本",
+              message: t("Already up to date"),
             };
           }
         }
@@ -711,7 +1619,9 @@ export class PluginManager {
         manifestRaw = JSON.parse(readFileSync(join(packageRoot, "plugin.json"), "utf8"));
       } catch (error) {
         throw new Error(
-          `插件包内 plugin.json 无效：${error?.message ? String(error.message) : String(error)}`,
+          t("Invalid plugin.json in plugin package: {error}", {
+            error: error?.message ? String(error.message) : String(error),
+          }),
         );
       }
       const validated = validatePluginManifest(manifestRaw, {
@@ -719,24 +1629,42 @@ export class PluginManager {
         appVersion: this.appVersion,
       });
       if (validated.errors.length) {
-        throw new Error(`插件包清单无效：${validated.errors.join("; ")}`);
+        throw new Error(
+          t("Invalid plugin package manifest: {errors}", {
+            errors: validated.errors.join("; "),
+          }),
+        );
       }
       const manifest = validated.manifest;
       if (manifest.id !== entry.id) {
-        throw new Error(`插件包 id (${manifest.id}) 与市场条目 (${entry.id}) 不一致`);
+        throw new Error(
+          t("Plugin package id ({id}) does not match market entry ({marketId})", {
+            id: manifest.id,
+            marketId: entry.id,
+          }),
+        );
       }
       if (manifest.version !== entry.version) {
-        throw new Error(`插件包版本 (${manifest.version}) 与市场条目 (${entry.version}) 不一致`);
+        throw new Error(
+          t("Plugin package version ({version}) does not match market entry ({marketVersion})", {
+            version: manifest.version,
+            marketVersion: entry.version,
+          }),
+        );
       }
       let targetDir = join(this.userPluginsDir, entry.id);
       if (existing) {
         if (!isInside(this.userPluginsDir, existing.dir)) {
-          throw new Error(`同名插件已存在于其他目录：${existing.dir}`);
+          throw new Error(
+            t("A plugin with the same name already exists in another directory: {dir}", {
+              dir: existing.dir,
+            }),
+          );
         }
         targetDir = existing.dir;
       }
       if (!isInside(this.userPluginsDir, targetDir)) {
-        throw new Error("插件安装路径超出用户插件目录");
+        throw new Error(t("Plugin installation path is outside the user plugins directory"));
       }
       let backupDir = null;
       if (existsSync(targetDir)) {
@@ -753,7 +1681,11 @@ export class PluginManager {
             /* keep the original error */
           }
         }
-        throw new Error(`安装插件失败：${error?.message ? String(error.message) : String(error)}`);
+        throw new Error(
+          t("Failed to install plugin: {error}", {
+            error: error?.message ? String(error.message) : String(error),
+          }),
+        );
       }
       if (!Object.prototype.hasOwnProperty.call(this.enabled, entry.id) && enable) {
         this.enabled[entry.id] = true;
@@ -784,15 +1716,15 @@ export class PluginManager {
 
   async updateMarketPlugin(pluginId) {
     const existing = this.plugins.find((item) => item.id === pluginId);
-    if (!existing) return { ok: false, error: "插件尚未安装" };
+    if (!existing) return { ok: false, error: t("Plugin is not installed yet") };
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
-      if (!entry) return { ok: false, error: "插件市场中不存在该插件" };
+      if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
       const installedParsed = parseSemver(existing.version);
       const entryParsed = parseSemver(entry.version);
       if (installedParsed && entryParsed && compareSemver(installedParsed, entryParsed) >= 0) {
-        return { ok: true, updated: false, version: existing.version, message: "已是最新版本" };
+        return { ok: true, updated: false, version: existing.version, message: t("Already up to date") };
       }
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
@@ -803,7 +1735,7 @@ export class PluginManager {
   emitEvent(name, payload) {
     if (this.disposed) return;
     if (!PLUGIN_EVENT_SET.has(name)) {
-      this.emitLog(null, "warn", `未知的插件事件：${String(name)}`);
+      this.emitLog(null, "warn", t("Unknown plugin event: {event}", { event: String(name) }));
       return;
     }
     if (!this.activeIds.size) return;
@@ -820,7 +1752,11 @@ export class PluginManager {
     try {
       if (child?.stdin?.writable) child.stdin.write(JSON.stringify(message) + "\n");
     } catch (error) {
-      this.emitLog(null, "error", `写入插件宿主失败：${error?.message || error}`);
+      this.emitLog(
+        null,
+        "error",
+        t("Failed to write to plugin host: {error}", { error: error?.message || error }),
+      );
     }
   }
 
@@ -835,7 +1771,7 @@ export class PluginManager {
     this.generation += 1;
     for (const entry of this.pendingRequests.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error("插件宿主已停止"));
+      entry.reject(new Error(t("Plugin host has stopped")));
     }
     this.pendingRequests.clear();
     const child = this.child;
@@ -880,17 +1816,23 @@ export class PluginManager {
       plugin.error = message;
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.connections = [];
+      plugin.settings = [];
+      clearHarnessState(plugin);
     }
     this.activeIds = new Set();
     this.pendingEvents = [];
     this.emitChange();
+    this.emitHarnessChange();
     return { ok: false, error: message };
   }
 
   onHostCrash(code, signal, stderrTail) {
     const detail =
-      `插件宿主进程异常退出 (code=${code ?? "null"}, signal=${signal ?? "null"})` +
-      (stderrTail ? `：${stderrTail.trim().slice(-400)}` : "");
+      t("Plugin host process exited unexpectedly (code={code}, signal={signal})", {
+        code: code ?? "null",
+        signal: signal ?? "null",
+      }) + (stderrTail ? t(": {stderr}", { stderr: stderrTail.trim().slice(-400) }) : "");
     const now = Date.now();
     this.crashTimes = this.crashTimes.filter((time) => now - time < CRASH_WINDOW_MS);
     this.crashTimes.push(now);
@@ -898,16 +1840,31 @@ export class PluginManager {
     if (this.crashTimes.length >= MAX_CRASHES) {
       for (const plugin of active) {
         plugin.status = "failed";
-        plugin.error = `插件宿主连续崩溃，已停止自动重启。${detail}`;
+        plugin.error = t("Plugin host crashed repeatedly; automatic restart stopped. {detail}", {
+          detail,
+        });
+        plugin.panels = [];
+        plugin.sidebar = [];
+        plugin.connections = [];
+        plugin.settings = [];
+        clearHarnessState(plugin);
       }
       this.activeIds = new Set();
       this.pendingEvents = [];
       this.emitChange();
+      this.emitHarnessChange();
       return;
     }
     for (const plugin of active) {
       plugin.status = "loading";
-      plugin.error = `插件宿主异常退出，正在重启。${detail}`;
+      plugin.error = t("Plugin host exited unexpectedly; restarting. {detail}", { detail });
+      // Clear stale contributions without emitting: the pending restart will
+      // emit once it settles (or failActive will emit on failure).
+      plugin.panels = [];
+      plugin.sidebar = [];
+      plugin.connections = [];
+      plugin.settings = [];
+      clearHarnessState(plugin);
     }
     this.emitChange();
     this.clearRestartTimer();
@@ -923,7 +1880,7 @@ export class PluginManager {
     const pluginId = typeof msg.pluginId === "string" ? msg.pluginId : "";
     let reply;
     try {
-      if (typeof this.coreCall !== "function") throw new Error("插件核心调用不可用");
+      if (typeof this.coreCall !== "function") throw new Error(t("Plugin core call is unavailable"));
       const method = typeof msg.method === "string" ? msg.method : "";
       const params =
         msg.params && typeof msg.params === "object" && !Array.isArray(msg.params) ? msg.params : {};
@@ -943,6 +1900,7 @@ export class PluginManager {
   async restartHost() {
     this.stopChild();
     const token = this.generation;
+    for (const plugin of this.plugins) clearHarnessState(plugin);
     for (const plugin of this.plugins) {
       if (!plugin.valid) {
         plugin.status = "invalid";
@@ -957,6 +1915,8 @@ export class PluginManager {
       if (!plugin.valid) continue;
       plugin.panels = [];
       plugin.sidebar = [];
+      plugin.connections = [];
+      plugin.settings = [];
       if (plugin.enabled) {
         plugin.status = "loading";
         plugin.error = null;
@@ -968,10 +1928,14 @@ export class PluginManager {
     this.emitChange();
     if (!active.length) {
       this.pendingEvents = [];
+      this.emitHarnessChange();
       return { ok: true };
     }
     if (!this.hostScriptPath || !existsSync(this.hostScriptPath)) {
-      return this.failActive(active, `找不到插件宿主脚本：${this.hostScriptPath}`);
+      return this.failActive(
+        active,
+        t("Plugin host script not found: {path}", { path: this.hostScriptPath }),
+      );
     }
     let child;
     try {
@@ -982,7 +1946,10 @@ export class PluginManager {
         windowsHide: true,
       });
     } catch (error) {
-      return this.failActive(active, `无法启动插件宿主：${error?.message || error}`);
+      return this.failActive(
+        active,
+        t("Unable to start plugin host: {error}", { error: error?.message || error }),
+      );
     }
     this.child = child;
     this.ready = false;
@@ -1004,6 +1971,19 @@ export class PluginManager {
       resolveReady(value);
     };
     this.resolveReady = settle;
+    // On Windows an outstanding stdin write can report EPIPE after stopHost
+    // has killed the child. A try/catch around write() cannot catch it.
+    child.stdin.on("error", (error) => {
+      if (this.child !== child) return;
+      settle({
+        error: t("Failed to write to the plugin host: {error}", {
+          error: error.message || error,
+        }),
+      });
+      // A broken pipe cannot serve new calls. The exit handler rejects
+      // outstanding requests and applies the normal restart policy.
+      child.kill();
+    });
     const rl = createInterface({ input: child.stdout });
     this.rl = rl;
     rl.on("line", (line) => {
@@ -1017,6 +1997,8 @@ export class PluginManager {
       if (!message || typeof message !== "object") return;
       if (message.op === "ready") {
         settle({ results: Array.isArray(message.results) ? message.results : [] });
+      } else if (message.op === "harnesses") {
+        this.updatePluginHarnesses(message.pluginId, message.harnesses);
       } else if (message.op === "call") {
         void this.handleCall(child, message);
       } else if (message.op === "response") {
@@ -1025,13 +2007,15 @@ export class PluginManager {
         this.pendingRequests.delete(message.id);
         clearTimeout(entry.timer);
         if (message.ok) entry.resolve(message.result ?? null);
-        else entry.reject(new Error(message.error || "插件请求失败"));
+        else entry.reject(new Error(message.error || t("Plugin request failed")));
       } else if (message.op === "log") {
         this.emitLog(message.pluginId ?? null, message.level || "info", message.message ?? "");
       }
     });
     child.on("error", (error) => {
-      settle({ error: `插件宿主进程错误：${error.message || error}` });
+      settle({
+        error: t("Plugin host process error: {error}", { error: error.message || error }),
+      });
     });
     child.on("exit", (code, signal) => {
       if (this.child !== child) return;
@@ -1041,7 +2025,7 @@ export class PluginManager {
       this.rl = null;
       for (const entry of this.pendingRequests.values()) {
         clearTimeout(entry.timer);
-        entry.reject(new Error("插件宿主已退出"));
+        entry.reject(new Error(t("Plugin host has exited")));
       }
       this.pendingRequests.clear();
       settle({ exited: true, code, signal, stderr: stderrTail });
@@ -1063,11 +2047,11 @@ export class PluginManager {
     const outcome = await readyPromise;
     clearTimeout(timeout);
     if (this.resolveReady === settle) this.resolveReady = null;
-    if (token !== this.generation) return { ok: false, error: "插件宿主已重启" };
-    if (outcome.stopped) return { ok: false, error: "插件宿主已停止" };
+    if (token !== this.generation) return { ok: false, error: t("Plugin host has restarted") };
+    if (outcome.stopped) return { ok: false, error: t("Plugin host has stopped") };
     if (outcome.timeout) {
       this.stopChild();
-      return this.failActive(active, "插件宿主启动超时");
+      return this.failActive(active, t("Plugin host startup timed out"));
     }
     if (outcome.error) {
       this.stopChild();
@@ -1076,8 +2060,10 @@ export class PluginManager {
     if (outcome.exited) {
       this.stopChild();
       const detail =
-        `插件宿主进程退出 (code=${outcome.code ?? "null"}, signal=${outcome.signal ?? "null"})` +
-        (stderrTail ? `：${stderrTail.trim().slice(-400)}` : "");
+        t("Plugin host process exited (code={code}, signal={signal})", {
+          code: outcome.code ?? "null",
+          signal: outcome.signal ?? "null",
+        }) + (stderrTail ? t(": {stderr}", { stderr: stderrTail.trim().slice(-400) }) : "");
       return this.failActive(active, detail);
     }
     const results = new Map(
@@ -1106,16 +2092,94 @@ export class PluginManager {
                 description: typeof item.description === "string" ? item.description : "",
               }))
           : [];
+        plugin.connections = Array.isArray(result.connections)
+          ? result.connections
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
+        plugin.settings = Array.isArray(result.settings)
+          ? result.settings
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
       } else {
         plugin.status = "failed";
-        plugin.error = result?.error ? String(result.error) : "插件宿主未返回加载结果";
+        plugin.error = result?.error ? String(result.error) : t("Plugin host did not return a load result");
         plugin.panels = [];
         plugin.sidebar = [];
+        plugin.connections = [];
+        plugin.settings = [];
+        clearHarnessState(plugin);
       }
+    }
+    // Normalize and validate contributed harnesses in deterministic plugin
+    // order. Invalid contributions are reported per plugin without taking the
+    // plugin down; cross-plugin id/kind collisions and the global count limit
+    // are enforced here.
+    const acceptedIds = new Map(); // harness id -> plugin id
+    const acceptedKinds = new Map(); // harness kind -> plugin id
+    let acceptedTotal = 0;
+    for (const plugin of active) {
+      if (plugin.status !== "active") continue;
+      const result = results.get(plugin.id);
+      const rawHarnesses = Array.isArray(result?.harnesses) ? result.harnesses : [];
+      const harnesses = [];
+      const harnessFiles = [];
+      for (const raw of rawHarnesses) {
+        const normalized = normalizePluginHarness(plugin, raw);
+        if (!normalized.ok) {
+          plugin.harnessErrors.push(normalized.error);
+          continue;
+        }
+        const { harness, files } = normalized;
+        if (acceptedIds.has(harness.id)) {
+          plugin.harnessErrors.push(
+            t('Harness id "{id}" conflicts with the harness from plugin "{pluginId}"', {
+              id: harness.id,
+              pluginId: acceptedIds.get(harness.id),
+            }),
+          );
+          continue;
+        }
+        if (acceptedKinds.has(harness.kind)) {
+          plugin.harnessErrors.push(
+            t('Harness kind "{kind}" conflicts with the harness from plugin "{pluginId}"', {
+              kind: harness.kind,
+              pluginId: acceptedKinds.get(harness.kind),
+            }),
+          );
+          continue;
+        }
+        if (acceptedTotal >= MAX_PLUGIN_HARNESSES) {
+          plugin.harnessErrors.push(
+            t('Plugin harness count exceeds the limit of {max}; ignoring "{id}"', {
+              max: MAX_PLUGIN_HARNESSES,
+              id: harness.id,
+            }),
+          );
+          continue;
+        }
+        acceptedIds.set(harness.id, plugin.id);
+        acceptedKinds.set(harness.kind, plugin.id);
+        acceptedTotal += 1;
+        harnesses.push(harness);
+        harnessFiles.push({ id: harness.id, files });
+      }
+      plugin.harnesses = harnesses;
+      plugin.harnessFiles = harnessFiles;
     }
     this.ready = true;
     this.emitChange();
     this.flushEvents();
+    this.emitHarnessChange();
     return { ok: true };
   }
 
@@ -1125,5 +2189,6 @@ export class PluginManager {
     this.stopChild();
     this.pendingEvents = [];
     this.changeListeners.clear();
+    this.harnessChangeListeners.clear();
   }
 }

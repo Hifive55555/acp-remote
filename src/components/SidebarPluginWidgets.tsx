@@ -1,9 +1,25 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ChevronDown, ChevronRight, Info, RefreshCw } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { finishedConversationIds, runningConversationIds } from "../lib/plugin-sidebar";
+import type {
+  AppSnapshot,
+  PluginInfo,
+  PluginSidebarHarness,
+  PluginSidebarMeta,
+  PluginSidebarView,
+} from "../lib/types";
 import { t } from "../lib/i18n";
-import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
 import { PluginPanelView } from "./PluginPanelView";
+import { PluginGaugeCard, formatRatioPercent } from "./PluginVisuals";
 import { Modal, Spinner } from "./ui";
 
 type SidebarEntry = {
@@ -25,12 +41,92 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function SidebarPluginCard({
+  entryId,
+  title,
+  accent,
+  loading,
+  onRefresh,
+  headerActions,
+  children,
+}: {
+  entryId: string;
+  title: string;
+  accent?: string;
+  loading: boolean;
+  onRefresh: () => void;
+  headerActions: ReactNode;
+  children: ReactNode;
+}) {
+  const storageKey = `acp-remote-sidebar-plugin-collapsed:${entryId}`;
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    setCollapsed(!collapsed);
+    try {
+      if (collapsed) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, "1");
+    } catch {
+      // Keep the toggle usable even when storage is unavailable.
+    }
+  };
+
+  return (
+    <div
+      className="sidebar-plugin-card"
+      style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
+    >
+      <div className="sidebar-plugin-head">
+        <button
+          type="button"
+          className="sidebar-plugin-toggle"
+          aria-expanded={!collapsed}
+          title={t(collapsed ? "Expand {title}" : "Collapse {title}", { title })}
+          onClick={toggle}
+        >
+          {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+          <span className="sidebar-plugin-title">{title}</span>
+        </button>
+        <div className="sidebar-plugin-head-actions">
+          {headerActions}
+          <button
+            type="button"
+            className="sidebar-plugin-refresh"
+            title={t("Refresh")}
+            aria-label={t("Refresh {title}", { title })}
+            onClick={onRefresh}
+            disabled={loading}
+          >
+            {loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
+          </button>
+        </div>
+      </div>
+      {!collapsed && children}
+    </div>
+  );
+}
+
 export function SidebarPluginWidgets({
   snapshot,
+  selectedId,
   api,
+  onSelect,
+  refreshToken = 0,
+  onDataChanged,
+  onOpenPluginSettings,
 }: {
   snapshot: AppSnapshot;
+  selectedId: string | null;
   api: AcpRemoteBridge;
+  onSelect: (id: string) => void;
+  refreshToken?: number;
+  onDataChanged?: () => void;
+  onOpenPluginSettings?: (pluginId: string) => void;
 }) {
   const entries = useMemo<SidebarEntry[]>(() => {
     const result: SidebarEntry[] = [];
@@ -46,6 +142,29 @@ export function SidebarPluginWidgets({
   const entrySignature = entries
     .map(({ plugin, sidebar }) => `${plugin.id}:${plugin.version}:${sidebar.id}`)
     .join("|");
+  const selectedConversation = useMemo(
+    () =>
+      selectedId
+        ? (snapshot.conversations.find((conversation) => conversation.id === selectedId) ??
+          snapshot.sharedConversations.find((conversation) => conversation.id === selectedId) ??
+          null)
+        : null,
+    [selectedId, snapshot.conversations, snapshot.sharedConversations],
+  );
+  const selectedHarnessId = selectedConversation?.harnessId ?? "";
+  const selectedHarnessKind = selectedConversation?.harnessKind ?? "";
+  const selectedHarnessLabel = selectedConversation?.harnessLabel ?? "";
+  const selectedHarness = useMemo<PluginSidebarHarness | null>(
+    () =>
+      selectedHarnessId || selectedHarnessKind || selectedHarnessLabel
+        ? {
+            id: selectedHarnessId,
+            kind: selectedHarnessKind,
+            label: selectedHarnessLabel,
+          }
+        : null,
+    [selectedHarnessId, selectedHarnessKind, selectedHarnessLabel],
+  );
   const [views, setViews] = useState<Record<string, ViewState>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [openPanel, setOpenPanel] = useState<{
@@ -75,7 +194,9 @@ export function SidebarPluginWidgets({
       entries.map(async ({ plugin, sidebar }) => {
         const key = entryKey(plugin.id, sidebar.id);
         try {
-          const result = await api.renderPluginSidebar(plugin.id, sidebar.id, {});
+          const result = await api.renderPluginSidebar(plugin.id, sidebar.id, {
+            context: { selectedHarness },
+          });
           if (result.ok && result.view) {
             return [key, { loading: false, view: result.view, error: null }] as const;
           }
@@ -89,14 +210,46 @@ export function SidebarPluginWidgets({
       }),
     );
     setViews(Object.fromEntries(results));
-  }, [api, entries]);
+  }, [api, entries, selectedHarness]);
 
   useEffect(() => {
     void refresh();
-    // Refresh only when the set of active sidebar contributions changes; a
-    // snapshot update alone should not re-trigger network-backed renders.
+    // Refresh when active sidebar contributions or the selected conversation's
+    // harness change; unrelated snapshot updates should not re-trigger renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entrySignature, api]);
+  }, [entrySignature, api, refreshToken, selectedHarness]);
+
+  // Streaming snapshots change several times per second while a turn runs.
+  // Track only which conversations are running so the effect below runs when a
+  // turn starts or finishes, not for every streamed message chunk.
+  const runningIds = useMemo(
+    () => runningConversationIds(snapshot.conversations),
+    [snapshot.conversations],
+  );
+  const runningIdsKey = runningIds.join("\u0000");
+  const previousRunningIds = useRef<string[]>([]);
+
+  useEffect(() => {
+    const finished = finishedConversationIds(previousRunningIds.current, snapshot.conversations);
+    previousRunningIds.current = runningIds;
+    // Refresh once when a turn ends so plugin cards pick up synced history,
+    // usage and quota. Message chunks that keep the same running IDs do nothing.
+    if (finished.length > 0 && entries.length > 0) {
+      void refresh();
+    }
+    // `runningIdsKey` only changes when a conversation enters or leaves the
+    // running set, which is what we want to react to here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningIdsKey, entries.length, refresh]);
+
+  useEffect(() => {
+    const onSettingsChanged = () => {
+      void refresh();
+    };
+    window.addEventListener("acp-remote:plugin-settings-changed", onSettingsChanged);
+    return () =>
+      window.removeEventListener("acp-remote:plugin-settings-changed", onSettingsChanged);
+  }, [refresh]);
 
   useEffect(() => {
     if (entries.length === 0) return;
@@ -106,9 +259,17 @@ export function SidebarPluginWidgets({
     return () => clearInterval(timer);
   }, [entrySignature, refresh, entries.length]);
 
-  const runAction = async (pluginId: string, sidebarId: string, view: PluginSidebarView) => {
-    const action = view.action;
+  const runAction = async (
+    pluginId: string,
+    sidebarId: string,
+    view: PluginSidebarView,
+    action: { id: string; label: string; openPanel?: string; openSettings?: boolean },
+  ) => {
     if (!action) return;
+    if (action.openSettings) {
+      onOpenPluginSettings?.(pluginId);
+      return;
+    }
     if (action.openPanel) {
       setOpenPanel({
         pluginId,
@@ -124,7 +285,7 @@ export function SidebarPluginWidgets({
         pluginId,
         sidebarId,
         { type: "action", id: action.id },
-        {},
+        { context: { selectedHarness } },
       );
       if (!result.ok) {
         setViews((current) => ({
@@ -137,7 +298,9 @@ export function SidebarPluginWidgets({
         }));
         return;
       }
+      if (result.conversationId) onSelect(result.conversationId);
       await refresh();
+      onDataChanged?.();
     } catch (error) {
       setViews((current) => ({
         ...current,
@@ -163,22 +326,29 @@ export function SidebarPluginWidgets({
           const view = state?.view ?? null;
           const title = view?.title || sidebar.title || plugin.name;
           return (
-            <div className="sidebar-plugin-card" key={key}>
-              <div className="sidebar-plugin-head">
-                <span className="sidebar-plugin-title" title={title}>
-                  {title}
-                </span>
-                <button
-                  type="button"
-                  className="sidebar-plugin-refresh"
-                  title={t("Refresh")}
-                  aria-label={t("Refresh {title}", { title })}
-                  onClick={() => void refresh()}
-                  disabled={state?.loading}
-                >
-                  {state?.loading ? <Spinner size={11} /> : <RefreshCw size={11} />}
-                </button>
-              </div>
+            <SidebarPluginCard
+              key={key}
+              entryId={key}
+              title={title}
+              accent={view?.accent}
+              loading={Boolean(state?.loading)}
+              onRefresh={() => void refresh()}
+              headerActions={view?.headerActions
+                ?.filter((action) => action.icon === "info")
+                .map((action) => (
+                  <button
+                    type="button"
+                    className="sidebar-plugin-header-action"
+                    key={action.id}
+                    title={action.label}
+                    aria-label={action.label}
+                    disabled={busyKey === key}
+                    onClick={() => void runAction(plugin.id, sidebar.id, view, action)}
+                  >
+                    {busyKey === key ? <Spinner size={11} /> : <Info size={11} />}
+                  </button>
+                ))}
+            >
               {view?.subtitle ? <div className="sidebar-plugin-sub">{view.subtitle}</div> : null}
               {state?.loading && !view ? (
                 <div className="sidebar-plugin-loading">
@@ -196,6 +366,13 @@ export function SidebarPluginWidgets({
                   ))}
                 </div>
               ) : null}
+              {view?.gauges?.length ? (
+                <div className="sidebar-plugin-gauges">
+                  {view.gauges.map((item, index) => (
+                    <PluginGaugeCard key={`${item.label}-${index}`} item={item} compact />
+                  ))}
+                </div>
+              ) : null}
               {view?.bars?.length ? (
                 <div className="sidebar-plugin-bars">
                   {view.bars.map((bar, index) => {
@@ -210,7 +387,7 @@ export function SidebarPluginWidgets({
                             {bar.label}
                           </span>
                           <span className="sidebar-plugin-bar-value">
-                            {ratio == null ? "—" : `${Math.round(ratio * 100)}%`}
+                            {formatRatioPercent(ratio)}
                           </span>
                         </div>
                         <div className="sidebar-plugin-bar-track" aria-hidden="true">
@@ -241,18 +418,31 @@ export function SidebarPluginWidgets({
                   <span>{state.error}</span>
                 </div>
               ) : null}
-              {view?.action ? (
-                <button
-                  type="button"
-                  className="btn sm sidebar-plugin-action"
-                  disabled={busyKey === key}
-                  onClick={() => void runAction(plugin.id, sidebar.id, view)}
-                >
-                  {busyKey === key ? <Spinner size={11} /> : null}
-                  {view.action.label}
-                </button>
-              ) : null}
-            </div>
+              {(() => {
+                const actions = view?.actions?.length
+                  ? view.actions
+                  : view?.action
+                    ? [view.action]
+                    : [];
+                if (!actions.length || !view) return null;
+                return (
+                  <div className="sidebar-plugin-actions">
+                    {actions.map((action) => (
+                      <button
+                        type="button"
+                        className="btn sm sidebar-plugin-action"
+                        key={action.id}
+                        disabled={busyKey === key}
+                        onClick={() => void runAction(plugin.id, sidebar.id, view, action)}
+                      >
+                        {busyKey === key ? <Spinner size={11} /> : null}
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+            </SidebarPluginCard>
           );
         })}
       </div>
@@ -262,9 +452,11 @@ export function SidebarPluginWidgets({
           onClose={() => {
             setOpenPanel(null);
             void refresh();
+            onDataChanged?.();
           }}
         >
           <PluginPanelView
+            key={`${openPanel.pluginId}:${openPanel.panelId}`}
             pluginId={openPanel.pluginId}
             panelId={openPanel.panelId}
             title={openPanel.title}
@@ -273,8 +465,29 @@ export function SidebarPluginWidgets({
             onBack={() => {
               setOpenPanel(null);
               void refresh();
+              onDataChanged?.();
             }}
-            onActionComplete={() => void refresh()}
+            onActionComplete={() => {
+              void refresh();
+              onDataChanged?.();
+            }}
+            onConversationOpen={(conversationId) => {
+              onSelect(conversationId);
+              setOpenPanel(null);
+              void refresh();
+            }}
+            onOpenPanel={(panelId) => {
+              setOpenPanel((current) => {
+                if (!current) return current;
+                const plugin = snapshot.plugins?.find((item) => item.id === current.pluginId);
+                const panel = plugin?.panels.find((item) => item.id === panelId);
+                return {
+                  ...current,
+                  panelId,
+                  title: panel?.title || current.title,
+                };
+              });
+            }}
           />
         </Modal>
       ) : null}

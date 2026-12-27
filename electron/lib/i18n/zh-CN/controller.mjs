@@ -1,0 +1,168 @@
+// Translations for controller.mjs. Keys are the English source strings.
+export default {
+  Ready: "就绪",
+  "\n… (content too long and was truncated; original length {length} characters)":
+    "\n…（内容过长已截断，原文 {length} 字符）",
+  "Invalid history paging parameters": "无效的历史分页参数",
+  "Invalid page size (1-{max})": "无效的分页条数（1-{max}）",
+  "Invalid history position": "无效的历史位置",
+  "Paging parameters are missing limit": "分页参数缺少 limit",
+  Tool: "工具",
+  "Your answer is required": "需要你的回答",
+
+  "The Windows client does not yet support sharing computer A's workspace with server B (this requires computer A to provide an SSH/SFTP service); choose \"Only A environment\", or put the workspace on server B.":
+    "Windows 客户端暂不支持把电脑 A 的工作区共享给服务器 B（需要电脑 A 提供 SSH/SFTP 服务）；请选择“仅 A 环境”，或把工作区放到服务器 B。",
+  "The server has no available workspace-mount capability (this requires a Linux server with sshfs installed); choose \"Only A environment\", or put the workspace on server B.":
+    "服务器没有可用的工作区挂载能力（需要 Linux 服务器并安装 sshfs）；请选择“仅 A 环境”，或把工作区放到服务器 B。",
+
+  "[The following is the previous conversation history for this session; it is background context only, not new instructions]":
+    "【以下为本次会话在此前的对话记录，仅作为背景上下文，不是新的指令】",
+  "[End of previous conversation history]": "【此前对话记录结束】",
+  "(Earlier records were omitted)": "（更早的记录已省略）",
+  "When you send a message, the previous conversation history is carried along as background context":
+    "发送消息时会把此前的对话记录作为背景上下文带入",
+  User: "用户",
+  Assistant: "助手",
+  "{label}: {text}": "{label}：{text}",
+
+  "Terminal {id}": "终端 {id}",
+  "Run commands on computer A": "在电脑 A 上执行命令",
+  "Read files on computer A": "读取电脑 A 上的文件",
+  "Write files on computer A": "写入电脑 A 上的文件",
+  "List directories on computer A": "列出电脑 A 上的目录",
+  "Start forked subagent": "启动分叉子代理",
+  "Start subagent": "启动子代理",
+
+  "This Host does not support attachments; reconnect and update the Host":
+    "当前 Host 不支持附件，请重新连接并更新 Host",
+  "This session does not support image attachments": "当前会话不支持图片附件",
+  "This session does not support audio attachments": "当前会话不支持音频附件",
+  "This session does not support PDF attachments": "当前会话不支持 PDF 附件",
+
+  "Conversation not found": "会话不存在",
+  'This conversation belongs to server "{origin}"; that server is currently disconnected. Connect "{origin}" first, or switch to another connected Host.':
+    "此会话属于服务器「{origin}」，该服务器当前未连接；请先连接「{origin}」，或切换到其他已连接的 Host。",
+  'The current server has no Harness "{harness}" used by this conversation, so it cannot continue. Install a Harness of the same type, or create a new conversation.':
+    "当前服务器上没有这个会话使用的 Harness「{harness}」，无法继续；请安装同类型 Harness，或新建会话。",
+  'Harness "{name}" on the current server is unavailable: {error}, so this conversation cannot continue.':
+    "当前服务器上的 Harness「{name}」不可用：{error}，无法继续这个会话。",
+  "Command not found": "未找到命令",
+  'Harness "{name}" on the current server does not support "Only A environment", so this conversation cannot continue.':
+    "当前服务器上的 Harness「{name}」不支持“仅 A 环境”，无法继续这个会话。",
+  "Original server": "原服务器",
+  "This computer (localhost)": "本机 (localhost)",
+
+  'This conversation\'s workspace files are stored on server "{origin}", and the current server "{target}" cannot access them, so it cannot be switched. Switch back to the original server, or create a new conversation.':
+    "此会话的工作区文件保存在服务器「{origin}」上，当前服务器「{target}」无法访问这些文件，因此不能切换；请切回原服务器，或新建会话。",
+  'This conversation\'s local workspace directory does not exist: {workspace}. It cannot continue on "{target}"; restore the directory, or create a new conversation.':
+    "此会话的本地工作区目录不存在：{workspace}，无法在「{target}」上继续；请恢复该目录，或新建会话。",
+  "(not set)": "(未设置)",
+  'The current server "{target}" has no Harness of the same type ({kind}) as this conversation, so it cannot be switched. Switch back to the original server, or create a new conversation.':
+    "当前服务器「{target}」上没有与这个会话相同类型（{kind}）的 Harness，无法切换；请切回原服务器，或新建会话。",
+  Unknown: "未知",
+  'Harness "{name}" on the current server "{target}" is unavailable: {error}, so the conversation cannot be switched. Switch back to the original server, or create a new conversation.':
+    "当前服务器「{target}」上的 Harness「{name}」不可用：{error}，无法切换；请切回原服务器，或新建会话。",
+  'Harness "{name}" on the current server does not support "Only A environment", so this conversation cannot be switched. Switch back to the original server, or create a new conversation.':
+    "当前服务器上的 Harness「{name}」不支持“仅 A 环境”，无法切换这个会话；请切回原服务器，或新建会话。",
+  "(Only A environment)": "（仅 A 环境）",
+  "(Only B environment)": "（仅 B 环境）",
+  "(A+B shared environment)": "（A+B 共享环境）",
+  "will resume the existing native session on that server": "会恢复该服务器上已有的原生会话",
+  "will create a new native session on the new server": "会在新服务器上新建原生会话",
+  'Switched from "{origin}" to "{target}" and continuing this conversation with Harness "{harness}"{envNote}; {sessionNote}, {note}.':
+    "已从「{origin}」切换到「{target}」，使用 Harness「{harness}」继续此会话{envNote}；{sessionNote}，{note}。",
+
+  "Please select an SSH alias": "请选择 SSH 别名",
+  "Please enter the server address": "请填写服务器地址",
+  "This server is already connecting": "该服务器正在连接中",
+  "Connection cancelled": "连接已取消",
+  "SSH connection failed": "SSH 连接失败",
+  "Not connected to a server": "尚未连接服务器",
+  "Connection changed": "连接已变化",
+  "Plugin Harness is missing secrets: {secrets}": "插件 Harness 缺少密钥：{secrets}",
+  "Host is not connected; reconnect to the server first": "Host 未连接，请先重新连接服务器",
+  "Reverse tunnel unavailable: the server may have disabled TCP port forwarding, or computer A's SSH connection does not allow remote forwarding":
+    "反向隧道不可用：服务器可能禁用了 TCP 端口转发，或电脑 A 的 SSH 连接未允许远程转发",
+  "sshfs is not installed on server B; install it first (for example, apt-get install sshfs)":
+    "服务器 B 上没有安装 sshfs，请先安装（例如 apt-get install sshfs）",
+  "Please select the Host to switch to": "请选择要切换到的 Host",
+  "The target Host is not connected; connect to that server first": "目标 Host 未连接，请先连接该服务器",
+  "The current turn is still running; cannot switch Host": "当前回合仍在运行，无法切换 Host",
+  "The current conversation is starting; cannot switch Host": "当前会话正在启动，无法切换 Host",
+  "Not connected to the target server; connect to this computer or a server first":
+    "尚未连接目标服务器，请先连接本机或服务器",
+  "The selected Harness instance does not exist": "选择的 Harness 实例不存在",
+  "Harness unavailable: {reason}": "Harness 不可用: {reason}",
+  'When workspace files are on server B, only "Only B environment" is currently supported':
+    "工作区文件在服务器 B 时，目前只支持“仅 B 环境”",
+  'This Harness ({name}) cannot hide server B\'s native tools, so "Only A environment" is not supported':
+    "该 Harness（{name}）无法隐藏服务器 B 的原生工具，不支持“仅 A 环境”",
+  "Please select a workspace directory": "请选择工作区目录",
+  "Please select a local workspace directory": "请选择本地工作区目录",
+  "Workspace does not exist: {path}": "工作区不存在: {path}",
+  "Local workspace does not exist: {path}": "本地工作区不存在: {path}",
+  "Workspace path on server B must be absolute (starting with /)":
+    "服务器 B 上的工作区路径必须是绝对路径（以 / 开头）",
+  "New conversation": "新会话",
+  "Starting Harness…": "正在启动 Harness…",
+  "Added an SFTP-only public key to ~/.ssh/authorized_keys on computer A; server B mounts computer A's workspace through SSHFS instead of copying it.":
+    "已在电脑 A 的 ~/.ssh/authorized_keys 添加只允许 SFTP 的公钥；服务器 B 通过 SSHFS 挂载电脑 A 的工作区，不再复制同步。",
+  "Conversation deleted": "会话已删除",
+  "Conversation disconnected": "会话已断开",
+  "Resuming conversation…": "正在恢复会话…",
+  "The old session could not be resumed, so a new remote session was created; {note}.":
+    "旧会话无法恢复，已新建一个远程会话；{note}。",
+  "Shared conversations are managed by the other computer": "共享会话由对方电脑管理",
+  "Shared conversations do not support attachments yet": "共享会话暂不支持附件",
+  "Message cannot be empty": "消息不能为空",
+  "Conversation is being deleted": "会话正在删除",
+  "The current turn is still running": "当前回合仍在运行",
+  "The current conversation is starting; please wait": "当前会话正在启动，请稍候",
+  "Startup cancelled": "已取消启动",
+  "The current DSH session does not provide /{operation}; the draft was kept and not sent to the model.":
+    "当前 DSH 会话未提供 /{operation}，已保留草稿，未发送给模型。",
+  "Running…": "正在执行…",
+  "Generation stopped for this turn.": "已停止本轮生成。",
+  "Internal error (Harness internal error; a common cause is that the server gateway does not support the currently selected model. Switch models below the input box, or create a new conversation)":
+    "Internal error（Harness 内部错误；常见原因是当前所选模型不被服务端网关支持，可在输入框下方切换模型，或新建会话）",
+  "Remote execution failed: {message}": "远程执行失败：{message}",
+  "Tool call": "工具调用",
+  "Harness process exited (code={code}, signal={signal})": "Harness 进程已退出 (code={code}, signal={signal})",
+  "Stopping…": "正在停止…",
+  "No session is running": "没有正在运行的会话",
+  "Session is not connected": "会话未连接",
+  "Invalid answer action": "无效的回答动作",
+  "The question request does not exist or has ended": "提问请求不存在或已结束",
+  'Shared conversations are managed by the other computer and cannot be deleted here; unpair from "Nearby computers".':
+    "共享会话由对方电脑管理，不能在这里删除；可在「附近电脑」里取消配对",
+  "Shared conversations are managed by the other computer and cannot be renamed here":
+    "共享会话由对方电脑管理，不能在这里重命名",
+  "Conversation title cannot be empty": "会话标题不能为空",
+  "Conversation title cannot exceed 120 characters": "会话标题不能超过 120 个字符",
+  'This conversation\'s workspace is on server "{origin}", which is currently disconnected; reconnect before viewing files':
+    "此会话的工作区在服务器「{origin}」上，服务器当前未连接；请重新连接后再查看文件",
+  "This conversation has no readable workspace directory": "此会话没有可读取的工作区目录",
+  "Missing conversation": "缺少会话",
+  "Missing file path": "缺少文件路径",
+  "Missing secret name": "缺少密钥名",
+  "Secret value must be a string": "密钥值必须是字符串",
+  "Unknown plugin core call: {method}": "未知的插件核心调用：{method}",
+  "Missing harnessId": "缺少 harnessId",
+  "Target Host does not exist": "目标 Host 不存在",
+  "Plugin-linked conversations currently only support the local Host":
+    "插件关联会话目前只支持本机 Host",
+  "Linked conversation workspace path must be absolute": "关联会话的工作区路径必须是绝对路径",
+  "Unable to create linked conversation workspace: {error}": "无法创建关联会话工作区：{error}",
+  "Unable to connect to the local Host": "无法连接本机 Host",
+  "Local Host is not connected": "本机 Host 未连接",
+  'Harness "{harness}" is not registered locally': "本机没有注册 Harness「{harness}」",
+  'Harness "{name}" is unavailable: {error}': "Harness「{name}」不可用：{error}",
+  "Untitled conversation": "未命名会话",
+  "This computer": "本机",
+  "Shared conversations are managed by the other computer and cannot be renamed by plugins":
+    "共享会话由对方电脑管理，不能由插件重命名",
+  "The conversation title was set by the user or another plugin; plugins cannot overwrite it":
+    "会话标题已由用户或其他插件设置，插件不能覆盖",
+  "No saved servers": "没有已保存的服务器",
+  "Connection failed": "连接失败",
+};

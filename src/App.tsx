@@ -18,6 +18,7 @@ import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import { availablePluginUpdates } from "./lib/plugin-market";
 import {
   PREVIEW_DEFAULT_WIDTH,
   SIDEBAR_FULLSCREEN_BREAKPOINT,
@@ -166,6 +167,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
+  const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
     () => localStorage.getItem("acp-remote-preview-open") === "1",
   );
@@ -445,6 +448,42 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       setSettingsOpen(true);
     }
   }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo]);
+
+  // Check the plugin market once after startup and remind the user when
+  // installed plugins have updates. Failures stay silent; the settings page
+  // offers a manual refresh with an error message.
+  const hasInstalledPlugins = (snapshot.plugins?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!loaded || !hasInstalledPlugins) return;
+    let alive = true;
+    const timer = setTimeout(() => {
+      void api
+        .listPluginMarket()
+        .then((result) => {
+          if (!alive || !result.ok || !result.plugins) return;
+          const updates = availablePluginUpdates(result.plugins);
+          setPluginUpdateCount(updates.length);
+          if (updates.length > 0) {
+            const names = updates.map((entry) => entry.name).join(t(", "));
+            showToast(
+              t(
+                updates.length === 1
+                  ? "1 plugin update available: {names}. Update it in Settings → Plugins."
+                  : "{count} plugin updates available: {names}. Update them in Settings → Plugins.",
+                { count: updates.length, names },
+              ),
+            );
+          }
+        })
+        .catch(() => {
+          /* startup update check is best-effort */
+        });
+    }, 3000);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [api, hasInstalledPlugins, loaded, showToast]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -867,10 +906,14 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     [effectiveSelectedId, layout.narrow, layout.rightAvailable, showToast],
   );
 
-  const openSettings = useCallback((tab: SettingsTab = "appearance") => {
-    setSettingsTab(tab);
-    setSettingsOpen(true);
-  }, []);
+  const openSettings = useCallback(
+    (tab: SettingsTab = "appearance", pluginId: string | null = null) => {
+      setSettingsPluginId(pluginId);
+      setSettingsTab(tab);
+      setSettingsOpen(true);
+    },
+    [],
+  );
 
   if (!loaded) {
     return (
@@ -920,6 +963,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
         onToggle={toggleLeftSidebar}
+        pluginUpdateCount={pluginUpdateCount}
       />
 
       <main className="main" id="main-content" tabIndex={-1} inert={activeSidebar !== null}>
@@ -930,7 +974,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
               conversation={selected}
               connection={selectedConnection}
               connections={snapshot.connections}
-              onSend={(text) => api.sendPrompt(selected.id, text)}
+              api={api}
+              onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>
@@ -1005,7 +1050,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             open={settingsOpen}
             onClose={() => setSettingsOpen(false)}
             tab={settingsTab}
-            onTabChange={setSettingsTab}
+            onTabChange={(nextTab) => {
+              setSettingsPluginId(null);
+              setSettingsTab(nextTab);
+            }}
+            pluginId={settingsPluginId}
+            onPluginIdChange={setSettingsPluginId}
             theme={theme}
             onSetTheme={setTheme}
             fontFamily={fontFamily}
@@ -1015,6 +1065,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
+            pluginUpdateCount={pluginUpdateCount}
+            onPluginUpdateCountChange={setPluginUpdateCount}
           />
         </Suspense>
       ) : null}

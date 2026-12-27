@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { t } from "./i18n.mjs";
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 
@@ -125,17 +126,17 @@ export function isPathInside(root, target, { platform = process.platform } = {})
  * tools have always used. On Windows a path on another drive is rejected too.
  */
 export function resolveWorkspacePath(root, input, { platform = process.platform, allowRoot = false } = {}) {
-  if (typeof input !== "string") throw new Error("path 必须是字符串");
+  if (typeof input !== "string") throw new Error(t("path must be a string"));
   const pathApi = pathModule(platform);
   const resolvedRoot = pathApi.resolve(root);
   const target = pathApi.resolve(resolvedRoot, input);
   const rel = pathApi.relative(resolvedRoot, target);
   if (rel === "") {
     if (allowRoot) return target;
-    throw new Error("路径不能是工作区根目录");
+    throw new Error(t("Path cannot be the workspace root"));
   }
   if (!isPathInside(resolvedRoot, target, { platform })) {
-    throw new Error(`路径超出工作区范围: ${input}`);
+    throw new Error(t("Path is outside the workspace: {input}", { input }));
   }
   return target;
 }

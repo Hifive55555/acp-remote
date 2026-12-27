@@ -5,12 +5,19 @@ export type HarnessInstance = {
   kind: string;
   name: string;
   source: string;
+  pluginId?: string | null;
+  /** Plugin connection/scope this harness belongs to (for plugin-scoped sidebars). */
+  pluginConnectionId?: string | null;
   command: string;
   args?: string[];
+  versionArgs?: string[];
   available: boolean;
   version: string | null;
   error?: string | null;
   supportsOnlyA?: boolean;
+  env?: Record<string, string>;
+  onlyA?: { args?: string[]; env?: Record<string, string> };
+  secrets?: Record<string, string>;
 };
 
 export type HostInfo = {
@@ -66,6 +73,8 @@ export type Connection = {
   errorCode?: string | null;
   /** Structured classification of `error` for the error card. */
   errorInfo?: ErrorInfo | null;
+  /** Last plugin Harness sync failure for this Host, if any. */
+  harnessSyncError?: string | null;
   info: HostInfo | null;
   probe: { nodeVersion: string | null; rsync: boolean; tar: boolean; uname: string | null } | null;
   /** Capabilities of this client machine; absent when the client has not reported them. */
@@ -216,7 +225,16 @@ export type CreateConversationOptions = {
   title?: string;
 };
 
+export type PromptAttachment = {
+  name: string;
+  mimeType: string;
+  /** Base64 bytes from a user-selected file, never persisted in drafts or messages. */
+  data: string;
+};
+
 export type Conversation = {
+  availableCommands?: { name: string; description: string; input?: { hint: string } }[];
+  promptCapabilities?: { attachments?: boolean; image?: boolean; audio?: boolean; embeddedContext?: boolean };
   id: string;
   title: string;
   /** Who last set the title: default = workspace name, manual = user, plugin:<id> = plugin. */
@@ -259,6 +277,11 @@ export type Conversation = {
   cancelling?: boolean;
   /** Non-null when the conversation cannot run on the currently selected server. */
   blockedReason?: string | null;
+  /** Plugin-linked conversation scope (for plugins that sync external sessions). */
+  pluginId?: string;
+  pluginConnectionId?: string;
+  /** True when the user picked the workspace in “新对话”; plugin syncs leave it alone. */
+  pluginWorkspacePinned?: boolean;
 };
 
 export type PeerInfo = {
@@ -422,6 +445,16 @@ export type PluginInfo = {
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
+  connections?: PluginConnectionMeta[];
+  settings?: PluginPanelMeta[];
+  harnesses?: {
+    id: string;
+    kind: string;
+    name: string;
+    supportsOnlyA?: boolean;
+    adapter?: boolean;
+  }[];
+  harnessErrors?: string[];
   valid: boolean;
   status: "active" | "disabled" | "loading" | "failed" | "invalid";
   error: string | null;
@@ -439,13 +472,80 @@ export type PluginSidebarMeta = {
   description?: string;
 };
 
+export type PluginConnectionMeta = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+export type PluginConnectionItem = {
+  id: string;
+  label: string;
+  sublabel?: string;
+  status?: "online" | "offline" | "connecting" | "error";
+  active?: boolean;
+  icon?: string;
+  accent?: string;
+};
+
+export type PluginConnectionView = {
+  accent?: string;
+  items: PluginConnectionItem[];
+};
+
+export type PluginVisualTone = "neutral" | "ok" | "warn" | "danger" | "info" | "violet";
+
+/** A ratio shown as a ring gauge. Plugins decide what the highlighted ratio means. */
+export type PluginGaugeItem = {
+  label: string;
+  ratio: number | null;
+  caption?: string;
+  tone?: PluginVisualTone;
+};
+
+/** One slice of a composition chart. Values are raw non-negative numbers. */
+export type PluginDonutItem = {
+  label: string;
+  value: number;
+  display?: string;
+  tone?: PluginVisualTone;
+};
+
+/** A small icon button shown in the header of a plugin sidebar card. */
+export type PluginSidebarIcon = "info";
+
+export type PluginSidebarAction = {
+  id: string;
+  label: string;
+  openPanel?: string;
+  openSettings?: boolean;
+};
+
+export type PluginSidebarHeaderAction = PluginSidebarAction & {
+  icon: PluginSidebarIcon;
+};
+
+export type PluginSidebarHarness = {
+  id: string;
+  kind: string;
+  label: string;
+};
+
+export type PluginSidebarContext = {
+  selectedHarness: PluginSidebarHarness | null;
+};
+
 export type PluginSidebarView = {
   title?: string;
   subtitle?: string;
+  accent?: string;
   metrics?: { label: string; value: string }[];
+  gauges?: PluginGaugeItem[];
   bars?: { label: string; ratio: number | null; caption?: string }[];
   notice?: { tone?: "info" | "warn" | "error"; text: string };
-  action?: { id: string; label: string; openPanel?: string };
+  action?: PluginSidebarAction;
+  actions?: PluginSidebarAction[];
+  headerActions?: PluginSidebarHeaderAction[];
 };
 
 export type PluginMarketEntry = {
@@ -489,6 +589,14 @@ export type PluginPanelSection =
   | { type: "metrics"; title?: string; items: { label: string; value: string; hint?: string }[] }
   | { type: "rows"; title?: string; items: { label: string; value: string; hint?: string }[] }
   | { type: "bars"; title?: string; items: { label: string; ratio: number | null; caption?: string }[] }
+  | { type: "gauges"; title?: string; hint?: string; items: PluginGaugeItem[] }
+  | {
+      type: "donut";
+      title?: string;
+      hint?: string;
+      items: PluginDonutItem[];
+      center?: { value: string; label?: string };
+    }
   | {
       type: "table";
       title?: string;
@@ -503,16 +611,42 @@ export type PluginPanelSection =
       hint?: string;
       submitLabel?: string;
       fields: PluginPanelField[];
+    }
+  | {
+      type: "list";
+      title?: string;
+      hint?: string;
+      items: {
+        id?: string;
+        title: string;
+        subtitle?: string;
+        meta?: string;
+        action?: { id: string; label?: string; values?: Record<string, string> };
+      }[];
     };
 
 export type PluginPanelView = {
   title?: string;
   description?: string;
+  accent?: string;
   controls?: PluginPanelControl[];
+  actions?: {
+    id: string;
+    label: string;
+    values?: Record<string, string>;
+    primary?: boolean;
+    openPanel?: string;
+  }[];
   sections?: PluginPanelSection[];
 };
 
-export type ActionResult = { ok: boolean; error?: string; errorInfo?: ErrorInfo; id?: string };
+export type ActionResult = {
+  ok: boolean;
+  error?: string;
+  errorInfo?: ErrorInfo;
+  id?: string;
+  conversationId?: string;
+};
 
 /** Per-conversation composer drafts loaded from the main process. */
 export type DraftsResult = ActionResult & { drafts?: Record<string, string> };

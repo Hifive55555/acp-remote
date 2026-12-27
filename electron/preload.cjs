@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("acpRemote", {
   platform: process.platform,
+  // System display languages in preference order, used to pick the UI locale.
+  systemLanguages: ipcRenderer.sendSync("app:systemLanguages"),
   getState: () => ipcRenderer.invoke("app:state"),
   getDrafts: () => ipcRenderer.invoke("drafts:get"),
   saveDraft: (conversationId, shared, text) =>
@@ -21,7 +23,9 @@ contextBridge.exposeInMainWorld("acpRemote", {
   createConversation: (opts) => ipcRenderer.invoke("conversation:create", opts),
   switchConversationHost: (conversationId, profileId) =>
     ipcRenderer.invoke("conversation:switchHost", { conversationId, profileId }),
-  sendPrompt: (conversationId, text) => ipcRenderer.invoke("conversation:prompt", { conversationId, text }),
+  connectSession: (conversationId) => ipcRenderer.invoke("conversation:connect", conversationId),
+  sendPrompt: (conversationId, text, attachments) =>
+    ipcRenderer.invoke("conversation:prompt", { conversationId, text, attachments }),
   cancelTurn: (conversationId) => ipcRenderer.invoke("conversation:cancel", conversationId),
   replyPermission: (conversationId, requestId, optionId) =>
     ipcRenderer.invoke("conversation:permission", { conversationId, requestId, optionId }),
@@ -47,6 +51,14 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("plugin:sidebar", { pluginId, sidebarId, input }),
   pluginSidebarAction: (pluginId, sidebarId, action, input) =>
     ipcRenderer.invoke("plugin:sidebarAction", { pluginId, sidebarId, action, input }),
+  renderPluginConnections: (pluginId, connectionId, input) =>
+    ipcRenderer.invoke("plugin:connections", { pluginId, connectionId, input }),
+  pluginConnectionAction: (pluginId, connectionId, action, input) =>
+    ipcRenderer.invoke("plugin:connectionAction", { pluginId, connectionId, action, input }),
+  renderPluginSettings: (pluginId, settingsId, input) =>
+    ipcRenderer.invoke("plugin:settings", { pluginId, settingsId, input }),
+  pluginSettingsAction: (pluginId, settingsId, action, input) =>
+    ipcRenderer.invoke("plugin:settingsAction", { pluginId, settingsId, action, input }),
   listPluginMarket: () => ipcRenderer.invoke("plugin:marketList"),
   installPluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketInstall", { pluginId }),
   updatePluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketUpdate", { pluginId }),

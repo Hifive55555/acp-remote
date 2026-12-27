@@ -9,8 +9,11 @@ import type {
   QuestionReplyAction,
   PeerSettings,
   PluginMarketEntry,
+  PluginConnectionView,
   PluginPanelView,
+  PluginSidebarContext,
   PluginSidebarView,
+  PromptAttachment,
   ServerProfile,
   SystemFontsResult,
   UpdateState,
@@ -24,6 +27,7 @@ import { t } from "./i18n";
 export type AcpRemoteBridge = {
   platform: string;
   /** System display languages in preference order (from Electron). */
+  systemLanguages?: string[];
   getState(): Promise<AppSnapshot>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
@@ -43,7 +47,8 @@ export type AcpRemoteBridge = {
   refreshHarnesses(profileId?: string): Promise<ActionResult>;
   createConversation(opts: CreateConversationOptions): Promise<ActionResult>;
   switchConversationHost(conversationId: string, profileId: string): Promise<ActionResult>;
-  sendPrompt(conversationId: string, text: string): Promise<ActionResult & { turnId?: string }>;
+  connectSession(conversationId: string): Promise<ActionResult>;
+  sendPrompt(conversationId: string, text: string, attachments?: PromptAttachment[]): Promise<ActionResult & { turnId?: string }>;
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
   replyQuestion(
@@ -78,6 +83,28 @@ export type AcpRemoteBridge = {
   pluginSidebarAction(
     pluginId: string,
     sidebarId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
+  renderPluginConnections(
+    pluginId: string,
+    connectionId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginConnectionView }>;
+  pluginConnectionAction(
+    pluginId: string,
+    connectionId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
+  renderPluginSettings(
+    pluginId: string,
+    settingsId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginPanelView }>;
+  pluginSettingsAction(
+    pluginId: string,
+    settingsId: string,
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
@@ -171,39 +198,66 @@ export function createDemoBridge(): AcpRemoteBridge {
         arch: "x64",
         node: "v24.12.0",
         home: "/root",
-        hostVersion: "0.1.0",
+        hostVersion: "0.5.0",
+        protocol: 2,
+        capabilities: {
+          localExec: { shell: "bash" },
+          clientBridge: true,
+          processTreeKill: true,
+          mount: true,
+        },
         warnings: [],
         harnesses: [
           {
             id: "dsh",
             kind: "dsh",
             name: "DeepSeek Harness",
-            source: "builtin",
+            source: "plugin",
+            pluginId: "official.harness-dsh",
             command: "/usr/local/bin/dsh",
             args: ["--profile", "acp"],
             available: true,
             version: "0.3.0-rc.4",
+            supportsOnlyA: true,
+            onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
           },
           {
             id: "codex",
             kind: "codex",
             name: "Codex ACP",
-            source: "builtin",
+            source: "plugin",
+            pluginId: "official.harness-codex",
             command: "codex-acp",
             args: [],
             available: false,
             version: null,
             error: t("Command not found: codex-acp"),
+            supportsOnlyA: false,
           },
           {
             id: "claude",
             kind: "claude",
             name: "Claude Agent ACP",
-            source: "builtin",
+            source: "plugin",
+            pluginId: "official.harness-claude",
             command: "claude-agent-acp",
             available: false,
             version: null,
             error: t("Command not found: claude-agent-acp"),
+            supportsOnlyA: false,
+          },
+          {
+            id: "antigravity",
+            kind: "antigravity",
+            name: "Antigravity CLI",
+            source: "plugin",
+            pluginId: "official.harness-antigravity",
+            command: "agy",
+            args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
+            available: false,
+            version: null,
+            error: t("Command not found: agy"),
+            supportsOnlyA: false,
           },
         ],
       },
@@ -409,6 +463,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         enabled: true,
         panels: [],
         sidebar: [],
+        settings: [],
         valid: true,
         status: "active",
         error: null,
@@ -423,8 +478,12 @@ export function createDemoBridge(): AcpRemoteBridge {
         apiVersion: 1,
         permissions: ["network"],
         enabled: true,
-        panels: [{ id: "quota", title: t("Quota overview"), description: t("View your account balance, personal limits, and usage overview") }],
+        panels: [
+          { id: "quota", title: t("Quota overview"), description: t("View your account balance, personal limits, and usage overview") },
+          { id: "api-keys", title: t("API keys"), description: t("Manage the API keys for your account") },
+        ],
         sidebar: [{ id: "quota", title: t("Quota Commons"), description: t("Today's usage and personal limits") }],
+        settings: [{ id: "credentials", title: t("Sign-in credentials"), description: t("Configure your Quota Commons sign-in credentials") }],
         valid: true,
         status: "active",
         error: null,
@@ -715,6 +774,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     disconnect: reply,
     refreshHarnesses: reply,
     switchConversationHost: demoUnavailable,
+    connectSession: demoUnavailable,
     createConversation: async () => {
       return { ok: false, error: t("Demo mode: this is a static UI preview with no real server connection") };
     },
@@ -826,10 +886,60 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
-    renderPluginPanel: async (_pluginId, _panelId) => {
+    renderPluginPanel: async (_pluginId, panelId) => {
+      if (panelId === "api-keys") {
+        const keysView: PluginPanelView = {
+          title: t("API keys"),
+          description: t("Demo mode: this is the API key management page; no real gateway is contacted."),
+          sections: [
+            {
+              type: "form",
+              id: "create-key",
+              title: t("Create API key"),
+              hint: t("Leave the key blank to generate one automatically. Separate channel and model group IDs with commas; leave them blank for no limit."),
+              submitLabel: t("Create key"),
+              fields: [
+                {
+                  name: "api_key",
+                  label: t("API key (optional)"),
+                  type: "text",
+                  placeholder: t("Leave blank to generate"),
+                },
+                { name: "channels", label: t("Channel IDs (optional)"), type: "text", placeholder: t("e.g. 1, 2") },
+                {
+                  name: "model_groups",
+                  label: t("Model group IDs (optional)"),
+                  type: "text",
+                  placeholder: t("e.g. 3, 4"),
+                },
+              ],
+            },
+            {
+              type: "list",
+              title: t("Existing keys (1)"),
+              hint: t("Demo data; in the real app, click a key to view, reveal, edit, or delete it."),
+              items: [
+                {
+                  id: "101",
+                  title: "sk-te…mnop",
+                  subtitle: t("#101 · Channels 1, 2 · Model group 3 · Created 12/20 16:00"),
+                  meta: t("Manage"),
+                },
+              ],
+            },
+            {
+              type: "notice",
+              tone: "info",
+              text: t("Demo mode: sign in to Quota Commons in the real app to manage API keys."),
+            },
+          ],
+        };
+        return { ok: true, view: keysView };
+      }
       const view: PluginPanelView = {
         title: t("Quota Commons"),
         description: t("Demo mode: shows sample quota data; no real gateway is queried."),
+        actions: [{ id: "api-keys", label: t("Manage API keys"), openPanel: "api-keys" }],
         controls: [
           {
             id: "range",
@@ -853,14 +963,113 @@ export function createDemoBridge(): AcpRemoteBridge {
             ],
           },
           {
-            type: "bars",
-            title: t("Personal limits"),
+            type: "metrics",
+            title: t("My usage"),
+            items: [
+              { label: t("My cost"), value: "¥12.34" },
+              { label: t("My requests"), value: "68" },
+              { label: t("My Tokens"), value: "900" },
+              { label: t("My quota equivalent"), value: "¥10.00" },
+              { label: t("My share of cost"), value: "10%" },
+              { label: t("My share of quota"), value: "15%" },
+            ],
+          },
+          {
+            type: "donut",
+            title: t("My share of quota equivalent"),
+            hint: t("Estimated from the unified quota equivalent: my share of site-wide usage this period"),
+            center: { value: "15%", label: t("My quota equivalent") },
+            items: [
+              { label: t("Me"), value: 10, display: "¥10.00", tone: "info" },
+              { label: t("Other members"), value: 56.67, display: "¥56.67", tone: "violet" },
+            ],
+          },
+          {
+            type: "gauges",
+            title: t("Personal limits · remaining"),
+            hint: t("The colored ring shows the remaining quota; the gray part is used. The caption gives the amount and release time."),
             items: [
               {
-                label: t("DeepSeek · Personal limit · Today"),
-                ratio: 0.25,
-                caption: t("Limit ¥10.00 · Used ¥2.50 · Remaining ¥7.50"),
+                label: t("DeepSeek · 5-hour rolling"),
+                ratio: 0.72,
+                caption: t("Used ¥1.40 (28%) · Remaining ¥3.60 / Limit ¥5.00 · Releases 12/26 22:00"),
+                tone: "ok",
               },
+              {
+                label: t("DeepSeek · 24-hour rolling"),
+                ratio: 0.25,
+                caption: t("Used ¥7.50 (75%) · Remaining ¥2.50 / Limit ¥10.00 · Releases 12/27 09:00"),
+                tone: "warn",
+              },
+              {
+                label: t("Codex · 7-day rolling"),
+                ratio: 0.08,
+                caption: t("Used ¥18.40 (92%) · Remaining ¥1.60 / Limit ¥20.00"),
+                tone: "danger",
+              },
+            ],
+          },
+          {
+            type: "gauges",
+            title: t("Subscription quota · remaining"),
+            hint: t("The colored ring shows the average remaining quota across accounts; the gray part is used. Uses the most recent snapshot."),
+            items: [
+              {
+                label: t("Kimi · 5-hour window"),
+                ratio: 0.64,
+                caption: t("3 accounts · Resets 12/26 23:00"),
+                tone: "ok",
+              },
+            ],
+          },
+          {
+            type: "bars",
+            title: t("Usage share by channel"),
+            items: [
+              {
+                label: t("DeepSeek · My share of cost"),
+                ratio: 0.12,
+                caption: t("Me ¥8.20 / Channel ¥68.30"),
+              },
+              {
+                label: t("Kimi · My share of cost"),
+                ratio: 0.35,
+                caption: t("Me ¥4.14 / Channel ¥11.83"),
+              },
+            ],
+          },
+          {
+            type: "rows",
+            title: t("API balance"),
+            items: [
+              { label: t("DeepSeek · API balance"), value: "¥42.00" },
+              { label: t("Kimi · API balance"), value: "¥15.80", hint: t("Pending update") },
+            ],
+          },
+          {
+            type: "donut",
+            title: t("Cost by model"),
+            hint: t("Share of cost by model in the reporting period"),
+            center: { value: "58.6%", label: t("Top model share") },
+            items: [
+              { label: "DeepSeek / deepseek-chat", value: 7.23, display: "¥7.23", tone: "info" },
+              { label: "Anthropic / claude-sonnet", value: 3.11, display: "¥3.11", tone: "violet" },
+              { label: t("Other models"), value: 2.0, display: "¥2.00", tone: "neutral" },
+            ],
+          },
+          {
+            type: "table",
+            title: t("Model usage"),
+            columns: [
+              { key: "name", label: t("Model") },
+              { key: "cost", label: t("Cost") },
+              { key: "requests", label: t("Requests") },
+              { key: "tokens", label: "Tokens" },
+            ],
+            rows: [
+              { name: "DeepSeek / deepseek-chat", cost: "¥7.23", requests: "31", tokens: "5,200" },
+              { name: "Anthropic / claude-sonnet", cost: "¥3.11", requests: "12", tokens: "1,900" },
+              { name: t("Other models"), cost: "¥2.00", requests: "25", tokens: "1,900" },
             ],
           },
           { type: "notice", tone: "info", text: t("Demo mode: sign in to Quota Commons in the real app to see live quota.") },
@@ -869,25 +1078,84 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, view };
     },
     pluginPanelAction: async () => ({ ok: true }),
-    renderPluginSidebar: async (pluginId, sidebarId) => {
+    renderPluginSettings: async (pluginId, settingsId) => {
+      if (pluginId === "official.quota-commons" && settingsId === "credentials") {
+        const view: PluginPanelView = {
+          title: t("Quota Commons settings"),
+          description: t("Configure your Quota Commons sign-in credentials. Demo mode does not contact a real gateway."),
+          sections: [
+            {
+              type: "form",
+              id: "credentials",
+              title: t("Sign-in credentials"),
+              hint: t("The password is stored in the local plugin secret store and is never written to conversations, config, or logs."),
+              submitLabel: t("Save and sign in"),
+              fields: [
+                {
+                  name: "baseUrl",
+                  label: t("Service URL"),
+                  type: "text",
+                  value: "https://gateway.hi55555.cn",
+                  required: true,
+                },
+                { name: "username", label: t("Login name"), type: "text", value: "", required: true },
+                {
+                  name: "password",
+                  label: t("Password"),
+                  type: "password",
+                  placeholder: t("Saved (leave blank to keep)"),
+                },
+              ],
+            },
+          ],
+        };
+        return { ok: true, view };
+      }
+      return {
+        ok: true,
+        view: {
+          title: t("Plugin settings"),
+          sections: [{ type: "notice", tone: "info", text: t("This plugin has no configurable settings.") }],
+        },
+      };
+    },
+    pluginSettingsAction: async () => ({ ok: true }),
+    renderPluginSidebar: async (pluginId, sidebarId, input) => {
       if (pluginId === "official.quota-commons" && sidebarId === "quota") {
+        const context = input?.context as PluginSidebarContext | undefined;
+        const harness = context?.selectedHarness;
+        const harnessText = harness
+          ? [harness.id, harness.kind, harness.label].join(" ").toLowerCase()
+          : "";
+        const metrics = [{ label: t("Total cost"), value: "¥12.34" }];
+        if (/deepseek|dsh/.test(harnessText)) {
+          metrics.push({ label: t("API balance"), value: "¥42.00" });
+        }
+        const bars = /deepseek|dsh/.test(harnessText)
+          ? [
+              { label: t("5-hour quota"), ratio: 0.72 },
+              { label: t("Weekly quota"), ratio: 0.8 },
+            ]
+          : /codex/.test(harnessText)
+            ? [
+                { label: t("5-hour quota"), ratio: 0.22 },
+                { label: t("Weekly quota"), ratio: 0.34 },
+              ]
+            : /kimi/.test(harnessText)
+              ? [
+                  { label: t("5-hour quota"), ratio: 0.64 },
+                  { label: t("Weekly quota"), ratio: 0.83 },
+                ]
+              : [];
         return {
           ok: true,
           view: {
             title: t("Quota Commons"),
-            subtitle: t("Today · Demo data"),
-            metrics: [
-              { label: t("My cost"), value: "¥1.50" },
-              { label: t("Requests"), value: "3" },
+            metrics,
+            bars,
+            headerActions: [
+              { id: "details", label: t("Details"), icon: "info", openPanel: "quota" },
             ],
-            bars: [
-              {
-                label: t("DeepSeek · Personal limit"),
-                ratio: 0.25,
-                caption: t("Remaining ¥7.50"),
-              },
-            ],
-            action: { id: "details", label: t("Details"), openPanel: "quota" },
           },
         };
       }
@@ -901,6 +1169,8 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pluginSidebarAction: async () => ({ ok: true }),
+    renderPluginConnections: async () => ({ ok: true, view: { items: [] } }),
+    pluginConnectionAction: async () => ({ ok: true }),
     listPluginMarket: async () => {
       const plugins: PluginMarketEntry[] = [
         {

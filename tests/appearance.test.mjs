@@ -13,6 +13,9 @@ import {
   systemFontValue,
 } from "../src/lib/appearance.ts";
 
+// These assertions cover the original Chinese UI copy.
+setLocale("zh-CN");
+
 test("appearance: font family falls back to the default option", () => {
   assert.equal(normalizeFontFamily("serif"), "serif");
   assert.equal(normalizeFontFamily("unknown-font"), DEFAULT_FONT_FAMILY);

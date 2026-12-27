@@ -201,7 +201,7 @@ export function EmptyState({
                 <div className="banner warn">
                   <AlertTriangle size={14} />
                   <div style={{ flex: 1 }}>
-                    {t("No Harness instances were found on this Host. Install dsh or Codex/Claude ACP, then click Refresh.")}
+                    {t("No Harness instances were found on this Host. Install Harness plugins (DSH / Codex / Claude / Antigravity) in Settings → Plugins → Plugin market, make sure the corresponding command is installed and runnable on the Host (for example dsh, codex-acp), then click Refresh.")}
                   </div>
                 </div>
               ) : (
@@ -244,9 +244,6 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
       <span className="harness-info">
         <span className="harness-name">
           {harness.name}
-          {harness.source === "custom" ? (
-            <span style={{ fontSize: "calc(10.5px * var(--ui-font-scale, 1))", fontWeight: 500, color: "var(--muted-foreground)" }}>{t("Custom")}</span>
-          ) : null}
         </span>
         <span className="harness-desc">
           {harness.available ? harness.version || t("Installed") : harness.error || t("Unavailable")}

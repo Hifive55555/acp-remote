@@ -56,6 +56,7 @@
   --warn: oklch(0.53 0.15 70);
   --info: oklch(0.52 0.14 250);
   --violet: oklch(0.54 0.17 295);
+  --plugin-accent-lightness: 0.52;
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 5%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 9%), 0 1px 3px oklch(0 0 0 / 6%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 18%), 0 4px 12px oklch(0 0 0 / 8%);
@@ -85,6 +86,7 @@
   --warn: oklch(0.78 0.15 75);
   --info: oklch(0.72 0.13 250);
   --violet: oklch(0.74 0.15 295);
+  --plugin-accent-lightness: 0.75;
   --shadow-sm: 0 1px 2px oklch(0 0 0 / 30%);
   --shadow-md: 0 6px 24px oklch(0 0 0 / 45%);
   --shadow-lg: 0 20px 60px oklch(0 0 0 / 60%);
@@ -394,7 +396,16 @@ textarea {
 .conn-icon-btn[data-tone="3"] {
   --conn-accent: var(--warn);
 }
+.conn-icon-btn.plugin-conn,
+.sidebar-plugin-card {
+  /* Keep each plugin's hue at the same lightness as native connection icons. */
+  --plugin-foreground: oklch(from var(--plugin-accent, var(--info)) var(--plugin-accent-lightness) min(c, 0.16) h);
+}
+.conn-icon-btn.plugin-conn {
+  --conn-accent: var(--plugin-foreground);
+}
 .conn-icon-btn:hover:not(:disabled),
+.conn-icon-btn.active,
 .conn-icon-btn.open {
   filter: brightness(1.04);
   border-color: var(--conn-accent, var(--border-strong));
@@ -666,6 +677,22 @@ textarea {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+.sidebar-label-clear {
+  margin-left: auto;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.sidebar-label-clear:hover {
+  color: var(--foreground);
+  border-color: var(--border-strong);
+}
 
 .chat-list {
   flex: 1;
@@ -888,6 +915,20 @@ textarea {
 .sidebar-settings-btn:hover {
   background: var(--sidebar-accent);
   color: var(--foreground);
+}
+.sidebar-settings-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--info) 15%, var(--card));
+  color: var(--info);
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .sidebar-label.shared-label {
@@ -1269,6 +1310,15 @@ textarea {
 .btn.primary:hover:not(:disabled) {
   background: color-mix(in oklab, var(--primary) 88%, transparent);
   border-color: var(--primary);
+}
+.btn.update {
+  background: color-mix(in oklab, var(--info) 10%, var(--card));
+  border-color: color-mix(in oklab, var(--info) 42%, var(--border));
+  color: var(--info);
+}
+.btn.update:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--info) 16%, var(--card));
+  border-color: color-mix(in oklab, var(--info) 55%, var(--border));
 }
 .btn.ghost {
   border-color: transparent;
@@ -2404,6 +2454,9 @@ textarea {
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
+.settings-nav-count.update {
+  color: var(--info);
+}
 .settings-pane {
   display: flex;
   flex-direction: column;
@@ -3433,6 +3486,16 @@ summary:focus-visible {
   font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
+
+.plugin-update-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--info);
+  background: color-mix(in oklab, var(--info) 12%, transparent);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
 .plugin-id {
   min-width: 0;
   font-family: var(--font-mono);
@@ -3492,6 +3555,7 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  --plugin-accent: var(--muted-foreground);
 }
 
 .plugin-panel-head {
@@ -3614,6 +3678,86 @@ summary:focus-visible {
   word-break: break-word;
 }
 
+.plugin-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 4px;
+}
+
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.plugin-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.plugin-list-item:last-child {
+  border-bottom: none;
+}
+
+.plugin-list-item.clickable {
+  cursor: pointer;
+}
+
+.plugin-list-item.clickable:hover {
+  background: var(--muted);
+}
+
+.plugin-list-item.clickable:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.plugin-list-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plugin-list-title {
+  color: var(--foreground);
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-list-sub {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-list-meta {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
 .plugin-bars {
   display: flex;
   flex-direction: column;
@@ -3666,6 +3810,201 @@ summary:focus-visible {
   font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
   word-break: break-word;
+}
+
+.plugin-gauges {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.plugin-gauge {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.plugin-gauge-ring {
+  position: relative;
+  flex: none;
+  width: 58px;
+  height: 58px;
+}
+
+.plugin-gauge-ring svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.plugin-gauge-track {
+  stroke: var(--muted);
+  stroke-width: 7;
+}
+
+.plugin-gauge-fill {
+  stroke: currentColor;
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+.plugin-gauge-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-gauge-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.plugin-gauge-label {
+  font-size: 12.5px;
+  font-weight: 550;
+  word-break: break-word;
+}
+
+.plugin-gauge-caption {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  word-break: break-word;
+}
+
+.plugin-gauge.compact {
+  gap: 8px;
+  padding: 3px 0;
+  border: none;
+  background: transparent;
+}
+
+.plugin-gauge.compact .plugin-gauge-ring {
+  width: 42px;
+  height: 42px;
+}
+
+.plugin-gauge.compact .plugin-gauge-value {
+  font-size: 9.5px;
+}
+
+.plugin-gauge.compact .plugin-gauge-label {
+  font-size: 11px;
+}
+
+.plugin-gauge.compact .plugin-gauge-caption {
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.plugin-donut {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.plugin-donut-chart {
+  position: relative;
+  flex: none;
+  width: 132px;
+  height: 132px;
+}
+
+.plugin-donut-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.plugin-donut-track {
+  stroke: var(--muted);
+  stroke-width: 14;
+}
+
+.plugin-donut-arc {
+  stroke-width: 14;
+}
+
+.plugin-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  text-align: center;
+}
+
+.plugin-donut-center b {
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-donut-center span {
+  max-width: 82px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+.plugin-donut-legend {
+  flex: 1;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-donut-legend-row {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.plugin-donut-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.plugin-donut-legend-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-donut-legend-share {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.plugin-donut-legend-value {
+  text-align: right;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
 }
 
 .plugin-table-wrap {
@@ -3759,6 +4098,7 @@ summary:focus-visible {
 }
 
 .sidebar-plugin-card {
+  --plugin-accent: var(--muted-foreground);
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--card);
@@ -3776,7 +4116,26 @@ summary:focus-visible {
   gap: 6px;
 }
 
+.sidebar-plugin-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  min-height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.sidebar-plugin-toggle svg {
+  flex: none;
+}
+
 .sidebar-plugin-title {
+  color: var(--plugin-foreground);
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 600;
   min-width: 0;
@@ -3785,6 +4144,14 @@ summary:focus-visible {
   white-space: nowrap;
 }
 
+.sidebar-plugin-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sidebar-plugin-header-action,
 .sidebar-plugin-refresh {
   flex: none;
   width: 22px;
@@ -3798,11 +4165,14 @@ summary:focus-visible {
   color: var(--muted-foreground);
 }
 
+.sidebar-plugin-toggle:hover,
+.sidebar-plugin-header-action:hover:not(:disabled),
 .sidebar-plugin-refresh:hover:not(:disabled) {
   background: var(--sidebar-accent, var(--muted));
   color: var(--foreground);
 }
 
+.sidebar-plugin-header-action:disabled,
 .sidebar-plugin-refresh:disabled {
   opacity: 0.5;
 }
@@ -3828,6 +4198,12 @@ summary:focus-visible {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px 10px;
+}
+
+.sidebar-plugin-gauges {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .sidebar-plugin-metric {
@@ -3938,6 +4314,65 @@ summary:focus-visible {
   justify-content: center;
   height: 26px;
   font-size: calc(11.5px * var(--ui-font-scale, 1));
+}
+
+.sidebar-plugin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sidebar-plugin-actions .sidebar-plugin-action {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+/* Plugin market ------------------------------------------------------------ */
+.plugin-market-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plugin-market-url {
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  word-break: break-all;
+}
+
+.plugin-market-search {
+  position: relative;
+  margin-top: 10px;
+}
+.plugin-market-search > svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.plugin-market-search .input {
+  padding-left: 30px;
+  padding-right: 32px;
+}
+.plugin-market-search .input::-webkit-search-cancel-button {
+  display: none;
+}
+.plugin-market-search .icon-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+}
+
+.plugin-card.market {
+  background: color-mix(in oklab, var(--muted) 35%, var(--card));
 }
 
 /* Preview sidebar (DSH-style right panel) ----------------------------------- */
@@ -4586,7 +5021,6 @@ body.preview-tree-resizing {
   gap: 6px;
 
 }
-
 /* Conversation metrics below the input */
 .conversation-composer {
   flex: none;
@@ -4615,4 +5049,13 @@ body.preview-tree-resizing {
 }
 .conversation-metric-group > span {
   white-space: nowrap;
+}
+
+/* Plugin accent ------------------------------------------------------------ */
+.plugin-panel .plugin-panel-title,
+.plugin-panel .plugin-section-title {
+  color: color-mix(in oklab, var(--plugin-accent) 75%, var(--foreground));
+}
+.plugin-panel .plugin-bar-fill {
+  background: var(--plugin-accent);
 }

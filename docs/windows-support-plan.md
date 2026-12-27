@@ -15,7 +15,7 @@
 | 本机模式 | 客户端自己当服务器，Harness 直接跑在这台 Windows 上 | ✅ 完整支持 |
 | 连接远程服务器 B | 通过 SSH 连到 Linux 服务器，发起对话、审批工具、看流式输出 | ✅ 完整支持 |
 | 文件在 B · 仅 B 环境 | 工作区在服务器上，Harness 只用 B 的原生工具 | ✅ |
-| 文件在 A · 仅 A 环境 | 文件在 Windows，命令也只在 Windows 上跑（目前仅 DSH 支持） | ✅ |
+| 文件在 A · 仅 A 环境 | 文件在 Windows，命令也只在 Windows 上跑（目前由安装 `official.harness-dsh` 后的 DSH 支持） | ✅ |
 | 文件在 A · A+B 共享 | 文件在 Windows，B 上的 Harness 通过挂载直接读写它 | ⏳ 放到第三阶段（原因见下） |
 | 服务器 B 是 Windows | 把 B 也换成 Windows 服务器 | ❌ 本期不做 |
 
@@ -312,7 +312,7 @@ Linux 上所有路径都从 `/` 开始，任何两个路径都有共同的根；
 - Host 在 Windows 上运行：命令查找按 `PATH` 分号与 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）；npm 安装的 `.cmd`/`.bat` 经 `cmd.exe /d /s /c` 启动（含 `--version` 探测）；Harness 进程树在单个会话关闭和 Host 整体退出时用 `taskkill /pid <pid> /T /F` 清理。
 - 桥接工具（`electron/lib/bridge-a.mjs`）：`a_shell` 在非 Windows 平台用 `bash -lc`，在 Windows 用 `powershell.exe -NoLogo -NoProfile -NonInteractive -Command`；超时时终止进程树（Windows 用 `taskkill /T /F`）；文件工具路径校验支持 Windows 盘符、大小写与符号链接/junction 越界（跨盘符拒绝）。
 - 远程模式：连接前用 `findSshBinary()` 检测系统 `ssh`，缺失时给出中文安装引导（`设置 → 应用 → 可选功能` 安装 OpenSSH 客户端或加入 `PATH`）；支持 `ACP_REMOTE_SSH_BIN` 覆盖 ssh 路径；SSH 参数、别名/手动连接、反向隧道逻辑保持原样。
-- 共享挂载：Windows 客户端上禁用“文件在 A + A+B 共享环境”。新建会话界面把“A 和 B”选项置灰并说明原因，控制器在创建、继续、迁移会话时也以明确中文错误拒绝；服务器 B 报告 `capabilities.mount: false`（例如非 Linux 或没装 `sshfs`）时同样提前拦截；Linux 客户端保持原有行为，旧 Host 保持历史行为。
+- 共享挂载：Windows 客户端上禁用“文件在 A + A+B 共享环境”。新建会话界面把“A 和 B”选项置灰并说明原因，控制器在创建、继续、迁移会话时也按当前界面语言明确拒绝；服务器 B 报告 `capabilities.mount: false`（例如非 Linux 或没装 `sshfs`）时同样提前拦截；Linux 客户端保持原有行为，旧 Host 保持历史行为。
 - 凭据：沿用状态目录里的密钥文件 + 当前用户目录权限，未引入系统凭据库（与计划一致，文档已写明）。
 
 **阶段 5（部分文档）**

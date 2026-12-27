@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { t } from "./i18n.mjs";
 
 const KEY_COMMENT = "acp-remote-sftp";
 export const MAX_KEY_BYTES = 64 * 1024;
@@ -74,16 +75,25 @@ export function updateAuthorizedKeysText(existing, keyBlob, canonicalLine) {
 function assertValidPrivateKey(text, keyPath) {
   const value = typeof text === "string" ? text : "";
   const bytes = Buffer.byteLength(value, "utf8");
-  if (bytes === 0) throw new Error(`SFTP 私钥文件为空：${keyPath}`);
+  if (bytes === 0) throw new Error(t("SFTP private key file is empty: {path}", { path: keyPath }));
   if (bytes > MAX_KEY_BYTES) {
-    throw new Error(`SFTP 私钥文件过大（${bytes} 字节，上限 64 KB）：${keyPath}`);
+    throw new Error(
+      t("SFTP private key file is too large ({bytes} bytes, limit 64 KB): {path}", {
+        bytes,
+        path: keyPath,
+      }),
+    );
   }
   const trimmed = value.trim();
   if (
     !trimmed.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----") ||
     !trimmed.endsWith("-----END OPENSSH PRIVATE KEY-----")
   ) {
-    throw new Error(`SFTP 私钥文件格式无效：${keyPath}（请删除该文件后重试）`);
+    throw new Error(
+      t("Invalid SFTP private key file format: {path} (delete the file and try again)", {
+        path: keyPath,
+      }),
+    );
   }
 }
 
@@ -145,7 +155,7 @@ export function ensureSftpKey(stateDir) {
   const parts = publicLine.split(/\s+/);
   const keyBlob = parts[1];
   if (!parts[0] || !parts[0].startsWith("ssh-") || !keyBlob || !/^[A-Za-z0-9+/]+={0,2}$/.test(keyBlob)) {
-    throw new Error("无法读取电脑 A 的 SFTP 公钥");
+    throw new Error(t("Cannot read computer A's SFTP public key"));
   }
 
   const authPath = authorizedKeysPath();

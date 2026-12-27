@@ -293,11 +293,12 @@ test("peer server: stopping destroys unauthenticated connections", { timeout: 15
 test("peer server: an occupied preferred port falls back without overwriting settings.port", { timeout: 15000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acp-peer-robust-port-"));
   const store = new PeerStore({ stateDir: dir }).load();
-  // Occupy a port so the peer server must fall back to an ephemeral one.
+  // Match the peer listener's address. Windows can bind a wildcard address
+  // even when a loopback-only listener already owns the same port.
   const blocker = createNetServer();
   await new Promise((resolve, reject) => {
     blocker.once("error", reject);
-    blocker.listen(0, "127.0.0.1", resolve);
+    blocker.listen(0, "0.0.0.0", resolve);
   });
   t.after(() => new Promise((resolve) => blocker.close(resolve)));
   const occupied = blocker.address().port;

@@ -233,7 +233,7 @@ function pick(message, pattern) {
  * The classifier is intentionally message-based (with optional ACP/Host code)
  * so legacy hosts and plain thrown errors work without protocol changes.
  */
-export function classifyError(input, code = null, locale = "zh-CN") {
+export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
   const activeLocale = normalizeLocale(locale);
   const parts = asErrorParts(input, code);
   const message = parts.message;
@@ -277,20 +277,26 @@ export function classifyError(input, code = null, locale = "zh-CN") {
     kind = "provider";
   } else if (
     normalizedCode === "EACP_UNSUPPORTED" ||
-    pick(message, /未找到命令|harness 不可用|选择的 harness 实例不存在|没有这个会话使用的 harness|harness.*不支持|不支持.*harness/i)
+    pick(
+      message,
+      /未找到命令|harness 不可用|选择的 harness 实例不存在|没有这个会话使用的 harness|harness.*不支持|不支持.*harness|command not found|harness.*unavailable|selected harness instance does not exist|no harness\b|harness.*does not support|does not support.*harness|harness.*not support|unsupported.*harness/i,
+    )
   ) {
     kind = "harness-unavailable";
   } else if (
     normalizedCode.startsWith("EACP") ||
     pick(
       message,
-      /harness 进程已退出|harness 连接已关闭|harness 未运行|harness rpc error|harness 的 |session\/new|session\/prompt|acp (?:协议|内部)|^internal error$|harness 内部错误/i,
+      /harness 进程已退出|harness 连接已关闭|harness 未运行|harness rpc error|harness 的 |session\/new|session\/prompt|acp (?:协议|内部)|^internal error\b|harness 内部错误|harness process (?:has )?exited|harness connection (?:is )?closed|harness (?:is )?not running|harness internal error|harness returned an internal error|acp (?:protocol|internal)/i,
     )
   ) {
     kind = "acp-internal";
   } else if (
     normalizedCode === "EMOUNT" ||
-    pick(message, /host 未连接|host 连接已断开|该服务器当前未连接|服务器.*未连接|连接已断开|sshfs|反向隧道|sftp|工作区挂载|mount\.(?:create|remove)|econnrefused|etimedout|enotfound|ehostunreach/i)
+    pick(
+      message,
+      /host 未连接|host 连接已断开|该服务器当前未连接|服务器.*未连接|连接已断开|sshfs|反向隧道|sftp|工作区挂载|mount\.(?:create|remove)|econnrefused|etimedout|enotfound|ehostunreach|host (?:is )?not connected|host connection (?:is )?closed|host input channel|not connected to (?:a server|the target server|the other computer)|connection (?:is )?(?:closed|lost|cancelled|changed|failed)|ssh connection failed|ssh client.*not found|node(?:\.js)?.*not found|failed to connect|cannot connect|reverse tunnel|remote forwarding|workspace[- ]mount|the peer (?:closed|refused).*connection|the peer connection was lost/i,
+    )
   ) {
     kind = "connection";
   } else if (
@@ -301,13 +307,16 @@ export function classifyError(input, code = null, locale = "zh-CN") {
     kind = "permission";
   } else if (
     normalizedCode === "ENOTFOUND" ||
-    pick(message, /unknown method|host 请求失败|host 协议/i)
+    pick(message, /unknown method|host 请求失败|host 协议|host request failed|host protocol/i)
   ) {
     kind = "host";
   } else if (
     normalizedCode === "EINVAL" ||
     normalizedCode === "EBUSY" ||
-    pick(message, /会话不存在|消息不能为空|不能为空|必须|无效|不存在|无法切换|当前回合仍在运行|请选择/i)
+    pick(
+      message,
+      /会话不存在|消息不能为空|不能为空|必须|无效|不存在|无法切换|当前回合仍在运行|请选择|invalid\b|must\b|does not exist|cannot\b|not found|still running|please select|already running|already connected|already deleted|requires\b|missing\b/i,
+    )
   ) {
     kind = "input";
   }
@@ -315,7 +324,7 @@ export function classifyError(input, code = null, locale = "zh-CN") {
   const meta = localizedKind(activeLocale, kind);
   if (
     kind === "acp-internal" &&
-    pick(message, /^internal error$|harness 内部错误|internal error/i)
+    pick(message, /^internal error\b|harness 内部错误|harness internal error|internal error/i)
   ) {
     hint = localize(
       activeLocale,
@@ -338,7 +347,7 @@ export function classifyError(input, code = null, locale = "zh-CN") {
 }
 
 /** Short one-line form for toasts and compact status text. */
-export function errorBrief(input, code = null, locale = "zh-CN") {
+export function errorBrief(input, code = null, locale = DEFAULT_LOCALE) {
   const activeLocale = normalizeLocale(locale);
   const info = classifyError(input, code, activeLocale);
   if (info.kind === "unknown") return info.detail || info.title;

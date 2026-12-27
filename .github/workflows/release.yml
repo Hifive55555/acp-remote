@@ -1,9 +1,18 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild
+        required: true
+        type: string
   push:
     tags:
       - "v*"
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -14,13 +23,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Check tag matches package.json
         run: |
           version="$(node -p "require('./package.json').version")"
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${RELEASE_TAG#v}"
           if [ "$version" != "$tag" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"
+            echo "::error::Tag ${RELEASE_TAG} does not match package.json version ${version}"
             exit 1
           fi
 
@@ -65,6 +76,8 @@ jobs:
             platform: win
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -85,6 +98,9 @@ jobs:
         run: pnpm exec electron-builder --${{ matrix.platform }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Verify packaged app is complete
+        run: node scripts/check-asar-imports.mjs
 
       - name: Upload packages
         uses: actions/upload-artifact@v4
@@ -107,23 +123,76 @@ jobs:
     needs: [verify, package]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
       - uses: actions/download-artifact@v4
         with:
           pattern: packages-*
           merge-multiple: true
           path: dist
 
+      - name: Install APT repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnupg dpkg-dev apt-utils
+
+      - name: Import release signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          install -d -m 700 "$GNUPGHOME"
+          echo "GNUPGHOME=$RUNNER_TEMP/gnupg" >> "$GITHUB_ENV"
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Build APT repositories and sign artifacts
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          rm -f dist/SHA256SUMS.txt dist/SHA256SUMS.txt.asc
+          cp signing/acp-remote-archive-keyring.asc dist/
+
+          deb="$(find dist -maxdepth 1 -name '*.deb' -print -quit)"
+          [[ -n "$deb" ]]
+          suites=(beta)
+          case "${RELEASE_TAG}" in
+            *-*) ;;
+            *) suites=(stable beta) ;;
+          esac
+          for suite in "${suites[@]}"; do
+            scripts/build-apt-repo.sh \
+              --suite "$suite" \
+              --deb "$deb" \
+              --output "dist/acp-remote-apt-$suite.tar.gz"
+          done
+
+          # Publish checksums without the dist/ prefix so that
+          # `sha256sum -c SHA256SUMS.txt` works in a normal download directory.
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+
+          sign() {
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+              --armor "$@" 3<<<"$GPG_PASSPHRASE"
+          }
+          sign --detach-sign --output dist/SHA256SUMS.txt.asc dist/SHA256SUMS.txt
+          for image in dist/*.AppImage; do
+            sign --detach-sign --output "$image.asc" "$image"
+          done
+          gpg --batch --verify dist/SHA256SUMS.txt.asc dist/SHA256SUMS.txt
+
       - name: Create release and upload packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum dist/* > dist/SHA256SUMS.txt
           prerelease_args=()
-          case "${GITHUB_REF_NAME}" in
+          case "${RELEASE_TAG}" in
             *-*) prerelease_args+=(--prerelease) ;;
           esac
-          gh release create "${GITHUB_REF_NAME}" dist/* \
+          gh release create "${RELEASE_TAG}" --verify-tag dist/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "ACP Remote ${GITHUB_REF_NAME}" \
+            --title "ACP Remote ${RELEASE_TAG}" \
             --generate-notes \
             "${prerelease_args[@]}"

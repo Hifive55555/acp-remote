@@ -13,6 +13,8 @@ import {
   isAllowedNavigation,
   isHttpUrl,
 } from "./lib/security-policy.mjs";
+import { resolveLocale } from "./lib/locale.mjs";
+import { setLocale, t } from "./lib/i18n.mjs";
 import {
   validateProfile,
   validateId,
@@ -42,6 +44,10 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(__dirname);
+/** Packaged builds ship the icon as an extra resource; dev uses the repo asset. */
+const windowIcon = app.isPackaged
+  ? join(process.resourcesPath, "icon.png")
+  : join(projectRoot, "build", "icon.png");
 /** Vite dev server URL in development; absent in packaged builds. */
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || null;
 
@@ -51,6 +57,29 @@ let controller = null;
 let mainWindow = null;
 let updateManager = null;
 let draftStore = null;
+/** Interface locale resolved from the system language list at startup. */
+let appLocale = "en";
+
+/** System display languages in preference order (Electron, best effort). */
+function systemLanguages() {
+  const languages = [];
+  // ACP_REMOTE_LOCALE is an explicit development/testing override; it wins
+  // over the system list when it names a supported language.
+  if (process.env.ACP_REMOTE_LOCALE) languages.push(process.env.ACP_REMOTE_LOCALE);
+  try {
+    const preferred = app.getPreferredSystemLanguages();
+    if (Array.isArray(preferred)) languages.push(...preferred);
+  } catch {
+    /* not supported on every platform/version */
+  }
+  try {
+    const locale = app.getLocale();
+    if (locale) languages.push(locale);
+  } catch {
+    /* fall through to the default locale */
+  }
+  return [...new Set(languages.filter((value) => typeof value === "string" && value))];
+}
 
 function stateDir() {
   if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
@@ -99,6 +128,7 @@ function createWindow() {
     minHeight: 640,
     show: false,
     title: "ACP Remote",
+    icon: windowIcon,
     backgroundColor: "#f7f7f5",
     autoHideMenuBar: true,
     webPreferences: {
@@ -133,6 +163,12 @@ function createWindow() {
 }
 
 function registerIpc() {
+  // The renderer resolves the interface language from the system preferences
+  // before its first paint. A synchronous reply is fine here: it is a tiny
+  // startup read and avoids a flash of the wrong language.
+  ipcMain.on("app:systemLanguages", (event) => {
+    event.returnValue = systemLanguages();
+  });
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (_event, ...args) => {
       try {
@@ -144,12 +180,19 @@ function registerIpc() {
           typeof result.error === "string" &&
           !result.errorInfo
         ) {
-          return { ...result, errorInfo: classifyError(result.error, result.errorCode || null) };
+          return {
+            ...result,
+            errorInfo: classifyError(result.error, result.errorCode || null, appLocale),
+          };
         }
         return result;
       } catch (error) {
         const message = error?.message ? String(error.message) : String(error);
-        return { ok: false, error: message, errorInfo: classifyError(error, error?.code || null) };
+        return {
+          ok: false,
+          error: message,
+          errorInfo: classifyError(error, error?.code || null, appLocale),
+        };
       }
     });
   };
@@ -167,16 +210,16 @@ function registerIpc() {
   });
   handle("conversation:getMessages", (conversationId, options) =>
     controller.getConversationMessages(
-      validateId(conversationId, "会话 ID"),
+      validateId(conversationId, t("conversation ID")),
       validateConversationHistoryOptions(options),
     ),
   );
   handle("host:connect", (profile) => controller.connectProfile(validateProfile(profile)));
   handle("host:disconnect", (profileId) =>
-    controller.disconnect(validateOptionalId(profileId, "服务器 ID")),
+    controller.disconnect(validateOptionalId(profileId, t("server ID"))),
   );
   handle("host:refresh", (profileId) =>
-    controller.refreshHarnesses(validateOptionalId(profileId, "服务器 ID")),
+    controller.refreshHarnesses(validateOptionalId(profileId, t("server ID"))),
   );
   handle("conversation:create", (opts) =>
     controller.createConversation(validateCreateConversation(opts)),
@@ -193,12 +236,15 @@ function registerIpc() {
     const { conversationId, profileId } = validateSwitchHostPayload(payload);
     return controller.switchConversationHost(conversationId, profileId);
   });
+  handle("conversation:connect", (conversationId) =>
+    controller.connectSession(validateId(conversationId, t("conversation ID"))),
+  );
   handle("conversation:prompt", (payload) => {
-    const { conversationId, text } = validatePromptPayload(payload);
-    return controller.sendPrompt(conversationId, text);
+    const { conversationId, text, attachments } = validatePromptPayload(payload);
+    return controller.sendPrompt(conversationId, text, attachments);
   });
   handle("conversation:cancel", (conversationId) =>
-    controller.cancelTurn(validateId(conversationId, "会话 ID")),
+    controller.cancelTurn(validateId(conversationId, t("conversation ID"))),
   );
   handle("conversation:permission", (payload) => {
     const { conversationId, requestId, optionId } = validatePermissionPayload(payload);
@@ -213,7 +259,7 @@ function registerIpc() {
     return controller.setOption(conversationId, configId, value);
   });
   handle("conversation:delete", (conversationId) =>
-    controller.deleteConversation(validateId(conversationId, "会话 ID")),
+    controller.deleteConversation(validateId(conversationId, t("conversation ID"))),
   );
   handle("conversation:rename", (payload) => {
     const { conversationId, title } = validateRenamePayload(payload);
@@ -240,6 +286,24 @@ function registerIpc() {
     const { pluginId, sidebarId, action, input } = validatePluginActionPayload(payload, { kind: "sidebar" });
     return controller.pluginSidebarAction(pluginId, sidebarId, action, input);
   });
+  handle("plugin:connections", (payload) => {
+    const { pluginId, connectionId, input } = validatePluginViewPayload(payload, "connection");
+    return controller.renderPluginConnections(pluginId, connectionId, input);
+  });
+  handle("plugin:connectionAction", (payload) => {
+    const { pluginId, connectionId, action, input } = validatePluginActionPayload(payload, { kind: "connection" });
+    return controller.pluginConnectionAction(pluginId, connectionId, action, input);
+  });
+  handle("plugin:settings", (payload) => {
+    const { pluginId, settingsId, input } = validatePluginViewPayload(payload, "settings");
+    return controller.renderPluginSettings(pluginId, settingsId, input);
+  });
+  handle("plugin:settingsAction", (payload) => {
+    const { pluginId, settingsId, action, input } = validatePluginActionPayload(payload, {
+      kind: "settings",
+    });
+    return controller.pluginSettingsAction(pluginId, settingsId, action, input);
+  });
   handle("plugin:marketList", () => controller.listPluginMarket());
   handle("plugin:marketInstall", (payload) =>
     controller.installPluginFromMarket(validatePluginMarketPayload(payload)),
@@ -248,9 +312,9 @@ function registerIpc() {
     controller.updatePluginFromMarket(validatePluginMarketPayload(payload)),
   );
   handle("app:updateState", () => updateManager?.getState() ?? null);
-  handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: "更新服务不可用" });
-  handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: "更新服务不可用" });
-  handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: "更新服务不可用" });
+  handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: t("Update service unavailable") });
+  handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: t("Update service unavailable") });
+  handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: t("Update service unavailable") });
   handle("peer:scan", () => controller.scanPeers());
   handle("peer:beginPair", (input) =>
     controller.beginPeerPair(validatePeerPairPayload(input)),
@@ -259,20 +323,20 @@ function registerIpc() {
     controller.confirmPeerPair(validateConfirmPairPayload(input)),
   );
   handle("peer:approvePairing", (pairingId) =>
-    controller.approvePeerPairing(validateId(pairingId, "配对 ID")),
+    controller.approvePeerPairing(validateId(pairingId, t("pairing ID"))),
   );
   handle("peer:rejectPairing", (pairingId) =>
-    controller.rejectPeerPairing(validateId(pairingId, "配对 ID")),
+    controller.rejectPeerPairing(validateId(pairingId, t("pairing ID"))),
   );
-  handle("peer:connect", (peerId) => controller.connectPeer(validateId(peerId, "电脑 ID")));
-  handle("peer:disconnect", (peerId) => controller.disconnectPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:connect", (peerId) => controller.connectPeer(validateId(peerId, t("computer ID"))));
+  handle("peer:disconnect", (peerId) => controller.disconnectPeer(validateId(peerId, t("computer ID"))));
   handle("peer:disconnectIncoming", (peerId) =>
-    controller.disconnectIncomingPeer(validateId(peerId, "电脑 ID")),
+    controller.disconnectIncomingPeer(validateId(peerId, t("computer ID"))),
   );
   handle("peer:reconnectIncoming", (peerId) =>
-    controller.reconnectIncomingPeer(validateId(peerId, "电脑 ID")),
+    controller.reconnectIncomingPeer(validateId(peerId, t("computer ID"))),
   );
-  handle("peer:unpair", (peerId) => controller.unpairPeer(validateId(peerId, "电脑 ID")));
+  handle("peer:unpair", (peerId) => controller.unpairPeer(validateId(peerId, t("computer ID"))));
   handle("peer:setApprove", (payload) => {
     const { peerId, approve } = validatePeerApprovePayload(payload);
     return controller.setPeerApprove(peerId, approve);
@@ -286,7 +350,7 @@ function registerIpc() {
   handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: "选择本地工作区",
+      title: t("Choose a local workspace"),
       properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled ? null : result.filePaths[0] || null;
@@ -322,7 +386,7 @@ async function createUpdaterManager() {
 
 function fallbackAutoUpdater() {
   const unavailable = async () => {
-    throw new Error("electron-updater 不可用");
+    throw new Error(t("electron-updater is unavailable"));
   };
   return {
     on() {},
@@ -330,7 +394,7 @@ function fallbackAutoUpdater() {
     checkForUpdates: unavailable,
     downloadUpdate: unavailable,
     quitAndInstall() {
-      throw new Error("electron-updater 不可用");
+      throw new Error(t("electron-updater is unavailable"));
     },
   };
 }
@@ -362,6 +426,10 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    appLocale = resolveLocale(systemLanguages());
+    setLocale(appLocale);
+    // Local hosts and the plugin extension host inherit the resolved locale.
+    process.env.ACP_REMOTE_LOCALE = appLocale;
     mkdirSync(stateDir(), { recursive: true });
     installContentSecurityPolicy();
     let pluginSecretCodec = null;
@@ -388,6 +456,7 @@ if (!hasSingleInstanceLock) {
         : join(__dirname, "lib", "plugin-host.mjs"),
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
+      locale: appLocale,
     });
     draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     controller.on("state", (snapshot) => {

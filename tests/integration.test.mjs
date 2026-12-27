@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { writeMockHarness } from "./helpers.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { buildContentSecurityPolicy } from "../electron/lib/security-policy.mjs";
 
@@ -41,12 +41,13 @@ function isolateHome(t, prefix) {
 }
 
 test("integration: concurrent sendPrompt still emits streaming message events", { timeout: 60000 }, async (t) => {
-  const home = isolateHome(t, "acp-remote-int-home-");
-  writeMockHarness(home, { scenario: "basic", supportsOnlyA: true });
+  isolateHome(t, "acp-remote-int-home-");
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: true });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-int-state-"));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: HOST_SCRIPT,
+    officialPluginsDir,
   });
   controller.load();
   t.after(() => controller.dispose());
@@ -154,6 +155,7 @@ test(
   async (t) => {
   const state = {
     handlers: new Map(),
+    ipcOn: new Map(),
     appListeners: new Map(),
     windows: [],
     sent: [],
@@ -173,6 +175,8 @@ test(
       setName() {},
       getVersion() { return "0.1.0-beta.1"; },
       getPath() { return state.userData; },
+      getLocale() { return "en-US"; },
+      getPreferredSystemLanguages() { return ["en-US"]; },
       get isPackaged() { return false; },
       requestSingleInstanceLock() { state.locked = true; return true; },
       whenReady() { return Promise.resolve(); },
@@ -185,6 +189,7 @@ test(
     };
     export const ipcMain = {
       handle(channel, fn) { state.handlers.set(channel, fn); },
+      on(channel, fn) { state.ipcOn.set(channel, fn); },
     };
     export const session = {
       defaultSession: { webRequest: { onHeadersReceived(fn) { state.onHeaders = fn; } } },
@@ -321,6 +326,16 @@ test(
   assert.ok(invokeChannels.includes("conversation:getMessages"), "preload exposes the on-demand messages IPC");
   assert.ok(invokeChannels.includes("app:fonts"), "preload exposes the system fonts IPC");
   assert.ok(preload.includes("conversation-message"), "preload listens for message events");
+  assert.ok(
+    preload.includes('ipcRenderer.sendSync("app:systemLanguages")'),
+    "preload reads the system language list synchronously before first paint",
+  );
+  const localeHandler = state.ipcOn.get("app:systemLanguages");
+  assert.equal(typeof localeHandler, "function", "the locale sync channel has a main handler");
+  const localeEvent = { returnValue: null };
+  localeHandler(localeEvent);
+  assert.ok(Array.isArray(localeEvent.returnValue));
+  assert.ok(localeEvent.returnValue.includes("en-US"), "the mock system locale reaches the renderer");
   const listenChannels = [...preload.matchAll(/ipcRenderer\.on\("([^"]+)"/g)].map((m) => m[1]);
   const mainSource = readFileSync(
     fileURLToPath(new URL("../electron/main.mjs", import.meta.url)),

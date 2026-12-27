@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { t } from "./i18n.mjs";
 import { isPathInside, resolveWorkspacePath, shellInvocation, terminateProcessTree } from "./platform.mjs";
 
 const MAX_OUTPUT = 60_000;
@@ -114,11 +115,15 @@ export function buildShellEnv(sourceEnv = process.env) {
 
 function truncate(text) {
   if (text.length <= MAX_OUTPUT) return text;
-  return `${text.slice(0, MAX_OUTPUT)}\n…(输出已截断，共 ${text.length} 字符)`;
+  return `${text.slice(0, MAX_OUTPUT)}${t("\n…(output truncated; total length {length} characters)", {
+    length: text.length,
+  })}`;
 }
 
 function tooLargeReadError(size) {
-  return new Error(`文件过大（${size} 字节），只支持读取小于 2 MB 的文本文件`);
+  return new Error(
+    t("File too large ({size} bytes); only text files smaller than 2 MB can be read", { size }),
+  );
 }
 
 async function assertWithin(root, target, { allowRoot = false } = {}) {
@@ -134,14 +139,16 @@ async function assertWithin(root, target, { allowRoot = false } = {}) {
       // Compare resolved paths with the platform's own path rules so drive
       // letters and case differences on Windows are handled correctly.
       if (!isPathInside(realRoot, full, { platform })) {
-        throw new Error("路径通过符号链接超出了工作区范围");
+        throw new Error(t("Path escapes the workspace through a symlink"));
       }
-      if (relative(realRoot, full) === "" && !allowRoot) throw new Error("路径不能是工作区根目录");
+      if (relative(realRoot, full) === "" && !allowRoot) {
+        throw new Error(t("Path cannot be the workspace root"));
+      }
       return target;
     } catch (error) {
       if (error && error.code !== "ENOENT") throw error;
       const parent = dirname(probe);
-      if (parent === probe) throw new Error("无法解析路径");
+      if (parent === probe) throw new Error(t("Unable to resolve path"));
       tail.unshift(probe.slice(parent.length + 1) || ".");
       probe = parent;
     }
@@ -162,12 +169,12 @@ async function openWithin(workspace, target) {
     const realRoot = await realpath(workspace);
     const realTarget = await realpath(target);
     if (!isPathInside(realRoot, realTarget, { platform: process.platform })) {
-      throw new Error("路径通过符号链接超出了工作区范围");
+      throw new Error(t("Path escapes the workspace through a symlink"));
     }
     const [fdInfo, pathInfo] = await Promise.all([handle.stat(), stat(realTarget)]);
     // Compare identity when the platform reports a usable inode number.
     if (fdInfo.ino && pathInfo.ino && (fdInfo.ino !== pathInfo.ino || fdInfo.dev !== pathInfo.dev)) {
-      throw new Error("路径在校验期间发生了变化，请重试");
+      throw new Error(t("The path changed during validation; please try again"));
     }
     return handle;
   } catch (error) {
@@ -217,7 +224,13 @@ export function runShellOnA({ workspace, command, timeoutMs, platform = process.
       // Windows) before reporting.
       const reportTimeout = () =>
         resolvePromise({
-          text: truncate(`命令超时（${limit} ms）\n--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}`),
+          text: truncate(
+            t("Command timed out ({limit} ms)\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}", {
+              limit,
+              stdout,
+              stderr,
+            }),
+          ),
           isError: true,
         });
       void terminateProcessTree(child, { platform }).then(reportTimeout, reportTimeout);
@@ -234,7 +247,13 @@ export function runShellOnA({ workspace, command, timeoutMs, platform = process.
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolvePromise({ text: `无法在电脑 A 上启动 ${shell.file}: ${error.message}`, isError: true });
+      resolvePromise({
+        text: t("Unable to start {file} on computer A: {error}", {
+          file: shell.file,
+          error: error.message,
+        }),
+        isError: true,
+      });
     });
     child.on("close", (code, signal) => {
       if (settled) return;
@@ -264,7 +283,7 @@ export async function readFileOnA({ workspace, path, offset, limit }) {
     if (Number.isFinite(Number(limit)) && Number(limit) > 0) end = Math.min(lines.length, start + Math.floor(Number(limit)) - 1);
     const slice = lines.slice(start - 1, end);
     const body = slice.map((line, index) => `${start + index}: ${line}`).join("\n");
-    return { text: body || "(空文件)", isError: false };
+    return { text: body || t("(empty file)"), isError: false };
   } finally {
     await handle.close().catch(() => {});
   }
@@ -295,13 +314,13 @@ async function resolveWriteTarget(workspace, target) {
     real = resolve(dirname(target), linkTarget);
     const realRoot = await realpath(workspace);
     if (!isPathInside(realRoot, real, { platform: process.platform }) || real === realRoot) {
-      throw new Error("路径通过符号链接超出了工作区范围");
+      throw new Error(t("Path escapes the workspace through a symlink"));
     }
     return real;
   }
   const realRoot = await realpath(workspace);
   if (!isPathInside(realRoot, real, { platform: process.platform })) {
-    throw new Error("路径通过符号链接超出了工作区范围");
+    throw new Error(t("Path escapes the workspace through a symlink"));
   }
   return real;
 }
@@ -352,9 +371,13 @@ async function atomicWriteFile(workspace, target, content) {
 }
 
 export async function writeFileOnA({ workspace, path, content }) {
-  if (typeof content !== "string") throw new Error("content 必须是字符串");
+  if (typeof content !== "string") throw new Error(t("content must be a string"));
   if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
-    throw new Error(`文件过大（${Buffer.byteLength(content, "utf8")} 字节），最多写入 8 MB`);
+    throw new Error(
+      t("File too large ({size} bytes); at most 8 MB can be written", {
+        size: Buffer.byteLength(content, "utf8"),
+      }),
+    );
   }
   const target = resolveWorkspacePath(workspace, path);
   await assertWithin(workspace, target);
@@ -364,7 +387,13 @@ export async function writeFileOnA({ workspace, path, content }) {
   const writeTarget = await resolveWriteTarget(workspace, target);
   await assertWithin(workspace, writeTarget);
   await atomicWriteFile(workspace, writeTarget, content);
-  return { text: `已写入电脑 A 上的文件: ${path} (${content.length} 字符)`, isError: false };
+  return {
+    text: t("Wrote file on computer A: {path} ({length} characters)", {
+      path,
+      length: content.length,
+    }),
+    isError: false,
+  };
 }
 
 export async function listDirOnA({ workspace, path }) {
@@ -378,16 +407,19 @@ export async function listDirOnA({ workspace, path }) {
   const shown = truncated ? lines.slice(0, MAX_LIST_ENTRIES) : lines;
   let text = shown.join("\n");
   if (truncated) {
-    text += `\n…（还有 ${lines.length - MAX_LIST_ENTRIES} 个条目未显示，共 ${lines.length} 个）`;
+    text += t("\n… ({remaining} more entries not shown; {total} total)", {
+      remaining: lines.length - MAX_LIST_ENTRIES,
+      total: lines.length,
+    });
   }
-  return { text: text || "(空目录)", isError: false };
+  return { text: text || t("(empty directory)"), isError: false };
 }
 
 /** Dispatch a Host -> client RPC for a bridged conversation workspace. */
 export async function handleBridgeRpc(method, params, workspaceForBridge) {
-  if (!method || typeof method !== "string") throw new Error("无效的桥接请求");
+  if (!method || typeof method !== "string") throw new Error(t("Invalid bridge request"));
   const workspace = workspaceForBridge(params?.bridgeId);
-  if (!workspace) throw new Error("桥接工作区未找到（会话可能已关闭）");
+  if (!workspace) throw new Error(t("Bridge workspace not found (the conversation may be closed)"));
   switch (method) {
     case "bridge.shell":
       return runShellOnA({ workspace, command: params.command, timeoutMs: params.timeoutMs });
@@ -398,6 +430,6 @@ export async function handleBridgeRpc(method, params, workspaceForBridge) {
     case "bridge.listDir":
       return listDirOnA({ workspace, path: params.path });
     default:
-      throw new Error(`未知的桥接方法: ${method}`);
+      throw new Error(t("Unknown bridge method: {method}", { method }));
   }
 }
