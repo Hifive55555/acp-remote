@@ -15,6 +15,10 @@ import {
   validatePluginManifest,
 } from "../electron/lib/plugins.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
+import {
+  validatePluginActionPayload,
+  validatePluginViewPayload,
+} from "../electron/lib/ipc-input.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
@@ -542,4 +546,373 @@ test("session-title plugin renames default conversations but never user-renamed 
   const blocked = await controller.renameConversationByPlugin("test.session-title", created.id, "插件标题");
   assert.equal(blocked.ok, false);
   assert.equal(controller.findConversation(created.id).title, "我的标题");
+});
+
+test("plugin manager exposes desktop pets and forwards render/action", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugins-pets-"));
+  const userDir = join(stateDir, "plugins");
+  writePlugin(
+    userDir,
+    "pets",
+    { id: "user.pets", name: "Pets", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        ctx.pets.register({
+          id: "mochi",
+          title: "Mochi",
+          description: "测试桌宠",
+          render: (input) => ({
+            title: "Mochi",
+            emoji: "🐱",
+            speech: "render:" + JSON.stringify(input),
+            actions: [{ id: "pat", label: "摸摸" }, { id: "feed", label: "喂食" }],
+          }),
+          action: async (action, input) => ({ ok: true, echo: { action, input } }),
+        });
+        ctx.pets.register({
+          id: "silent",
+          render: () => ({ hidden: false }),
+          action: async () => {},
+        });
+        ctx.pets.register({
+          id: "ghost",
+          render: () => ({ hidden: true }),
+        });
+        const off = ctx.pets.register({ id: "temp", render: () => ({}) });
+        off();
+      }
+    `,
+  );
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0",
+  });
+  manager.load();
+  await manager.waitReady();
+  assert.deepEqual(
+    manager.list().find((item) => item.id === "user.pets").pets,
+    [],
+    "disabled plugins have no pet metadata",
+  );
+
+  const enabled = await manager.setEnabled("user.pets", true);
+  assert.equal(enabled.ok, true, enabled.error);
+  const plugin = manager.list().find((item) => item.id === "user.pets");
+  assert.equal(plugin.status, "active");
+  assert.deepEqual(
+    plugin.pets,
+    [
+      { id: "mochi", title: "Mochi", description: "测试桌宠" },
+      { id: "silent", title: "silent", description: "" },
+      { id: "ghost", title: "ghost", description: "" },
+    ],
+    "registered pets appear in plugin metadata; unregistered and duplicate entries do not",
+  );
+
+  const view = await manager.renderPet("user.pets", "mochi", {});
+  assert.equal(view.ok, true, view.error);
+  assert.equal(view.view.title, "Mochi");
+  assert.equal(view.view.emoji, "🐱");
+  assert.equal(view.view.speech, "render:{}");
+  assert.deepEqual(view.view.actions, [
+    { id: "pat", label: "摸摸" },
+    { id: "feed", label: "喂食" },
+  ]);
+
+  const viewWithInput = await manager.renderPet("user.pets", "mochi", { foo: "bar" });
+  assert.equal(viewWithInput.ok, true, viewWithInput.error);
+  assert.equal(viewWithInput.view.speech, 'render:{"foo":"bar"}');
+
+  const ghostView = await manager.renderPet("user.pets", "ghost", {});
+  assert.equal(ghostView.ok, true, ghostView.error);
+  assert.deepEqual(ghostView.view, { hidden: true });
+
+  const buttonAction = await manager.petAction(
+    "user.pets",
+    "mochi",
+    { type: "action", id: "pat" },
+    {},
+  );
+  assert.equal(buttonAction.ok, true, buttonAction.error);
+  assert.deepEqual(buttonAction.echo, {
+    action: { type: "action", id: "pat" },
+    input: {},
+  });
+
+  const petClick = await manager.petAction(
+    "user.pets",
+    "mochi",
+    { type: "pet", id: "pet" },
+    {},
+  );
+  assert.equal(petClick.ok, true, petClick.error);
+  assert.deepEqual(petClick.echo, {
+    action: { type: "pet", id: "pet" },
+    input: {},
+  });
+
+  // Optional actions that return nothing are tolerated.
+  const silentAction = await manager.petAction(
+    "user.pets",
+    "silent",
+    { type: "pet", id: "pet" },
+    {},
+  );
+  assert.deepEqual(silentAction, { ok: true });
+
+  const unsupported = await manager.petAction(
+    "user.pets",
+    "ghost",
+    { type: "pet", id: "pet" },
+    {},
+  );
+  assert.equal(unsupported.ok, false);
+  assert.match(unsupported.error, /桌宠/);
+
+  const missingPet = await manager.renderPet("user.pets", "nope", {});
+  assert.equal(missingPet.ok, false);
+  assert.match(missingPet.error, /桌宠不存在/);
+
+  const missingPlugin = await manager.renderPet("user.unknown", "mochi", {});
+  assert.equal(missingPlugin.ok, false);
+  assert.match(missingPlugin.error, /插件不存在/);
+
+  const disabled = await manager.setEnabled("user.pets", false);
+  assert.equal(disabled.ok, true, disabled.error);
+  const afterDisable = manager.list().find((item) => item.id === "user.pets");
+  assert.deepEqual(afterDisable.pets, [], "disabling a plugin clears its pet metadata");
+  const afterDisableRender = await manager.renderPet("user.pets", "mochi", {});
+  assert.equal(afterDisableRender.ok, false);
+  assert.match(afterDisableRender.error, /未启用/);
+  manager.dispose();
+});
+
+test("invalid desktop pet contributions fail activation and the per-plugin cap holds", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugins-pets-invalid-"));
+  const userDir = join(stateDir, "plugins");
+  writePlugin(
+    userDir,
+    "dup-pet",
+    { id: "user.dup-pet", name: "Duplicate pet", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        ctx.pets.register({ id: "same", render: () => ({ emoji: "🐱" }) });
+        ctx.pets.register({ id: "same", render: () => ({ emoji: "🐶" }) });
+      }
+    `,
+  );
+  writePlugin(
+    userDir,
+    "nine-pets",
+    { id: "user.nine-pets", name: "Too many pets", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        for (let index = 0; index < 9; index += 1) {
+          ctx.pets.register({ id: "pet-" + index, render: () => ({}) });
+        }
+      }
+    `,
+  );
+  writePlugin(
+    userDir,
+    "eight-pets",
+    { id: "user.eight-pets", name: "Max pets", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        for (let index = 0; index < 8; index += 1) {
+          ctx.pets.register({ id: "pet-" + index, render: () => ({}) });
+        }
+      }
+    `,
+  );
+  writePlugin(
+    userDir,
+    "no-render-pet",
+    { id: "user.no-render-pet", name: "No render", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        ctx.pets.register({ id: "broken" });
+      }
+    `,
+  );
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0",
+  });
+  manager.load();
+  await manager.waitReady();
+
+  const eight = await manager.setEnabled("user.eight-pets", true);
+  assert.equal(eight.ok, true, eight.error);
+  const eightPlugin = manager.list().find((item) => item.id === "user.eight-pets");
+  assert.equal(eightPlugin.status, "active");
+  assert.equal(eightPlugin.pets.length, 8);
+  assert.deepEqual(
+    eightPlugin.pets.map((pet) => pet.id),
+    ["pet-0", "pet-1", "pet-2", "pet-3", "pet-4", "pet-5", "pet-6", "pet-7"],
+  );
+
+  const nine = await manager.setEnabled("user.nine-pets", true);
+  assert.equal(nine.ok, true, nine.error);
+  const ninePlugin = manager.list().find((item) => item.id === "user.nine-pets");
+  assert.equal(ninePlugin.status, "failed");
+  assert.match(ninePlugin.error, /桌宠/);
+  assert.deepEqual(ninePlugin.pets, []);
+
+  const dup = await manager.setEnabled("user.dup-pet", true);
+  assert.equal(dup.ok, true, dup.error);
+  const dupPlugin = manager.list().find((item) => item.id === "user.dup-pet");
+  assert.equal(dupPlugin.status, "failed");
+  assert.match(dupPlugin.error, /桌宠 id 重复/);
+  assert.deepEqual(dupPlugin.pets, []);
+
+  const noRender = await manager.setEnabled("user.no-render-pet", true);
+  assert.equal(noRender.ok, true, noRender.error);
+  const noRenderPlugin = manager.list().find((item) => item.id === "user.no-render-pet");
+  assert.equal(noRenderPlugin.status, "failed");
+  assert.match(noRenderPlugin.error, /render/);
+  assert.deepEqual(noRenderPlugin.pets, []);
+  manager.dispose();
+});
+
+test("controller proxies desktop pet render/action and exposes pets in snapshots", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-controller-pets-"));
+  writePlugin(
+    join(stateDir, "plugins"),
+    "controller-pets",
+    { id: "user.pet-controller", name: "Controller pet", version: "0.1.0", apiVersion: 1 },
+    `
+      export default function activate(ctx) {
+        ctx.pets.register({
+          id: "mochi",
+          title: "Mochi",
+          description: "控制器代理测试",
+          render: () => ({ title: "Mochi", emoji: "🐱", speech: "hi" }),
+          action: async (action) => ({ ok: true, seen: action }),
+        });
+      }
+    `,
+  );
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const enabled = await controller.setPluginEnabled("user.pet-controller", true);
+  assert.equal(enabled.ok, true, enabled.error);
+
+  const rendererSnapshot = controller.getRendererSnapshot();
+  const rendererPlugin = rendererSnapshot.plugins.find((item) => item.id === "user.pet-controller");
+  assert.deepEqual(rendererPlugin.pets, [
+    { id: "mochi", title: "Mochi", description: "控制器代理测试" },
+  ]);
+  const fullSnapshot = controller.getSnapshot();
+  assert.deepEqual(
+    fullSnapshot.plugins.find((item) => item.id === "user.pet-controller").pets,
+    rendererPlugin.pets,
+  );
+
+  const view = await controller.renderPluginPet("user.pet-controller", "mochi", {});
+  assert.equal(view.ok, true, view.error);
+  assert.equal(view.view.emoji, "🐱");
+  assert.equal(view.view.speech, "hi");
+
+  const action = await controller.pluginPetAction(
+    "user.pet-controller",
+    "mochi",
+    { type: "action", id: "pat" },
+    {},
+  );
+  assert.deepEqual(action, { ok: true, seen: { type: "action", id: "pat" } });
+  // Controller also exposes the PluginManager-style names.
+  const aliasView = await controller.renderPet("user.pet-controller", "mochi", {});
+  assert.equal(aliasView.ok, true, aliasView.error);
+  assert.equal(aliasView.view.speech, "hi");
+  const aliasAction = await controller.petAction(
+    "user.pet-controller",
+    "mochi",
+    { type: "pet", id: "pet" },
+    {},
+  );
+  assert.deepEqual(aliasAction, { ok: true, seen: { type: "pet", id: "pet" } });
+
+  const disabled = await controller.setPluginEnabled("user.pet-controller", false);
+  assert.equal(disabled.ok, true, disabled.error);
+  assert.deepEqual(
+    controller.getRendererSnapshot().plugins.find((item) => item.id === "user.pet-controller").pets,
+    [],
+  );
+});
+
+test("pet IPC payloads validate petId, action and bounded input", () => {
+  assert.deepEqual(
+    validatePluginViewPayload({ pluginId: "user.pets", petId: "mochi", input: { a: 1 } }, "pet"),
+    { pluginId: "user.pets", petId: "mochi", input: { a: 1 } },
+  );
+  assert.deepEqual(validatePluginViewPayload({ pluginId: "user.pets", petId: "mochi" }, "pet"), {
+    pluginId: "user.pets",
+    petId: "mochi",
+    input: undefined,
+  });
+  assert.deepEqual(
+    validatePluginActionPayload(
+      { pluginId: "user.pets", petId: "mochi", action: { type: "pet", id: "pet" }, input: {} },
+      { kind: "pet" },
+    ),
+    {
+      pluginId: "user.pets",
+      petId: "mochi",
+      action: { type: "pet", id: "pet" },
+      input: {},
+    },
+  );
+
+  // A panel id alone is not a pet id.
+  assert.throws(
+    () => validatePluginViewPayload({ pluginId: "user.pets", panelId: "mochi" }, "pet"),
+    /桌宠 ID/,
+  );
+  assert.throws(
+    () => validatePluginViewPayload({ pluginId: "user.pets", petId: "" }, "pet"),
+    /不能为空/,
+  );
+  assert.throws(
+    () => validatePluginViewPayload({ petId: "mochi" }, "pet"),
+    /插件 ID/,
+  );
+  assert.throws(
+    () =>
+      validatePluginActionPayload(
+        { pluginId: "user.pets", petId: "mochi", action: "pat" },
+        { kind: "pet" },
+      ),
+    /无效的参数：action/,
+  );
+  assert.throws(
+    () =>
+      validatePluginViewPayload(
+        { pluginId: "user.pets", petId: "mochi", input: "nope" },
+        "pet",
+      ),
+    /无效的参数：input/,
+  );
+  assert.throws(
+    () =>
+      validatePluginViewPayload(
+        { pluginId: "user.pets", petId: "mochi", input: { blob: "x".repeat(300_000) } },
+        "pet",
+      ),
+    /参数过大：input/,
+  );
+  assert.throws(
+    () => validatePluginViewPayload({ pluginId: "user.pets", petId: "mochi" }, "bogus"),
+    /未知的插件页面类型/,
+  );
 });

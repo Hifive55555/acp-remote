@@ -12,6 +12,7 @@ import type {
   PluginConnectionView,
   PluginConversationFormView,
   PluginPanelView,
+  PluginPetView,
   PluginSidebarContext,
   PluginSidebarView,
   PromptAttachment,
@@ -102,6 +103,17 @@ export type AcpRemoteBridge = {
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
+  renderPluginPet(
+    pluginId: string,
+    petId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginPetView }>;
+  pluginPetAction(
+    pluginId: string,
+    petId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
   renderPluginConnections(
     pluginId: string,
     connectionId: string,
@@ -189,6 +201,7 @@ const DEMO_IMAGE_BASE64 =
 /** Demo snapshot for browser preview (vite dev in a plain browser). */
 export function createDemoBridge(): AcpRemoteBridge {
   let snapshot: AppSnapshot;
+  let demoPetPats = 0;
   const listeners = new Set<(s: AppSnapshot) => void>();
   const emit = () => listeners.forEach((listener) => listener(snapshot));
   const now = new Date().toISOString();
@@ -505,6 +518,24 @@ export function createDemoBridge(): AcpRemoteBridge {
         ],
         sidebar: [{ id: "quota", title: t("Quota Commons"), description: t("Today's usage and personal limits") }],
         settings: [{ id: "credentials", title: t("Sign-in credentials"), description: t("Configure your Quota Commons sign-in credentials") }],
+        valid: true,
+        status: "active",
+        error: null,
+      },
+      {
+        id: "official.desktop-pet",
+        name: t("Desktop pet"),
+        version: "0.1.0",
+        description: t("A small floating desktop pet contributed by a plugin."),
+        source: "official",
+        dir: "/opt/acp-remote/plugins/official-desktop-pet",
+        apiVersion: 1,
+        permissions: [],
+        enabled: true,
+        panels: [],
+        sidebar: [],
+        pets: [{ id: "mochi", title: t("Mochi"), description: t("A demo desktop pet") }],
+        settings: [],
         valid: true,
         status: "active",
         error: null,
@@ -1221,6 +1252,28 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pluginSidebarAction: async () => ({ ok: true }),
+    renderPluginPet: async (pluginId, petId) => {
+      if (pluginId === "official.desktop-pet" && petId === "mochi") {
+        return {
+          ok: true,
+          view: {
+            title: t("Mochi"),
+            emoji: "🐱",
+            speech:
+              demoPetPats > 0
+                ? t("Purr… {count} pats so far. Drag me anywhere!", { count: demoPetPats })
+                : t("Hi! I'm a demo desktop pet. Pat me or drag me around."),
+            accent: "#e7935b",
+            actions: [{ id: "pat", label: t("Pat") }],
+          },
+        };
+      }
+      return { ok: true, view: { title: t("Desktop pet"), emoji: "🐾" } };
+    },
+    pluginPetAction: async (pluginId, petId) => {
+      if (pluginId === "official.desktop-pet" && petId === "mochi") demoPetPats += 1;
+      return { ok: true };
+    },
     renderPluginConnections: async () => ({ ok: true, view: { items: [] } }),
     pluginConnectionAction: async () => ({ ok: true }),
     listPluginMarket: async () => {

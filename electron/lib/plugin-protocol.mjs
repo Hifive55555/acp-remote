@@ -4,6 +4,11 @@
 
 export const PLUGIN_API_VERSION = 1;
 
+// Per-plugin desktop pet contributions (`ctx.pets.register`). Pets are
+// declarative floating widgets rendered by the core; the limit matches the
+// per-plugin cap used by theme packs.
+export const MAX_PLUGIN_PETS = 8;
+
 // Harness contribution limits shared by the plugin manager and the extension
 // host. Keep these in sync with host/host.mjs and docs/protocol.md.
 export const MAX_PLUGIN_HARNESSES = 32;

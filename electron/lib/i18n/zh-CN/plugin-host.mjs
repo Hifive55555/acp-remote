@@ -45,9 +45,11 @@ export default {
   "Plugin host is shutting down": "插件宿主正在关闭",
   Panel: "面板",
   "Sidebar component": "侧栏组件",
+  "Desktop pet": "桌宠",
   "Settings page": "设置页",
   "Connection bar component": "连接栏组件",
   Contribution: "贡献",
+  "Too many pets in one plugin (max {max})": "单个插件的桌宠过多（最多 {max} 个）",
 
   // Theme contributions
   "ctx.themes.register requires a plain object": "ctx.themes.register 需要一个普通对象",

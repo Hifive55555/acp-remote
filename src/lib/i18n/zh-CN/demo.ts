@@ -165,6 +165,14 @@ const messages: Record<string, string> = {
     "配置额度公社的登录凭据。演示模式不会连接真实网关。",
   "The password is stored in the local plugin secret store and is never written to conversations, config, or logs.":
     "密码保存在本机插件密钥存储中，不会写入会话、配置或日志。",
+  "A small floating desktop pet contributed by a plugin.": "由插件贡献的悬浮桌宠。",
+  Mochi: "麻薯",
+  "A demo desktop pet": "演示桌宠",
+  "Purr… {count} pats so far. Drag me anywhere!":
+    "呼噜… 已经被摸 {count} 次了，可以把我拖到任意位置。",
+  "Hi! I'm a demo desktop pet. Pat me or drag me around.":
+    "你好！我是演示桌宠，可以摸摸我，也可以拖着我走。",
+  Pat: "摸摸",
   "Save and sign in": "保存并登录",
   "Service URL": "服务地址",
   "Login name": "登录名",

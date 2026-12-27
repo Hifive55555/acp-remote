@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
   HARNESS_ID_RE,
+  MAX_PLUGIN_PETS,
   PLUGIN_EVENTS,
 } from "./plugin-protocol.mjs";
 import {
@@ -252,6 +253,7 @@ const CONTRIBUTION_KINDS = Object.freeze({
   sidebar: "Sidebar component",
   settings: "Settings page",
   connections: "Connection bar component",
+  pets: "Desktop pet",
 });
 
 function contributionKindLabel(kind) {
@@ -425,6 +427,14 @@ function makeContext(state) {
     sidebar: Object.freeze({
       register: (contribution) => registerContribution("sidebar", contribution),
     }),
+    pets: Object.freeze({
+      register: (contribution) => {
+        if (state.pets.size >= MAX_PLUGIN_PETS) {
+          throw new Error(t("Too many pets in one plugin (max {max})", { max: MAX_PLUGIN_PETS }));
+        }
+        return registerContribution("pets", contribution);
+      },
+    }),
     connections: Object.freeze({
       register: (contribution) => registerContribution("connections", contribution),
     }),
@@ -457,6 +467,7 @@ async function disposeState(state) {
   state.handlers.clear();
   state.panels.clear();
   state.sidebar.clear();
+  state.pets.clear();
   state.connections.clear();
   state.settings.clear();
   state.harnesses.clear();
@@ -477,6 +488,7 @@ async function loadPlugin(entry) {
     handlers: new Map(),
     panels: new Map(),
     sidebar: new Map(),
+    pets: new Map(),
     connections: new Map(),
     settings: new Map(),
     harnesses: new Map(),
@@ -528,6 +540,7 @@ async function handleInit(msg) {
         ok: true,
         panels: loaded ? summarize(loaded.panels) : [],
         sidebar: loaded ? summarize(loaded.sidebar) : [],
+        pets: loaded ? summarize(loaded.pets) : [],
         connections: loaded ? summarize(loaded.connections) : [],
         settings: loaded ? summarize(loaded.settings) : [],
         harnesses: loaded ? [...loaded.harnesses.values()] : [],
@@ -553,27 +566,33 @@ async function handleRequest(msg) {
     const kind =
       msg.method === "sidebar.render" || msg.method === "sidebar.action"
         ? "sidebar"
-        : msg.method === "connections.render" || msg.method === "connections.action"
-          ? "connections"
-          : msg.method === "settings.render" || msg.method === "settings.action"
-            ? "settings"
-            : "panels";
+        : msg.method === "pet.render" || msg.method === "pet.action"
+          ? "pets"
+          : msg.method === "connections.render" || msg.method === "connections.action"
+            ? "connections"
+            : msg.method === "settings.render" || msg.method === "settings.action"
+              ? "settings"
+              : "panels";
     const itemId =
       kind === "sidebar"
         ? typeof payload.sidebarId === "string" && payload.sidebarId
           ? payload.sidebarId
           : "default"
-        : kind === "connections"
-          ? typeof payload.connectionId === "string" && payload.connectionId
-            ? payload.connectionId
+        : kind === "pets"
+          ? typeof payload.petId === "string" && payload.petId
+            ? payload.petId
             : "default"
-          : kind === "settings"
-            ? typeof payload.settingsId === "string" && payload.settingsId
-              ? payload.settingsId
+          : kind === "connections"
+            ? typeof payload.connectionId === "string" && payload.connectionId
+              ? payload.connectionId
               : "default"
-            : typeof payload.panelId === "string" && payload.panelId
-              ? payload.panelId
-              : "default";
+            : kind === "settings"
+              ? typeof payload.settingsId === "string" && payload.settingsId
+                ? payload.settingsId
+                : "default"
+              : typeof payload.panelId === "string" && payload.panelId
+                ? payload.panelId
+                : "default";
     const state = plugins.get(pluginId);
     if (!state || !state.active) {
       throw new Error(t("Plugin is not running: {pluginId}", { pluginId }));
@@ -589,6 +608,7 @@ async function handleRequest(msg) {
     if (
       msg.method === "panel.render" ||
       msg.method === "sidebar.render" ||
+      msg.method === "pet.render" ||
       msg.method === "connections.render" ||
       msg.method === "settings.render"
     ) {
@@ -596,6 +616,7 @@ async function handleRequest(msg) {
     } else if (
       msg.method === "panel.action" ||
       msg.method === "sidebar.action" ||
+      msg.method === "pet.action" ||
       msg.method === "connections.action" ||
       msg.method === "settings.action"
     ) {
