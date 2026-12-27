@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { MAX_PLUGIN_HARNESSES } from "../electron/lib/plugin-protocol.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const hostScript = join(here, "..", "host", "host.mjs");
@@ -362,7 +363,7 @@ test("harness discovery caches hello results and refreshes on harness.list", { t
 test("plugin harness registry count is capped with a warning", { timeout: 30000 }, async (t) => {
   const { home } = makeHome(t, []);
   const harnessFile = join(home, ".acp-remote", "plugin-harnesses.json");
-  const many = Array.from({ length: 40 }, (_, i) => ({
+  const many = Array.from({ length: MAX_PLUGIN_HARNESSES + 8 }, (_, i) => ({
     pluginId: "test.many",
     pluginVersion: "1.0.0",
     harness: {
@@ -378,8 +379,12 @@ test("plugin harness registry count is capped with a warning", { timeout: 30000 
   const host = startHost(t, { home });
   const listed = await host.request("harness.list", {});
   const pluginHarnesses = listed.harnesses.filter((h) => h.source === "plugin");
-  assert.ok(pluginHarnesses.length <= 16);
-  assert.ok(listed.warnings.some((warning) => /插件 Harness 注册表超过 16/.test(warning)));
+  assert.ok(pluginHarnesses.length <= MAX_PLUGIN_HARNESSES);
+  assert.ok(
+    listed.warnings.some((warning) =>
+      new RegExp(`插件 Harness 注册表超过 ${MAX_PLUGIN_HARNESSES}`).test(warning),
+    ),
+  );
 });
 
 test("mount.remove validates the path, tolerates not-mounted dirs, and does not mkdir", { timeout: 30000, skip: process.platform === "win32" }, async (t) => {

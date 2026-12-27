@@ -6,7 +6,7 @@ export const PLUGIN_API_VERSION = 1;
 
 // Harness contribution limits shared by the plugin manager and the extension
 // host. Keep these in sync with host/host.mjs and docs/protocol.md.
-export const MAX_PLUGIN_HARNESSES = 16;
+export const MAX_PLUGIN_HARNESSES = 32;
 export const MAX_PLUGIN_HARNESS_FILES = 16;
 export const MAX_PLUGIN_HARNESS_FILE_BYTES = 1_048_576;
 export const MAX_PLUGIN_HARNESS_TOTAL_BYTES = 8_388_608;

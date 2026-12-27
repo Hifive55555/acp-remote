@@ -296,7 +296,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **result**：`{harnesses, warnings}`，与 `hello` 中的同名字段一致。
 - **缓存**：Host 缓存 Harness 探测结果（PATH 查找 + `--version`，TTL 60 秒）和 `sshfs`/`fusermount` 探测。`hello` 与 `session.create` 复用缓存；`harness.list` 总是重新探测（会清空工具探测缓存），因此客户端点击“刷新 Harness”能看到新安装或修改过的 Harness，也能看到刚通过 `harness.sync` 部署的插件 Harness。`harness.sync` 成功后会直接清空 Harness 发现缓存。
 - **数量上限与容错**：
-  - 插件 Harness 注册表（`~/.acp-remote/plugin-harnesses.json`）最多读取 16 项；解析失败、条目无效、与注册表中已有条目的 `id`/`kind` 冲突、适配器入口文件缺失或缺少命令的项会被跳过并写入 `warnings`。Host 0.5.0 不再读取 `~/.acp-remote/harnesses.json`，也没有内置 Harness。
+  - 插件 Harness 注册表（`~/.acp-remote/plugin-harnesses.json`）最多读取 32 项；解析失败、条目无效、与注册表中已有条目的 `id`/`kind` 冲突、适配器入口文件缺失或缺少命令的项会被跳过并写入 `warnings`。Host 0.5.0 不再读取 `~/.acp-remote/harnesses.json`，也没有内置 Harness。
 - **发现顺序**：只读取插件 Harness 注册表，按注册表顺序返回；同一注册表内出现重复 `id` 或 `kind` 时，后出现的项被跳过并告警。
 - **harness 项字段**：
 
@@ -311,7 +311,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `available` | 是否找到可执行文件/适配器入口可用；`false` 时 `error` 给出原因（如 `未找到命令 dsh`）。插件适配器入口缺失时该项在发现阶段被跳过，而不是以 `available: false` 出现。 |
 | `version` | 版本字符串，可能为 `null`。插件 Harness 声明 `version` 时优先使用；适配器型未声明时用 `node <入口> ...versionArgs` 探测（没有 `versionArgs` 则为 `null`）；命令型用 `versionArgs`（默认 `["--version"]`）探测，`--version` 不可用时回退读取已安装包的 `package.json` 版本。 |
 | `env` | 插件 Harness 可能带：附加环境变量。键必须是标识符形式（`[A-Za-z_][A-Za-z0-9_]*`），值只接受字符串/数字/布尔并统一转成字符串；其它条目被忽略，最多 100 项。插件 Harness 写入注册表的 `env` 为明文，不应包含密钥。 |
-| `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）。插件 Harness 取 `onlyA` 策略是否存在（`Boolean(onlyA)`，官方 `official.harness-dsh` 为 `true`，`codex` / `claude` / `antigravity` 为 `false`）。 |
+| `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）。插件 Harness 取 `onlyA` 策略是否存在（`Boolean(onlyA)`，官方 `official.harness-dsh` 为 `true`，其余官方 Harness 插件均为 `false`）。 |
 | `onlyA` | 仅插件 Harness 可能带：`{ args: string[], env?: object }`；仅当 `session.create` 的 `envAllow === "A"` 时由 Host **先展开 `args` 中的 `$HOME` / `${HOME}`** 再追加，并合并 `env`。插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`。 |
 | `secrets` | 仅插件 Harness 可能带：`{ ENV名: 插件密钥key }` 映射。Host 只保存映射名，不含密钥值；客户端在 `session.create` 前解析为 `env` 发送。旧客户端忽略该字段，不会注入对应环境变量。 |
 | `pluginId` | 仅插件 Harness：贡献该 Harness 的插件 id。 |
@@ -324,7 +324,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 客户端把当前所有已启用插件的 Harness 贡献**全量**同步到 Host，由 Host 部署适配器文件与注册表。控制器在 `hello` 成功后总是发送该请求（不再检查能力位，见 §3.5）；旧 Host 不支持该约定时不是兼容目标。
 
 - **params**：`{ harnesses: [ { pluginId, pluginVersion?, harness, files } ] }`。
-  - `harnesses`：必填数组，最多 **16** 项（所有已启用插件合计）；缺失或非数组返回 `EINVAL`。
+  - `harnesses`：必填数组，最多 **32** 项（所有已启用插件合计）；缺失或非数组返回 `EINVAL`。
   - `pluginId`：贡献该 Harness 的插件 id，匹配 `^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$`。
   - `pluginVersion`：可选字符串（≤200 字符），写入注册表；省略或 `null` 时记作 `null`。
   - `harness`：公开归一化描述符：
@@ -336,7 +336,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
     - `onlyA`：声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`，否则 `EINVAL`；Host 注册表中记录的 `supportsOnlyA` 实际按 `Boolean(onlyA)` 计算（没有非空策略时即 `false`）。
     - `id`/`kind` 只需在本次请求内唯一，所有 `id` 与 `kind` 都不能重复；Host 不再有内置 Harness，也不再读取 `~/.acp-remote/harnesses.json`，因此没有内置/自定义保留冲突（例如插件可以声明 `id`/`kind = dsh`，官方插件 `official.harness-dsh` 即如此）。
   - `files`：适配器文件数组，元素为 `{ path, content, sha256 }`；`path` 是安全相对路径，`content` 是 UTF-8 字符串，`sha256` 是 `content` 的 UTF-8 字节的 SHA-256 十六进制摘要（64 个十六进制字符）。适配器型 Harness 必须提供并包含 `adapter.entry`；非适配器 Harness 可省略（视为空）。
-- **限制**（Host 与控制器一致）：`harnesses` ≤**16** 项；每个 Harness 的 `files` ≤**16** 个；单文件 UTF-8 字节数 ≤**1 MiB**；单个 Harness 的文件合计 ≤**8 MiB**；同一 Harness 内 `path` 不能重复。
+- **限制**（Host 与控制器一致）：`harnesses` ≤**32** 项；每个 Harness 的 `files` ≤**16** 个；单文件 UTF-8 字节数 ≤**1 MiB**；单个 Harness 的文件合计 ≤**8 MiB**；同一 Harness 内 `path` 不能重复。
 - **安全相对路径**：非空字符串、≤200 字符、只用 `/` 分隔、不含 `\`、NUL/CR/LF、不能是绝对路径或带盘符、不能有 `.`/`..` 段、不能有前导/结尾斜杠或空段。
 - **result**：`{ ok: true, harnesses: [id, ...] }`，`harnesses` 为本次同步后注册表中的 Harness id 列表（与请求顺序一致）。
 - **副作用**：
@@ -506,7 +506,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments` 五个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
 - **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。
 - **Harness 项的新增字段**：`source: "plugin"`、`pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等对旧客户端是未知字段，按未知字段忽略（`onlyA` 由 Host 应用，不依赖客户端理解）；`secrets` 只有新客户端会解析并转为 `session.create.env`。
-- **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 16 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
+- **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 32 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
 - **未知方法/通知/字段**：未知方法返回 `ENOTFOUND`；未知通知被客户端忽略；未知字段双方都忽略（向前兼容）。
 
 ### 5.5 协议版本不匹配

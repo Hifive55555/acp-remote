@@ -678,7 +678,7 @@ test("plugin manager: official harness ids/kinds are not reserved; cross-plugin 
   assert.equal(manyPlugin.harnesses.length, MAX_PLUGIN_HARNESSES - 8);
   assert.ok(manyPlugin.harnesses.every((h) => /^many-/.test(h.id)));
   assert.equal(manyPlugin.harnessErrors.length, 9);
-  for (const error of manyPlugin.harnessErrors) assert.match(error, /上限 16/);
+  for (const error of manyPlugin.harnessErrors) assert.match(error, new RegExp(`上限 ${MAX_PLUGIN_HARNESSES}`));
 
   const contributions = manager.harnessContributions();
   assert.deepEqual(contributions.errors, []);
