@@ -62,6 +62,8 @@ export type AcpRemoteBridge = {
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
+  /** Reveal a local workspace file in the operating system's file manager. */
+  revealWorkspaceFile(conversationId: string, path: string): Promise<ActionResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
   reloadPlugins(): Promise<ActionResult>;
   renderPluginPanel(
@@ -165,6 +167,10 @@ export function bridge(): AcpRemoteBridge {
   if (!b) throw new Error(t("The desktop bridge is unavailable. Please open this in the Electron app."));
   return b;
 }
+
+/** A tiny generated gradient PNG for the browser preview's image demo. */
+const DEMO_IMAGE_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAACGUlEQVR4nOzZywmEQBQF0XYwmInJiM3KLwhmYME5C0HobXEXb/4v6zQO2/Ud09ju7/v3eXB+vffe+4+8n+8/oEjAECZgCBMwhP0GkGWBIUzAECZgCBMwhAkYwgQMYQKGMHdgCLPAECZgCBMwhAkYwgQMYQKGMAFDmDswhFlgCBMwhAkYwgQMYQKGMAFDmIAhzB0YwiwwhAkYwgQMYQKGMAFDmIAhTMAQ5g4MYRYYwgQMYQKGMAFDmIAhTMAQJmAIcweGMAsMYQKGMAFDmIAhTMAQJmAIEzCEuQNDmAWGMAFDmIAhTMAQJmAIEzCECRjC3IEhzAJDmIAhTMAQJmAIEzCECRjCBAxh7sAQZoEhTMAQJmAIEzCECRjCBAxhAoYwd2AIs8AQJmAIEzCECRjCBAxhAoYwAUOYOzCEWWAIEzCECRjCBAxhAoYwAUOYgCHMHRjCLDCECRjCBAxhAoYwAUOYgCFMwBDmDgxhFhjCBAxhAoYwAUOYgCFMwBAmYAhzB4YwCwxhAoYwAUOYgCFMwBAmYAgTMIS5A0OYBYYwAUOYgCFMwBAmYAgTMIQJGMLcgSHMAkOYgCFMwBAmYAgTMIQJGMIEDGHuwBBmgSFMwBAmYAgTMIQJGMIEDGEChjB3YAizwBAmYAgTMIQJGMIEDGEChjABQ5g7MIRZYAgTMIQJGMIEDGEChjABQ5iAIcwdGMIsMIQJGMJ2AAAA//8UyfMsAAAABklEQVQDAJRUfGlYEXT3AAAAAElFTkSuQmCC";
 
 /** Demo snapshot for browser preview (vite dev in a plain browser). */
 export function createDemoBridge(): AcpRemoteBridge {
@@ -494,6 +500,7 @@ export function createDemoBridge(): AcpRemoteBridge {
   type DemoWorkspaceFile =
     | { kind: "text"; text: string }
     | { kind: "pdf"; base64: string }
+    | { kind: "image"; base64: string; mimeType: string }
     | { kind: "binary"; size: number };
   const demoWorkspaceFiles: Record<string, DemoWorkspaceFile> = {
     "README.md": {
@@ -598,6 +605,11 @@ export function createDemoBridge(): AcpRemoteBridge {
       kind: "pdf",
       base64:
         "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFs1IDAgUiA3IDAgUl0gL0NvdW50IDIgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUxIC9CYXNlRm9udCAvSGVsdmV0aWNhID4+CmVuZG9iago0IDAgb2JqCjw8IC9MZW5ndGggMTI1ID4+CnN0cmVhbQpCVCAvRjEgMjQgVGYgNzIgNzIwIFRkIChBQ1AgUmVtb3RlIFByZXZpZXcgRGVtbykgVGogRVQKQlQgL0YxIDEyIFRmIDcyIDY4MCBUZCAoR2VuZXJhdGVkIGZvciBBQ1AgUmVtb3RlIHByZXZpZXcgZGVtby4pIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDMgMCBSID4+ID4+IC9Db250ZW50cyA0IDAgUiA+PgplbmRvYmoKNiAwIG9iago8PCAvTGVuZ3RoIDEzMCA+PgpzdHJlYW0KQlQgL0YxIDI0IFRmIDcyIDcyMCBUZCAoUGFnZSBUd28gLSBNYXJrZG93biBBbmQgQ29kZSkgVGogRVQKQlQgL0YxIDEyIFRmIDcyIDY4MCBUZCAoR2VuZXJhdGVkIGZvciBBQ1AgUmVtb3RlIHByZXZpZXcgZGVtby4pIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNyAwIG9iago8PCAvVHlwZSAvUGFnZSAvUGFyZW50IDIgMCBSIC9NZWRpYUJveCBbMCAwIDYxMiA3OTJdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDMgMCBSID4+ID4+IC9Db250ZW50cyA2IDAgUiA+PgplbmRvYmoKeHJlZgowIDgKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDA5IDAwMDAwIG4gCjAwMDAwMDAwNTggMDAwMDAgbiAKMDAwMDAwMDEyMSAwMDAwMCBuIAowMDAwMDAwMTkxIDAwMDAwIG4gCjAwMDAwMDAzNjYgMDAwMDAgbiAKMDAwMDAwMDQ5MiAwMDAwMCBuIAowMDAwMDAwNjcyIDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgOCAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNzk4CiUlRU9GCg==",
+    },
+    "assets/preview-demo.png": {
+      kind: "image",
+      mimeType: "image/png",
+      base64: DEMO_IMAGE_BASE64,
     },
     "assets/logo.bin": { kind: "binary", size: 4096 },
   };
@@ -835,8 +847,22 @@ export function createDemoBridge(): AcpRemoteBridge {
           },
         };
       }
+      if (file.kind === "image") {
+        return {
+          ok: true,
+          file: {
+            kind: "image",
+            name,
+            path: normalized,
+            size: Math.floor((file.base64.length * 3) / 4),
+            mimeType: file.mimeType,
+            base64: file.base64,
+          },
+        };
+      }
       return { ok: true, file: { kind: "binary", name, path: normalized, size: file.size } };
     },
+    revealWorkspaceFile: async () => ({ ok: true }),
     scanPeers: async () => {
       emit();
       return { ok: true };

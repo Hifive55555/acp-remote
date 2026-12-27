@@ -37,7 +37,11 @@ import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./pe
 import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
 import { PluginManager } from "./plugins.mjs";
-import { listWorkspaceDirectory, readWorkspaceEntry } from "./workspace-files.mjs";
+import {
+  listWorkspaceDirectory,
+  readWorkspaceEntry,
+  resolveWorkspaceFilePath,
+} from "./workspace-files.mjs";
 
 const STATUS_LABELS = {
   idle: "Ready",
@@ -3617,6 +3621,44 @@ export class Controller extends EventEmitter {
       }
       const file = await readWorkspaceEntry(ctx.root, relativePath);
       return { ok: true, file };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  /**
+   * Resolve a workspace file to a local absolute path for "Reveal in folder".
+   * Files living on a server or the paired computer cannot be revealed in the
+   * local file manager.
+   */
+  async resolveWorkspaceFileForReveal(conversationId, relativePath) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: t("Missing conversation") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t(
+          "This workspace is on the other computer and cannot be shown in the local file manager",
+        ),
+      };
+    }
+    if (typeof relativePath !== "string" || !relativePath.trim()) {
+      return { ok: false, error: t("Missing file path") };
+    }
+    const ctx = this.workspaceReadContext(this.findConversation(conversationId));
+    if (!ctx.ok) return ctx;
+    if (ctx.remote) {
+      return {
+        ok: false,
+        error: t(
+          "This workspace is on a remote server and cannot be shown in the local file manager",
+        ),
+      };
+    }
+    try {
+      const target = await resolveWorkspaceFilePath(ctx.root, relativePath);
+      return { ok: true, path: target };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }

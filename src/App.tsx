@@ -1058,6 +1058,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
                     : null
                 }
                 onOpenFileRequestHandled={clearPreviewFileRequest}
+                onToast={showToast}
               />
             </Suspense>
           ) : null}

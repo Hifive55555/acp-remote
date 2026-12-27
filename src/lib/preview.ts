@@ -128,6 +128,23 @@ export function isMarkdownPath(path: string): boolean {
   return extension === "md" || extension === "markdown" || extension === "mdx";
 }
 
+const IMAGE_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "ico",
+  "avif",
+  "svg",
+]);
+
+/** Whether the file can be previewed as an image. */
+export function isImagePath(path: string): boolean {
+  return IMAGE_EXTENSIONS.has(extensionOf(path));
+}
+
 export function formatFileSize(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—";
   const units = ["B", "KB", "MB", "GB"];

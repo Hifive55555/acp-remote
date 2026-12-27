@@ -59,6 +59,13 @@ export default {
   "path must be a string": "path 必须是字符串",
   "PDF file too large ({size}); only files up to {limit} can be previewed":
     "PDF 文件过大（{size}），仅支持预览不超过 {limit} 的文件",
+  "Image file too large ({size}); only files up to {limit} can be previewed":
+    "图片文件过大（{size}），仅支持预览不超过 {limit} 的文件",
+  "Path is not a file": "路径不是文件",
+  "This workspace is on a remote server and cannot be shown in the local file manager":
+    "此工作区位于远程服务器，无法在本机文件管理器中显示",
+  "This workspace is on the other computer and cannot be shown in the local file manager":
+    "此工作区位于另一台电脑，无法在本机文件管理器中显示",
   "Preview is not supported for this file type": "不支持预览此类型的文件",
   "Restart now": "立即重启",
   'Restart the app now to finish installing? Choosing "Later" installs automatically the next time the app quits.':

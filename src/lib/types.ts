@@ -670,6 +670,14 @@ export type WorkspaceFilePreview =
       mimeType: string;
       base64: string;
     }
+  | {
+      kind: "image";
+      name: string;
+      path: string;
+      size: number;
+      mimeType: string;
+      base64: string;
+    }
   | { kind: "binary"; name: string; path: string; size: number };
 
 export type WorkspaceListResult = ActionResult & {

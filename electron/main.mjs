@@ -232,6 +232,13 @@ function registerIpc() {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);
     return controller.readWorkspaceFile(conversationId, path);
   });
+  handle("workspace:reveal", async (payload) => {
+    const { conversationId, path } = validateWorkspaceReadPayload(payload);
+    const result = await controller.resolveWorkspaceFileForReveal(conversationId, path);
+    if (!result.ok || !result.path) return result;
+    shell.showItemInFolder(result.path);
+    return { ok: true };
+  });
   handle("conversation:switchHost", (payload) => {
     const { conversationId, profileId } = validateSwitchHostPayload(payload);
     return controller.switchConversationHost(conversationId, profileId);

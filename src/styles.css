@@ -4571,13 +4571,12 @@ body.preview-tree-resizing {
 .preview-tabbar {
   flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 4px;
-  padding: 6px 8px;
+  padding: 6px 8px 0;
   overflow-x: auto;
   overflow-y: hidden;
-  border-bottom: 1px solid var(--border);
-  background: var(--background);
+  background: var(--muted);
   scrollbar-width: thin;
 }
 .preview-tabbar::-webkit-scrollbar {
@@ -4591,21 +4590,22 @@ body.preview-tree-resizing {
   align-items: center;
   gap: 2px;
   padding: 0 2px 0 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: var(--muted);
+  border: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
   color: var(--muted-foreground);
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 .preview-tab:hover {
   background: var(--accent);
   color: var(--foreground);
 }
 .preview-tab.active {
-  border-color: var(--border);
-  background: var(--card);
+  background: var(--background);
   color: var(--foreground);
-  box-shadow: var(--shadow-sm);
+}
+.preview-tab-menu {
+  min-width: 170px;
 }
 .preview-tab-main {
   min-width: 0;
@@ -4957,6 +4957,27 @@ body.preview-tree-resizing {
   max-width: 100%;
   height: auto;
   border-radius: 8px;
+}
+.preview-image-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+  background: var(--muted);
+}
+.preview-image {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
 }
 
 /* Code preview ------------------------------------------------------------- */

@@ -7,12 +7,24 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Image as ImageIcon,
   Info,
   PanelRightClose,
   RefreshCw,
   X,
 } from "lucide-react";
-import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type {
   Conversation,
@@ -24,6 +36,7 @@ import { filesPathOf, shortenPath } from "../lib/format";
 import {
   fileNameOf,
   formatFileSize,
+  isImagePath,
   isMarkdownPath,
   languageForPath,
   languageLabel,
@@ -70,6 +83,7 @@ function readStoredWidth(key: string, fallback: number): number {
 
 function fileKindLabel(file: WorkspaceFilePreview): string {
   if (file.kind === "pdf") return "PDF";
+  if (file.kind === "image") return t("Image");
   if (file.kind === "binary") return t("Binary");
   if (isMarkdownPath(file.path)) return "Markdown";
   const language = languageForPath(file.path);
@@ -79,8 +93,97 @@ function fileKindLabel(file: WorkspaceFilePreview): string {
 function entryIcon(entry: WorkspaceEntry, open: boolean) {
   if (entry.type === "directory") return open ? <FolderOpen size={13} /> : <Folder size={13} />;
   if (isMarkdownPath(entry.path) || /\.pdf$/i.test(entry.path)) return <FileText size={13} />;
+  if (isImagePath(entry.path)) return <ImageIcon size={13} />;
   if (languageForPath(entry.path)) return <FileCode2 size={13} />;
   return <File size={13} />;
+}
+
+type TabMenuState = { path: string; x: number; y: number };
+
+function TabContextMenu({
+  x,
+  y,
+  canReveal,
+  onCloseAll,
+  onCloseOthers,
+  onReveal,
+  onDismiss,
+}: {
+  x: number;
+  y: number;
+  canReveal: boolean;
+  onCloseAll: () => void;
+  onCloseOthers: () => void;
+  onReveal: () => void;
+  onDismiss: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState({ left: x, top: y });
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const rect = menu.getBoundingClientRect();
+    setPosition({
+      left: Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)),
+      top: Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)),
+    });
+  }, [x, y]);
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      onDismiss();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      onDismiss();
+    };
+    const dismiss = () => onDismiss();
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", dismiss);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [onDismiss]);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="dropdown-menu preview-tab-menu"
+      role="menu"
+      aria-label={t("Tab actions")}
+      style={position}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <button type="button" role="menuitem" className="dropdown-option" onClick={onCloseAll}>
+        {t("Close all")}
+      </button>
+      <button type="button" role="menuitem" className="dropdown-option" onClick={onCloseOthers}>
+        {t("Close others")}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="dropdown-option"
+        disabled={!canReveal}
+        title={
+          canReveal ? undefined : t("Files in this workspace are not on this computer.")
+        }
+        onClick={onReveal}
+      >
+        {t("Reveal in folder")}
+      </button>
+    </div>,
+    document.body,
+  );
 }
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -114,6 +217,7 @@ export function PreviewSidebar({
   fullscreen,
   openFileRequest,
   onOpenFileRequestHandled,
+  onToast,
 }: {
   conversation: Conversation | SharedConversation;
   api: AcpRemoteBridge;
@@ -127,6 +231,7 @@ export function PreviewSidebar({
   /** A file requested by a link in the transcript; opened once per request. */
   openFileRequest?: { path: string; token: number } | null;
   onOpenFileRequestHandled?: () => void;
+  onToast?: (text: string, error?: boolean) => void;
 }) {
   const shared = "shared" in conversation ? conversation.shared : null;
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
@@ -152,6 +257,7 @@ export function PreviewSidebar({
   const [tabs, setTabs] = useState<PreviewTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
 
   const treeGeneration = useRef(0);
   const fileGeneration = useRef(0);
@@ -160,6 +266,9 @@ export function PreviewSidebar({
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const contentRowRef = useRef<HTMLDivElement>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
+  const dismissTabMenu = useCallback(() => setTabMenu(null), []);
+  /** Whether the previewed workspace files live on this computer. */
+  const canReveal = !shared && (Boolean(conversation.local) || conversation.filesSide !== "B");
   const setTabsSynced = useCallback((updater: (previous: PreviewTab[]) => PreviewTab[]) => {
     const next = updater(tabsRef.current);
     tabsRef.current = next;
@@ -267,6 +376,7 @@ export function PreviewSidebar({
     setTabsSynced(() => []);
     setActivePath(null);
     setCopied(false);
+    setTabMenu(null);
     fileRequests.current = {};
     fileGeneration.current += 1;
     void reloadTree([""]);
@@ -361,6 +471,46 @@ export function PreviewSidebar({
       });
     },
     [setTabsSynced],
+  );
+
+  const invalidateFileRequest = (filePath: string) => {
+    fileRequests.current[filePath] = (fileRequests.current[filePath] ?? 0) + 1;
+  };
+
+  const closeAllTabs = useCallback(() => {
+    for (const tab of tabsRef.current) invalidateFileRequest(tab.path);
+    setTabsSynced(() => []);
+    setActivePath(null);
+    setCopied(false);
+  }, [setTabsSynced]);
+
+  const closeOtherTabs = useCallback(
+    (keepPath: string) => {
+      const current = tabsRef.current;
+      const keep = current.find((tab) => tab.path === keepPath);
+      if (!keep) return;
+      for (const tab of current) {
+        if (tab.path !== keepPath) invalidateFileRequest(tab.path);
+      }
+      setTabsSynced(() => [keep]);
+      setActivePath(keepPath);
+      setCopied(false);
+    },
+    [setTabsSynced],
+  );
+
+  const revealTab = useCallback(
+    async (filePath: string) => {
+      try {
+        const result = await api.revealWorkspaceFile(conversation.id, filePath);
+        if (!result.ok) {
+          onToast?.(result.error || t("Failed to show file in folder"), true);
+        }
+      } catch (error) {
+        onToast?.(errorText(error) || t("Failed to show file in folder"), true);
+      }
+    },
+    [api, conversation.id, onToast],
   );
 
   const openFileRef = useRef(openFile);
@@ -700,6 +850,10 @@ export function PreviewSidebar({
                 key={tab.path}
                 role="presentation"
                 className={`preview-tab ${active ? "active" : ""}`}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setTabMenu({ path: tab.path, x: event.clientX, y: event.clientY });
+                }}
               >
                 <button
                   type="button"
@@ -728,6 +882,29 @@ export function PreviewSidebar({
             );
           })}
         </div>
+      ) : null}
+
+      {tabMenu ? (
+        <TabContextMenu
+          x={tabMenu.x}
+          y={tabMenu.y}
+          canReveal={canReveal}
+          onCloseAll={() => {
+            setTabMenu(null);
+            closeAllTabs();
+          }}
+          onCloseOthers={() => {
+            const keepPath = tabMenu.path;
+            setTabMenu(null);
+            closeOtherTabs(keepPath);
+          }}
+          onReveal={() => {
+            const filePath = tabMenu.path;
+            setTabMenu(null);
+            void revealTab(filePath);
+          }}
+          onDismiss={dismissTabMenu}
+        />
       ) : null}
 
       <div className="preview-content-row" ref={contentRowRef}>
@@ -762,6 +939,15 @@ export function PreviewSidebar({
                 >
                   <PdfPreview base64={file.base64} />
                 </Suspense>
+              ) : file?.kind === "image" ? (
+                <div className="preview-image-scroll">
+                  <img
+                    className="preview-image"
+                    src={`data:${file.mimeType};base64,${file.base64}`}
+                    alt={file.name}
+                    draggable={false}
+                  />
+                </div>
               ) : file?.kind === "binary" ? (
                 <div className="preview-content-state">
                   <Info size={18} />
@@ -808,7 +994,7 @@ export function PreviewSidebar({
               <div className="preview-placeholder-title">{t("Select a file to preview")}</div>
               <div className="preview-placeholder-sub">
                 {t(
-                  "Supports code, Markdown, and PDF files. Open the file list and click a file to view its contents.",
+                  "Supports code, Markdown, PDF, and image files. Open the file list and click a file to view its contents.",
                 )}
               </div>
               {!treeOpen ? (
