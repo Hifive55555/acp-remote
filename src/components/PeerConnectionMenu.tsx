@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { groupSharedConversations } from "../lib/format";
+import { t } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
 import type { ActionResult, PeerInfo, PeerSettings, SharedConversation } from "../lib/types";
 import { Dropdown } from "./Dropdown";
@@ -20,12 +21,12 @@ import { Spinner } from "./ui";
 function peerStatusText(peer: PeerInfo): string {
   const out = peer.outgoing.online;
   const inc = peer.incoming.online;
-  if (out && inc) return "双向已连接";
-  if (out) return "我访问对方 · 已连接";
-  if (inc) return "对方访问我 · 已连接";
-  if (peer.outgoing.syncing) return "同步中…";
-  if (peer.outgoing.paused) return "已断开 · 自动重连已暂停";
-  return "未连接";
+  if (out && inc) return t("Connected both ways");
+  if (out) return t("I access the other computer · Connected");
+  if (inc) return t("The other computer accesses me · Connected");
+  if (peer.outgoing.syncing) return t("Syncing…");
+  if (peer.outgoing.paused) return t("Disconnected · Auto-reconnect paused");
+  return t("Not connected");
 }
 
 export function PeerConnectionMenu({
@@ -71,7 +72,7 @@ export function PeerConnectionMenu({
     setBusyKey(key);
     try {
       const result = await fn();
-      if (!result.ok) onToast(result.error || "操作失败", true);
+      if (!result.ok) onToast(result.error || t("Operation failed"), true);
       return result;
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), true);
@@ -83,26 +84,32 @@ export function PeerConnectionMenu({
 
   const connect = async () => {
     const res = await run(`connect:${peer.id}`, () => api.connectPeer(peer.id));
-    if (res?.ok) onToast(`已连接到 ${peer.name}`);
+    if (res?.ok) onToast(t("Connected to {name}", { name: peer.name }));
   };
 
   const disconnect = async () => {
     const res = await run(`disconnect:${peer.id}`, () => api.disconnectPeer(peer.id));
-    if (res?.ok) onToast(`已断开对 ${peer.name} 的访问`);
+    if (res?.ok) onToast(t("Disconnected from {name}", { name: peer.name }));
   };
 
   const disconnectIncoming = async () => {
     const res = await run(`disconnect-in:${peer.id}`, () => api.disconnectIncomingPeer(peer.id));
-    if (res?.ok) onToast(`已断开 ${peer.name} 对本机的访问`);
+    if (res?.ok) onToast(t("Disconnected {name} from Local", { name: peer.name }));
   };
 
   const reconnectIncoming = async () => {
     const res = await run(`reconnect-in:${peer.id}`, () => api.reconnectIncomingPeer(peer.id));
     if (res?.ok) {
       if (res.connected === false) {
-        onToast(`已请求 ${peer.name} 重新连入本机，但对方尚未连回`, true);
+        onToast(
+          t(
+            "Asked {name} to reconnect to Local, but the other computer has not connected back yet",
+            { name: peer.name },
+          ),
+          true,
+        );
       } else {
-        onToast(`已重新连接 ${peer.name} 访问本机`);
+        onToast(t("Reconnected {name} to Local", { name: peer.name }));
       }
     }
   };
@@ -113,17 +120,29 @@ export function PeerConnectionMenu({
     if (res?.ok) {
       onToast(
         next === "peer"
-          ? `已允许 ${peer.name} 访问本机时确认工具审批`
-          : `已改回由本机确认 ${peer.name} 访问本机时的工具审批`,
+          ? t("Allowed {name} to confirm tool approvals when accessing Local", {
+              name: peer.name,
+            })
+          : t("Tool approvals for {name}'s access to Local are now confirmed by Local", {
+              name: peer.name,
+            }),
       );
     }
   };
 
   const unpair = async () => {
-    if (!window.confirm(`取消与「${peer.name}」的配对？已打开的共享会话将无法继续使用。`)) return;
+    if (
+      !window.confirm(
+        t("Unpair from “{name}”? Open shared conversations will stop working.", {
+          name: peer.name,
+        }),
+      )
+    ) {
+      return;
+    }
     const res = await run(`unpair:${peer.id}`, () => api.unpairPeer(peer.id));
     if (res?.ok) {
-      onToast(`已取消与 ${peer.name} 的配对`);
+      onToast(t("Unpaired from {name}", { name: peer.name }));
       onClose();
     }
   };
@@ -134,7 +153,10 @@ export function PeerConnectionMenu({
       return;
     }
     if (!out.online) {
-      onToast("当前未连接对方，重新连接后才能新建共享会话", true);
+      onToast(
+        t("Not connected to the other computer. Reconnect before creating a shared conversation."),
+        true,
+      );
       return;
     }
     setCreateOpen(true);
@@ -145,7 +167,7 @@ export function PeerConnectionMenu({
 
   const createShared = async () => {
     if (!createWorkspace) {
-      onToast("请选择要附着的共享工作区", true);
+      onToast(t("Select a shared workspace to attach to"), true);
       return;
     }
     const res = await run(`create:${peer.id}`, () =>
@@ -157,7 +179,7 @@ export function PeerConnectionMenu({
       }),
     );
     if (res?.ok && res.conversationId) {
-      onToast(`已在 ${peer.name} 上创建共享会话`);
+      onToast(t("Created a shared conversation on {name}", { name: peer.name }));
       setCreateOpen(false);
       onSelect(res.conversationId);
       onClose();
@@ -166,16 +188,16 @@ export function PeerConnectionMenu({
 
   const localShareLabel =
     peerSettings.shareMode === "read"
-      ? "只读"
+      ? t("Read-only")
       : peerSettings.shareMode === "continue"
-        ? "可继续"
-        : "未共享";
+        ? t("Continue")
+        : t("Not shared");
 
   return (
     <FloatingConnectionMenu
       anchor={anchor}
       className="conn-menu peer-menu"
-      label={`${peer.name} 共享设置`}
+      label={t("{name} sharing settings", { name: peer.name })}
     >
       <div className="conn-menu-head">
         <div className="conn-menu-name" title={peer.name}>
@@ -188,14 +210,14 @@ export function PeerConnectionMenu({
 
       {/* 共享工作区与会话 ------------------------------------------------- */}
       <div className="peer-menu-section">
-        <div className="peer-menu-section-title">共享工作区</div>
+        <div className="peer-menu-section-title">{t("Shared workspaces")}</div>
         {groups.length === 0 && out.workspaces.length === 0 ? (
           <div className="peer-menu-note">
             {out.online
               ? out.shareMode === "off"
-                ? "对方未共享工作区。"
-                : "对方还没有共享任何工作区。"
-              : "连接对方后加载共享工作区。"}
+                ? t("The other computer isn't sharing any workspaces.")
+                : t("The other computer isn't sharing any workspaces yet.")
+              : t("Connect to the other computer to load its shared workspaces.")}
           </div>
         ) : groups.length === 0 ? (
           out.workspaces.map((workspace) => (
@@ -204,7 +226,7 @@ export function PeerConnectionMenu({
                 {workspace.name}
               </span>
               <span className={`ws-badge ${out.shareMode === "read" ? "readonly" : "continue"}`}>
-                {out.shareMode === "read" ? "只读" : "可继续"}
+                {out.shareMode === "read" ? t("Read-only") : t("Continue")}
               </span>
             </div>
           ))
@@ -214,9 +236,9 @@ export function PeerConnectionMenu({
               <div className="peer-menu-ws" title={group.workspacePath}>
                 <span className="peer-menu-ws-name">{group.workspaceName}</span>
                 <span className={`ws-badge ${group.mode === "read" ? "readonly" : "continue"}`}>
-                  {group.mode === "read" ? "只读" : "可继续"}
+                  {group.mode === "read" ? t("Read-only") : t("Continue")}
                 </span>
-                {!group.online ? <span className="ws-badge offline">离线</span> : null}
+                {!group.online ? <span className="ws-badge offline">{t("Offline")}</span> : null}
               </div>
               {group.conversations.map((conv) => {
                 const info = sessionInfo(conv);
@@ -256,23 +278,27 @@ export function PeerConnectionMenu({
             onClick={toggleCreate}
           >
             <Plus size={12} />
-            新建共享会话
+            {t("New shared conversation")}
           </button>
         ) : null}
         {createOpen ? (
           <div className="peer-menu-create">
             {out.workspaces.length === 0 ? (
-              <div className="peer-menu-note">对方没有共享工作区，无法新建共享会话。</div>
+              <div className="peer-menu-note">
+                {t(
+                  "The other computer has no shared workspaces, so a shared conversation cannot be created.",
+                )}
+              </div>
             ) : (
               <>
                 <div className="field">
-                  <div className="field-label">共享工作区</div>
+                  <div className="field-label">{t("Shared workspace")}</div>
                   <Dropdown
                     className="select"
                     value={createWorkspace}
                     onChange={setCreateWorkspace}
                     disabled={busyKey !== null}
-                    ariaLabel="共享工作区"
+                    ariaLabel={t("Shared workspace")}
                     options={out.workspaces.map((workspace) => ({
                       value: workspace.id,
                       label: workspace.name,
@@ -296,18 +322,18 @@ export function PeerConnectionMenu({
                   </div>
                 ) : null}
                 <div className="field">
-                  <div className="field-label">会话标题（可选）</div>
+                  <div className="field-label">{t("Conversation title (optional)")}</div>
                   <input
                     className="input"
                     value={createTitle}
                     onChange={(event) => setCreateTitle(event.target.value)}
-                    placeholder="默认使用工作区名称"
+                    placeholder={t("Defaults to the workspace name")}
                     disabled={busyKey !== null}
                   />
                 </div>
                 <div className="peer-menu-create-actions">
                   <button className="btn sm" disabled={busyKey !== null} onClick={() => setCreateOpen(false)}>
-                    取消
+                    {t("Cancel")}
                   </button>
                   <button
                     className="btn sm primary"
@@ -315,7 +341,7 @@ export function PeerConnectionMenu({
                     onClick={() => void createShared()}
                   >
                     {busyKey === `create:${peer.id}` ? <Spinner size={12} /> : <Plus size={12} />}
-                    创建并打开
+                    {t("Create and open")}
                   </button>
                 </div>
               </>
@@ -326,22 +352,38 @@ export function PeerConnectionMenu({
 
       {/* 连接方向 ----------------------------------------------------------- */}
       <div className="peer-menu-section">
-        <div className="peer-menu-section-title">连接方向</div>
+        <div className="peer-menu-section-title">{t("Connection direction")}</div>
         <div className={`peer-dir-row ${out.online ? "online" : ""}`}>
           <div className="peer-dir-info">
             <div className="peer-dir-name">
               <Laptop size={12} />
-              我访问对方
+              {t("I access the other computer")}
               <span className={`ws-badge ${out.online ? "paired" : out.paused ? "pending" : "offline"}`}>
-                {out.syncing ? "同步中" : out.online ? "在线" : out.paused ? "已断开" : "离线"}
+                {out.syncing
+                  ? t("Syncing")
+                  : out.online
+                    ? t("Online")
+                    : out.paused
+                      ? t("Disconnected")
+                      : t("Offline")}
               </span>
             </div>
             <div className="peer-dir-sub">
               {out.online
-                ? `${out.address}${out.port ? `:${out.port}` : ""} · 对方共享 ${
-                    out.shareMode === "read" ? "只读" : out.shareMode === "continue" ? "可继续" : "未开启"
-                  } · ${out.approve === "peer" ? "本机可代对方审批工具" : "审批由对方确认"}`
-                : out.error || "本机当前未连接对方"}
+                ? t("{address} · The other computer's sharing mode: {mode} · {approval}", {
+                    address: `${out.address}${out.port ? `:${out.port}` : ""}`,
+                    mode:
+                      out.shareMode === "read"
+                        ? t("Read-only")
+                        : out.shareMode === "continue"
+                          ? t("Continue")
+                          : t("Off"),
+                    approval:
+                      out.approve === "peer"
+                        ? t("Local can approve tool calls for the other computer")
+                        : t("Approvals are confirmed by the other computer"),
+                  })
+                : out.error || t("Local is not connected to the other computer")}
             </div>
             {out.error ? (
               <div className="peer-hint error">
@@ -358,7 +400,7 @@ export function PeerConnectionMenu({
                 onClick={() => void disconnect()}
               >
                 {busyKey === `disconnect:${peer.id}` ? <Spinner size={12} /> : <Unlink size={12} />}
-                断开
+                {t("Disconnect")}
               </button>
             ) : (
               <button
@@ -367,7 +409,7 @@ export function PeerConnectionMenu({
                 onClick={() => void connect()}
               >
                 {busyKey === `connect:${peer.id}` ? <Spinner size={12} /> : <Wifi size={12} />}
-                连接
+                {t("Connect")}
               </button>
             )}
           </div>
@@ -376,26 +418,31 @@ export function PeerConnectionMenu({
           <div className="peer-dir-info">
             <div className="peer-dir-name">
               <ShieldCheck size={12} />
-              对方访问我
+              {t("The other computer accesses me")}
               <span className={`ws-badge ${inc.online ? "paired" : "offline"}`}>
-                {inc.online ? "在线" : "离线"}
+                {inc.online ? t("Online") : t("Offline")}
               </span>
             </div>
             <div className="peer-dir-sub">
               {inc.online
-                ? `来源 ${inc.address || "局域网"} · 本机共享 ${localShareLabel}`
-                : "对方尚未连入本机"}
+                ? t("Source {source} · Local shares {mode}", {
+                    source: inc.address || t("LAN"),
+                    mode: localShareLabel,
+                  })
+                : t("The other computer has not connected to Local yet")}
             </div>
           </div>
           <div className="peer-dir-actions">
             <button
               className="btn sm"
               disabled={busyKey !== null}
-              title="控制对方访问本机时是否允许对方代为确认工具审批"
+              title={t(
+                "Control whether the other computer can confirm tool approvals when it accesses Local",
+              )}
               onClick={() => void toggleApprove()}
             >
               {busyKey === `approve:${peer.id}` ? <Spinner size={12} /> : <ShieldCheck size={12} />}
-              {inc.approve === "peer" ? "对方可审批" : "由我审批"}
+              {inc.approve === "peer" ? t("The other computer can approve") : t("I approve")}
             </button>
             {inc.online ? (
               <button
@@ -404,7 +451,7 @@ export function PeerConnectionMenu({
                 onClick={() => void disconnectIncoming()}
               >
                 {busyKey === `disconnect-in:${peer.id}` ? <Spinner size={12} /> : <Unlink size={12} />}
-                断开
+                {t("Disconnect")}
               </button>
             ) : (
               <button
@@ -413,7 +460,7 @@ export function PeerConnectionMenu({
                 onClick={() => void reconnectIncoming()}
               >
                 {busyKey === `reconnect-in:${peer.id}` ? <Spinner size={12} /> : <Wifi size={12} />}
-                重连
+                {t("Reconnect")}
               </button>
             )}
           </div>
@@ -431,7 +478,7 @@ export function PeerConnectionMenu({
           }}
         >
           <Settings size={12} />
-          本机共享设置…
+          {t("Local sharing settings…")}
         </button>
         <button
           type="button"
@@ -441,7 +488,7 @@ export function PeerConnectionMenu({
           onClick={() => void unpair()}
         >
           {busyKey === `unpair:${peer.id}` ? <Spinner size={12} /> : <Unlink size={12} />}
-          取消配对
+          {t("Unpair")}
         </button>
       </div>
     </FloatingConnectionMenu>

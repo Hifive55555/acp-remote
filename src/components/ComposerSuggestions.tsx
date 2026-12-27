@@ -2,6 +2,7 @@ import { FileText, Folder, Slash } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { commandSuggestions, completionAt, nativeCommands, pathSuggestions, type Suggestion } from "../lib/composer";
+import { t } from "../lib/i18n";
 import type { Conversation, WorkspaceListResult } from "../lib/types";
 
 function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
@@ -13,7 +14,7 @@ function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
     const timer = setTimeout(() => {
       api.listWorkspaceFiles(id, directory).then(
         (response) => { if (!cancelled) setResult({ ...response, path: directory }); },
-        () => { if (!cancelled) setResult({ ok: false, path: directory, error: "无法列出工作区文件" }); },
+        () => { if (!cancelled) setResult({ ok: false, path: directory, error: t("Couldn't list workspace files") }); },
       );
     }, 80);
     return () => {
@@ -50,9 +51,9 @@ export function useComposerSuggestions({
     setConnectError("");
     try {
       const result = await api.connectSession(conversation.id);
-      if (!result.ok) setConnectError(result.error || "恢复会话失败");
+      if (!result.ok) setConnectError(result.error || t("Failed to resume conversation"));
     } catch {
-      setConnectError("无法连接 Harness");
+      setConnectError(t("Couldn't connect to Harness"));
     } finally {
       setConnecting(false);
     }
@@ -114,20 +115,20 @@ export function useComposerSuggestions({
 
   const popup = open && (
     <div id={id} className="composer-suggestions" role="listbox"
-      aria-label={completion?.kind === "path" ? "工作区文件" : "命令"}
+      aria-label={completion?.kind === "path" ? t("Workspace files") : t("Commands")}
       onMouseDown={(event) => event.preventDefault()}>
       {completion?.kind === "command" && !items.length && (
         lazy ? <button type="button" role="option" aria-selected disabled={loading} onClick={() => void connect()}>
-          {loading ? "正在加载 Harness 命令…" : "连接会话并加载原生命令"}
+          {loading ? t("Loading Harness commands…") : t("Connect session and load native commands")}
           {connectError && <span>{connectError}</span>}
         </button> : <div className="composer-hint" role="status">
           {conversation.agentInfo?.name === "deepseek-harness-acp"
-            ? "当前 DSH 会话未提供原生斜杠命令"
-            : "当前会话尚未发布原生斜杠命令"}
+            ? t("This DSH session doesn't provide native slash commands")
+            : t("This session hasn't published native slash commands yet")}
         </div>
       )}
       {completion?.kind === "path" && !items.length && <div className="composer-hint" role="status">
-        {!listing ? "正在读取目录…" : listing.error || "没有匹配的文件"}
+        {!listing ? t("Reading directory…") : listing.error || t("No matching files")}
       </div>}
       {items.map((item, i) => {
         const isCommand = item.kind === "harness";

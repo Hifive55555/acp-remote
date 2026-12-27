@@ -1,6 +1,7 @@
 import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "./lib/bridge";
+import { getLocale, t } from "./lib/i18n";
 import type {
   ActionResult,
   AppSnapshot,
@@ -195,7 +196,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const autoOpenedServer = useRef(false);
 
   const showToast = useCallback((text: string, error = false) => {
-    setToast({ text, error, info: error ? classifyError(text) : null });
+    setToast({ text, error, info: error ? classifyError(text, null, getLocale()) : null });
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
@@ -442,8 +443,15 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
           const updates = availablePluginUpdates(result.plugins);
           setPluginUpdateCount(updates.length);
           if (updates.length > 0) {
-            const names = updates.map((entry) => entry.name).join("、");
-            showToast(`发现 ${updates.length} 个插件可更新：${names}。可在「设置 → 插件」中更新。`);
+            const names = updates.map((entry) => entry.name).join(t(", "));
+            showToast(
+              t(
+                updates.length === 1
+                  ? "1 plugin update available: {names}. Update it in Settings → Plugins."
+                  : "{count} plugin updates available: {names}. Update them in Settings → Plugins.",
+                { count: updates.length, names },
+              ),
+            );
           }
         })
         .catch(() => {
@@ -614,9 +622,13 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       const payload: ServerProfile = { ...profile, id: existing?.id || profile.id || "" };
       const result = await withBusy(() => api.connect(payload));
       if (result.ok) {
-        showToast(`已连接到 ${existing?.name || profile.name || profile.alias || profile.host || "服务器"}`);
+        showToast(
+          t("Connected to {server}", {
+            server: existing?.name || profile.name || profile.alias || profile.host || t("Server"),
+          }),
+        );
       } else {
-        showToast(result.error || "连接失败", true);
+        showToast(result.error || t("Connection failed"), true);
       }
       return result;
     },
@@ -649,8 +661,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     async (opts: CreateConversationOptions): Promise<ActionResult> => {
       const result = await api.createConversation(opts);
       if (result.id) selectConversation(result.id);
-      if (result.ok) showToast("对话已创建，远程 Harness 已就绪");
-      else if (result.id) showToast(result.error || "创建对话时出错", true);
+      if (result.ok) showToast(t("Conversation created. Remote Harness is ready."));
+      else if (result.id) showToast(result.error || t("Failed to create conversation"), true);
       return result;
     },
     [api, selectConversation, showToast],
@@ -661,14 +673,25 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
       const conv = snapshot.conversations.find((c) => c.id === id);
       if (!conv) {
         if (snapshot.sharedConversations.some((c) => c.id === id)) {
-          showToast("共享会话由对方电脑管理，不能在本地删除", true);
+          showToast(
+            t("Shared conversations are managed by the other computer and cannot be deleted locally."),
+            true,
+          );
         }
         return;
       }
-      if (!window.confirm(`删除对话「${conv.title}」？本机工作区文件不会删除。`)) return;
+      if (
+        !window.confirm(
+          t("Delete conversation “{title}”? Files in local workspaces will not be deleted.", {
+            title: conv.title,
+          }),
+        )
+      ) {
+        return;
+      }
       const result = await api.deleteConversation(id);
       if (!result.ok) {
-        showToast(result.error || "删除失败", true);
+        showToast(result.error || t("Failed to delete"), true);
         return;
       }
       removeDraft(id);
@@ -681,21 +704,24 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         if (next) localStorage.setItem("acp-remote-selected", next.id);
         else localStorage.removeItem("acp-remote-selected");
       }
-      showToast("已删除对话");
+      showToast(t("Conversation deleted"));
     },
     [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showToast],
   );
 
   const refreshHarnesses = useCallback(async (profileId?: string) => {
     const result = await withBusy(() => api.refreshHarnesses(profileId));
-    if (result.ok) showToast("已刷新服务器上的 Harness 列表");
-    else showToast(result.error || "刷新失败", true);
+    if (result.ok) showToast(t("Refreshed the Harness list on the server."));
+    else showToast(result.error || t("Refresh failed"), true);
   }, [api, withBusy, showToast]);
 
   const requestRename = useCallback((id: string) => {
     const conv = snapshot.conversations.find((c) => c.id === id);
     if (!conv) {
-      showToast("共享会话由对方电脑管理，不能在本地重命名", true);
+      showToast(
+        t("Shared conversations are managed by the other computer and cannot be renamed locally."),
+        true,
+      );
       return;
     }
     setRenameTarget({ id: conv.id, title: conv.title });
@@ -705,10 +731,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     async (id: string, title: string): Promise<boolean> => {
       const result = await api.renameConversation(id, title);
       if (!result.ok) {
-        showToast(result.error || "重命名失败", true);
+        showToast(result.error || t("Rename failed"), true);
         return false;
       }
-      showToast("已重命名会话");
+      showToast(t("Conversation renamed"));
       return true;
     },
     [api, showToast],
@@ -727,16 +753,22 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     const conn = snapshot.connections.find((item) => item.profileId === profileId);
     const profile = snapshot.profiles.find((item) => item.id === profileId);
     const result = await withBusy(() => api.disconnect(profileId));
-    if (!result.ok) showToast(result.error || "断开失败", true);
-    else showToast(`已断开 ${profile?.name || conn?.label || "服务器"} 的连接`);
+    if (!result.ok) showToast(result.error || t("Failed to disconnect"), true);
+    else {
+      showToast(
+        t("Disconnected from {server}", {
+          server: profile?.name || conn?.label || t("Server"),
+        }),
+      );
+    }
     return result;
   }, [api, snapshot.connections, snapshot.profiles, withBusy, showToast]);
 
   const switchConversationHost = useCallback(
     async (conversationId: string, profileId: string): Promise<ActionResult> => {
       const result = await api.switchConversationHost(conversationId, profileId);
-      if (result.ok) showToast("已切换 Host");
-      else showToast(result.error || "切换 Host 失败", true);
+      if (result.ok) showToast(t("Switched Host"));
+      else showToast(result.error || t("Failed to switch Host"), true);
       return result;
     },
     [api, showToast],
@@ -784,13 +816,16 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     (href: string) => {
       const target = resolveWorkspaceLink("", href);
       if (!target) {
-        showToast("无法打开该链接：仅支持工作区内文件的相对路径", true);
+        showToast(
+          t("Cannot open this link: only relative paths to files inside the workspace are supported."),
+          true,
+        );
         return;
       }
       const conversationId = effectiveSelectedId;
       if (!conversationId) return;
       if (!layout.rightAvailable) {
-        showToast("窗口宽度不足，无法打开文件预览", true);
+        showToast(t("The window is too narrow to open the file preview."), true);
         return;
       }
       previewRequestSeq.current += 1;
@@ -826,8 +861,8 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
       <div className="app-shell">
         <a className="skip-link" href="#main-content">
-        跳到主要内容
-      </a>
+          {t("Skip to main content")}
+        </a>
       <Sidebar
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
@@ -848,7 +883,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+        onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
         busy={busy}
         api={api}
         onToast={showToast}
@@ -1010,7 +1045,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
             className="icon-btn"
             style={{ width: 24, height: 24 }}
             onClick={() => setToast(null)}
-            aria-label="关闭通知"
+            aria-label={t("Close notification")}
           >
             <X size={13} />
           </button>

@@ -1,66 +1,165 @@
 // Shared error classification for the Electron main process and the renderer.
 // This module is plain ESM so Node (controller) and Vite (UI) can both use it.
 
+import { DEFAULT_LOCALE, matchLocale } from "./locale.mjs";
+
 export const ERROR_KINDS = Object.freeze({
   "harness-config": {
-    label: "Harness 配置错误",
-    title: "Harness 配置文件有误",
+    label: "Harness configuration error",
+    title: "Harness configuration file has errors",
     summary:
-      "Harness 在启动或加载配置时失败，进程随之退出。这属于 Harness 自身的配置问题，不是 SSH 连接问题，也不是你发送的消息导致的。",
-    hint: "根据下面的配置信息修正对应文件后重试；如果配置由其他工具自动生成，请检查生成它的工具或 Harness 版本是否匹配。",
+      "The Harness failed to start or load its configuration and the process exited. This is a Harness configuration problem, not an SSH connection problem and not caused by the message you sent.",
+    hint: "Fix the configuration file described below and retry. If another tool generated it, check that the tool or Harness version matches.",
   },
   "acp-internal": {
-    label: "ACP 内部错误",
-    title: "ACP / Harness 进程异常",
+    label: "ACP internal error",
+    title: "ACP / Harness process error",
     summary:
-      "Harness（ACP Agent）进程异常退出、ACP 协议不兼容，或返回了 Harness/ACP 内部错误。这不是服务器连接断开，也不一定是你的操作问题。",
-    hint: "可以重试或新建对话；如果反复出现，请展开原始错误，把 Harness 的日志或堆栈反馈给 Harness 提供方。",
+      "The Harness (ACP agent) process exited unexpectedly, the ACP protocol is incompatible, or it returned a Harness/ACP internal error. This is not a lost server connection and may not be caused by your action.",
+    hint: "Retry or start a new conversation. If this keeps happening, expand the original error and share the Harness logs or stack trace with the Harness provider.",
   },
   provider: {
-    label: "模型服务错误",
-    title: "模型服务返回了错误",
+    label: "Model service error",
+    title: "The model service returned an error",
     summary:
-      "Harness 已正常运行，但调用模型服务（Provider / API 网关）失败。常见原因是密钥、额度、模型名或上游服务异常。",
-    hint: "检查模型与 Provider 配置，或在输入框下方切换模型后重试。",
+      "The Harness is running, but a call to the model service (Provider / API gateway) failed. Common causes are an invalid key, quota, model name, or an upstream outage.",
+    hint: "Check the model and Provider settings, or switch models below the composer and retry.",
   },
   connection: {
-    label: "连接错误",
-    title: "与服务器的连接或挂载失败",
-    summary: "客户端与 Host 之间的连接、SSH 反向隧道或工作区挂载出了问题。",
-    hint: "检查对应 Host 的连接状态，必要时重新连接；共享挂载还需要服务器安装 sshfs 且允许 TCP 转发。",
+    label: "Connection error",
+    title: "Failed to connect to or mount the server",
+    summary:
+      "Something went wrong with the client-to-Host connection, the SSH reverse tunnel, or the workspace mount.",
+    hint: "Check the connection status for the Host and reconnect if needed. Shared mounts also require sshfs and TCP forwarding on the server.",
   },
   "harness-unavailable": {
-    label: "Harness 不可用",
-    title: "当前 Host 上无法使用这个 Harness",
+    label: "Harness unavailable",
+    title: "This Harness cannot be used on the current Host",
     summary:
-      "目标 Host 上没有安装该 Harness、命令找不到，或该 Harness 不支持当前选择的运行方式。",
-    hint: "在对应 Host 上安装或修复 Harness 后刷新 Harness 列表，或新建对话选择其他 Harness。",
+      "The target Host does not have this Harness installed, its command cannot be found, or the Harness does not support the selected execution mode.",
+    hint: "Install or repair the Harness on that Host, refresh the Harness list, or start a new conversation with a different Harness.",
   },
   permission: {
-    label: "权限错误",
-    title: "权限不足或被拒绝",
-    summary: "服务器、Host 或 Harness 拒绝了当前操作的权限。",
-    hint: "检查服务器用户、文件或目录权限后重试。",
+    label: "Permission error",
+    title: "Permission denied",
+    summary: "The server, Host, or Harness denied permission for this operation.",
+    hint: "Check the server user and file/directory permissions, then retry.",
   },
   input: {
-    label: "操作错误",
-    title: "操作无法完成",
-    summary: "请求的参数或当前状态不满足操作条件。",
-    hint: "根据下方说明调整后重试。",
+    label: "Input error",
+    title: "The operation could not be completed",
+    summary: "The request parameters or current state do not meet the requirements for this operation.",
+    hint: "Adjust as described below and retry.",
   },
   host: {
-    label: "Host 错误",
-    title: "Host 协议或服务出错",
-    summary: "客户端与 Host 之间的协议调用失败，或 Host 返回了内部错误。",
-    hint: "尝试刷新或重新连接对应 Host；如果持续出现，请查看原始错误并反馈给客户端维护者。",
+    label: "Host error",
+    title: "Host protocol or service error",
+    summary:
+      "An RPC call between the client and the Host failed, or the Host returned an internal error.",
+    hint: "Try refreshing or reconnecting the Host. If it keeps happening, check the original error and report it to the client maintainers.",
   },
   unknown: {
-    label: "未知错误",
-    title: "操作失败",
-    summary: "客户端收到了一个暂时无法归类的错误。",
-    hint: "展开原始错误查看技术细节；可以重试，或把原始错误反馈给维护者。",
+    label: "Unknown error",
+    title: "Operation failed",
+    summary: "The client received an error it cannot classify yet.",
+    hint: "Expand the original error for technical details. Retry, or report the original error to the maintainers.",
   },
 });
+
+/** Chinese copy for the English message keys above and for dynamic facts. */
+const ZH_CN = {
+  // Error kinds
+  "Harness configuration error": "Harness 配置错误",
+  "Harness configuration file has errors": "Harness 配置文件有误",
+  "The Harness failed to start or load its configuration and the process exited. This is a Harness configuration problem, not an SSH connection problem and not caused by the message you sent.":
+    "Harness 在启动或加载配置时失败，进程随之退出。这属于 Harness 自身的配置问题，不是 SSH 连接问题，也不是你发送的消息导致的。",
+  "Fix the configuration file described below and retry. If another tool generated it, check that the tool or Harness version matches.":
+    "根据下面的配置信息修正对应文件后重试；如果配置由其他工具自动生成，请检查生成它的工具或 Harness 版本是否匹配。",
+  "ACP internal error": "ACP 内部错误",
+  "ACP / Harness process error": "ACP / Harness 进程异常",
+  "The Harness (ACP agent) process exited unexpectedly, the ACP protocol is incompatible, or it returned a Harness/ACP internal error. This is not a lost server connection and may not be caused by your action.":
+    "Harness（ACP Agent）进程异常退出、ACP 协议不兼容，或返回了 Harness/ACP 内部错误。这不是服务器连接断开，也不一定是你的操作问题。",
+  "Retry or start a new conversation. If this keeps happening, expand the original error and share the Harness logs or stack trace with the Harness provider.":
+    "可以重试或新建对话；如果反复出现，请展开原始错误，把 Harness 的日志或堆栈反馈给 Harness 提供方。",
+  "Model service error": "模型服务错误",
+  "The model service returned an error": "模型服务返回了错误",
+  "The Harness is running, but a call to the model service (Provider / API gateway) failed. Common causes are an invalid key, quota, model name, or an upstream outage.":
+    "Harness 已正常运行，但调用模型服务（Provider / API 网关）失败。常见原因是密钥、额度、模型名或上游服务异常。",
+  "Check the model and Provider settings, or switch models below the composer and retry.":
+    "检查模型与 Provider 配置，或在输入框下方切换模型后重试。",
+  "Connection error": "连接错误",
+  "Failed to connect to or mount the server": "与服务器的连接或挂载失败",
+  "Something went wrong with the client-to-Host connection, the SSH reverse tunnel, or the workspace mount.":
+    "客户端与 Host 之间的连接、SSH 反向隧道或工作区挂载出了问题。",
+  "Check the connection status for the Host and reconnect if needed. Shared mounts also require sshfs and TCP forwarding on the server.":
+    "检查对应 Host 的连接状态，必要时重新连接；共享挂载还需要服务器安装 sshfs 且允许 TCP 转发。",
+  "Harness unavailable": "Harness 不可用",
+  "This Harness cannot be used on the current Host": "当前 Host 上无法使用这个 Harness",
+  "The target Host does not have this Harness installed, its command cannot be found, or the Harness does not support the selected execution mode.":
+    "目标 Host 上没有安装该 Harness、命令找不到，或该 Harness 不支持当前选择的运行方式。",
+  "Install or repair the Harness on that Host, refresh the Harness list, or start a new conversation with a different Harness.":
+    "在对应 Host 上安装或修复 Harness 后刷新 Harness 列表，或新建对话选择其他 Harness。",
+  "Permission error": "权限错误",
+  "Permission denied": "权限不足或被拒绝",
+  "The server, Host, or Harness denied permission for this operation.":
+    "服务器、Host 或 Harness 拒绝了当前操作的权限。",
+  "Check the server user and file/directory permissions, then retry.":
+    "检查服务器用户、文件或目录权限后重试。",
+  "Input error": "操作错误",
+  "The operation could not be completed": "操作无法完成",
+  "The request parameters or current state do not meet the requirements for this operation.":
+    "请求的参数或当前状态不满足操作条件。",
+  "Adjust as described below and retry.": "根据下方说明调整后重试。",
+  "Host error": "Host 错误",
+  "Host protocol or service error": "Host 协议或服务出错",
+  "An RPC call between the client and the Host failed, or the Host returned an internal error.":
+    "客户端与 Host 之间的协议调用失败，或 Host 返回了内部错误。",
+  "Try refreshing or reconnecting the Host. If it keeps happening, check the original error and report it to the client maintainers.":
+    "尝试刷新或重新连接对应 Host；如果持续出现，请查看原始错误并反馈给客户端维护者。",
+  "Unknown error": "未知错误",
+  "Operation failed": "操作失败",
+  "The client received an error it cannot classify yet.": "客户端收到了一个暂时无法归类的错误。",
+  "Expand the original error for technical details. Retry, or report the original error to the maintainers.":
+    "展开原始错误查看技术细节；可以重试，或把原始错误反馈给维护者。",
+  // Dynamic facts and hints
+  "Harness configuration file could not be parsed; the process exited":
+    "Harness 配置文件无法解析，进程已退出",
+  "Configuration key: {key}": "配置项：{key}",
+  "Configuration file: {path}": "配置文件：{path}",
+  "Unsupported value: {value}{location}": "不支持的值：{value}{location}",
+  " (line {line}, column {column})": "（第 {line} 行第 {column} 列）",
+  "Failed to parse at line {line}, column {column}": "解析失败位置：第 {line} 行第 {column} 列",
+  "Supported values: {values}": "支持的值：{values}",
+  "Check the configuration file {path}, fix any values not supported by the current Harness version, then retry.":
+    "检查配置文件 {path}，修正其中不被当前 Harness 版本支持的值后重试。",
+  "The Harness returned an internal error; a common cause is that the selected model is not supported by the server gateway/Provider. Switch models below the composer and retry, or start a new conversation.":
+    "Harness 返回了内部错误；常见原因是当前所选模型不被服务端网关/Provider 支持。可以在输入框下方切换模型后重试，或新建对话。",
+  "{label}: {title}": "{label}：{title}",
+};
+
+function normalizeLocale(locale) {
+  return matchLocale(locale) || DEFAULT_LOCALE;
+}
+
+/** Translate a message, falling back to the English source key. */
+function localize(locale, key, vars) {
+  const template = locale === "zh-CN" ? ZH_CN[key] ?? key : key;
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (whole, name) => {
+    const value = vars[name];
+    return value === undefined || value === null ? whole : String(value);
+  });
+}
+
+function localizedKind(locale, kind) {
+  const meta = ERROR_KINDS[kind];
+  return {
+    label: localize(locale, meta.label),
+    title: localize(locale, meta.title),
+    summary: localize(locale, meta.summary),
+    hint: localize(locale, meta.hint),
+  };
+}
 
 function asErrorParts(input, code) {
   if (typeof input === "string") {
@@ -76,16 +175,16 @@ function asErrorParts(input, code) {
   return { message: String(input ?? "").trim(), code: code || null };
 }
 
-function extractConfigFacts(message) {
+function extractConfigFacts(rawMessage, locale) {
   const facts = [];
-  const parseMatch = message.match(
+  const parseMatch = rawMessage.match(
     /failed to parse\s+([A-Za-z0-9_.-]+)\s+path\s+[`'"]([^`'"]+)[`'"]/i,
   );
   const configKey = parseMatch?.[1] || null;
   const configPath = parseMatch?.[2] || null;
-  const variantMatch = message.match(/unknown variant\s+[`'"]([^`'"]+)[`'"]/i);
+  const variantMatch = rawMessage.match(/unknown variant\s+[`'"]([^`'"]+)[`'"]/i);
   const invalidValue = variantMatch?.[1] || null;
-  const expectedMatch = message.match(
+  const expectedMatch = rawMessage.match(
     /expected one of\s+([\s\S]+?)(?=\s+at line\s+\d+\s+column\s+\d+|\s*$)/i,
   );
   const expected = expectedMatch?.[1]
@@ -95,19 +194,33 @@ function extractConfigFacts(message) {
         .map((item) => item.trim())
         .filter(Boolean)
     : [];
-  const locationMatch = message.match(/at line\s+(\d+)\s+column\s+(\d+)/i);
+  const locationMatch = rawMessage.match(/at line\s+(\d+)\s+column\s+(\d+)/i);
   const line = locationMatch?.[1] || null;
   const column = locationMatch?.[2] || null;
 
-  if (configKey) facts.push(`配置项：${configKey}`);
-  if (configPath) facts.push(`配置文件：${configPath}`);
+  if (configKey) facts.push(localize(locale, "Configuration key: {key}", { key: configKey }));
+  if (configPath) facts.push(localize(locale, "Configuration file: {path}", { path: configPath }));
   if (invalidValue) {
-    const where = line && column ? `（第 ${line} 行第 ${column} 列）` : "";
-    facts.push(`不支持的值：${invalidValue}${where}`);
+    const where =
+      line && column
+        ? localize(locale, " (line {line}, column {column})", { line, column })
+        : "";
+    facts.push(
+      localize(locale, "Unsupported value: {value}{location}", {
+        value: invalidValue,
+        location: where,
+      }),
+    );
   } else if (line && column) {
-    facts.push(`解析失败位置：第 ${line} 行第 ${column} 列`);
+    facts.push(localize(locale, "Failed to parse at line {line}, column {column}", { line, column }));
   }
-  if (expected.length) facts.push(`支持的值：${expected.join("、")}`);
+  if (expected.length) {
+    facts.push(
+      localize(locale, "Supported values: {values}", {
+        values: expected.join(locale === "zh-CN" ? "、" : ", "),
+      }),
+    );
+  }
   return { facts, configPath };
 }
 
@@ -120,7 +233,8 @@ function pick(message, pattern) {
  * The classifier is intentionally message-based (with optional ACP/Host code)
  * so legacy hosts and plain thrown errors work without protocol changes.
  */
-export function classifyError(input, code = null) {
+export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
+  const activeLocale = normalizeLocale(locale);
   const parts = asErrorParts(input, code);
   const message = parts.message;
   const errorCode = parts.code;
@@ -142,14 +256,18 @@ export function classifyError(input, code = null) {
 
   if (isConfigError) {
     kind = "harness-config";
-    const extracted = extractConfigFacts(message);
+    const extracted = extractConfigFacts(message, activeLocale);
     facts = extracted.facts;
     if (extracted.configPath) {
-      hint = `检查配置文件 ${extracted.configPath}，修正其中不被当前 Harness 版本支持的值后重试。`;
-    } else {
-      hint = ERROR_KINDS[kind].hint;
+      hint = localize(
+        activeLocale,
+        "Check the configuration file {path}, fix any values not supported by the current Harness version, then retry.",
+        { path: extracted.configPath },
+      );
     }
-    title = extracted.configPath ? "Harness 配置文件无法解析，进程已退出" : ERROR_KINDS[kind].title;
+    title = extracted.configPath
+      ? localize(activeLocale, "Harness configuration file could not be parsed; the process exited")
+      : ERROR_KINDS[kind].title;
   } else if (
     pick(message, /invalid api key|unauthorized|authentication failed|rate ?limit|quota|insufficient|billing|payment required/i) ||
     pick(message, /model.*(?:not found|not supported|unsupported|unavailable|invalid)/i) ||
@@ -194,18 +312,23 @@ export function classifyError(input, code = null) {
     kind = "input";
   }
 
-  const meta = ERROR_KINDS[kind];
+  const meta = localizedKind(activeLocale, kind);
   if (
     kind === "acp-internal" &&
     pick(message, /^internal error$|harness 内部错误|internal error/i)
   ) {
-    hint =
-      "Harness 返回了内部错误；常见原因是当前所选模型不被服务端网关/Provider 支持。可以在输入框下方切换模型后重试，或新建对话。";
+    hint = localize(
+      activeLocale,
+      "The Harness returned an internal error; a common cause is that the selected model is not supported by the server gateway/Provider. Switch models below the composer and retry, or start a new conversation.",
+    );
   }
   return {
     kind,
     label: meta.label,
-    title: kind === "unknown" ? (message || meta.title) : title || meta.title,
+    title:
+      kind === "unknown"
+        ? message || meta.title
+        : localize(activeLocale, title) || meta.title,
     summary: kind === "unknown" ? meta.summary : meta.summary,
     hint: hint || meta.hint,
     facts,
@@ -215,8 +338,12 @@ export function classifyError(input, code = null) {
 }
 
 /** Short one-line form for toasts and compact status text. */
-export function errorBrief(input, code = null) {
-  const info = classifyError(input, code);
+export function errorBrief(input, code = null, locale = DEFAULT_LOCALE) {
+  const activeLocale = normalizeLocale(locale);
+  const info = classifyError(input, code, activeLocale);
   if (info.kind === "unknown") return info.detail || info.title;
-  return `${info.label}：${info.title}`;
+  return localize(activeLocale, "{label}: {title}", {
+    label: info.label,
+    title: info.title,
+  });
 }

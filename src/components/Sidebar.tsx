@@ -34,6 +34,7 @@ import {
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";
+import { t } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
 import type { SettingsTab } from "./AppSettingsModal";
 import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
@@ -56,12 +57,12 @@ function connectionTone(profileId: string): number {
 function peerStatusText(peer: PeerInfo): string {
   const out = peer.outgoing.online;
   const inc = peer.incoming.online;
-  if (out && inc) return "双向已连接";
-  if (out) return "我访问对方 · 已连接";
-  if (inc) return "对方访问我 · 已连接";
-  if (peer.outgoing.syncing) return "同步中…";
-  if (peer.outgoing.paused) return "已断开 · 自动重连已暂停";
-  return "未连接";
+  if (out && inc) return t("Connected both ways");
+  if (out) return t("I access the other computer · Connected");
+  if (inc) return t("The other computer accesses me · Connected");
+  if (peer.outgoing.syncing) return t("Syncing…");
+  if (peer.outgoing.paused) return t("Disconnected · Auto-reconnect paused");
+  return t("Not connected");
 }
 
 type MenuKind = "server" | "peer";
@@ -145,7 +146,7 @@ const ConnectionButton = memo(
           <FloatingConnectionMenu
             anchor={menuAnchor}
             className="conn-menu"
-            label={`${name} 连接操作`}
+            label={t("{name} connection actions", { name })}
           >
             <div className="conn-menu-head">
               <div className="conn-menu-name" title={name}>
@@ -168,7 +169,7 @@ const ConnectionButton = memo(
                   }}
                 >
                   <RefreshCw size={12} />
-                  刷新 Harness
+                  {t("Refresh Harness")}
                 </button>
                 <button
                   type="button"
@@ -181,13 +182,13 @@ const ConnectionButton = memo(
                   }}
                 >
                   <Unplug size={12} />
-                  断开连接
+                  {t("Disconnect")}
                 </button>
               </>
             ) : connecting ? (
               <div className="conn-menu-note">
                 <Spinner size={12} />
-                {local ? "正在启动本机 Host…" : "正在连接服务器…"}
+                {local ? t("Starting local Host…") : t("Connecting to server…")}
               </div>
             ) : (
               <button
@@ -201,7 +202,7 @@ const ConnectionButton = memo(
                 }}
               >
                 {hasError ? <AlertTriangle size={12} /> : <Wifi size={12} />}
-                {hasError ? "重试连接" : "连接"}
+                {hasError ? t("Retry connection") : t("Connect")}
               </button>
             )}
           </FloatingConnectionMenu>
@@ -234,22 +235,26 @@ function connectionButtonView(
   const available = harnesses.filter((h) => h.available).length;
   const name = online
     ? connection.local
-      ? connection.label || "本机 (localhost)"
-      : info?.hostname || connection.label || "服务器"
+      ? connection.label || t("Local (localhost)")
+      : info?.hostname || connection.label || t("Server")
     : connecting
-      ? connection.label || profile?.name || "正在连接服务器…"
-      : profile?.name || connection.label || "未连接服务器";
+      ? connection.label || profile?.name || t("Connecting to server…")
+      : profile?.name || connection.label || t("No server connected");
+  const harnessesAvailable = t("Harnesses available: {available}/{total}", {
+    available,
+    total: harnesses.length,
+  });
   const statusText = online
-    ? `${available}/${harnesses.length} 个 Harness 可用${
+    ? `${harnessesAvailable}${
         connection.label && connection.label !== name ? ` · ${connection.label}` : ""
       }${info?.node ? ` · node ${info.node}` : ""}`
     : connecting
       ? connection.local
-        ? "正在启动本机 Host…"
-        : "正在通过 SSH 连接并启动 Host…"
+        ? t("Starting local Host…")
+        : t("Connecting over SSH and starting Host…")
       : connection.error
         ? connection.error
-        : "未连接";
+        : t("Not connected");
   return {
     profileId,
     status: connection.status,
@@ -324,8 +329,8 @@ const ConversationRow = memo(
         <button
           type="button"
           className="chat-action chat-rename"
-          title="重命名会话"
-          aria-label="重命名会话"
+          title={t("Rename conversation")}
+          aria-label={t("Rename conversation")}
           onClick={(event) => {
             event.stopPropagation();
             actions.renameConversation(id);
@@ -336,8 +341,8 @@ const ConversationRow = memo(
         <button
           type="button"
           className="chat-action chat-delete"
-          title="删除对话"
-          aria-label="删除对话"
+          title={t("Delete conversation")}
+          aria-label={t("Delete conversation")}
           onClick={(event) => {
             event.stopPropagation();
             actions.deleteConversation(id);
@@ -540,7 +545,7 @@ export function Sidebar({
     <aside
       className={`sidebar ${collapsed ? "collapsed" : "expanded"}`}
       style={{ width, minWidth: width }}
-      aria-label={collapsed ? "左侧栏已收起" : "左侧栏"}
+      aria-label={collapsed ? t("Sidebar collapsed") : t("Sidebar")}
     >
       <div className="sidebar-rail" aria-hidden={!collapsed} inert={!collapsed}>
         <button
@@ -548,12 +553,12 @@ export function Sidebar({
           className="icon-btn sidebar-expand-btn"
           title={
             !expandable
-              ? "窗口宽度不足，无法展开左侧栏"
+              ? t("Window is too narrow to expand the sidebar")
               : autoCollapsed
-                ? "展开左侧栏（将自动收起右侧预览）"
-                : "展开左侧栏"
+                ? t("Expand sidebar (the preview will collapse automatically)")
+                : t("Expand sidebar")
           }
-          aria-label="展开左侧栏"
+          aria-label={t("Expand sidebar")}
           aria-expanded={false}
           disabled={!expandable}
           onClick={onToggle}
@@ -572,14 +577,14 @@ export function Sidebar({
             </div>
             <div className="brand-text">
               <div className="brand-name">ACP Remote</div>
-              <div className="brand-sub">远程 Harness 工作台</div>
+              <div className="brand-sub">{t("Remote Harness workspace")}</div>
             </div>
           </div>
           <button
             type="button"
             className="icon-btn sidebar-collapse-btn"
-            title="收起左侧栏"
-            aria-label="收起左侧栏"
+            title={t("Collapse sidebar")}
+            aria-label={t("Collapse sidebar")}
             aria-expanded={true}
             onClick={onToggle}
           >
@@ -594,7 +599,7 @@ export function Sidebar({
             disabled={onlineCount === 0 || busy}
           >
             <Plus size={15} />
-            新对话
+            {t("New conversation")}
           </button>
         </div>
 
@@ -676,26 +681,26 @@ export function Sidebar({
               actions.openSettings("servers");
             }}
             disabled={busy}
-            title="服务器设置"
-            aria-label="服务器设置"
+            title={t("Server settings")}
+            aria-label={t("Server settings")}
           >
             <Settings size={16} />
           </button>
         </div>
 
         <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : "我的工作区"}</span>
+          <span>{pluginScope ? pluginScope.label : t("My workspaces")}</span>
           {pluginScope ? (
             <button
               type="button"
               className="sidebar-label-clear"
-              title="显示全部工作区"
+              title={t("Show all workspaces")}
               onClick={() => {
                 setPluginScope(null);
                 setSidebarRefreshToken((token) => token + 1);
               }}
             >
-              全部
+              {t("All")}
             </button>
           ) : null}
         </div>
@@ -704,8 +709,10 @@ export function Sidebar({
           {localGroups.length === 0 ? (
             <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
               <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
-              <div>还没有对话</div>
-              <div style={{ marginTop: 2 }}>连接本机或服务器后点击「新对话」</div>
+              <div>{t("No conversations yet")}</div>
+              <div style={{ marginTop: 2 }}>
+                {t("Connect to Local or a server, then click “New conversation”")}
+              </div>
             </div>
           ) : (
             localGroups.map((group) => {
@@ -740,10 +747,12 @@ export function Sidebar({
                       className="ws-group-add"
                       title={
                         targetOnline
-                          ? `在「${group.name}」中新建对话`
-                          : `${group.machine} 未连接，无法新建对话`
+                          ? t("New conversation in “{name}”", { name: group.name })
+                          : t("Cannot start a new conversation: {machine} is not connected", {
+                              machine: group.machine,
+                            })
                       }
-                      aria-label={`在「${group.name}」中新建对话`}
+                      aria-label={t("New conversation in “{name}”", { name: group.name })}
                       disabled={addDisabled}
                       onClick={() =>
                         actions.newConversation({
@@ -798,7 +807,11 @@ export function Sidebar({
                         }));
                       }}
                     >
-                      {hiddenCount === 0 ? "收起" : `展开其余 ${hiddenCount} 个会话`}
+                      {hiddenCount === 0
+                        ? t("Collapse")
+                        : hiddenCount === 1
+                          ? t("Show 1 more conversation")
+                          : t("Show {count} more conversations", { count: hiddenCount })}
                     </button>
                   ) : null}
                 </div>
@@ -824,12 +837,16 @@ export function Sidebar({
             onClick={() => actions.openSettings()}
             title={
               pluginUpdateCount > 0
-                ? `设置（${pluginUpdateCount} 个插件可更新）`
-                : "设置"
+                ? pluginUpdateCount === 1
+                  ? t("Settings (1 plugin update available)")
+                  : t("Settings ({count} plugin updates available)", {
+                      count: pluginUpdateCount,
+                    })
+                : t("Settings")
             }
           >
             <Settings size={14} />
-            设置
+            {t("Settings")}
             {pluginUpdateCount > 0 ? (
               <span className="sidebar-settings-badge">{pluginUpdateCount}</span>
             ) : null}
@@ -838,8 +855,8 @@ export function Sidebar({
             type="button"
             className="icon-btn"
             onClick={actions.toggleTheme}
-            title={theme === "dark" ? "切换浅色" : "切换深色"}
-            aria-label={theme === "dark" ? "切换浅色" : "切换深色"}
+            title={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+            aria-label={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
           >
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
           </button>

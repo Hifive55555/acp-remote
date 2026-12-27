@@ -5,6 +5,10 @@ import {
   formatRelativeTime,
   sessionInfo,
 } from "../src/lib/session-info.ts";
+import { setLocale } from "../src/lib/i18n.ts";
+
+// These assertions cover the original Chinese UI copy.
+setLocale("zh-CN");
 
 test("session info: context percentage rounds and ignores missing or invalid usage", () => {
   assert.equal(contextUsagePercent(null), null);

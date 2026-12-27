@@ -1,6 +1,7 @@
 // Normalize ACP form elicitation (`requestedSchema`) into renderable question
 // fields and turn the UI draft back into the ACP `content` object.
 
+import { t } from "./i18n.ts";
 import type { PendingQuestion } from "./types";
 
 export type QuestionOption = {
@@ -160,7 +161,10 @@ export function buildQuestionContent(fields: QuestionField[], draft: QuestionDra
   const content: Record<string, unknown> = {};
   for (const field of fields) {
     const value = draft[field.name];
-    const missing = () => ({ ok: false as const, error: `请先回答「${field.title}」` });
+    const missing = () => ({
+      ok: false as const,
+      error: t('Please answer "{field}" first', { field: field.title }),
+    });
     if (field.kind === "string" && field.options.length > 0) {
       const selected = typeof value === "string" ? value : "";
       if (!selected) {
@@ -189,13 +193,20 @@ export function buildQuestionContent(fields: QuestionField[], draft: QuestionDra
       if (!Number.isFinite(parsed) || (field.kind === "integer" && !Number.isInteger(parsed))) {
         return {
           ok: false,
-          error: `「${field.title}」需要是${field.kind === "integer" ? "整数" : "数字"}`,
+          error: t(
+            field.kind === "integer" ? '"{field}" must be an integer' : '"{field}" must be a number',
+            { field: field.title },
+          ),
         };
       }
       if ((field.min !== null && parsed < field.min) || (field.max !== null && parsed > field.max)) {
         return {
           ok: false,
-          error: `「${field.title}」需要介于 ${field.min ?? "-∞"} 和 ${field.max ?? "∞"} 之间`,
+          error: t('"{field}" must be between {min} and {max}', {
+            field: field.title,
+            min: field.min ?? "-∞",
+            max: field.max ?? "∞",
+          }),
         };
       }
       content[field.name] = parsed;
@@ -237,7 +248,7 @@ export function buildQuestionContent(fields: QuestionField[], draft: QuestionDra
     try {
       content[field.name] = JSON.parse(raw);
     } catch {
-      return { ok: false, error: `「${field.title}」需要是合法的 JSON` };
+      return { ok: false, error: t('"{field}" must be valid JSON', { field: field.title }) };
     }
   }
   return { ok: true, content };

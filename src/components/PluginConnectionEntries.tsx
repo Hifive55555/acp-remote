@@ -1,6 +1,7 @@
 import { Plug, Puzzle, Route, Server, Laptop, Monitor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { t } from "../lib/i18n";
 import type { AppSnapshot, PluginConnectionItem, PluginConnectionMeta, PluginConnectionView, PluginInfo } from "../lib/types";
 import { Spinner } from "./ui";
 
@@ -75,7 +76,14 @@ export function PluginConnectionEntries({
         try {
           const result = await api.renderPluginConnections(plugin.id, connection.id, {});
           if (result.ok && result.view) return [key, { loading: false, view: result.view, error: null }] as const;
-          return [key, { loading: false, view: null, error: result.error || "加载连接栏失败" }] as const;
+          return [
+            key,
+            {
+              loading: false,
+              view: null,
+              error: result.error || t("Failed to load the connection bar"),
+            },
+          ] as const;
         } catch (error) {
           return [key, { loading: false, view: null, error: error instanceof Error ? error.message : String(error) }] as const;
         }
@@ -111,7 +119,7 @@ export function PluginConnectionEntries({
         {},
       );
       if (!result.ok) {
-        onToast(result.error || "连接失败", true);
+        onToast(result.error || t("Connection failed"), true);
       } else {
         onSelectScope({
           pluginId: entry.plugin.id,
@@ -148,7 +156,7 @@ export function PluginConnectionEntries({
                 type="button"
                 className={`conn-icon-btn plugin-conn ${status} ${active ? "active" : ""}`}
                 style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
-                title={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}${active ? " · 当前工作区" : ""}`}
+                title={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}${active ? ` · ${t("Current workspace")}` : ""}`}
                 aria-label={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}`}
                 aria-pressed={active}
                 disabled={busy !== null}

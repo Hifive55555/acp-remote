@@ -1,6 +1,7 @@
 import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { t } from "../lib/i18n";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
 import { PluginDonutChart, PluginGaugeCard } from "./PluginVisuals";
 import { Spinner } from "./ui";
@@ -72,7 +73,7 @@ function PanelForm({
       <div>
         <button type="submit" className="btn primary sm" disabled={submitting}>
           {submitting ? <Spinner size={12} /> : null}
-          {section.submitLabel || "提交"}
+          {section.submitLabel || t("Submit")}
         </button>
       </div>
     </form>
@@ -85,7 +86,7 @@ export function PluginPanelView({
   title,
   api,
   onBack,
-  backLabel = "返回插件",
+  backLabel = t("Back to plugins"),
   onActionComplete,
   onConversationOpen,
   onOpenPanel,
@@ -131,7 +132,7 @@ export function PluginPanelView({
             });
           }
         } else {
-          setError(result.error || "加载插件页面失败");
+          setError(result.error || t("Failed to load the plugin page"));
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -156,7 +157,7 @@ export function PluginPanelView({
           kind === "settings"
             ? await api.pluginSettingsAction(pluginId, panelId, action, input)
             : await api.pluginPanelAction(pluginId, panelId, action, input);
-        if (!result.ok) return result.error || "保存失败";
+        if (!result.ok) return result.error || t("Failed to save");
         setFormResetKey((key) => key + 1);
         await load(input);
         onActionComplete?.();
@@ -184,7 +185,7 @@ export function PluginPanelView({
             ? await api.pluginSettingsAction(pluginId, panelId, action, input)
             : await api.pluginPanelAction(pluginId, panelId, action, input);
         if (!result.ok) {
-          setError(result.error || "插件操作失败");
+          setError(result.error || t("Plugin action failed"));
           return;
         }
         if (result.conversationId) {
@@ -401,7 +402,7 @@ export function PluginPanelView({
           disabled={loading}
         >
           {loading ? <Spinner size={12} /> : <RefreshCw size={12} />}
-          刷新
+          {t("Refresh")}
         </button>
       </div>
       {view?.description ? <div className="field-hint">{view.description}</div> : null}
@@ -463,7 +464,7 @@ export function PluginPanelView({
       {loading && !view ? (
         <div className="settings-loading">
           <Spinner size={16} />
-          正在加载插件页面…
+          {t("Loading the plugin page…")}
         </div>
       ) : null}
       <div className="plugin-panel-body">{sections.map(renderSection)}</div>

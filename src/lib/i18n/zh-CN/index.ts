@@ -1,0 +1,24 @@
+// Chinese (Simplified) catalogue. Keys are the English source strings used by
+// `t(...)`; values are the Chinese copy. Every group lives in its own file so
+// translations can be maintained without touching unrelated UI code.
+import app from "./app.ts";
+import sidebar from "./sidebar.ts";
+import conversation from "./conversation.ts";
+import newConversation from "./new-conversation.ts";
+import preview from "./preview.ts";
+import plugins from "./plugins.ts";
+import peers from "./peers.ts";
+import lib from "./lib.ts";
+import demo from "./demo.ts";
+
+export const zhCN: Record<string, string> = {
+  ...app,
+  ...sidebar,
+  ...conversation,
+  ...newConversation,
+  ...preview,
+  ...plugins,
+  ...peers,
+  ...lib,
+  ...demo,
+};

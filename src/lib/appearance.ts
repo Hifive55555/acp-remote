@@ -1,3 +1,5 @@
+import { t } from "./i18n.ts";
+
 /**
  * Interface font preferences shared by the settings dialog and the app shell.
  * The chosen family overrides the UI font stack; the chosen size scales every
@@ -22,31 +24,31 @@ export type FontFamilyOption = {
 export const FONT_FAMILY_OPTIONS: FontFamilyOption[] = [
   {
     value: "inter",
-    label: "Inter（默认）",
+    label: "Inter (Default)",
     stack:
       '"Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
   {
     value: "system",
-    label: "系统字体",
+    label: "System font",
     stack:
       'system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
   {
     value: "sans-cjk",
-    label: "思源黑体 / 黑体",
+    label: "Noto Sans CJK / Heiti",
     stack:
       '"Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif',
   },
   {
     value: "serif",
-    label: "衬线字体",
+    label: "Serif",
     stack:
       'Georgia, "Noto Serif CJK SC", "Songti SC", "SimSun", "Times New Roman", serif',
   },
   {
     value: "mono",
-    label: "等宽字体",
+    label: "Monospace",
     stack:
       '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace',
   },
@@ -89,7 +91,7 @@ export function fontFamilyStack(value: unknown): string {
 export function fontFamilyLabel(value: unknown): string {
   const normalized = normalizeFontFamily(value);
   const preset = FONT_FAMILY_OPTIONS.find((option) => option.value === normalized);
-  if (preset) return preset.label;
+  if (preset) return t(preset.label);
   return normalized.slice(SYSTEM_FONT_PREFIX.length);
 }
 

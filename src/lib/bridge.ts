@@ -22,9 +22,12 @@ import type {
   WorkspaceReadResult,
 } from "./types";
 import { EMPTY_PEER_SETTINGS } from "./types";
+import { t } from "./i18n";
 
 export type AcpRemoteBridge = {
   platform: string;
+  /** System display languages in preference order (from Electron). */
+  systemLanguages?: string[];
   getState(): Promise<AppSnapshot>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
@@ -159,7 +162,7 @@ declare global {
 
 export function bridge(): AcpRemoteBridge {
   const b = window.acpRemote;
-  if (!b) throw new Error("桌面桥接不可用，请在 Electron 应用中打开");
+  if (!b) throw new Error(t("The desktop bridge is unavailable. Please open this in the Electron app."));
   return b;
 }
 
@@ -173,7 +176,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     profiles: [
       {
         id: "demo",
-        name: "我的服务器",
+        name: t("My server"),
         mode: "manual",
         alias: "",
         host: "125.40.95.125",
@@ -186,7 +189,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     connection: {
       status: "online",
       profileId: "demo",
-      label: "我的服务器",
+      label: t("My server"),
       error: null,
       probe: { nodeVersion: "v24.12.0", rsync: true, tar: true, uname: "Linux x86_64" },
       info: {
@@ -228,7 +231,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             args: [],
             available: false,
             version: null,
-            error: "未找到命令 codex-acp",
+            error: t("Command not found: codex-acp"),
             supportsOnlyA: false,
           },
           {
@@ -240,7 +243,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             command: "claude-agent-acp",
             available: false,
             version: null,
-            error: "未找到命令 claude-agent-acp",
+            error: t("Command not found: claude-agent-acp"),
             supportsOnlyA: false,
           },
           {
@@ -253,7 +256,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
             available: false,
             version: null,
-            error: "未找到命令 agy",
+            error: t("Command not found: agy"),
             supportsOnlyA: false,
           },
         ],
@@ -303,7 +306,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         error: null,
         lastSyncedAt: now,
         messages: [
-          { id: "m1", role: "user", text: "看看这个项目的结构，给我一个简要总结。", at: now },
+          { id: "m1", role: "user", text: t("Take a look at this project's structure and give me a brief summary."), at: now },
           {
             id: "m2",
             role: "assistant",
@@ -312,13 +315,13 @@ export function createDemoBridge(): AcpRemoteBridge {
               {
                 type: "tool",
                 toolCallId: "t1",
-                title: "读取文件 src/App.tsx",
+                title: t("Read file src/App.tsx"),
                 status: "completed",
                 summary: "export function App() { ... }",
               },
               {
                 type: "text",
-                text: "这是一个极简的桌面客户端：**Sidebar** 管理对话，**ConversationView** 负责消息流与输入。\n\n- `electron/` 负责 SSH 与远程 Host 连接\n- `src/` 负责界面\n- 工作区通过 rsync 同步到服务器并在回合结束后写回",
+                text: t("This is a minimalist desktop client: **Sidebar** manages conversations, and **ConversationView** handles the message stream and input.\n\n- `electron/` handles SSH and remote host connections\n- `src/` contains the UI\n- The workspace is synced to the server with rsync and written back after each turn"),
               },
             ],
           },
@@ -330,7 +333,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     peers: [
       {
         id: "demo-peer",
-        name: "小明的电脑",
+        name: t("Xiaoming's computer"),
         platform: "win32",
         online: true,
         lastSeenAt: now,
@@ -353,7 +356,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
       {
         id: "demo-peer-2",
-        name: "客厅台式机",
+        name: t("Living room desktop"),
         platform: "linux",
         online: false,
         lastSeenAt: now,
@@ -376,7 +379,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     discoveredPeers: [
       {
         peerId: "demo-peer",
-        name: "小明的电脑",
+        name: t("Xiaoming's computer"),
         hostname: "WIN-DEVBOX",
         platform: "win32",
         address: "192.168.1.23",
@@ -386,7 +389,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
       {
         peerId: "demo-peer-3",
-        name: "书房 Mac",
+        name: t("Study Mac"),
         hostname: "mac-studio",
         platform: "darwin",
         address: "192.168.1.66",
@@ -419,7 +422,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         error: null,
         lastSyncedAt: now,
         messages: [
-          { id: "sm1", role: "user", text: "帮我看看这个目录里有什么。", at: now },
+          { id: "sm1", role: "user", text: t("Show me what's in this directory."), at: now },
           {
             id: "sm2",
             role: "assistant",
@@ -427,14 +430,14 @@ export function createDemoBridge(): AcpRemoteBridge {
             blocks: [
               {
                 type: "text",
-                text: "这是从小明的电脑共享过来的会话：**会话仍在对方电脑上执行**，文件不会复制，记录也归对方所有。",
+                text: t("This is a conversation shared from Xiaoming's computer: **the conversation still runs on the other computer**; files are not copied, and the history belongs to the other computer."),
               },
             ],
           },
         ],
         shared: {
           peerId: "demo-peer",
-          peerName: "小明的电脑",
+          peerName: t("Xiaoming's computer"),
           workspaceId: "ws-acp-remote",
           workspaceName: "acp-remote",
           workspacePath: "/home/user/Projects/acp-remote",
@@ -446,13 +449,13 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
     ],
     pendingPeerPairings: [],
-    peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: "我的电脑" },
+    peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: t("My computer") },
     plugins: [
       {
         id: "official.session-title",
-        name: "会话自动标题",
+        name: t("Automatic conversation titles"),
         version: "0.1.0",
-        description: "根据第一条用户消息自动生成会话标题，不覆盖用户手动设置的标题。",
+        description: t("Automatically generates a conversation title from the first user message, without overwriting titles set manually."),
         source: "official",
         dir: "/opt/acp-remote/plugins/official-session-title",
         apiVersion: 1,
@@ -467,20 +470,20 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
       {
         id: "official.quota-commons",
-        name: "额度公社",
+        name: t("Quota Commons"),
         version: "0.1.0",
-        description: "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+        description: t("Connect to Quota Commons (the gateway) to view your account balance, personal limits, and usage overview."),
         source: "official",
         dir: "/opt/acp-remote/plugins/official-quota-commons",
         apiVersion: 1,
         permissions: ["network"],
         enabled: true,
         panels: [
-          { id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" },
-          { id: "api-keys", title: "API 密钥", description: "管理当前账号的 API 密钥" },
+          { id: "quota", title: t("Quota overview"), description: t("View your account balance, personal limits, and usage overview") },
+          { id: "api-keys", title: t("API keys"), description: t("Manage the API keys for your account") },
         ],
-        sidebar: [{ id: "quota", title: "额度公社", description: "今日用量与个人限额" }],
-        settings: [{ id: "credentials", title: "登录凭据", description: "配置额度公社登录凭据" }],
+        sidebar: [{ id: "quota", title: t("Quota Commons"), description: t("Today's usage and personal limits") }],
+        settings: [{ id: "credentials", title: t("Sign-in credentials"), description: t("Configure your Quota Commons sign-in credentials") }],
         valid: true,
         status: "active",
         error: null,
@@ -496,21 +499,21 @@ export function createDemoBridge(): AcpRemoteBridge {
     "README.md": {
       kind: "text",
       text: [
-        "# ACP Remote 预览示例",
+        t("# ACP Remote preview demo"),
         "",
-        "这是右侧栏的 **Markdown 预览** 示例，支持 GFM 表格、任务列表、引用和代码块。",
+        t("This is an example of the **Markdown preview** in the right sidebar, with GFM tables, task lists, quotes, and code blocks."),
         "",
-        "- [x] 文件树",
-        "- [x] 代码预览",
-        "- [x] PDF 预览",
+        t("- [x] File tree"),
+        t("- [x] Code preview"),
+        t("- [x] PDF preview"),
         "",
-        "| 类型 | 支持 |",
+        t("| Type | Supported |"),
         "| --- | --- |",
         "| Markdown | ✅ |",
-        "| 代码 | ✅ |",
+        t("| Code | ✅ |"),
         "| PDF | ✅ |",
         "",
-        "> 点击上方文件树里的文件即可切换预览内容。",
+        t("> Click a file in the file tree above to switch the preview content."),
         "",
         "```ts",
         "const answer = 42;",
@@ -545,7 +548,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         "  return (",
         "    <main className=\"app-shell\">",
         "      <button type=\"button\" onClick={() => setOpen((value) => !value)}>",
-        "        {open ? \"关闭预览\" : \"打开预览\"}",
+        t("        {open ? \"Close preview\" : \"Open preview\"}"),
         "      </button>",
         "      {open ? <PreviewSidebar kind={kind} onKindChange={setKind} /> : null}",
         "    </main>",
@@ -557,13 +560,13 @@ export function createDemoBridge(): AcpRemoteBridge {
     "src/components/PreviewSidebar.tsx": {
       kind: "text",
       text: [
-        "// 右侧栏支持代码、Markdown 与 PDF 预览",
+        t("// The right sidebar supports code, Markdown, and PDF previews"),
         "export function PreviewSidebar({ kind, onKindChange }) {",
         "  const kinds = [\"code\", \"markdown\", \"pdf\"];",
-        "  const title = `当前预览：${kind}`;",
+        t("  const title = `Current preview: ${kind}`;"),
         "",
         "  return (",
-        "    <aside className=\"preview-sidebar\" aria-label=\"文件预览\">",
+        t("    <aside className=\"preview-sidebar\" aria-label=\"File preview\">"),
         "      <h2>{title}</h2>",
         "      {kinds.map((item) => (",
         "        <button key={item} onClick={() => onKindChange(item)}>",
@@ -579,15 +582,15 @@ export function createDemoBridge(): AcpRemoteBridge {
     "docs/guide.md": {
       kind: "text",
       text: [
-        "# 使用说明",
+        t("# Usage guide"),
         "",
-        "右侧栏会把当前会话工作区中的文件列出来，并按扩展名选择预览方式。",
+        t("The right sidebar lists the files in the current conversation workspace and chooses a preview mode by extension."),
         "",
-        "1. 点击文件夹展开目录",
-        "2. 点击文件打开预览",
-        "3. 点击刷新重新读取当前目录",
+        t("1. Click a folder to expand it"),
+        t("2. Click a file to open its preview"),
+        t("3. Click Refresh to reload the current directory"),
         "",
-        "返回项目首页：[README](../README.md)",
+        t("Back to the project home: [README](../README.md)"),
         "",
       ].join("\n"),
     },
@@ -647,7 +650,8 @@ export function createDemoBridge(): AcpRemoteBridge {
   };
   const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const reply = (): Promise<ActionResult> => Promise.resolve({ ok: true });
-  const demoUnavailable = (): Promise<ActionResult> => Promise.resolve({ ok: false, error: "演示模式：未连接真实附近电脑" });
+  const demoUnavailable = (): Promise<ActionResult> =>
+    Promise.resolve({ ok: false, error: t("Demo mode: no real nearby computer is connected") });
   return {
     platform: "linux",
     getState: async () => snapshot,
@@ -684,7 +688,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       const conv =
         snapshot.conversations.find((item) => item.id === conversationId) ||
         snapshot.sharedConversations.find((item) => item.id === conversationId);
-      if (!conv) return { ok: false, error: "会话不存在" };
+      if (!conv) return { ok: false, error: t("Conversation not found") };
       const all = conv.messages;
       const limit = options?.limit;
       const end = limit === undefined ? all.length : Math.min(options?.before ?? all.length, all.length);
@@ -705,8 +709,10 @@ export function createDemoBridge(): AcpRemoteBridge {
     openExternal: async () => ({ ok: true }),
     getUpdateState: async () => ({ ...updateState }),
     checkForUpdates: async () => {
-      if (updateState.status === "downloading") return { ok: false, error: "更新正在下载中，请稍候。" };
-      if (updateState.status === "downloaded") return { ok: false, error: "更新已下载，请重启应用完成安装。" };
+      if (updateState.status === "downloading") return { ok: false, error: t("An update is downloading. Please wait.") };
+      if (updateState.status === "downloaded") {
+        return { ok: false, error: t("The update has been downloaded. Restart the app to finish installing.") };
+      }
       patchUpdate({
         status: "checking",
         availableVersion: null,
@@ -726,7 +732,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     downloadUpdate: async () => {
-      if (updateState.status !== "available") return { ok: false, error: "当前没有可下载的更新。" };
+      if (updateState.status !== "available") return { ok: false, error: t("There is no update available to download.") };
       const total = 127065991;
       patchUpdate({ status: "downloading", error: null, percent: 0, transferred: 0, total, bytesPerSecond: null });
       for (const percent of [8, 27, 54, 78, 100]) {
@@ -741,7 +747,9 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     installUpdate: async () => {
-      if (updateState.status !== "downloaded") return { ok: false, error: "更新尚未下载完成，无法安装。" };
+      if (updateState.status !== "downloaded") {
+        return { ok: false, error: t("The update has not finished downloading and cannot be installed.") };
+      }
       const nextVersion = updateState.availableVersion;
       patchUpdate({ status: "installing", error: null });
       await wait(600);
@@ -768,9 +776,9 @@ export function createDemoBridge(): AcpRemoteBridge {
     switchConversationHost: demoUnavailable,
     connectSession: demoUnavailable,
     createConversation: async () => {
-      return { ok: false, error: "演示模式：这是静态界面预览，未连接真实服务器" };
+      return { ok: false, error: t("Demo mode: this is a static UI preview with no real server connection") };
     },
-    sendPrompt: async () => ({ ok: false, error: "演示模式：未连接真实服务器" }),
+    sendPrompt: async () => ({ ok: false, error: t("Demo mode: not connected to a real server") }),
     cancelTurn: reply,
     replyPermission: reply,
     replyQuestion: reply,
@@ -778,9 +786,9 @@ export function createDemoBridge(): AcpRemoteBridge {
     deleteConversation: reply,
     renameConversation: async (conversationId, title) => {
       const next = title.trim();
-      if (!next) return { ok: false, error: "会话标题不能为空" };
+      if (!next) return { ok: false, error: t("Conversation title cannot be empty") };
       if (!snapshot.conversations.some((conv) => conv.id === conversationId)) {
-        return { ok: false, error: "共享会话由对方电脑管理，不能在这里重命名" };
+        return { ok: false, error: t("Shared conversations are managed by the other computer and cannot be renamed here") };
       }
       snapshot = {
         ...snapshot,
@@ -800,7 +808,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     readWorkspaceFile: async (_conversationId, path) => {
       const normalized = String(path || "").replace(/\\/g, "/");
       const file = demoWorkspaceFiles[normalized];
-      if (!file) return { ok: false, error: "文件不存在" };
+      if (!file) return { ok: false, error: t("File not found") };
       const name = normalized.split("/").pop() || normalized;
       if (file.kind === "text") {
         return {
@@ -833,8 +841,8 @@ export function createDemoBridge(): AcpRemoteBridge {
       emit();
       return { ok: true };
     },
-    beginPeerPair: async () => ({ ok: false, error: "演示模式：无法配对附近电脑" }),
-    confirmPeerPair: async () => ({ ok: false, error: "演示模式：无法配对附近电脑" }),
+    beginPeerPair: async () => ({ ok: false, error: t("Demo mode: pairing nearby computers is unavailable") }),
+    confirmPeerPair: async () => ({ ok: false, error: t("Demo mode: pairing nearby computers is unavailable") }),
     approvePeerPairing: demoUnavailable,
     rejectPeerPairing: demoUnavailable,
     connectPeer: demoUnavailable,
@@ -881,190 +889,190 @@ export function createDemoBridge(): AcpRemoteBridge {
     renderPluginPanel: async (_pluginId, panelId) => {
       if (panelId === "api-keys") {
         const keysView: PluginPanelView = {
-          title: "API 密钥",
-          description: "演示模式：展示 API 密钥管理页，不会连接真实网关。",
+          title: t("API keys"),
+          description: t("Demo mode: this is the API key management page; no real gateway is contacted."),
           sections: [
             {
               type: "form",
               id: "create-key",
-              title: "新建 API 密钥",
-              hint: "密钥留空将自动生成；渠道和模型组 ID 用逗号分隔，留空表示不限。",
-              submitLabel: "创建密钥",
+              title: t("Create API key"),
+              hint: t("Leave the key blank to generate one automatically. Separate channel and model group IDs with commas; leave them blank for no limit."),
+              submitLabel: t("Create key"),
               fields: [
                 {
                   name: "api_key",
-                  label: "密钥（可选）",
+                  label: t("API key (optional)"),
                   type: "text",
-                  placeholder: "留空自动生成",
+                  placeholder: t("Leave blank to generate"),
                 },
-                { name: "channels", label: "渠道 ID（可选）", type: "text", placeholder: "例如 1, 2" },
+                { name: "channels", label: t("Channel IDs (optional)"), type: "text", placeholder: t("e.g. 1, 2") },
                 {
                   name: "model_groups",
-                  label: "模型组 ID（可选）",
+                  label: t("Model group IDs (optional)"),
                   type: "text",
-                  placeholder: "例如 3, 4",
+                  placeholder: t("e.g. 3, 4"),
                 },
               ],
             },
             {
               type: "list",
-              title: "已有密钥（1）",
-              hint: "演示数据；真实应用中点击密钥可查看、显示、编辑或删除。",
+              title: t("Existing keys (1)"),
+              hint: t("Demo data; in the real app, click a key to view, reveal, edit, or delete it."),
               items: [
                 {
                   id: "101",
                   title: "sk-te…mnop",
-                  subtitle: "#101 · 渠道 1, 2 · 模型组 3 · 创建 12/20 16:00",
-                  meta: "管理",
+                  subtitle: t("#101 · Channels 1, 2 · Model group 3 · Created 12/20 16:00"),
+                  meta: t("Manage"),
                 },
               ],
             },
             {
               type: "notice",
               tone: "info",
-              text: "演示模式：请在真实应用中登录额度公社后管理 API 密钥。",
+              text: t("Demo mode: sign in to Quota Commons in the real app to manage API keys."),
             },
           ],
         };
         return { ok: true, view: keysView };
       }
       const view: PluginPanelView = {
-        title: "额度公社",
-        description: "演示模式：展示示例额度数据，不会请求真实网关。",
-        actions: [{ id: "api-keys", label: "管理 API 密钥", openPanel: "api-keys" }],
+        title: t("Quota Commons"),
+        description: t("Demo mode: shows sample quota data; no real gateway is queried."),
+        actions: [{ id: "api-keys", label: t("Manage API keys"), openPanel: "api-keys" }],
         controls: [
           {
             id: "range",
             value: "today",
             options: [
-              { value: "today", label: "今日" },
-              { value: "7d", label: "近 7 天" },
-              { value: "30d", label: "近 30 天" },
+              { value: "today", label: t("Today") },
+              { value: "7d", label: t("Last 7 days") },
+              { value: "30d", label: t("Last 30 days") },
             ],
           },
         ],
         sections: [
           {
             type: "metrics",
-            title: "全局用量（本周期）",
+            title: t("Global usage (this period)"),
             items: [
-              { label: "总费用", value: "¥123.45" },
-              { label: "请求数", value: "678" },
-              { label: "总 Tokens", value: "9,000" },
-              { label: "活跃成员", value: "2" },
+              { label: t("Total cost"), value: "¥123.45" },
+              { label: t("Requests"), value: "678" },
+              { label: t("Total Tokens"), value: "9,000" },
+              { label: t("Active members"), value: "2" },
             ],
           },
           {
             type: "metrics",
-            title: "我的用量",
+            title: t("My usage"),
             items: [
-              { label: "我的费用", value: "¥12.34" },
-              { label: "我的请求数", value: "68" },
-              { label: "我的 Tokens", value: "900" },
-              { label: "我的额度当量", value: "¥10.00" },
-              { label: "我的费用占比", value: "10%" },
-              { label: "我的额度占比", value: "15%" },
+              { label: t("My cost"), value: "¥12.34" },
+              { label: t("My requests"), value: "68" },
+              { label: t("My Tokens"), value: "900" },
+              { label: t("My quota equivalent"), value: "¥10.00" },
+              { label: t("My share of cost"), value: "10%" },
+              { label: t("My share of quota"), value: "15%" },
             ],
           },
           {
             type: "donut",
-            title: "我的额度当量占比",
-            hint: "按统一额度当量估算，我占全站本周期用量的比例",
-            center: { value: "15%", label: "我的额度当量" },
+            title: t("My share of quota equivalent"),
+            hint: t("Estimated from the unified quota equivalent: my share of site-wide usage this period"),
+            center: { value: "15%", label: t("My quota equivalent") },
             items: [
-              { label: "我", value: 10, display: "¥10.00", tone: "info" },
-              { label: "其他成员", value: 56.67, display: "¥56.67", tone: "violet" },
+              { label: t("Me"), value: 10, display: "¥10.00", tone: "info" },
+              { label: t("Other members"), value: 56.67, display: "¥56.67", tone: "violet" },
             ],
           },
           {
             type: "gauges",
-            title: "个人限额 · 剩余比例",
-            hint: "彩色圆环为剩余额度比例，灰色部分为已用；说明文字给出金额与释放时间。",
+            title: t("Personal limits · remaining"),
+            hint: t("The colored ring shows the remaining quota; the gray part is used. The caption gives the amount and release time."),
             items: [
               {
-                label: "DeepSeek · 5 小时滚动",
+                label: t("DeepSeek · 5-hour rolling"),
                 ratio: 0.72,
-                caption: "已用 ¥1.40（28%） · 剩余 ¥3.60 / 上限 ¥5.00 · 释放 12/26 22:00",
+                caption: t("Used ¥1.40 (28%) · Remaining ¥3.60 / Limit ¥5.00 · Releases 12/26 22:00"),
                 tone: "ok",
               },
               {
-                label: "DeepSeek · 24 小时滚动",
+                label: t("DeepSeek · 24-hour rolling"),
                 ratio: 0.25,
-                caption: "已用 ¥7.50（75%） · 剩余 ¥2.50 / 上限 ¥10.00 · 释放 12/27 09:00",
+                caption: t("Used ¥7.50 (75%) · Remaining ¥2.50 / Limit ¥10.00 · Releases 12/27 09:00"),
                 tone: "warn",
               },
               {
-                label: "Codex · 7 天滚动",
+                label: t("Codex · 7-day rolling"),
                 ratio: 0.08,
-                caption: "已用 ¥18.40（92%） · 剩余 ¥1.60 / 上限 ¥20.00",
+                caption: t("Used ¥18.40 (92%) · Remaining ¥1.60 / Limit ¥20.00"),
                 tone: "danger",
               },
             ],
           },
           {
             type: "gauges",
-            title: "订阅额度 · 剩余比例",
-            hint: "彩色圆环为账号平均剩余比例，灰色部分为已用；取最近一次快照。",
+            title: t("Subscription quota · remaining"),
+            hint: t("The colored ring shows the average remaining quota across accounts; the gray part is used. Uses the most recent snapshot."),
             items: [
               {
-                label: "Kimi · 5 小时窗口",
+                label: t("Kimi · 5-hour window"),
                 ratio: 0.64,
-                caption: "3 个账号 · 重置 12/26 23:00",
+                caption: t("3 accounts · Resets 12/26 23:00"),
                 tone: "ok",
               },
             ],
           },
           {
             type: "bars",
-            title: "渠道用量占比",
+            title: t("Usage share by channel"),
             items: [
               {
-                label: "DeepSeek · 我的费用占比",
+                label: t("DeepSeek · My share of cost"),
                 ratio: 0.12,
-                caption: "我 ¥8.20 / 渠道 ¥68.30",
+                caption: t("Me ¥8.20 / Channel ¥68.30"),
               },
               {
-                label: "Kimi · 我的费用占比",
+                label: t("Kimi · My share of cost"),
                 ratio: 0.35,
-                caption: "我 ¥4.14 / 渠道 ¥11.83",
+                caption: t("Me ¥4.14 / Channel ¥11.83"),
               },
             ],
           },
           {
             type: "rows",
-            title: "API 余额",
+            title: t("API balance"),
             items: [
-              { label: "DeepSeek · API 余额", value: "¥42.00" },
-              { label: "Kimi · API 余额", value: "¥15.80", hint: "待更新" },
+              { label: t("DeepSeek · API balance"), value: "¥42.00" },
+              { label: t("Kimi · API balance"), value: "¥15.80", hint: t("Pending update") },
             ],
           },
           {
             type: "donut",
-            title: "模型费用分布",
-            hint: "统计周期内各模型的费用占比",
-            center: { value: "58.6%", label: "最高模型占比" },
+            title: t("Cost by model"),
+            hint: t("Share of cost by model in the reporting period"),
+            center: { value: "58.6%", label: t("Top model share") },
             items: [
               { label: "DeepSeek / deepseek-chat", value: 7.23, display: "¥7.23", tone: "info" },
               { label: "Anthropic / claude-sonnet", value: 3.11, display: "¥3.11", tone: "violet" },
-              { label: "其他模型", value: 2.0, display: "¥2.00", tone: "neutral" },
+              { label: t("Other models"), value: 2.0, display: "¥2.00", tone: "neutral" },
             ],
           },
           {
             type: "table",
-            title: "模型用量",
+            title: t("Model usage"),
             columns: [
-              { key: "name", label: "模型" },
-              { key: "cost", label: "费用" },
-              { key: "requests", label: "请求数" },
+              { key: "name", label: t("Model") },
+              { key: "cost", label: t("Cost") },
+              { key: "requests", label: t("Requests") },
               { key: "tokens", label: "Tokens" },
             ],
             rows: [
               { name: "DeepSeek / deepseek-chat", cost: "¥7.23", requests: "31", tokens: "5,200" },
               { name: "Anthropic / claude-sonnet", cost: "¥3.11", requests: "12", tokens: "1,900" },
-              { name: "其他模型", cost: "¥2.00", requests: "25", tokens: "1,900" },
+              { name: t("Other models"), cost: "¥2.00", requests: "25", tokens: "1,900" },
             ],
           },
-          { type: "notice", tone: "info", text: "演示模式：请在真实应用中登录额度公社查看实时额度。" },
+          { type: "notice", tone: "info", text: t("Demo mode: sign in to Quota Commons in the real app to see live quota.") },
         ],
       };
       return { ok: true, view };
@@ -1073,29 +1081,29 @@ export function createDemoBridge(): AcpRemoteBridge {
     renderPluginSettings: async (pluginId, settingsId) => {
       if (pluginId === "official.quota-commons" && settingsId === "credentials") {
         const view: PluginPanelView = {
-          title: "额度公社设置",
-          description: "配置额度公社的登录凭据。演示模式不会连接真实网关。",
+          title: t("Quota Commons settings"),
+          description: t("Configure your Quota Commons sign-in credentials. Demo mode does not contact a real gateway."),
           sections: [
             {
               type: "form",
               id: "credentials",
-              title: "登录凭据",
-              hint: "密码保存在本机插件密钥存储中，不会写入会话、配置或日志。",
-              submitLabel: "保存并登录",
+              title: t("Sign-in credentials"),
+              hint: t("The password is stored in the local plugin secret store and is never written to conversations, config, or logs."),
+              submitLabel: t("Save and sign in"),
               fields: [
                 {
                   name: "baseUrl",
-                  label: "服务地址",
+                  label: t("Service URL"),
                   type: "text",
                   value: "https://gateway.hi55555.cn",
                   required: true,
                 },
-                { name: "username", label: "登录名", type: "text", value: "", required: true },
+                { name: "username", label: t("Login name"), type: "text", value: "", required: true },
                 {
                   name: "password",
-                  label: "密码",
+                  label: t("Password"),
                   type: "password",
-                  placeholder: "已保存（留空保持不变）",
+                  placeholder: t("Saved (leave blank to keep)"),
                 },
               ],
             },
@@ -1106,8 +1114,8 @@ export function createDemoBridge(): AcpRemoteBridge {
       return {
         ok: true,
         view: {
-          title: "插件设置",
-          sections: [{ type: "notice", tone: "info", text: "该插件没有可配置的设置。" }],
+          title: t("Plugin settings"),
+          sections: [{ type: "notice", tone: "info", text: t("This plugin has no configurable settings.") }],
         },
       };
     },
@@ -1119,34 +1127,34 @@ export function createDemoBridge(): AcpRemoteBridge {
         const harnessText = harness
           ? [harness.id, harness.kind, harness.label].join(" ").toLowerCase()
           : "";
-        const metrics = [{ label: "总费用", value: "¥12.34" }];
+        const metrics = [{ label: t("Total cost"), value: "¥12.34" }];
         if (/deepseek|dsh/.test(harnessText)) {
-          metrics.push({ label: "API 余额", value: "¥42.00" });
+          metrics.push({ label: t("API balance"), value: "¥42.00" });
         }
         const bars = /deepseek|dsh/.test(harnessText)
           ? [
-              { label: "5 小时额度", ratio: 0.72 },
-              { label: "周额度", ratio: 0.8 },
+              { label: t("5-hour quota"), ratio: 0.72 },
+              { label: t("Weekly quota"), ratio: 0.8 },
             ]
           : /codex/.test(harnessText)
             ? [
-                { label: "5 小时额度", ratio: 0.22 },
-                { label: "周额度", ratio: 0.34 },
+                { label: t("5-hour quota"), ratio: 0.22 },
+                { label: t("Weekly quota"), ratio: 0.34 },
               ]
             : /kimi/.test(harnessText)
               ? [
-                  { label: "5 小时额度", ratio: 0.64 },
-                  { label: "周额度", ratio: 0.83 },
+                  { label: t("5-hour quota"), ratio: 0.64 },
+                  { label: t("Weekly quota"), ratio: 0.83 },
                 ]
               : [];
         return {
           ok: true,
           view: {
-            title: "额度公社",
+            title: t("Quota Commons"),
             metrics,
             bars,
             headerActions: [
-              { id: "details", label: "详情", icon: "info", openPanel: "quota" },
+              { id: "details", label: t("Details"), icon: "info", openPanel: "quota" },
             ],
           },
         };
@@ -1154,9 +1162,9 @@ export function createDemoBridge(): AcpRemoteBridge {
       return {
         ok: true,
         view: {
-          title: "侧栏插件",
-          subtitle: "演示模式",
-          action: { id: "login", label: "请登录", openPanel: "quota" },
+          title: t("Sidebar plugin"),
+          subtitle: t("Demo mode"),
+          action: { id: "login", label: t("Please sign in"), openPanel: "quota" },
         },
       };
     },
@@ -1167,9 +1175,9 @@ export function createDemoBridge(): AcpRemoteBridge {
       const plugins: PluginMarketEntry[] = [
         {
           id: "official.quota-commons",
-          name: "额度公社",
+          name: t("Quota Commons"),
           version: "0.1.0",
-          description: "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+          description: t("Connect to Quota Commons (the gateway) to view your account balance, personal limits, and usage overview."),
           apiVersion: 1,
           permissions: ["network"],
           publisher: { id: "acp-remote", name: "ACP Remote", url: null },
@@ -1194,9 +1202,9 @@ export function createDemoBridge(): AcpRemoteBridge {
         plugins,
       };
     },
-    installPluginFromMarket: async () => ({ ok: false, error: "演示模式：无法安装插件" }),
-    updatePluginFromMarket: async () => ({ ok: false, error: "演示模式：无法更新插件" }),
-    createSharedConversation: async () => ({ ok: false, error: "演示模式：无法创建共享会话" }),
+    installPluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
+    updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
+    createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),
     onState: (callback) => {
       listeners.add(callback);
       return () => listeners.delete(callback);

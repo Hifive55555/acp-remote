@@ -13,6 +13,7 @@ import {
   isAllowedNavigation,
   isHttpUrl,
 } from "./lib/security-policy.mjs";
+import { resolveLocale } from "./lib/locale.mjs";
 import {
   validateProfile,
   validateId,
@@ -51,6 +52,26 @@ let controller = null;
 let mainWindow = null;
 let updateManager = null;
 let draftStore = null;
+/** Interface locale resolved from the system language list at startup. */
+let appLocale = "en";
+
+/** System display languages in preference order (Electron, best effort). */
+function systemLanguages() {
+  const languages = [];
+  try {
+    const preferred = app.getPreferredSystemLanguages();
+    if (Array.isArray(preferred)) languages.push(...preferred);
+  } catch {
+    /* not supported on every platform/version */
+  }
+  try {
+    const locale = app.getLocale();
+    if (locale) languages.push(locale);
+  } catch {
+    /* fall through to the default locale */
+  }
+  return [...new Set(languages.filter((value) => typeof value === "string" && value))];
+}
 
 function stateDir() {
   if (process.env.ACP_REMOTE_STATE_DIR) return process.env.ACP_REMOTE_STATE_DIR;
@@ -135,6 +156,12 @@ function createWindow() {
 }
 
 function registerIpc() {
+  // The renderer resolves the interface language from the system preferences
+  // before its first paint. A synchronous reply is fine here: it is a tiny
+  // startup read and avoids a flash of the wrong language.
+  ipcMain.on("app:systemLanguages", (event) => {
+    event.returnValue = systemLanguages();
+  });
   const handle = (channel, fn) => {
     ipcMain.handle(channel, async (_event, ...args) => {
       try {
@@ -146,12 +173,19 @@ function registerIpc() {
           typeof result.error === "string" &&
           !result.errorInfo
         ) {
-          return { ...result, errorInfo: classifyError(result.error, result.errorCode || null) };
+          return {
+            ...result,
+            errorInfo: classifyError(result.error, result.errorCode || null, appLocale),
+          };
         }
         return result;
       } catch (error) {
         const message = error?.message ? String(error.message) : String(error);
-        return { ok: false, error: message, errorInfo: classifyError(error, error?.code || null) };
+        return {
+          ok: false,
+          error: message,
+          errorInfo: classifyError(error, error?.code || null, appLocale),
+        };
       }
     });
   };
@@ -309,7 +343,7 @@ function registerIpc() {
   handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: "选择本地工作区",
+      title: appLocale === "zh-CN" ? "选择本地工作区" : "Choose a local workspace",
       properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled ? null : result.filePaths[0] || null;
@@ -385,6 +419,7 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    appLocale = resolveLocale(systemLanguages());
     mkdirSync(stateDir(), { recursive: true });
     installContentSecurityPolicy();
     let pluginSecretCodec = null;
@@ -411,6 +446,7 @@ if (!hasSingleInstanceLock) {
         : join(__dirname, "lib", "plugin-host.mjs"),
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
+      locale: appLocale,
     });
     draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     controller.on("state", (snapshot) => {

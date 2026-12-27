@@ -4,6 +4,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { Spinner } from "./ui";
+import { t } from "../lib/i18n";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -48,7 +49,7 @@ export function PdfPreview({ base64 }: { base64: string }) {
         setNumPages(loaded.numPages);
       })
       .catch((loadError) => {
-        if (!cancelled) setError(errorText(loadError) || "无法解析 PDF 文件");
+        if (!cancelled) setError(errorText(loadError) || t("Unable to parse PDF file"));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -90,7 +91,7 @@ export function PdfPreview({ base64 }: { base64: string }) {
         await renderTask.promise;
       } catch (renderError) {
         if (!cancelled && (renderError as { name?: string })?.name !== "RenderingCancelledException") {
-          setError(errorText(renderError) || "PDF 页面渲染失败");
+          setError(errorText(renderError) || t("Failed to render PDF page"));
         }
       }
     })();
@@ -106,14 +107,14 @@ export function PdfPreview({ base64 }: { base64: string }) {
     return (
       <div className="preview-pdf-state">
         <Spinner size={18} />
-        正在加载 PDF…
+        {t("Loading PDF…")}
       </div>
     );
   }
   if (error || !doc) {
     return (
       <div className="preview-pdf-state preview-pdf-error" role="alert">
-        {error || "无法加载 PDF 文件"}
+        {error || t("Unable to load PDF file")}
       </div>
     );
   }
@@ -127,8 +128,8 @@ export function PdfPreview({ base64 }: { base64: string }) {
             className="icon-btn"
             onClick={() => setPageNumber((page) => Math.max(1, page - 1))}
             disabled={pageNumber <= 1}
-            aria-label="上一页"
-            title="上一页"
+            aria-label={t("Previous page")}
+            title={t("Previous page")}
           >
             <ChevronLeft size={15} />
           </button>
@@ -140,8 +141,8 @@ export function PdfPreview({ base64 }: { base64: string }) {
             className="icon-btn"
             onClick={() => setPageNumber((page) => Math.min(numPages, page + 1))}
             disabled={pageNumber >= numPages}
-            aria-label="下一页"
-            title="下一页"
+            aria-label={t("Next page")}
+            title={t("Next page")}
           >
             <ChevronRight size={15} />
           </button>
@@ -152,8 +153,8 @@ export function PdfPreview({ base64 }: { base64: string }) {
             className="icon-btn"
             onClick={() => setZoom((value) => Math.max(0.5, Number((value - 0.2).toFixed(2))))}
             disabled={zoom <= 0.5}
-            aria-label="缩小"
-            title="缩小"
+            aria-label={t("Zoom out")}
+            title={t("Zoom out")}
           >
             <ZoomOut size={15} />
           </button>
@@ -163,8 +164,8 @@ export function PdfPreview({ base64 }: { base64: string }) {
             className="icon-btn"
             onClick={() => setZoom((value) => Math.min(3, Number((value + 0.2).toFixed(2))))}
             disabled={zoom >= 3}
-            aria-label="放大"
-            title="放大"
+            aria-label={t("Zoom in")}
+            title={t("Zoom in")}
           >
             <ZoomIn size={15} />
           </button>

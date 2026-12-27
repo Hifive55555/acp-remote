@@ -174,6 +174,8 @@ test(
       setName() {},
       getVersion() { return "0.1.0-beta.1"; },
       getPath() { return state.userData; },
+      getLocale() { return "en-US"; },
+      getPreferredSystemLanguages() { return ["en-US"]; },
       get isPackaged() { return false; },
       requestSingleInstanceLock() { state.locked = true; return true; },
       whenReady() { return Promise.resolve(); },
@@ -186,6 +188,7 @@ test(
     };
     export const ipcMain = {
       handle(channel, fn) { state.handlers.set(channel, fn); },
+      on() {},
     };
     export const session = {
       defaultSession: { webRequest: { onHeadersReceived(fn) { state.onHeaders = fn; } } },

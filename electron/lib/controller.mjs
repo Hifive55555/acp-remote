@@ -135,10 +135,10 @@ function jsonFingerprint(json) {
 }
 
 /** Store a conversation error together with its code so the UI can classify it. */
-function setConversationError(conv, error) {
+function setConversationError(conv, error, locale = "en") {
   conv.error = errorMessage(error);
   conv.errorCode = errorCodeOf(error);
-  conv.errorInfo = classifyError(conv.error, conv.errorCode);
+  conv.errorInfo = classifyError(conv.error, conv.errorCode, locale);
 }
 
 function clearConversationError(conv) {
@@ -778,9 +778,12 @@ export class Controller extends EventEmitter {
     pluginMarketUrl,
     appVersion,
     pluginSecretCodec,
+    locale,
   }) {
     super();
     this.statePath = statePath;
+    /** Interface locale used for user-facing error cards. */
+    this.locale = locale || "en";
     this.hostScriptPath = hostScriptPath;
     this.stateDir = dirname(statePath);
     this.conversationsDir = join(this.stateDir, "conversations");
@@ -1345,7 +1348,7 @@ export class Controller extends EventEmitter {
       label: rt?.profile ? profileLabel(rt.profile) : profile ? profile.name || profileLabel(profile) : null,
       local: isLocalProfile(rt?.profile || profile),
       error: rt?.error || null,
-      errorInfo: rt?.error ? classifyError(rt.error, rt.errorCode || null) : null,
+      errorInfo: rt?.error ? classifyError(rt.error, rt.errorCode || null, this.locale) : null,
       harnessSyncError: rt?.harnessSyncError || null,
       info: rt?.info ? publicHostInfo(rt.info) : null,
       probe: rt?.probe
@@ -1420,7 +1423,7 @@ export class Controller extends EventEmitter {
     copy.errorInfo = conv.error
       ? conv.errorInfo && conv.errorInfo.detail === conv.error
         ? conv.errorInfo
-        : classifyError(conv.error, conv.errorCode || null)
+        : classifyError(conv.error, conv.errorCode || null, this.locale)
       : null;
     copy.hostSessionActive = Boolean(rt?.hostSessionId);
     copy.availableCommands = rt?.availableCommands;
@@ -1570,7 +1573,7 @@ export class Controller extends EventEmitter {
       errorInfo: conv.error
         ? conv.errorInfo && conv.errorInfo.detail === conv.error
           ? conv.errorInfo
-          : classifyError(conv.error, conv.errorCode || null)
+          : classifyError(conv.error, conv.errorCode || null, this.locale)
         : null,
       hostSessionActive: Boolean(rt?.hostSessionId),
       availableCommands: rt?.availableCommands,
@@ -2511,7 +2514,7 @@ export class Controller extends EventEmitter {
     } catch (error) {
       conv.status = "error";
       conv.statusText = null;
-      setConversationError(conv, error);
+      setConversationError(conv, error, this.locale);
       conv.updatedAt = nowIso();
       this.flush();
       this.emitState();
@@ -2636,7 +2639,7 @@ export class Controller extends EventEmitter {
       if (startupError()) throw error;
       conv.status = "error";
       conv.statusText = null;
-      setConversationError(conv, error);
+      setConversationError(conv, error, this.locale);
       this.flush();
       this.emitState();
       throw error;
@@ -2850,7 +2853,7 @@ export class Controller extends EventEmitter {
       }
       conv.error = message;
       conv.errorCode = promptErrorCode;
-      conv.errorInfo = classifyError(message, promptErrorCode);
+      conv.errorInfo = classifyError(message, promptErrorCode, this.locale);
       this.pushSystemMessage(conv, `远程执行失败：${message}`);
     }
     if (!promptError && !cancelled && !entry?.deferHistory) {
@@ -3122,10 +3125,14 @@ export class Controller extends EventEmitter {
         clearPendingQuestions(conv);
         if (conv.status === "running") {
           if (!conv.error) {
-            setConversationError(conv, {
-              code: "EACP_DISCONNECTED",
-              message: `Harness 进程已退出 (code=${params.code ?? "null"}, signal=${params.signal ?? "null"})`,
-            });
+            setConversationError(
+              conv,
+              {
+                code: "EACP_DISCONNECTED",
+                message: `Harness 进程已退出 (code=${params.code ?? "null"}, signal=${params.signal ?? "null"})`,
+              },
+              this.locale,
+            );
           }
           conv.status = "error";
         } else if (conv.status === "idle" || conv.status === "starting") {

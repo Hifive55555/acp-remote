@@ -2,6 +2,7 @@ import { Cpu, Paperclip, Send, Square, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { addAttachments, attachmentIssue, type SelectedFile } from "../lib/composer";
+import { t } from "../lib/i18n";
 import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
 import { Dropdown } from "./Dropdown";
@@ -68,8 +69,8 @@ export const Composer = memo(function Composer({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const caps = conversation.promptCapabilities;
-  const unavailable = "shared" in conversation ? "共享会话暂不支持附件"
-    : caps?.attachments === false ? "当前 Host 不支持附件，请先升级" : null;
+  const unavailable = "shared" in conversation ? t("Attachments aren't supported in shared conversations")
+    : caps?.attachments === false ? t("This Host doesn't support attachments; update it first") : null;
   const fileIssue = attachmentIssue(files, caps);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
@@ -96,7 +97,7 @@ export const Composer = memo(function Composer({
     try {
       setFiles(await addAttachments(files, Array.from(incoming), caps));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "读取附件失败");
+      setError(e instanceof Error ? e.message : t("Failed to read attachments"));
     } finally {
       setReading(false);
     }
@@ -113,7 +114,7 @@ export const Composer = memo(function Composer({
         setFiles([]);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "发送失败");
+      setError(e instanceof Error ? e.message : t("Failed to send"));
     } finally {
       setSending(false);
     }
@@ -136,7 +137,7 @@ export const Composer = memo(function Composer({
             <>
               <div className="composer-files">
                 {files.map(({ name, size }, index) => (
-                  <button type="button" key={index} title={`移除 ${name}`} aria-label={`移除 ${name}`}
+                  <button type="button" key={index} title={t("Remove {name}", { name })} aria-label={t("Remove {name}", { name })}
                     disabled={reading || sending}
                     onClick={() => {
                       setFiles(files.filter((_, i) => i !== index));
@@ -148,25 +149,27 @@ export const Composer = memo(function Composer({
                 ))}
               </div>
               <div className="composer-hint">
-                附件内容将发给 {conversation.hostName || harnessName}
+                {t("Attachments will be sent to {target}", { target: conversation.hostName || harnessName })}
                 {!caps?.embeddedContext && files.some((file) => file.mimeType === "text/plain") &&
-                  (caps ? "，文本文件将作为普通消息发送" : "，不支持内嵌资源时文本文件将作为普通消息发送")}
-                {draft.trimStart().startsWith("/") && "，部分命令可能忽略附件"}
+                  (caps
+                    ? t("; text files are sent as regular messages")
+                    : t("; when embedded resources are unsupported, text files are sent as regular messages"))}
+                {draft.trimStart().startsWith("/") && t("; some commands may ignore attachments")}
               </div>
             </>
           )}
-          {reading && <div className="composer-hint" role="status">正在读取附件…</div>}
+          {reading && <div className="composer-hint" role="status">{t("Reading attachments…")}</div>}
           {(fileIssue || error) && (
             <div className="composer-hint" role="alert">
               {fileIssue || error}
-              {!fileIssue && <button type="button" className="icon-btn" aria-label="关闭提示" onClick={() => setError("")}><X size={13} /></button>}
+              {!fileIssue && <button type="button" className="icon-btn" aria-label={t("Dismiss message")} onClick={() => setError("")}><X size={13} /></button>}
             </div>
           )}
           <textarea
             {...suggestions.textareaProps}
             ref={textareaRef}
             value={draft}
-            aria-label={`给 ${harnessName} 发送消息`}
+            aria-label={t("Send a message to {harness}", { harness: harnessName })}
             onSelect={(event) => suggestions.track(event.currentTarget)}
             onChange={(event) => {
               suggestions.track(event.currentTarget);
@@ -179,10 +182,10 @@ export const Composer = memo(function Composer({
             }}
             placeholder={
               blockedReason
-                ? blockedReason || "此会话当前无法继续"
+                ? blockedReason || t("This conversation can't continue right now")
                 : connected
-                ? `给 ${harnessName} 发送消息…（/ 命令，@ 引用文件，Shift+Enter 换行）`
-                : "未连接服务器，请先连接"
+                ? t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
+                : t("Not connected to a server. Connect first")
             }
             disabled={blocked}
             readOnly={sending}
@@ -203,8 +206,8 @@ export const Composer = memo(function Composer({
                   event.target.value = "";
                   textareaRef.current?.focus();
                 }} />
-              <button type="button" className="icon-btn" aria-label="添加附件"
-                title={unavailable ?? "添加附件（最多 4 个，共 2 MiB，UTF-8 文本共 256 KiB）"}
+              <button type="button" className="icon-btn" aria-label={t("Add attachment")}
+                title={unavailable ?? t("Add attachments (up to 4, 2 MiB total, 256 KiB total for UTF-8 text)")}
                 disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
                 <Paperclip size={15} />
               </button>
@@ -233,8 +236,8 @@ export const Composer = memo(function Composer({
                 type="button"
                 className="composer-send stop"
                 onClick={onCancel}
-                title="停止生成"
-                aria-label="停止生成"
+                title={t("Stop generating")}
+                aria-label={t("Stop generating")}
                 disabled={conversation.cancelling}
               >
                 <Square size={13} fill="currentColor" />
@@ -245,8 +248,8 @@ export const Composer = memo(function Composer({
                 className="composer-send"
                 onClick={() => void submit()}
                 disabled={!canSend}
-                title="发送"
-                aria-label="发送消息"
+                title={t("Send")}
+                aria-label={t("Send message")}
               >
                 <Send size={14} />
               </button>

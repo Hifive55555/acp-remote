@@ -25,9 +25,11 @@ export const ERROR_KINDS: Record<ErrorKind, { label: string; title: string; summ
 export function classifyError(
   input: string | { message?: string; error?: string; code?: string } | null | undefined,
   code?: string | null,
+  locale?: string | null,
 ): ErrorInfo;
 
 export function errorBrief(
   input: string | { message?: string; error?: string; code?: string } | null | undefined,
   code?: string | null,
+  locale?: string | null,
 ): string;

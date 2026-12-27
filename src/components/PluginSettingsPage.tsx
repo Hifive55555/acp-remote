@@ -12,20 +12,29 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
+import { getLocale, t } from "../lib/i18n";
 import { availablePluginUpdates } from "../lib/plugin-market";
 import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
 
 const STATUS_LABELS: Record<PluginInfo["status"], string> = {
-  active: "运行中",
-  disabled: "已停用",
-  loading: "加载中",
-  failed: "加载失败",
-  invalid: "配置无效",
+  active: "Running",
+  disabled: "Disabled",
+  loading: "Loading",
+  failed: "Failed to load",
+  invalid: "Invalid configuration",
 };
 
 function sourceLabel(source: string): string {
-  return source === "official" ? "官方" : "本地";
+  return source === "official" ? t("Official") : t("Local source");
+}
+
+function joinNames(items: string[]): string {
+  return items.join(getLocale() === "zh-CN" ? "、" : ", ");
+}
+
+function joinDetails(items: string[]): string {
+  return items.join(getLocale() === "zh-CN" ? "；" : "; ");
 }
 
 function errorMessage(error: unknown): string {
@@ -65,7 +74,7 @@ export function PluginSettingsPage({
     setError(null);
     try {
       const result = await api.setPluginEnabled(plugin.id, !plugin.enabled);
-      if (!result.ok) setError(result.error || "操作失败");
+      if (!result.ok) setError(result.error || t("Operation failed"));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -79,7 +88,7 @@ export function PluginSettingsPage({
     setError(null);
     try {
       const result = await api.reloadPlugins();
-      if (!result.ok) setError(result.error || "重新加载失败");
+      if (!result.ok) setError(result.error || t("Failed to reload plugins"));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -99,7 +108,7 @@ export function PluginSettingsPage({
         setMarketWarnings(result.warnings || []);
         onPluginUpdateCountChange(availablePluginUpdates(result.plugins).length);
       } else {
-        setMarketError(result.error || "获取插件市场失败");
+        setMarketError(result.error || t("Failed to load the plugin market"));
       }
     } catch (err) {
       setMarketError(errorMessage(err));
@@ -128,15 +137,15 @@ export function PluginSettingsPage({
         ? await api.updatePluginFromMarket(entry.id)
         : await api.installPluginFromMarket(entry.id);
       if (!result.ok) {
-        setMarketError(result.error || "操作失败");
+        setMarketError(result.error || t("Operation failed"));
       } else {
         setMarketMessage(
           result.message ||
             (result.updated
-              ? `已更新到 v${result.version}`
+              ? t("Updated to v{version}", { version: result.version ?? "" })
               : result.version
-                ? `已安装 v${result.version}`
-                : "操作完成"),
+                ? t("Installed v{version}", { version: result.version })
+                : t("Operation complete")),
         );
         await refreshMarket();
       }
@@ -179,11 +188,13 @@ export function PluginSettingsPage({
           <div className="plugin-panel-head">
             <button type="button" className="btn ghost sm" onClick={closePluginSettings}>
               <ArrowLeft size={13} />
-              返回插件
+              {t("Back to plugins")}
             </button>
-            <div className="plugin-panel-title">插件设置</div>
+            <div className="plugin-panel-title">{t("Plugin settings")}</div>
           </div>
-          <div className="plugin-notice warn">该插件不存在或已被卸载。</div>
+          <div className="plugin-notice warn">
+            {t("This plugin does not exist or has been uninstalled.")}
+          </div>
         </div>
       );
     }
@@ -199,7 +210,7 @@ export function PluginSettingsPage({
                   gridTemplateColumns: `repeat(${selectedSettings.length}, 1fr)`,
                 }}
                 role="group"
-                aria-label="插件设置"
+                aria-label={t("Plugin settings")}
               >
                 {selectedSettings.map((setting) => (
                   <button
@@ -220,7 +231,7 @@ export function PluginSettingsPage({
               panelId={activeSetting.id}
               title={activeSetting.title}
               api={api}
-              backLabel="返回插件"
+              backLabel={t("Back to plugins")}
               onBack={closePluginSettings}
               onActionComplete={() => {
                 window.dispatchEvent(new Event("acp-remote:plugin-settings-changed"));
@@ -232,7 +243,7 @@ export function PluginSettingsPage({
             <div className="plugin-panel-head">
               <button type="button" className="btn ghost sm" onClick={closePluginSettings}>
                 <ArrowLeft size={13} />
-                返回插件
+                {t("Back to plugins")}
               </button>
               <div className="plugin-panel-title">{selectedPlugin.name}</div>
             </div>
@@ -244,10 +255,10 @@ export function PluginSettingsPage({
             ) : null}
             <div className="plugin-notice info">
               {selectedPlugin.status === "active"
-                ? "该插件没有可配置的设置。"
+                ? t("This plugin has no configurable settings.")
                 : selectedPlugin.enabled
-                  ? "插件尚未加载成功，请重新加载或查看错误信息。"
-                  : "插件已停用，启用后可打开设置。"}
+                  ? t("The plugin has not loaded successfully. Reload it or check the error message.")
+                  : t("The plugin is disabled. Enable it to open its settings.")}
             </div>
           </div>
         )}
@@ -258,15 +269,16 @@ export function PluginSettingsPage({
   return (
     <>
       <div className="field">
-        <div className="field-label">插件</div>
+        <div className="field-label">{t("Plugins")}</div>
         <div className="field-hint">
-          插件是可信的本地代码，运行在独立的扩展宿主进程中。启用前请确认来源可信；禁用插件会立即卸载它
-          注册的事件监听和清理钩子。
+          {t(
+            "Plugins are trusted local code that runs in a separate extension host process. Make sure the source is trustworthy before enabling one; disabling a plugin immediately unregisters its event listeners and cleanup hooks.",
+          )}
         </div>
         <div style={{ marginTop: 10 }}>
           <button type="button" className="btn sm" onClick={() => void reload()} disabled={reloading}>
             {reloading ? <Spinner size={12} /> : <RefreshCw size={12} />}
-            重新加载插件
+            {t("Reload plugins")}
           </button>
         </div>
         {error ? (
@@ -278,9 +290,11 @@ export function PluginSettingsPage({
       </div>
 
       <div className="field">
-        <div className="field-label">已安装的插件</div>
+        <div className="field-label">{t("Installed plugins")}</div>
         {plugins.length === 0 ? (
-          <div className="field-hint">尚未安装插件。可以从下方插件市场安装。</div>
+          <div className="field-hint">
+            {t("No plugins installed yet. You can install them from the plugin market below.")}
+          </div>
         ) : (
           <div className="plugin-list">
             {plugins.map((plugin) => (
@@ -295,20 +309,29 @@ export function PluginSettingsPage({
                       <span className="plugin-version">v{plugin.version}</span>
                       <span className="plugin-source">{sourceLabel(plugin.source)}</span>
                       {availableUpdateIds.has(plugin.id) ? (
-                        <span className="plugin-update-badge">可更新</span>
+                        <span className="plugin-update-badge">{t("Update available")}</span>
                       ) : null}
                     </div>
                     <div className="plugin-id">{plugin.id}</div>
                     {plugin.description ? <div className="plugin-desc">{plugin.description}</div> : null}
                     {plugin.permissions?.length ? (
-                      <div className="plugin-desc">权限声明：{plugin.permissions.join("、")}</div>
+                      <div className="plugin-desc">
+                        {t("Permissions: {permissions}", {
+                          permissions: joinNames(plugin.permissions),
+                        })}
+                      </div>
                     ) : null}
                     {plugin.harnesses?.length ? (
                       <div className="plugin-desc">
-                        贡献的 Harness：
-                        {plugin.harnesses
-                          .map((harness) => `${harness.name}${harness.adapter ? "（适配器）" : ""}`)
-                          .join("、")}
+                        {t("Contributed harnesses: {harnesses}", {
+                          harnesses: joinNames(
+                            plugin.harnesses.map((harness) =>
+                              harness.adapter
+                                ? t("{name} (adapter)", { name: harness.name })
+                                : harness.name,
+                            ),
+                          ),
+                        })}
                       </div>
                     ) : null}
                     {plugin.error ? (
@@ -320,12 +343,18 @@ export function PluginSettingsPage({
                     {plugin.harnessErrors?.length ? (
                       <div className="plugin-error" role="alert">
                         <AlertTriangle size={12} />
-                        <span>Harness 贡献无效：{plugin.harnessErrors.join("；")}</span>
+                        <span>
+                          {t("Invalid harness contributions: {errors}", {
+                            errors: joinDetails(plugin.harnessErrors),
+                          })}
+                        </span>
                       </div>
                     ) : null}
                   </div>
                   <div className="plugin-actions">
-                    <span className={`plugin-status ${plugin.status}`}>{STATUS_LABELS[plugin.status]}</span>
+                    <span className={`plugin-status ${plugin.status}`}>
+                      {t(STATUS_LABELS[plugin.status])}
+                    </span>
                     <button
                       type="button"
                       className="btn sm"
@@ -335,7 +364,7 @@ export function PluginSettingsPage({
                       }}
                     >
                       <Settings size={12} />
-                      设置
+                      {t("Settings")}
                     </button>
                     <button
                       type="button"
@@ -345,7 +374,7 @@ export function PluginSettingsPage({
                       aria-pressed={plugin.enabled}
                     >
                       {busyId === plugin.id ? <Spinner size={12} /> : null}
-                      {plugin.enabled ? "停用" : "启用"}
+                      {plugin.enabled ? t("Disable") : t("Enable")}
                     </button>
                   </div>
                 </div>
@@ -358,13 +387,15 @@ export function PluginSettingsPage({
       <div className="field">
         <div className="plugin-market-head">
           <div>
-            <div className="field-label">插件市场</div>
+            <div className="field-label">{t("Plugin market")}</div>
             <div className="field-hint">
-              从扩展源下载和更新插件。
+              {t("Download and update plugins from the extension source.")}
               {marketUrl ? (
                 <>
                   {" "}
-                  扩展源：<span className="plugin-market-url">{marketUrl}</span>
+                  {t("Source:")}
+                  {getLocale() === "zh-CN" ? null : " "}
+                  <span className="plugin-market-url">{marketUrl}</span>
                 </>
               ) : null}
             </div>
@@ -376,7 +407,7 @@ export function PluginSettingsPage({
             disabled={marketLoading || marketBusyId !== null}
           >
             {marketLoading ? <Spinner size={12} /> : <RefreshCw size={12} />}
-            刷新
+            {t("Refresh")}
           </button>
         </div>
         <div className="plugin-market-search">
@@ -385,8 +416,8 @@ export function PluginSettingsPage({
             className="input"
             type="search"
             value={marketQuery}
-            placeholder="搜索插件名称、ID 或描述"
-            aria-label="搜索插件市场"
+            placeholder={t("Search by plugin name, ID, or description")}
+            aria-label={t("Search the plugin market")}
             onChange={(event) => setMarketQuery(event.target.value)}
           />
           {marketQuery ? (
@@ -394,7 +425,7 @@ export function PluginSettingsPage({
               type="button"
               className="icon-btn"
               onClick={() => setMarketQuery("")}
-              aria-label="清空搜索"
+              aria-label={t("Clear search")}
             >
               <X size={13} />
             </button>
@@ -404,8 +435,15 @@ export function PluginSettingsPage({
           <div className="banner info" role="status">
             <ArrowUpCircle size={14} />
             <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
-              有 {availableUpdates.length} 个插件可更新：
-              {availableUpdates.map((entry) => entry.name).join("、")}。
+              {t(
+                availableUpdates.length === 1
+                  ? "{count} plugin update available: {names}."
+                  : "{count} plugin updates available: {names}.",
+                {
+                  count: availableUpdates.length,
+                  names: joinNames(availableUpdates.map((entry) => entry.name)),
+                },
+              )}
             </div>
           </div>
         ) : null}
@@ -417,19 +455,21 @@ export function PluginSettingsPage({
         ) : null}
         {marketMessage ? <div className="field-hint">{marketMessage}</div> : null}
         {marketWarnings.length ? (
-          <div className="field-hint">市场提示：{marketWarnings.join("；")}</div>
+          <div className="field-hint">
+            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings) })}
+          </div>
         ) : null}
         {marketLoading && marketPlugins.length === 0 ? (
           <div className="settings-loading">
             <Spinner size={16} />
-            正在获取插件市场…
+            {t("Loading the plugin market…")}
           </div>
         ) : null}
         {!marketLoading && !marketError && marketPlugins.length === 0 ? (
-          <div className="field-hint">插件市场暂时没有可用插件。</div>
+          <div className="field-hint">{t("No plugins are available in the plugin market yet.")}</div>
         ) : null}
         {!marketError && marketPlugins.length > 0 && filteredMarketPlugins.length === 0 ? (
-          <div className="field-hint">没有找到匹配的插件。</div>
+          <div className="field-hint">{t("No matching plugins found.")}</div>
         ) : null}
         {filteredMarketPlugins.length ? (
           <div className="plugin-list">
@@ -453,19 +493,27 @@ export function PluginSettingsPage({
                       <div className="plugin-id">{entry.id}</div>
                       {entry.description ? <div className="plugin-desc">{entry.description}</div> : null}
                       {entry.permissions.length ? (
-                        <div className="plugin-desc">权限声明：{entry.permissions.join("、")}</div>
+                        <div className="plugin-desc">
+                          {t("Permissions: {permissions}", {
+                            permissions: joinNames(entry.permissions),
+                          })}
+                        </div>
                       ) : null}
                       {entry.installed ? (
                         <div className="plugin-desc">
-                          已安装 v{entry.installedVersion}
-                          {entry.installedStatus === "active" ? " · 运行中" : ""}
-                          {entry.installedStatus === "disabled" ? " · 已停用" : ""}
+                          {t("Installed v{version}", {
+                            version: entry.installedVersion ?? "",
+                          })}
+                          {entry.installedStatus === "active" ? ` · ${t("Running")}` : ""}
+                          {entry.installedStatus === "disabled" ? ` · ${t("Disabled")}` : ""}
                         </div>
                       ) : null}
                       {!entry.compatible ? (
                         <div className="plugin-error" role="alert">
                           <AlertTriangle size={12} />
-                          <span>{entry.incompatibleReason || "当前版本不兼容"}</span>
+                          <span>
+                            {entry.incompatibleReason || t("Incompatible with this version")}
+                          </span>
                         </div>
                       ) : null}
                     </div>
@@ -484,10 +532,12 @@ export function PluginSettingsPage({
                           ) : (
                             <Download size={12} />
                           )}
-                          {entry.installed ? `更新到 v${entry.version}` : "安装"}
+                          {entry.installed
+                            ? t("Update to v{version}", { version: entry.version })
+                            : t("Install")}
                         </button>
                       ) : (
-                        <span className="plugin-status active">已是最新</span>
+                        <span className="plugin-status active">{t("Up to date")}</span>
                       )}
                     </div>
                   </div>

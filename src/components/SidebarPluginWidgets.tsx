@@ -8,6 +8,7 @@ import type {
   PluginSidebarMeta,
   PluginSidebarView,
 } from "../lib/types";
+import { t } from "../lib/i18n";
 import { PluginPanelView } from "./PluginPanelView";
 import { PluginGaugeCard, formatRatioPercent } from "./PluginVisuals";
 import { Modal, Spinner } from "./ui";
@@ -76,7 +77,7 @@ function SidebarPluginCard({
           type="button"
           className="sidebar-plugin-toggle"
           aria-expanded={!collapsed}
-          title={`${collapsed ? "展开" : "收起"}${title}`}
+          title={t(collapsed ? "Expand {title}" : "Collapse {title}", { title })}
           onClick={toggle}
         >
           {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
@@ -87,8 +88,8 @@ function SidebarPluginCard({
           <button
             type="button"
             className="sidebar-plugin-refresh"
-            title="刷新"
-            aria-label={`刷新${title}`}
+            title={t("Refresh")}
+            aria-label={t("Refresh {title}", { title })}
             onClick={onRefresh}
             disabled={loading}
           >
@@ -192,7 +193,7 @@ export function SidebarPluginWidgets({
           }
           return [
             key,
-            { loading: false, view: null, error: result.error || "加载侧栏组件失败" },
+            { loading: false, view: null, error: result.error || t("Failed to load sidebar plugin") },
           ] as const;
         } catch (error) {
           return [key, { loading: false, view: null, error: errorMessage(error) }] as const;
@@ -241,7 +242,7 @@ export function SidebarPluginWidgets({
       setOpenPanel({
         pluginId,
         panelId: action.openPanel,
-        title: view.title || "插件",
+        title: view.title || t("Plugin"),
       });
       return;
     }
@@ -260,7 +261,7 @@ export function SidebarPluginWidgets({
           [key]: {
             loading: false,
             view: current[key]?.view ?? null,
-            error: result.error || "插件操作失败",
+            error: result.error || t("Plugin action failed"),
           },
         }));
         return;
@@ -286,7 +287,7 @@ export function SidebarPluginWidgets({
 
   return (
     <>
-      <div className="sidebar-plugins" aria-label="插件">
+      <div className="sidebar-plugins" aria-label={t("Plugins")}>
         {entries.map(({ plugin, sidebar }) => {
           const key = entryKey(plugin.id, sidebar.id);
           const state = views[key];
@@ -320,7 +321,7 @@ export function SidebarPluginWidgets({
               {state?.loading && !view ? (
                 <div className="sidebar-plugin-loading">
                   <Spinner size={11} />
-                  加载中…
+                  {t("Loading plugins…")}
                 </div>
               ) : null}
               {view?.metrics?.length ? (
@@ -428,7 +429,7 @@ export function SidebarPluginWidgets({
             panelId={openPanel.panelId}
             title={openPanel.title}
             api={api}
-            backLabel="关闭"
+            backLabel={t("Close")}
             onBack={() => {
               setOpenPanel(null);
               void refresh();

@@ -1,3 +1,4 @@
+import { intlLocaleFor, t } from "../lib/i18n";
 import type { PluginDonutItem, PluginGaugeItem, PluginVisualTone } from "../lib/types";
 
 const TONE_COLORS: Record<PluginVisualTone, string> = {
@@ -98,7 +99,7 @@ export function PluginDonutChart({
     .filter((row) => row.value > 0);
   const total = rows.reduce((sum, row) => sum + row.value, 0);
   if (!rows.length || !(total > 0)) {
-    return <div className="field-hint">暂无占比数据</div>;
+    return <div className="field-hint">{t("No share data yet")}</div>;
   }
 
   let offset = 0;
@@ -123,7 +124,7 @@ export function PluginDonutChart({
   });
   const top = rows.reduce((best, row) => (row.value > best.value ? row : best), rows[0]);
   const centerValue = center?.value || formatRatioPercent(top.value / total);
-  const centerLabel = center?.label || "最高占比";
+  const centerLabel = center?.label || t("Largest share");
 
   return (
     <div className="plugin-donut">
@@ -151,7 +152,7 @@ export function PluginDonutChart({
             </span>
             <span className="plugin-donut-legend-share">{formatRatioPercent(row.value / total)}</span>
             <span className="plugin-donut-legend-value">
-              {row.display ?? row.value.toLocaleString("en-US")}
+              {row.display ?? row.value.toLocaleString(intlLocaleFor())}
             </span>
           </div>
         ))}

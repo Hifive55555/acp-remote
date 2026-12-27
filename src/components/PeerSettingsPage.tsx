@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { t } from "../lib/i18n";
 import type { ActionResult, AppSnapshot, PeerSettings } from "../lib/types";
 import { Spinner } from "./ui";
 
@@ -24,7 +25,7 @@ function platformLabel(platform: string): string {
     case "linux":
       return "Linux";
     default:
-      return platform || "未知平台";
+      return platform || t("Unknown platform");
   }
 }
 
@@ -76,7 +77,7 @@ export function PeerSettingsPage({
     setNotice(null);
     try {
       const result = await fn();
-      if (!result.ok) setError(result.error || "操作失败");
+      if (!result.ok) setError(result.error || t("Operation failed"));
       return result;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -88,7 +89,7 @@ export function PeerSettingsPage({
 
   const saveSettings = async () => {
     if (!name.trim()) {
-      setError("本机显示名不能为空");
+      setError(t("Display name cannot be empty"));
       return;
     }
     const res = await run("settings", () =>
@@ -99,12 +100,12 @@ export function PeerSettingsPage({
         name: name.trim(),
       }),
     );
-    if (res?.ok) setNotice("共享设置已保存");
+    if (res?.ok) setNotice(t("Sharing settings saved"));
   };
 
   const patchSettings = async (patch: Partial<PeerSettings>) => {
     const res = await run("settings", () => api.setPeerSettings(patch));
-    if (res?.ok) setNotice("共享设置已保存");
+    if (res?.ok) setNotice(t("Sharing settings saved"));
     return res;
   };
 
@@ -138,17 +139,17 @@ export function PeerSettingsPage({
 
   const scan = async () => {
     const res = await run("scan", () => api.scanPeers());
-    if (res?.ok) setNotice("已扫描局域网上的附近电脑");
+    if (res?.ok) setNotice(t("Scanned for nearby computers on the local network"));
   };
 
   const beginPair = async (address: string, port: number, fallbackName?: string) => {
     const trimmed = address.trim();
     if (!trimmed) {
-      setError("请输入对方电脑的地址");
+      setError(t("Enter the peer computer's address"));
       return;
     }
     if (!Number.isFinite(port) || port <= 0 || port > 65535) {
-      setError("端口无效");
+      setError(t("Invalid port"));
       return;
     }
     const res = await run(`pair:${trimmed}:${port}`, () => api.beginPeerPair({ address: trimmed, port }));
@@ -158,14 +159,18 @@ export function PeerSettingsPage({
       setOutgoing({ pairingId, peerName, address: trimmed, port });
       setCodeDrafts((prev) => ({ ...prev, [pairingId]: prev[pairingId] || "" }));
       setManualAddress("");
-      setNotice(`正在与 ${peerName} 配对，请输入对方屏幕上显示的 6 位配对码`);
+      setNotice(
+        t("Pairing with {name}. Enter the 6-digit pairing code displayed on the other computer's screen.", {
+          name: peerName,
+        }),
+      );
     }
   };
 
   const confirmPair = async (pairingId: string, peerName?: string) => {
     const code = (codeDrafts[pairingId] || "").trim();
     if (!/^\d{6}$/.test(code)) {
-      setError("请输入对方屏幕上显示的 6 位配对码");
+      setError(t("Enter the 6-digit pairing code displayed on the other computer's screen"));
       return;
     }
     const res = await run(`confirm:${pairingId}`, () => api.confirmPeerPair({ pairingId, code }));
@@ -176,12 +181,17 @@ export function PeerSettingsPage({
         return next;
       });
       setOutgoing((prev) => (prev && prev.pairingId === pairingId ? null : prev));
-      const name = peerName || res.peerName || "对方电脑";
+      const name = peerName || res.peerName || t("Peer computer");
       if (res.connected) {
-        setNotice(`已与 ${name} 完成配对并自动连接，共享工作区已同步`);
+        setNotice(
+          t("Paired with {name} and connected automatically. Shared workspaces are synced.", { name }),
+        );
       } else {
         setNotice(
-          `已与 ${name} 完成配对，但自动连接失败：${res.connectError || "未知错误"}；可点击左侧电脑图标重新连接`,
+          t(
+            "Paired with {name}, but automatic connection failed: {error}. Click the computer icon on the left to reconnect.",
+            { name, error: res.connectError || t("Unknown error") },
+          ),
         );
       }
     }
@@ -201,18 +211,24 @@ export function PeerSettingsPage({
 
   const approvePairing = async (pairingId: string, peerName: string) => {
     const res = await run(`approve:${pairingId}`, () => api.approvePeerPairing(pairingId));
-    if (res?.ok) setNotice(`已允许 ${peerName} 的配对请求，请让对方输入上方配对码完成配对`);
+    if (res?.ok) {
+      setNotice(
+        t("Approved {name}'s pairing request. Ask the peer to enter the pairing code above to finish pairing.", {
+          name: peerName,
+        }),
+      );
+    }
   };
 
   const rejectPairing = async (pairingId: string) => {
     const res = await run(`reject:${pairingId}`, () => api.rejectPeerPairing(pairingId));
-    if (res?.ok) setNotice("已拒绝配对请求");
+    if (res?.ok) setNotice(t("Pairing request rejected"));
   };
 
   const connectPeer = async (peerId: string) => {
     const peer = peers.find((item) => item.id === peerId);
     const res = await run(`connect:${peerId}`, () => api.connectPeer(peerId));
-    if (res?.ok) setNotice(`已连接到 ${peer?.name || "对方电脑"}`);
+    if (res?.ok) setNotice(t("Connected to {name}", { name: peer?.name || t("Peer computer") }));
   };
 
   const pendingIncoming = pendingPeerPairings.filter((pairing) => pairing.direction === "incoming");
@@ -239,18 +255,20 @@ export function PeerSettingsPage({
 
       {/* 共享设置 ----------------------------------------------------------- */}
       <div className="field">
-        <div className="field-label">共享设置（本机）</div>
+        <div className="field-label">{t("Sharing settings (this computer)")}</div>
         <div className="peer-settings-box">
           <div className="toggle-row">
             <div className="toggle-info">
-              <div className="toggle-title">允许被发现</div>
-              <div className="toggle-sub">局域网内的其他电脑扫描时可以看到这台电脑</div>
+              <div className="toggle-title">{t("Allow discovery")}</div>
+              <div className="toggle-sub">
+                {t("Other computers on the local network can see this computer when they scan.")}
+              </div>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={discoverable}
-              aria-label="允许被发现"
+              aria-label={t("Allow discovery")}
               className={`switch ${discoverable ? "on" : ""}`}
               disabled={savingSettings}
               onClick={() => void toggleDiscoverable()}
@@ -260,16 +278,18 @@ export function PeerSettingsPage({
           </div>
           <div className="toggle-row">
             <div className="toggle-info">
-              <div className="toggle-title">允许配对与连接（启动监听）</div>
+              <div className="toggle-title">{t("Allow pairing and connections (start listening)")}</div>
               <div className="toggle-sub">
-                允许其他电脑配对并连入本机，访问并自动同步这里共享的工作区与会话；关闭只影响别人访问本机，不影响本机访问其他电脑。
+                {t(
+                  "Allow other computers to pair with and connect to this computer to access and automatically sync the workspaces and conversations shared here. Turning this off only affects other computers accessing this computer; it does not affect this computer accessing other computers.",
+                )}
               </div>
             </div>
             <button
               type="button"
               role="switch"
               aria-checked={enabled}
-              aria-label="允许配对与连接"
+              aria-label={t("Allow pairing and connections")}
               className={`switch ${enabled ? "on" : ""}`}
               disabled={savingSettings}
               onClick={() => void toggleEnabled()}
@@ -279,7 +299,7 @@ export function PeerSettingsPage({
           </div>
           {enabled ? (
             <div className="field" style={{ marginTop: 2 }}>
-              <div className="field-label">共享模式</div>
+              <div className="field-label">{t("Share mode")}</div>
               <div className="segmented">
                 <button
                   type="button"
@@ -287,7 +307,7 @@ export function PeerSettingsPage({
                   disabled={savingSettings}
                   onClick={() => void chooseShareMode("read")}
                 >
-                  只读
+                  {t("Read-only")}
                 </button>
                 <button
                   type="button"
@@ -295,41 +315,49 @@ export function PeerSettingsPage({
                   disabled={savingSettings}
                   onClick={() => void chooseShareMode("continue")}
                 >
-                  可继续
+                  {t("Continue")}
                 </button>
               </div>
               <div className="field-hint">
                 {shareMode === "read"
-                  ? "对方只能查看工作区与会话记录，不能发送消息继续对话。"
-                  : "对方可以附着共享工作区并发送消息继续对话；工具审批默认仍由本机确认。"}
+                  ? t(
+                      "The peer computer can only view shared workspaces and conversations and cannot send messages to continue them.",
+                    )
+                  : t(
+                      "The peer computer can attach to shared workspaces and send messages to continue conversations. Tool approvals are still confirmed on this computer by default.",
+                    )}
               </div>
               <div className="field-hint">
-                双方都开启「允许配对与连接」时，两个方向（我访问对方、对方访问我）会自动连接并自动同步对方共享的工作区与会话。
+                {t(
+                  'When both sides enable "Allow pairing and connections", both directions (this computer accessing the peer and the peer accessing this computer) connect automatically and sync the workspaces and conversations shared by the other side.',
+                )}
               </div>
             </div>
           ) : (
             <div className="field-hint">
-              打开「允许配对与连接」后，其他电脑才能配对并连入本机，连接后自动同步这里的工作区与会话；这不影响本机扫描并访问其他已开启共享的电脑。只读 / 可继续可随时切换。
+              {t(
+                'After "Allow pairing and connections" is enabled, other computers can pair with and connect to this computer, and their workspaces and conversations are synced automatically after connecting. This does not affect this computer scanning and accessing other computers that have sharing enabled. Read-only / Continue can be switched at any time.',
+              )}
             </div>
           )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
             <div className="field">
               <label className="field-label" htmlFor="peer-name">
-                本机显示名
+                {t("This computer's display name")}
               </label>
               <input
                 id="peer-name"
                 className="input"
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-                placeholder="例如 我的电脑"
+                placeholder={t("e.g. My computer")}
                 maxLength={64}
                 disabled={savingSettings}
               />
             </div>
             <div className="field">
               <label className="field-label" htmlFor="peer-port">
-                监听端口
+                {t("Listening port")}
               </label>
               <input
                 id="peer-port"
@@ -337,13 +365,13 @@ export function PeerSettingsPage({
                 value={peerSettings.port}
                 readOnly
                 disabled
-                title="监听端口由控制器决定（默认 45872）"
+                title={t("The listening port is determined by the controller (default 45872)")}
               />
             </div>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
             {name.trim() !== (peerSettings.name || "") ? (
-              <span className="field-hint">显示名有未保存的修改</span>
+              <span className="field-hint">{t("Display name has unsaved changes")}</span>
             ) : null}
             <button
               className="btn primary sm"
@@ -351,7 +379,7 @@ export function PeerSettingsPage({
               disabled={savingSettings || name.trim() === (peerSettings.name || "")}
             >
               {savingSettings ? <Spinner size={12} /> : null}
-              保存显示名
+              {t("Save display name")}
             </button>
           </div>
         </div>
@@ -360,15 +388,17 @@ export function PeerSettingsPage({
       {/* 扫描附近电脑 ------------------------------------------------------- */}
       <div className="field">
         <div className="field-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <span>扫描附近电脑</span>
+          <span>{t("Scan for nearby computers")}</span>
           <button className="btn sm" onClick={() => void scan()} disabled={pairingBusy}>
             {pairingBusy ? <Spinner size={12} /> : <ScanSearch size={12} />}
-            {pairingBusy ? "扫描中…" : "扫描"}
+            {pairingBusy ? t("Scanning…") : t("Scan")}
           </button>
         </div>
         {discoveredPeers.length === 0 ? (
           <div className="hint-box">
-            还没有发现附近电脑。请确保对方已开启「允许被发现」，然后点击「扫描」；也可以直接在下方手动输入地址配对。
+            {t(
+              'No nearby computers found yet. Make sure the peer has enabled "Allow discovery", then click "Scan". You can also enter an address manually below to pair.',
+            )}
           </div>
         ) : (
           <div className="profile-list">
@@ -387,7 +417,7 @@ export function PeerSettingsPage({
                     <div className="profile-item-name">
                       {item.name}
                       <span className={`ws-badge ${item.paired ? "paired" : "unpaired"}`} style={{ marginLeft: 6 }}>
-                        {item.paired ? "已配对" : "未配对"}
+                        {item.paired ? t("Paired") : t("Unpaired")}
                       </span>
                     </div>
                     <div className="profile-item-sub">
@@ -401,8 +431,8 @@ export function PeerSettingsPage({
                     title={
                       item.paired
                         ? alreadyConnected
-                          ? "已连接（本机可访问对方）"
-                          : "已配对但当前本机未连接对方，点击重新连接"
+                          ? t("Connected (this computer can access the peer)")
+                          : t("Paired, but this computer is not currently connected to the peer. Click to reconnect.")
                         : undefined
                     }
                     onClick={() => {
@@ -424,7 +454,7 @@ export function PeerSettingsPage({
                     ) : (
                       <Link2 size={12} />
                     )}
-                    {item.paired ? (alreadyConnected ? "已连接" : "连接") : "配对"}
+                    {item.paired ? (alreadyConnected ? t("Connected") : t("Connect")) : t("Pair")}
                   </button>
                 </div>
               );
@@ -435,15 +465,15 @@ export function PeerSettingsPage({
 
       {/* 手动连接 ----------------------------------------------------------- */}
       <div className="field">
-        <div className="field-label">手动配对</div>
+        <div className="field-label">{t("Manual pairing")}</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 110px auto", gap: 8 }}>
           <input
             className="input mono"
             value={manualAddress}
             onChange={(event) => setManualAddress(event.target.value)}
-            placeholder="对方电脑的地址，例如 192.168.1.23"
+            placeholder={t("Peer computer address, e.g. 192.168.1.23")}
             disabled={busyKey !== null}
-            aria-label="对方电脑地址"
+            aria-label={t("Peer computer address")}
             onKeyDown={(event) => {
               if (event.key === "Enter") void beginPair(manualAddress, Number(manualPort) || 45872);
             }}
@@ -454,7 +484,7 @@ export function PeerSettingsPage({
             onChange={(event) => setManualPort(digitsOnly(event.target.value, 5))}
             placeholder="45872"
             disabled={busyKey !== null}
-            aria-label="对方电脑端口"
+            aria-label={t("Peer computer port")}
           />
           <button
             className="btn"
@@ -462,17 +492,21 @@ export function PeerSettingsPage({
             onClick={() => void beginPair(manualAddress, Number(manualPort) || 45872)}
           >
             {busyKey?.startsWith("pair:") ? <Spinner size={12} /> : <Link2 size={12} />}
-            配对
+            {t("Pair")}
           </button>
         </div>
-        <div className="field-hint">配对码会显示在对方电脑屏幕上，点击「配对」后在此输入 6 位配对码即可完成配对。</div>
+        <div className="field-hint">
+          {t(
+            'The pairing code is displayed on the peer computer\'s screen. Click "Pair" and enter the 6-digit code here to finish pairing.',
+          )}
+        </div>
       </div>
 
       {/* 配对请求 ----------------------------------------------------------- */}
       <div className="field">
-        <div className="field-label">配对请求</div>
+        <div className="field-label">{t("Pairing requests")}</div>
         {pendingIncoming.length === 0 && pendingOutgoing.length === 0 && !localOutgoing ? (
-          <div className="hint-box">没有待处理的配对请求。</div>
+          <div className="hint-box">{t("No pending pairing requests.")}</div>
         ) : (
           <div className="profile-list">
             {pendingIncoming.map((pairing) => (
@@ -482,29 +516,34 @@ export function PeerSettingsPage({
                 </span>
                 <div className="profile-item-info">
                   <div className="profile-item-name">
-                    {pairing.peerName || "未知电脑"}
+                    {pairing.peerName || t("Unknown computer")}
                     <span className={`ws-badge ${pairing.approved ? "paired" : "pending"}`} style={{ marginLeft: 6 }}>
-                      {pairing.approved ? "已允许" : "等待你确认"}
+                      {pairing.approved ? t("Approved") : t("Waiting for your approval")}
                     </span>
                   </div>
                   <div className="profile-item-sub">
-                    请求配对 · {pairing.address}
-                    {pairing.port ? `:${pairing.port}` : ""}
+                    {t("Pairing request · {address}", {
+                      address: `${pairing.address}${pairing.port ? `:${pairing.port}` : ""}`,
+                    })}
                   </div>
                   <div className="pairing-code-row">
-                    <span className="pairing-code-label">配对码</span>
+                    <span className="pairing-code-label">{t("Pairing code")}</span>
                     <span className="pairing-code">{pairing.code || "------"}</span>
-                    <span className="field-hint">请把这 6 位配对码告诉对方，由对方输入</span>
+                    <span className="field-hint">
+                      {t("Tell the peer this 6-digit pairing code; they enter it on their computer.")}
+                    </span>
                   </div>
                 </div>
                 <div className="peer-row-actions vertical">
                   <button
                     className="btn sm primary"
                     disabled={pairing.approved || busyKey !== null}
-                    onClick={() => void approvePairing(pairing.pairingId, pairing.peerName || "对方电脑")}
+                    onClick={() =>
+                      void approvePairing(pairing.pairingId, pairing.peerName || t("Peer computer"))
+                    }
                   >
                     {busyKey === `approve:${pairing.pairingId}` ? <Spinner size={12} /> : <Check size={12} />}
-                    {pairing.approved ? "已允许" : "允许"}
+                    {pairing.approved ? t("Approved") : t("Allow")}
                   </button>
                   <button
                     className="btn sm"
@@ -512,7 +551,7 @@ export function PeerSettingsPage({
                     onClick={() => void rejectPairing(pairing.pairingId)}
                   >
                     {busyKey === `reject:${pairing.pairingId}` ? <Spinner size={12} /> : <X size={12} />}
-                    拒绝
+                    {t("Reject")}
                   </button>
                 </div>
               </div>
@@ -531,13 +570,14 @@ export function PeerSettingsPage({
                     <div className="profile-item-name">
                       {peerName}
                       <span className="ws-badge pending" style={{ marginLeft: 6 }}>
-                        等待输入对方配对码
+                        {t("Waiting for the peer's pairing code")}
                       </span>
                     </div>
                     <div className="profile-item-sub">
-                      已发起配对 · {pairing.address}
-                      {pairing.port ? `:${pairing.port}` : ""}
-                      {isLocal ? " · 等待对方确认" : ""}
+                      {t("Pairing started · {address}", {
+                        address: `${pairing.address}${pairing.port ? `:${pairing.port}` : ""}`,
+                      })}
+                      {isLocal ? ` · ${t("Waiting for the peer to confirm")}` : ""}
                     </div>
                     <div className="pairing-code-row">
                       <input
@@ -546,10 +586,10 @@ export function PeerSettingsPage({
                         onChange={(event) =>
                           setCodeDrafts((prev) => ({ ...prev, [pairing.pairingId]: digitsOnly(event.target.value) }))
                         }
-                        placeholder="输入 6 位配对码"
+                        placeholder={t("Enter 6-digit pairing code")}
                         inputMode="numeric"
                         maxLength={6}
-                        aria-label="配对码"
+                        aria-label={t("Pairing code")}
                         disabled={busyKey !== null}
                         onKeyDown={(event) => {
                           if (event.key === "Enter") void confirmPair(pairing.pairingId, peerName);
@@ -561,7 +601,7 @@ export function PeerSettingsPage({
                         onClick={() => void confirmPair(pairing.pairingId, peerName)}
                       >
                         {busyKey === confirmKey ? <Spinner size={12} /> : <Check size={12} />}
-                        确认配对
+                        {t("Confirm pairing")}
                       </button>
                     </div>
                   </div>
@@ -569,11 +609,11 @@ export function PeerSettingsPage({
                     <button
                       className="btn sm"
                       disabled={busyKey !== null}
-                      title="取消这次配对"
+                      title={t("Cancel this pairing")}
                       onClick={() => void cancelOutgoing(pairing.pairingId)}
                     >
                       {busyKey === `reject:${pairing.pairingId}` ? <Spinner size={12} /> : <X size={12} />}
-                      取消
+                      {t("Cancel")}
                     </button>
                   </div>
                 </div>
@@ -581,16 +621,24 @@ export function PeerSettingsPage({
             })}
           </div>
         )}
-        <div className="field-hint">对方发起配对后，配对码会显示在这里；本机点「允许」后，对方输入这 6 位配对码即可完成配对。</div>
+        <div className="field-hint">
+          {t(
+            'When the peer starts pairing, the pairing code is displayed here. After clicking "Allow" on this computer, the peer enters this 6-digit code to finish pairing.',
+          )}
+        </div>
       </div>
 
       <div className="field-hint">
         <ShieldCheck size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-        每台已配对电脑的连接方向、工具审批与取消配对，请点击左侧连接栏中该电脑的图标在悬浮窗口中设置；共享工作区与会话也会列在那里。
+        {t(
+          "To configure the connection direction, tool approvals, and unpairing for each paired computer, click that computer's icon in the left connection panel to open its popover. Shared workspaces and conversations are listed there as well.",
+        )}
       </div>
       {!peerSettings.enabled ? (
         <div className="hint-box">
-          当前本机未开启「允许配对与连接」，其他电脑无法连入本机；你仍然可以扫描并访问其他已开启共享的电脑。
+          {t(
+            "Pairing and connections are disabled on this computer, so other computers cannot connect to it. You can still scan for and access other computers that have sharing enabled.",
+          )}
         </div>
       ) : null}
     </>

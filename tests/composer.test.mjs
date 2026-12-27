@@ -8,6 +8,10 @@ import {
   nativeCommands,
   pathSuggestions,
 } from "../src/lib/composer.ts";
+import { setLocale } from "../src/lib/i18n.ts";
+
+// These assertions cover the original Chinese UI copy.
+setLocale("zh-CN");
 
 const atEnd = (text) => completionAt(text, text.length);
 

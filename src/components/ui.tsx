@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { t } from "../lib/i18n";
 
 export function Modal({
   title,
@@ -98,7 +99,7 @@ export function Modal({
             <h2 className="modal-title">{title}</h2>
             {subtitle ? <div className="modal-sub">{subtitle}</div> : null}
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t("Close")}>
             <X size={16} />
           </button>
         </div>

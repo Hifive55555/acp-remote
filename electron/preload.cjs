@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("acpRemote", {
   platform: process.platform,
+  // System display languages in preference order, used to pick the UI locale.
+  systemLanguages: ipcRenderer.sendSync("app:systemLanguages"),
   getState: () => ipcRenderer.invoke("app:state"),
   getDrafts: () => ipcRenderer.invoke("drafts:get"),
   saveDraft: (conversationId, shared, text) =>
