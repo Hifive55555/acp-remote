@@ -352,14 +352,29 @@ export async function normalizeManifests(directory, tag) {
   return pairs.map(([canonical]) => canonical);
 }
 
+async function releaseChecksumsMatch(release, directory) {
+  // Rebuilding an existing release tag replaces its assets in place. GitHub
+  // exposes a SHA-256 digest for each asset, so compare the published
+  // SHA256SUMS.txt with the cached copy before trusting an existing directory.
+  // Older API responses and local fixtures may omit the digest; preserve the
+  // historical immutable-directory behavior in that case.
+  const asset = (release.assets || []).find((item) => item?.name === "SHA256SUMS.txt");
+  const match = /^sha256:([0-9a-f]{64})$/i.exec(String(asset?.digest || ""));
+  if (!match) return true;
+  const actual = await sha256File(join(directory, "SHA256SUMS.txt"));
+  return actual.toLowerCase() === match[1].toLowerCase();
+}
+
 async function ensureRelease(release, releasesDir) {
   const tag = releaseDirectoryName(release.tag_name);
   const targetDir = join(releasesDir, tag);
   if (await pathExists(join(targetDir, "SHA256SUMS.txt"))) {
-    await normalizeManifests(targetDir, tag);
-    await verifyChecksums(targetDir);
-    await extractAptRepositories(targetDir);
-    return targetDir;
+    if (await releaseChecksumsMatch(release, targetDir)) {
+      await normalizeManifests(targetDir, tag);
+      await verifyChecksums(targetDir);
+      await extractAptRepositories(targetDir);
+      return targetDir;
+    }
   }
   if (!hasReleaseAssets(release)) {
     throw new Error(`Release ${tag} 的构建产物不完整`);

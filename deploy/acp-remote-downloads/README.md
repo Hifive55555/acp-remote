@@ -34,6 +34,9 @@ Quota Commons 成员门户，不混入桌面应用下载。
 同步脚本每 5 分钟通过 GitHub Releases API 的 ETag 条件请求检查新版本；
 304 不占 API 配额。下载时先写入 staging 目录，校验 `SHA256SUMS.txt` 与
 清单里的版本号后再切换符号链接，失败时保留当前可用版本。
+重建已有 tag 的 release 会替换同名资源；同步脚本会比较 GitHub 资源的
+SHA-256 digest 与本地 `SHA256SUMS.txt`，不一致时重新下载并原子替换整个
+release 目录。
 
 `SHA256SUMS.txt` 现在使用不带 `dist/` 前缀的标准格式（与在下载目录执行
 `sha256sum -c` 一致）；同步脚本同时兼容旧版本带 `dist/` 前缀的校验文件。

@@ -169,6 +169,100 @@ test("download mirror syncs prerelease assets, verifies checksums and switches l
   assert.equal(second.changed, false);
 });
 
+test("download mirror refreshes assets when an existing tag is rebuilt", async (t) => {
+  function buildAssets(label) {
+    const files = [
+      ["acp-remote-0.1.0-beta.2-win-x64-setup.exe", Buffer.from(`windows installer ${label}`)],
+      ["acp-remote-0.1.0-beta.2-linux-x86_64.AppImage", Buffer.from(`appimage ${label}`)],
+      ["acp-remote-0.1.0-beta.2-linux-amd64.deb", Buffer.from(`deb ${label}`)],
+    ];
+    const assets = new Map(files);
+    assets.set(
+      "SHA256SUMS.txt",
+      Buffer.from(
+        files
+          .map(([name, body]) => `${createHash("sha256").update(body).digest("hex")}  ${name}`)
+          .join("\n") + "\n",
+      ),
+    );
+    assets.set(
+      "beta.yml",
+      Buffer.from(
+        "version: 0.1.0-beta.2\nfiles:\n  - url: acp-remote-0.1.0-beta.2-win-x64-setup.exe\n",
+      ),
+    );
+    assets.set(
+      "beta-linux.yml",
+      Buffer.from(
+        "version: 0.1.0-beta.2\nfiles:\n  - url: acp-remote-0.1.0-beta.2-linux-x86_64.AppImage\n",
+      ),
+    );
+    return assets;
+  }
+
+  let assets = buildAssets("first");
+  let etag = '"fixture-rebuild-1"';
+  const server = createServer((req, res) => {
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    if (req.url === "/releases") {
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, { ETag: etag });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json", ETag: etag });
+      res.end(
+        JSON.stringify([
+          {
+            tag_name: "v0.1.0-beta.2",
+            draft: false,
+            prerelease: true,
+            assets: [...assets.entries()].map(([name, body]) => ({
+              name,
+              browser_download_url: `${baseUrl}/${name}`,
+              digest: `sha256:${createHash("sha256").update(body).digest("hex")}`,
+            })),
+          },
+        ]),
+      );
+      return;
+    }
+    const body = assets.get(decodeURIComponent(req.url.slice(1)));
+    if (!body) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "Content-Length": body.length });
+    res.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+
+  const root = await mkdtemp(join(tmpdir(), "acp-downloads-rebuild-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dirs = {
+    releasesDir: join(root, "releases"),
+    linksDir: join(root, "links"),
+    stateFile: join(root, "state.json"),
+    apiUrl: `http://127.0.0.1:${server.address().port}/releases`,
+    log: { log() {} },
+  };
+
+  await syncReleases(dirs);
+  const releaseDir = join(dirs.releasesDir, "v0.1.0-beta.2");
+  const appImage = join(releaseDir, "acp-remote-0.1.0-beta.2-linux-x86_64.AppImage");
+  assert.equal(await readFile(appImage, "utf8"), "appimage first");
+
+  assets = buildAssets("second");
+  etag = '"fixture-rebuild-2"';
+  await syncReleases(dirs);
+
+  assert.equal(await readFile(appImage, "utf8"), "appimage second");
+  assert.equal(await readlink(join(dirs.linksDir, "beta")), releaseDir);
+  assert.equal(await readlink(join(dirs.linksDir, "latest")), releaseDir);
+});
+
 test(
   "download mirror extracts APT repositories, publishes apt links and copies the keyring",
   { skip: process.platform === "win32" },
