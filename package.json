@@ -26,6 +26,7 @@
     "build": "vite build",
     "pack": "pnpm build && electron-builder",
     "check:package": "node scripts/check-asar-imports.mjs",
+    "generate:notices": "node scripts/generate-third-party-notices.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.mjs",
     "test": "node --env-file=tests/test.env --test --test-concurrency=1 tests/*.test.mjs"

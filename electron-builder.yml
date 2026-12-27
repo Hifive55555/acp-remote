@@ -22,6 +22,10 @@ extraResources:
     to: host/host.mjs
   - from: build/icon.png
     to: icon.png
+  - from: LICENSE
+    to: LICENSE
+  - from: THIRD-PARTY-NOTICES.md
+    to: THIRD-PARTY-NOTICES.md
   # The extension host files (plugin-host.mjs, plugin-protocol.mjs,
   # theme-protocol.mjs, i18n.mjs, locale.mjs and i18n/) are copied by
   # scripts/after-pack.mjs instead of

@@ -298,7 +298,20 @@ export function AppSettingsModal({
                 onPluginUpdateCountChange={onPluginUpdateCountChange}
               />
             ) : null}
-            {tab === "about" ? <UpdateSettingsPage api={api} /> : null}
+            {tab === "about" ? (
+              <>
+                <UpdateSettingsPage api={api} />
+                <div className="field">
+                  <div className="field-label">{t("License")}</div>
+                  <div className="field-hint">
+                    ACP Remote by Hifive (https://github.com/Hifive55555)
+                  </div>
+                  <div className="field-hint">
+                    {t("Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.")}
+                  </div>
+                </div>
+              </>
+            ) : null}
           </div>
         </div>
       </div>

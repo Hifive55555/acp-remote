@@ -367,6 +367,9 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
 | `deploy/acp-remote-downloads/` | 下载站同步服务：镜像 GitHub Releases、切换 stable/beta 链接、发布 APT 仓库与签名公钥 |
 | `signing/` | 发布公钥、指纹、下载物与 APT 仓库的签名验证说明 |
+| `LICENSE` / `LICENSE-FAQ.md` / `COMMERCIAL.md` | 非商业学习许可、非约束性 FAQ、商业与组织使用入口 |
+| `CONTRIBUTING.md` / `CLA.md` / `CLA-SIGNED.md` | PR 流程、贡献者许可协议与签署记录 |
+| `THIRD-PARTY-NOTICES.md` / `scripts/generate-third-party-notices.mjs` | 第三方组件许可与版权清单及其生成脚本 |
 | `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.6.0）：分帧、消息、方法、能力协商、插件 Harness 同步、`harness.install` 与兼容规则 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
@@ -424,6 +427,20 @@ node --test tests/harness-market.test.mjs
 - **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查更新服务器；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。更新清单和安装包来自 `https://api.hi55555.cn/dl/acp-remote/<通道>/`，构建时 `publish` 配置为 generic provider；服务器上的 `acp-remote-downloads.timer` 每 5 分钟把 GitHub Release 的新产物同步到该目录。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
 - **发布签名**：GPG 签名密钥只存在于 GitHub Actions Secret（`GPG_PRIVATE_KEY`、`GPG_PASSPHRASE`）和仓库外的离线备份中，公钥与验证方式见 [signing/README.md](signing/README.md)。签名密钥丢失或过期时按该文件的轮换步骤处理。
 - 当前构建未做 Windows 代码签名。
+
+## 许可证
+
+本项目采用自定义的 **ACP Remote 非商业学习许可 1.1**（SPDX：`LicenseRef-ACP-Remote-NCL-1.1`），不是 OSI 认可的开源许可。完整条款以 [LICENSE](LICENSE) 为准；该文件提供中英文两个版本，如有不一致以中文版本为准。常见场景见 [LICENSE-FAQ.md](LICENSE-FAQ.md)（仅为说明，不构成许可条款）。
+
+- **被许可人**：仅限自然人。公司、学校、非营利组织、政府机构等组织作为主体使用、部署、托管或分发，需要作者事先书面许可；老师在非商业课堂中教学、学生在课堂中学习、个人进行非商业学术研究不受此限。
+- **允许**：为学习目的（个人学习、非商业课堂教学或学习、非商业学术研究）阅读、运行、复制、修改和分享；分享时须保留署名、名称和本许可。
+- **禁止**：任何商业使用（出售、再许可、SaaS、付费支持、企业内部业务使用、集成进商业产品等）；学习之外的用途；对软件或分支改名；训练或微调 AI/ML 模型；删除或规避署名。
+- **必须署名**：须保留版权声明和本许可，显著注明 **“ACP Remote by Hifive (https://github.com/Hifive55555)”**，保留 “ACP Remote” 名称，标注修改内容，不得暗示作者背书。
+- **可撤销**：作者可随时撤销本许可（第 7 条）；撤销后须停止使用并删除副本。
+- **用户内容**：你的工作区文件、对话、提示词、输出等内容归你所有，作者不因本许可取得权利。
+- **第三方组件**：依赖项仍遵循各自许可证（如 MIT、Apache-2.0 等），本许可不对其重新授权；清单见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+商业授权与组织使用见 [COMMERCIAL.md](COMMERCIAL.md)。欢迎提交 PR，贡献流程与 CLA 见 [CONTRIBUTING.md](CONTRIBUTING.md)、[CLA.md](CLA.md)。本项目许可证以仓库中最新的 [LICENSE](LICENSE) 为准。
 
 ## 已知边界
 
