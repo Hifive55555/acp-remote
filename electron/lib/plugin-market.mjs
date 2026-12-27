@@ -22,6 +22,15 @@ const SEMVER_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA256_RE = /^[a-f0-9]{64}$/i;
 const MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 60 * 1024 * 1024;
+const PLUGIN_CATEGORIES = new Set([
+  "harness",
+  "integrations",
+  "appearance",
+  "productivity",
+  "other",
+]);
+const MAX_TAGS = 6;
+const MAX_TAG_LENGTH = 24;
 
 function isInside(root, target) {
   const rel = relative(resolve(root), resolve(target));
@@ -39,6 +48,53 @@ function normalizePublisher(value) {
   const id = cleanString(value.id, 120);
   if (!name && !url && !id) return null;
   return { id: id || null, name: name || null, url: url || null };
+}
+
+function normalizeCategory(value, id) {
+  if (typeof value !== "string") return { category: "other", warning: null };
+  const normalized = value.trim();
+  if (!normalized) return { category: "other", warning: null };
+  if (PLUGIN_CATEGORIES.has(normalized)) return { category: normalized, warning: null };
+  return {
+    category: "other",
+    warning: t('Plugin {id} has an invalid category and was placed in "other"', { id }),
+  };
+}
+
+function normalizeTags(value, id) {
+  if (!Array.isArray(value)) return { tags: [], warning: null };
+  const tags = [];
+  const seen = new Set();
+  let changed = false;
+  for (const item of value) {
+    if (typeof item !== "string") {
+      changed = true;
+      continue;
+    }
+    let tag = item.trim();
+    tag = tag.replace(/^(?:#+\s*)+/, "").trim();
+    tag = tag.replace(/\s+/g, " ").toLowerCase();
+    if (!tag || [...tag].length > MAX_TAG_LENGTH) {
+      changed = true;
+      continue;
+    }
+    if (seen.has(tag)) {
+      changed = true;
+      continue;
+    }
+    if (tags.length >= MAX_TAGS) {
+      changed = true;
+      continue;
+    }
+    seen.add(tag);
+    tags.push(tag);
+  }
+  return {
+    tags,
+    warning: changed
+      ? t("Plugin {id} has invalid tags that were ignored or truncated", { id })
+      : null,
+  };
 }
 
 function normalizeEntry(item, indexUrl) {
@@ -88,7 +144,12 @@ function normalizeEntry(item, indexUrl) {
     ? item.permissions.filter((permission) => typeof permission === "string")
     : [];
   const size = Number(item.download?.size ?? item.size);
-  return {
+  const category = normalizeCategory(item.category, id);
+  const tags = normalizeTags(item.tags, id);
+  const warnings = [];
+  if (category.warning) warnings.push(category.warning);
+  if (tags.warning) warnings.push(tags.warning);
+  const entry = {
     id,
     name: cleanString(item.name, 160) || id,
     version,
@@ -97,6 +158,8 @@ function normalizeEntry(item, indexUrl) {
     main: cleanString(item.main, 300) || "index.mjs",
     engines,
     permissions,
+    category: category.category,
+    tags: tags.tags,
     download: {
       url,
       sha256: sha256.toLowerCase(),
@@ -108,6 +171,7 @@ function normalizeEntry(item, indexUrl) {
     changelog: cleanString(item.changelog, 10000) || null,
     publishedAt: cleanString(item.publishedAt, 80) || null,
   };
+  return { entry, warnings };
 }
 
 /** Normalize a market index document. Invalid entries are skipped with warnings. */
@@ -122,7 +186,7 @@ export function normalizeMarketIndex(raw, indexUrl) {
   const seen = new Set();
   for (const item of list) {
     try {
-      const entry = normalizeEntry(item, indexUrl);
+      const { entry, warnings: entryWarnings } = normalizeEntry(item, indexUrl);
       if (seen.has(entry.id)) {
         warnings.push(
           t("Duplicate plugin id {id} in plugin market index; later entries were ignored", {
@@ -132,6 +196,7 @@ export function normalizeMarketIndex(raw, indexUrl) {
         continue;
       }
       seen.add(entry.id);
+      warnings.push(...entryWarnings);
       plugins.push(entry);
     } catch (error) {
       warnings.push(

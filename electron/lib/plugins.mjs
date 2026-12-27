@@ -1900,6 +1900,8 @@ export class PluginManager {
           description: entry.description,
           apiVersion: entry.apiVersion,
           permissions: [...entry.permissions],
+          category: entry.category,
+          tags: [...entry.tags],
           publisher: entry.publisher,
           homepage: entry.homepage,
           license: entry.license,

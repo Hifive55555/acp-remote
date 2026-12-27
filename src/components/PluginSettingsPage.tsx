@@ -12,8 +12,18 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
-import { getLocale, t } from "../lib/i18n";
-import { availablePluginUpdates, organizePluginMarket } from "../lib/plugin-market";
+import { t, useLocale, type Locale } from "../lib/i18n";
+import {
+  availablePluginUpdates,
+  countPluginMarketCategories,
+  filterPluginMarketEntries,
+  getPluginCategory,
+  getPluginMarketTags,
+  organizePluginMarket,
+  PLUGIN_CATEGORIES,
+  pluginCategoryLabel,
+  type PluginCategoryFilter,
+} from "../lib/plugin-market";
 import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
 
@@ -29,12 +39,12 @@ function sourceLabel(source: string): string {
   return source === "official" ? t("Official") : t("Local source");
 }
 
-function joinNames(items: string[]): string {
-  return items.join(getLocale() === "zh-CN" ? "、" : ", ");
+function joinNames(items: string[], locale: Locale): string {
+  return items.join(locale === "zh-CN" ? "、" : ", ");
 }
 
-function joinDetails(items: string[]): string {
-  return items.join(getLocale() === "zh-CN" ? "；" : "; ");
+function joinDetails(items: string[], locale: Locale): string {
+  return items.join(locale === "zh-CN" ? "；" : "; ");
 }
 
 function errorMessage(error: unknown): string {
@@ -54,6 +64,7 @@ export function PluginSettingsPage({
   onSelectPluginId: (pluginId: string | null) => void;
   onPluginUpdateCountChange: (count: number) => void;
 }) {
+  const locale = useLocale();
   const plugins = snapshot.plugins ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
@@ -66,6 +77,8 @@ export function PluginSettingsPage({
   const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
   const [marketMessage, setMarketMessage] = useState<string | null>(null);
   const [marketQuery, setMarketQuery] = useState("");
+  const [marketCategory, setMarketCategory] = useState<PluginCategoryFilter>("all");
+  const [marketTag, setMarketTag] = useState<string | null>(null);
   const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
 
   const toggle = async (plugin: PluginInfo) => {
@@ -165,16 +178,42 @@ export function PluginSettingsPage({
     () => organizePluginMarket(plugins, marketPlugins),
     [plugins, marketPlugins],
   );
-  const filteredMarketPlugins = useMemo(() => {
-    const query = marketQuery.trim().toLowerCase();
-    if (!query) return available;
-    return available.filter((entry) =>
-      [entry.name, entry.id, entry.description, entry.publisher?.name ?? ""]
-        .join(" ")
-        .toLowerCase()
-        .includes(query),
-    );
-  }, [available, marketQuery]);
+  const activeMarketTag =
+    marketTag && available.some((entry) => getPluginMarketTags(entry).includes(marketTag))
+      ? marketTag
+      : null;
+  useEffect(() => {
+    if (marketTag && activeMarketTag === null) setMarketTag(null);
+  }, [marketTag, activeMarketTag]);
+  const marketCategoryCounts = useMemo(
+    () =>
+      countPluginMarketCategories(available, {
+        query: marketQuery,
+        tag: activeMarketTag,
+        locale,
+      }),
+    [available, marketQuery, activeMarketTag, locale],
+  );
+  const filteredMarketPlugins = useMemo(
+    () =>
+      filterPluginMarketEntries(available, {
+        query: marketQuery,
+        category: marketCategory,
+        tag: activeMarketTag,
+        locale,
+      }),
+    [available, marketCategory, marketQuery, activeMarketTag, locale],
+  );
+  const hasMarketFilters =
+    marketQuery.trim() !== "" || marketCategory !== "all" || activeMarketTag !== null;
+  const clearMarketFilters = () => {
+    setMarketQuery("");
+    setMarketCategory("all");
+    setMarketTag(null);
+  };
+  const toggleMarketTag = (tag: string) => {
+    setMarketTag((current) => (current === tag ? null : tag));
+  };
   const activeSetting =
     selectedSettings.find((setting) => setting.id === selectedSettingId) ??
     selectedSettings[0] ??
@@ -324,7 +363,7 @@ export function PluginSettingsPage({
                     {plugin.permissions?.length ? (
                       <div className="plugin-desc">
                         {t("Permissions: {permissions}", {
-                          permissions: joinNames(plugin.permissions),
+                          permissions: joinNames(plugin.permissions, locale),
                         })}
                       </div>
                     ) : null}
@@ -337,6 +376,7 @@ export function PluginSettingsPage({
                                 ? t("{name} (adapter)", { name: harness.name })
                                 : harness.name,
                             ),
+                            locale,
                           ),
                         })}
                       </div>
@@ -344,7 +384,7 @@ export function PluginSettingsPage({
                     {plugin.themes?.length ? (
                       <div className="plugin-desc">
                         {t("Contributed themes: {themes}", {
-                          themes: joinNames(plugin.themes.map((theme) => theme.name)),
+                          themes: joinNames(plugin.themes.map((theme) => theme.name), locale),
                         })}
                       </div>
                     ) : null}
@@ -359,7 +399,7 @@ export function PluginSettingsPage({
                         <AlertTriangle size={12} />
                         <span>
                           {t("Invalid harness contributions: {errors}", {
-                            errors: joinDetails(plugin.harnessErrors),
+                            errors: joinDetails(plugin.harnessErrors, locale),
                           })}
                         </span>
                       </div>
@@ -428,7 +468,7 @@ export function PluginSettingsPage({
                 <>
                   {" "}
                   {t("Source:")}
-                  {getLocale() === "zh-CN" ? null : " "}
+                  {locale === "zh-CN" ? null : " "}
                   <span className="plugin-market-url">{marketUrl}</span>
                 </>
               ) : null}
@@ -444,13 +484,46 @@ export function PluginSettingsPage({
             {t("Refresh")}
           </button>
         </div>
+        {available.length > 0 || hasMarketFilters ? (
+          <div
+            className="plugin-market-categories"
+            role="group"
+            aria-label={t("Filter plugins by category")}
+          >
+            <button
+              type="button"
+              className={`plugin-category-filter${marketCategory === "all" ? " active" : ""}`}
+              aria-pressed={marketCategory === "all"}
+              onClick={() => setMarketCategory("all")}
+            >
+              {t("All")}
+              <span className="plugin-category-count">{marketCategoryCounts.all}</span>
+            </button>
+            {PLUGIN_CATEGORIES.map((category) => {
+              const count = marketCategoryCounts[category];
+              if (count === 0 && marketCategory !== category) return null;
+              return (
+                <button
+                  type="button"
+                  key={category}
+                  className={`plugin-category-filter${marketCategory === category ? " active" : ""}`}
+                  aria-pressed={marketCategory === category}
+                  onClick={() => setMarketCategory(category)}
+                >
+                  {pluginCategoryLabel(category, locale)}
+                  <span className="plugin-category-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <div className="plugin-market-search">
           <Search size={14} aria-hidden="true" />
           <input
             className="input"
             type="search"
             value={marketQuery}
-            placeholder={t("Search by plugin name, ID, or description")}
+            placeholder={t("Search by plugin name, ID, description, tag, or category")}
             aria-label={t("Search the plugin market")}
             onChange={(event) => setMarketQuery(event.target.value)}
           />
@@ -465,6 +538,24 @@ export function PluginSettingsPage({
             </button>
           ) : null}
         </div>
+        {hasMarketFilters ? (
+          <div className="plugin-market-active-filters">
+            {activeMarketTag ? (
+              <button
+                type="button"
+                className="plugin-market-tag-filter"
+                onClick={() => setMarketTag(null)}
+                aria-label={t("Clear tag filter: {tag}", { tag: activeMarketTag })}
+              >
+                <span>#{activeMarketTag}</span>
+                <X size={11} aria-hidden="true" />
+              </button>
+            ) : null}
+            <button type="button" className="btn ghost sm" onClick={clearMarketFilters}>
+              {t("Clear filters")}
+            </button>
+          </div>
+        ) : null}
         {availableUpdates.length > 0 ? (
           <div className="banner info" role="status">
             <ArrowUpCircle size={14} />
@@ -475,7 +566,7 @@ export function PluginSettingsPage({
                   : "{count} plugin updates available: {names}.",
                 {
                   count: availableUpdates.length,
-                  names: joinNames(availableUpdates.map((entry) => entry.name)),
+                  names: joinNames(availableUpdates.map((entry) => entry.name), locale),
                 },
               )}
             </div>
@@ -490,7 +581,7 @@ export function PluginSettingsPage({
         {marketMessage ? <div className="field-hint">{marketMessage}</div> : null}
         {marketWarnings.length ? (
           <div className="field-hint">
-            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings) })}
+            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
           </div>
         ) : null}
         {marketLoading && marketPlugins.length === 0 ? (
@@ -506,12 +597,23 @@ export function PluginSettingsPage({
           <div className="field-hint">{t("All market plugins are installed.")}</div>
         ) : null}
         {!marketError && marketPlugins.length > 0 && available.length > 0 && filteredMarketPlugins.length === 0 ? (
-          <div className="field-hint">{t("No matching plugins found.")}</div>
+          <div className="plugin-market-empty">
+            <div className="field-hint">
+              {t("No plugins match the current search or filters.")}
+            </div>
+            {hasMarketFilters ? (
+              <button type="button" className="btn sm" onClick={clearMarketFilters}>
+                {t("Clear filters")}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {filteredMarketPlugins.length ? (
           <div className="plugin-grid">
             {filteredMarketPlugins.map((entry) => {
               const busy = marketBusyId === entry.id;
+              const category = getPluginCategory(entry);
+              const tags = getPluginMarketTags(entry);
               return (
                 <div className={`plugin-card market ${entry.compatible ? "" : "invalid"}`} key={entry.id}>
                   <div className="plugin-main">
@@ -522,16 +624,42 @@ export function PluginSettingsPage({
                       <div className="plugin-title">
                         <span>{entry.name}</span>
                         <span className="plugin-version">v{entry.version}</span>
+                        <span className="plugin-category-badge">
+                          {pluginCategoryLabel(category, locale)}
+                        </span>
                         {entry.publisher?.name ? (
                           <span className="plugin-source">{entry.publisher.name}</span>
                         ) : null}
                       </div>
                       <div className="plugin-id">{entry.id}</div>
                       {entry.description ? <div className="plugin-desc">{entry.description}</div> : null}
+                      {tags.length ? (
+                        <div className="plugin-tags">
+                          {tags.map((tag, index) => {
+                            const selected = activeMarketTag === tag;
+                            return (
+                              <button
+                                type="button"
+                                key={`${tag}:${index}`}
+                                className={`plugin-tag-chip${selected ? " active" : ""}`}
+                                aria-pressed={selected}
+                                aria-label={
+                                  selected
+                                    ? t("Clear tag filter: {tag}", { tag })
+                                    : t("Filter by tag: {tag}", { tag })
+                                }
+                                onClick={() => toggleMarketTag(tag)}
+                              >
+                                #{tag}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                       {entry.permissions.length ? (
                         <div className="plugin-desc">
                           {t("Permissions: {permissions}", {
-                            permissions: joinNames(entry.permissions),
+                            permissions: joinNames(entry.permissions, locale),
                           })}
                         </div>
                       ) : null}

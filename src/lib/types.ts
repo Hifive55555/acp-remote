@@ -1,4 +1,5 @@
 import type { ErrorInfo } from "../../electron/lib/error-info.mjs";
+import type { PluginCategory } from "./plugin-market.ts";
 
 export type HarnessInstance = {
   id: string;
@@ -591,6 +592,10 @@ export type PluginMarketEntry = {
   name: string;
   version: string;
   description: string;
+  /** Curated discovery category; older or partial catalogs may omit it. */
+  category?: PluginCategory;
+  /** Free-form discovery tags; older or partial catalogs may omit them. */
+  tags?: string[];
   apiVersion: number;
   permissions: string[];
   publisher: { id?: string | null; name?: string | null; url?: string | null } | null;

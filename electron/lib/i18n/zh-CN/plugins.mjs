@@ -259,6 +259,10 @@ export default {
   "Duplicate plugin id {id} in plugin market index; later entries were ignored":
     "插件市场索引中 {id} 重复，已忽略后续条目",
   "Ignoring invalid market entry: {error}": "忽略无效的市场条目：{error}",
+  'Plugin {id} has an invalid category and was placed in "other"':
+    '插件 {id} 的分类无效，已归入 "other"',
+  "Plugin {id} has invalid tags that were ignored or truncated":
+    "插件 {id} 的标签无效，已忽略或截断部分标签",
   "Network requests are not supported in this environment": "当前环境不支持网络请求",
   "Invalid plugin market URL: {url}": "插件市场地址无效：{url}",
   "Unable to connect to plugin market: {error}": "无法连接插件市场：{error}",

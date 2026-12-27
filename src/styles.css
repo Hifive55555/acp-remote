@@ -4634,6 +4634,128 @@ summary:focus-visible {
   background: color-mix(in oklab, var(--muted) 35%, var(--card));
 }
 
+.plugin-market-categories {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 10px;
+}
+.plugin-category-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.plugin-category-filter:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.plugin-category-filter.active {
+  border-color: color-mix(in oklab, var(--primary) 38%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.plugin-category-count {
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.plugin-category-filter.active .plugin-category-count {
+  color: var(--foreground);
+}
+
+.plugin-market-active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.plugin-market-tag-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in oklab, var(--primary) 35%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.plugin-market-tag-filter:hover {
+  background: color-mix(in oklab, var(--primary) 16%, transparent);
+}
+.plugin-market-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.plugin-category-badge {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklab, var(--primary) 18%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--primary) 8%, transparent);
+  color: var(--muted-foreground);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.plugin-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.plugin-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.plugin-tag-chip:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.plugin-tag-chip.active {
+  border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
 /* Preview sidebar (DSH-style right panel) ----------------------------------- */
 body.preview-resizing,
 body.preview-tree-resizing {

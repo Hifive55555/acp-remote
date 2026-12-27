@@ -1,6 +1,40 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { organizePluginMarket } from "../src/lib/plugin-market.ts";
+import {
+  countPluginMarketCategories,
+  filterPluginMarketEntries,
+  getPluginCategory,
+  getPluginMarketTags,
+  organizePluginMarket,
+  PLUGIN_CATEGORIES,
+  pluginCategoryLabel,
+} from "../src/lib/plugin-market.ts";
+
+function marketEntry(overrides = {}) {
+  return {
+    id: "plugin",
+    name: "Plugin",
+    version: "1.0.0",
+    description: "",
+    category: "other",
+    tags: [],
+    apiVersion: 1,
+    permissions: [],
+    publisher: { id: "publisher", name: "Publisher", url: null },
+    homepage: null,
+    license: null,
+    changelog: null,
+    publishedAt: null,
+    installed: false,
+    installedVersion: null,
+    enabled: false,
+    installedStatus: null,
+    updateAvailable: false,
+    compatible: true,
+    incompatibleReason: null,
+    ...overrides,
+  };
+}
 
 test("plugin market: installed plugins only appear in the installed list", () => {
   const available = { id: "available", installed: false };
@@ -24,4 +58,181 @@ test("plugin market: pending updates belong to installed rows and keep compatibi
   const lists = organizePluginMarket(plugins, [compatible, stale, incompatible]);
   assert.deepEqual(lists.available, []);
   assert.deepEqual([...lists.updates.values()], [compatible, incompatible]);
+});
+
+test("plugin market: category order is stable", () => {
+  assert.deepEqual([...PLUGIN_CATEGORIES], [
+    "harness",
+    "integrations",
+    "appearance",
+    "productivity",
+    "other",
+  ]);
+});
+
+test("plugin market: category, tag, and search filters combine with AND", () => {
+  const codex = marketEntry({
+    id: "official.harness-codex",
+    name: "Codex ACP",
+    description: "OpenAI coding agent",
+    category: "harness",
+    tags: ["codex", "openai", "cli"],
+    publisher: { name: "ACP Remote" },
+  });
+  const theme = marketEntry({
+    id: "official.theme-new-year",
+    name: "过年主题色",
+    description: "春节配色",
+    category: "appearance",
+    tags: ["festival", "light"],
+    publisher: { name: "ACP Remote" },
+  });
+  const router = marketEntry({
+    id: "official.smartrouter",
+    name: "SmartRouter",
+    description: "Gateway for multiple models",
+    category: "integrations",
+    tags: ["gateway", "multi-model"],
+    publisher: { name: "Quanta" },
+  });
+  const entries = [codex, theme, router];
+
+  assert.deepEqual(
+    filterPluginMarketEntries(entries, { category: "harness" }).map((entry) => entry.id),
+    [codex.id],
+  );
+  assert.deepEqual(
+    filterPluginMarketEntries(entries, { tag: "gateway" }).map((entry) => entry.id),
+    [router.id],
+  );
+  assert.deepEqual(
+    filterPluginMarketEntries(entries, {
+      query: "OPENAI",
+      category: "harness",
+      tag: "codex",
+    }).map((entry) => entry.id),
+    [codex.id],
+  );
+  assert.deepEqual(
+    filterPluginMarketEntries(entries, { query: "openai", category: "appearance" }),
+    [],
+  );
+});
+
+test("plugin market: search matches every metadata field case-insensitively", () => {
+  const codex = marketEntry({
+    id: "official.harness-codex",
+    name: "Codex ACP",
+    description: "OpenAI coding agent",
+    category: "harness",
+    tags: ["codex", "openai"],
+    publisher: { name: "ACP Remote" },
+  });
+  const theme = marketEntry({
+    id: "official.theme-new-year",
+    name: "过年主题色",
+    description: "春节配色",
+    category: "appearance",
+    tags: ["festival"],
+    publisher: { name: "ACP Remote" },
+  });
+  const router = marketEntry({
+    id: "official.smartrouter",
+    name: "SmartRouter",
+    description: "Gateway for multiple models",
+    category: "integrations",
+    tags: ["gateway"],
+    publisher: { name: "Quanta" },
+  });
+  const entries = [codex, theme, router];
+  const ids = (query) =>
+    filterPluginMarketEntries(entries, { query, locale: "en" }).map((entry) => entry.id);
+
+  assert.deepEqual(ids("CODEX"), [codex.id]);
+  assert.deepEqual(ids("official.theme"), [theme.id]);
+  assert.deepEqual(ids("配色"), [theme.id]);
+  assert.deepEqual(ids("quanta"), [router.id]);
+  assert.deepEqual(ids("festival"), [theme.id]);
+  assert.deepEqual(ids("HARNESS"), [codex.id]);
+});
+
+test("plugin market: search uses the active locale's category label", () => {
+  const theme = marketEntry({ category: "appearance", name: "Annual theme" });
+
+  assert.equal(pluginCategoryLabel("appearance", "zh-CN"), "主题外观");
+  assert.equal(pluginCategoryLabel("appearance", "en"), "Theme & appearance");
+  assert.deepEqual(
+    filterPluginMarketEntries([theme], { query: "主题外观", locale: "zh-CN" }),
+    [theme],
+  );
+  assert.deepEqual(
+    filterPluginMarketEntries([theme], { query: "APPEARANCE", locale: "en" }),
+    [theme],
+  );
+});
+
+test("plugin market: partial or unknown metadata falls back safely", () => {
+  assert.equal(getPluginCategory({}), "other");
+  assert.equal(getPluginCategory({ category: "mystery" }), "other");
+  assert.equal(getPluginCategory({ category: "harness" }), "harness");
+  assert.deepEqual(getPluginMarketTags({}), []);
+  assert.deepEqual(getPluginMarketTags({ tags: ["cli", 3, null, "openai"] }), ["cli", "openai"]);
+
+  const legacy = marketEntry({ id: "legacy", category: undefined, tags: undefined });
+  assert.deepEqual(
+    filterPluginMarketEntries([legacy], { category: "other" }).map((entry) => entry.id),
+    ["legacy"],
+  );
+  assert.deepEqual(filterPluginMarketEntries([legacy], { tag: "cli" }), []);
+});
+
+test("plugin market: category counts use search and tag but ignore the selected category", () => {
+  const entries = [
+    marketEntry({
+      id: "codex",
+      name: "Codex ACP",
+      category: "harness",
+      tags: ["codex", "openai"],
+    }),
+    marketEntry({ id: "another-harness", name: "Another CLI", category: "harness", tags: ["cli"] }),
+    marketEntry({ id: "router", name: "SmartRouter", category: "integrations", tags: ["gateway"] }),
+    marketEntry({ id: "theme", name: "Annual theme", category: "appearance", tags: ["festival"] }),
+    marketEntry({ id: "title", name: "Auto title", category: "productivity" }),
+    marketEntry({ id: "legacy", name: "Legacy", category: undefined, tags: undefined }),
+  ];
+  const counts = (filter) => countPluginMarketCategories(entries, { locale: "en", ...filter });
+  const expectedAll = {
+    all: 6,
+    harness: 2,
+    integrations: 1,
+    appearance: 1,
+    productivity: 1,
+    other: 1,
+  };
+
+  assert.deepEqual(counts(), expectedAll);
+  assert.deepEqual(counts({ query: "codex" }), {
+    all: 1,
+    harness: 1,
+    integrations: 0,
+    appearance: 0,
+    productivity: 0,
+    other: 0,
+  });
+  assert.deepEqual(counts({ tag: "gateway" }), {
+    all: 1,
+    harness: 0,
+    integrations: 1,
+    appearance: 0,
+    productivity: 0,
+    other: 0,
+  });
+  assert.deepEqual(counts({ query: "codex", category: "appearance" }), {
+    all: 1,
+    harness: 1,
+    integrations: 0,
+    appearance: 0,
+    productivity: 0,
+    other: 0,
+  });
 });
