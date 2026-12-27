@@ -27,8 +27,8 @@ const messages: Record<string, string> = {
   "Disconnected from {server}": "已断开 {server} 的连接",
   "Switched Host": "已切换 Host",
   "Failed to switch Host": "切换 Host 失败",
-  "Cannot open this link: only relative paths to files inside the workspace are supported.":
-    "无法打开该链接：仅支持工作区内文件的相对路径",
+  "Cannot open this link: the file must be inside the current workspace.":
+    "无法打开该链接：仅支持当前工作区内的文件（相对路径或绝对路径）",
   "The window is too narrow to open the file preview.": "窗口宽度不足，无法打开文件预览",
   "Skip to main content": "跳到主要内容",
   "Close notification": "关闭通知",

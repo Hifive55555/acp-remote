@@ -1018,7 +1018,7 @@ export function PreviewSidebar({
                     <MarkdownBlock
                       text={file.text}
                       onOpenFile={(href) => {
-                        const target = resolveWorkspaceLink(file.path, href);
+                        const target = resolveWorkspaceLink(file.path, href, workspacePath);
                         if (target) void openFile(target);
                       }}
                     />

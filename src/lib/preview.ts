@@ -157,21 +157,74 @@ export function formatFileSize(bytes: number | null | undefined): string {
   return `${unit === 0 || size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
-/** Resolve a relative Markdown link against the file that contains it. */
-export function resolveWorkspaceLink(fromPath: string, href: string): string | null {
+type AbsolutePath = { drive: string | null; segments: string[] };
+
+function normalizeAbsolutePath(path: string): AbsolutePath | null {
+  const unified = path.replace(/\\/g, "/");
+  let drive: string | null = null;
+  let rest = unified;
+  const driveMatch = /^([A-Za-z]):\/?(.*)$/.exec(unified);
+  if (driveMatch) {
+    drive = driveMatch[1].toLowerCase();
+    rest = driveMatch[2];
+  }
+  if (!drive && !rest.startsWith("/")) return null;
+  const segments: string[] = [];
+  for (const part of rest.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0) segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return { drive, segments };
+}
+
+/**
+ * Resolve a relative Markdown link against the file that contains it, or an
+ * absolute link against the workspace root. Only files inside the workspace
+ * are returned, as a workspace-relative path.
+ */
+export function resolveWorkspaceLink(
+  fromPath: string,
+  href: string,
+  workspaceRoot = "",
+): string | null {
   if (!href) return null;
   const trimmed = href.trim();
   if (!trimmed || trimmed.startsWith("#")) return null;
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmed)) return null;
   const clean = trimmed.split("#")[0].split("?")[0];
   if (!clean) return null;
+  if (/^\/\//.test(clean)) return null;
   let decoded = clean;
   try {
     decoded = decodeURIComponent(clean);
   } catch {
     /* keep the raw link when it is not valid percent-encoding */
   }
-  if (decoded.startsWith("/")) return null;
+  const windowsAbsolute = /^[A-Za-z]:[\\/]/.test(decoded);
+  const absolute = decoded.startsWith("/") || decoded.startsWith("\\") || windowsAbsolute;
+  if (!absolute && /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(decoded)) return null;
+  if (absolute) {
+    if (!workspaceRoot) return null;
+    const target = normalizeAbsolutePath(decoded);
+    const root = normalizeAbsolutePath(workspaceRoot);
+    if (!target || !root) return null;
+    if ((target.drive ?? "") !== (root.drive ?? "")) return null;
+    if (target.segments.length <= root.segments.length) return null;
+    const caseInsensitive = Boolean(target.drive || root.drive);
+    const targetSegments = caseInsensitive
+      ? target.segments.map((part) => part.toLowerCase())
+      : target.segments;
+    const rootSegments = caseInsensitive
+      ? root.segments.map((part) => part.toLowerCase())
+      : root.segments;
+    for (let index = 0; index < rootSegments.length; index += 1) {
+      if (targetSegments[index] !== rootSegments[index]) return null;
+    }
+    return target.segments.slice(root.segments.length).join("/");
+  }
   const segments = String(fromPath || "").split("/").slice(0, -1);
   for (const part of decoded.split("/")) {
     if (!part || part === ".") continue;

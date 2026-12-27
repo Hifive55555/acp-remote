@@ -39,6 +39,12 @@ import {
 } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
+import {
+  loadSessionWatermarks,
+  loadWorkspaceCollapsed,
+  saveSessionWatermarks,
+  saveWorkspaceCollapsed,
+} from "../lib/sidebar-state";
 import type { SettingsTab } from "./AppSettingsModal";
 import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
@@ -543,10 +549,20 @@ export function Sidebar({
     () => connections.filter((item) => item.status === "online").length,
     [connections],
   );
-  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>({});
+  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>(() =>
+    loadWorkspaceCollapsed(),
+  );
   // User-raised visible-session counts per workspace. An absent key means the
   // default page; the selected/active conversations are revealed on top of it.
-  const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>({});
+  const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>(() =>
+    loadSessionWatermarks(),
+  );
+  useEffect(() => {
+    saveWorkspaceCollapsed(groupCollapsed);
+  }, [groupCollapsed]);
+  useEffect(() => {
+    saveSessionWatermarks(sessionWatermarks);
+  }, [sessionWatermarks]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
