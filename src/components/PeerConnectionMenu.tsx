@@ -11,8 +11,10 @@ import {
 import { useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { groupSharedConversations } from "../lib/format";
+import { sessionInfo } from "../lib/session-info";
 import type { ActionResult, PeerInfo, PeerSettings, SharedConversation } from "../lib/types";
 import { Dropdown } from "./Dropdown";
+import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { Spinner } from "./ui";
 
 function peerStatusText(peer: PeerInfo): string {
@@ -27,6 +29,7 @@ function peerStatusText(peer: PeerInfo): string {
 }
 
 export function PeerConnectionMenu({
+  anchor,
   peer,
   peerSettings,
   sharedConversations,
@@ -36,6 +39,8 @@ export function PeerConnectionMenu({
   onToast,
   onOpenSharingSettings,
 }: {
+  /** The peer icon this menu is anchored to. */
+  anchor: HTMLElement;
   peer: PeerInfo;
   peerSettings: PeerSettings;
   sharedConversations: SharedConversation[];
@@ -167,7 +172,11 @@ export function PeerConnectionMenu({
         : "未共享";
 
   return (
-    <div className="conn-menu peer-menu" role="menu" aria-label={`${peer.name} 共享设置`}>
+    <FloatingConnectionMenu
+      anchor={anchor}
+      className="conn-menu peer-menu"
+      label={`${peer.name} 共享设置`}
+    >
       <div className="conn-menu-head">
         <div className="conn-menu-name" title={peer.name}>
           {peer.name}
@@ -209,22 +218,32 @@ export function PeerConnectionMenu({
                 </span>
                 {!group.online ? <span className="ws-badge offline">离线</span> : null}
               </div>
-              {group.conversations.map((conv) => (
-                <button
-                  key={conv.id}
-                  type="button"
-                  role="menuitem"
-                  className="conn-menu-item peer-menu-conv"
-                  title={conv.title}
-                  onClick={() => {
-                    onSelect(conv.id);
-                    onClose();
-                  }}
-                >
-                  <FolderOpen size={12} />
-                  <span className="peer-menu-conv-title">{conv.title}</span>
-                </button>
-              ))}
+              {group.conversations.map((conv) => {
+                const info = sessionInfo(conv);
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    role="menuitem"
+                    className="conn-menu-item peer-menu-conv"
+                    title={conv.title}
+                    onClick={() => {
+                      onSelect(conv.id);
+                      onClose();
+                    }}
+                  >
+                    <FolderOpen size={12} />
+                    <span className="peer-menu-conv-text">
+                      <span className="peer-menu-conv-title">{conv.title}</span>
+                      {info.summary ? (
+                        <span className="peer-menu-conv-meta" title={info.detail || undefined}>
+                          {info.summary}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ))
         )}
@@ -425,6 +444,6 @@ export function PeerConnectionMenu({
           取消配对
         </button>
       </div>
-    </div>
+    </FloatingConnectionMenu>
   );
 }
