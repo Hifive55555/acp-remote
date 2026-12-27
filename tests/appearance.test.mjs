@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setLocale } from "../src/lib/i18n.ts";
 import {
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_SIZE,
@@ -21,6 +22,7 @@ test("appearance: font family falls back to the default option", () => {
 });
 
 test("appearance: system font families can be selected and are safely quoted", () => {
+  setLocale("zh-CN");
   assert.equal(normalizeFontFamily(systemFontValue("Noto Sans CJK SC")), "font:Noto Sans CJK SC");
   assert.equal(fontFamilyLabel("font:Noto Sans CJK SC"), "Noto Sans CJK SC");
   assert.equal(fontFamilyLabel("inter"), "Inter（默认）");

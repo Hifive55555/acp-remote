@@ -293,8 +293,8 @@ test(
   assert.equal(state.windowOptions.webPreferences.nodeIntegration, false);
   assert.equal(
     state.windowOptions.minWidth,
-    640,
-    "narrow windows are allowed because the sidebars auto-collapse",
+    400,
+    "the window minimum width matches the full-width sidebar layout",
   );
   assert.equal(typeof state.onHeaders, "function", "CSP response hook is installed");
   let cspResponse = null;

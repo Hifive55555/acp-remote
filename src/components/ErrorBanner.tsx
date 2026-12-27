@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { classifyError, type ErrorInfo } from "../../electron/lib/error-info.mjs";
+import { t, useLocale } from "../lib/i18n";
 
 /**
  * Structured error card: tells the user which layer failed (Harness config,
@@ -19,11 +20,12 @@ export function ErrorBanner({
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const locale = useLocale();
   const resolved = useMemo(() => {
-    if (info) return info;
-    if (!error) return null;
-    return classifyError(error, errorCode || null);
-  }, [error, errorCode, info]);
+    const detail = info?.detail || error;
+    if (!detail) return info || null;
+    return classifyError(detail, info?.code || errorCode || null, locale);
+  }, [error, errorCode, info, locale]);
   if (!resolved) return null;
   return (
     <div className={`error-card ${compact ? "compact" : ""}`} role="alert">
@@ -47,7 +49,7 @@ export function ErrorBanner({
         <div className="error-card-detail">
           <button type="button" className="error-detail-toggle" onClick={() => setOpen((v) => !v)}>
             {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            原始错误
+            {t("Original error")}
             {resolved.code ? <span className="error-code-chip">{resolved.code}</span> : null}
           </button>
           {open ? <pre className="error-detail-pre">{resolved.detail}</pre> : null}

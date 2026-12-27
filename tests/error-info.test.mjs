@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyError, errorBrief } from "../electron/lib/error-info.mjs";
 
+const CONFIG_ERROR =
+  "harness 进程已退出 (code=1, signal=null): Error: error loading config: " +
+  "failed to parse model_catalog_json path `/home/user/.codex/cc-switch-model-catalog.json` as JSON: " +
+  "unknown variant `max`, expected one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` at line 76 column 25";
+
 test("error-info: classifies harness config parse failures with actionable facts", () => {
-  const raw =
-    "harness 进程已退出 (code=1, signal=null): Error: error loading config: " +
-    "failed to parse model_catalog_json path `/home/user/.codex/cc-switch-model-catalog.json` as JSON: " +
-    "unknown variant `max`, expected one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` at line 76 column 25";
-  const info = classifyError(raw, "EACP_DISCONNECTED");
+  const info = classifyError(CONFIG_ERROR, "EACP_DISCONNECTED", "zh-CN");
   assert.equal(info.kind, "harness-config");
   assert.match(info.label, /Harness 配置/);
   assert.match(info.title, /配置文件/);
@@ -16,39 +17,65 @@ test("error-info: classifies harness config parse failures with actionable facts
   assert.ok(info.facts.includes("不支持的值：max（第 76 行第 25 列）"));
   assert.ok(info.facts.some((f) => f.includes("支持的值") && f.includes("xhigh")));
   assert.match(info.hint || "", /cc-switch-model-catalog\.json/);
-  assert.equal(info.detail, raw);
+  assert.equal(info.detail, CONFIG_ERROR);
   assert.equal(info.code, "EACP_DISCONNECTED");
 });
 
+test("error-info: English is available and unsupported explicit locales fall back to it", () => {
+  const info = classifyError(CONFIG_ERROR, "EACP_DISCONNECTED", "en");
+  assert.equal(info.kind, "harness-config");
+  assert.equal(info.label, "Harness configuration error");
+  assert.equal(info.title, "Harness configuration file could not be parsed; the process exited");
+  assert.ok(info.facts.includes('Configuration key: model_catalog_json'));
+  assert.ok(info.facts.includes("Unsupported value: max (line 76, column 25)"));
+  assert.ok(info.facts.some((f) => f.startsWith("Supported values:") && f.includes("xhigh")));
+  assert.match(info.hint || "", /cc-switch-model-catalog\.json/);
+  assert.equal(info.detail, CONFIG_ERROR);
+  assert.equal(info.code, "EACP_DISCONNECTED");
+
+  const unsupported = classifyError("boom", null, "fr-FR");
+  assert.equal(unsupported.kind, "unknown");
+  assert.equal(unsupported.label, "Unknown error");
+  assert.equal(unsupported.summary, "The client received an error it cannot classify yet.");
+  assert.equal(errorBrief("boom", null, "fr-FR"), "boom");
+});
+
 test("error-info: distinguishes ACP process errors, provider errors, connection errors and input errors", () => {
-  const acp = classifyError("harness 进程已退出 (code=1, signal=null)", "EACP_DISCONNECTED");
+  const acp = classifyError("harness 进程已退出 (code=1, signal=null)", "EACP_DISCONNECTED", "zh-CN");
   assert.equal(acp.kind, "acp-internal");
 
-  const internal = classifyError("Internal error（Harness 内部错误）");
+  const internal = classifyError("Internal error（Harness 内部错误）", null, "zh-CN");
   assert.equal(internal.kind, "acp-internal");
 
-  const rpc = classifyError("mock prompt failure", "EACP_RPC");
+  const rpc = classifyError("mock prompt failure", "EACP_RPC", "zh-CN");
   assert.equal(rpc.kind, "acp-internal");
 
-  const provider = classifyError("invalid api key");
+  const provider = classifyError("invalid api key", null, "zh-CN");
   assert.equal(provider.kind, "provider");
 
-  const connection = classifyError("Host 未连接，请先重新连接服务器");
+  const connection = classifyError("Host 未连接，请先重新连接服务器", null, "zh-CN");
   assert.equal(connection.kind, "connection");
 
-  const unavailable = classifyError("选择的 Harness 实例不存在");
+  const unavailable = classifyError("选择的 Harness 实例不存在", null, "zh-CN");
   assert.equal(unavailable.kind, "harness-unavailable");
 
-  const input = classifyError("当前回合仍在运行");
+  const input = classifyError("当前回合仍在运行", null, "zh-CN");
   assert.equal(input.kind, "input");
 
-  const unknown = classifyError("boom");
+  const unknown = classifyError("boom", null, "en-US");
   assert.equal(unknown.kind, "unknown");
-  assert.equal(errorBrief("boom"), "boom");
+  assert.equal(errorBrief("boom", null, "en-US"), "boom");
 });
 
 test("error-info: accepts Error-like objects and optional codes", () => {
   const info = classifyError({ message: "sshfs missing on server", code: "EMOUNT" });
   assert.equal(info.kind, "connection");
   assert.equal(info.code, "EMOUNT");
+});
+
+test("error-info: errorBrief uses locale punctuation", () => {
+  const zh = errorBrief("invalid api key", null, "zh-CN");
+  assert.match(zh, /^模型服务错误：/);
+  const en = errorBrief("invalid api key", null, "en");
+  assert.match(en, /^Model service error: /);
 });

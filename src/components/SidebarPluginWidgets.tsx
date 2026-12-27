@@ -1,6 +1,7 @@
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { t } from "../lib/i18n";
 import type { AppSnapshot, PluginInfo, PluginSidebarMeta, PluginSidebarView } from "../lib/types";
 import { PluginPanelView } from "./PluginPanelView";
 import { Modal, Spinner } from "./ui";
@@ -80,7 +81,7 @@ export function SidebarPluginWidgets({
           }
           return [
             key,
-            { loading: false, view: null, error: result.error || "加载侧栏组件失败" },
+            { loading: false, view: null, error: result.error || t("Failed to load sidebar plugin") },
           ] as const;
         } catch (error) {
           return [key, { loading: false, view: null, error: errorMessage(error) }] as const;
@@ -112,7 +113,7 @@ export function SidebarPluginWidgets({
       setOpenPanel({
         pluginId,
         panelId: action.openPanel,
-        title: view.title || "插件",
+        title: view.title || t("Plugin"),
       });
       return;
     }
@@ -131,7 +132,7 @@ export function SidebarPluginWidgets({
           [key]: {
             loading: false,
             view: current[key]?.view ?? null,
-            error: result.error || "插件操作失败",
+            error: result.error || t("Plugin action failed"),
           },
         }));
         return;
@@ -155,7 +156,7 @@ export function SidebarPluginWidgets({
 
   return (
     <>
-      <div className="sidebar-plugins" aria-label="插件">
+      <div className="sidebar-plugins" aria-label={t("Plugins")}>
         {entries.map(({ plugin, sidebar }) => {
           const key = entryKey(plugin.id, sidebar.id);
           const state = views[key];
@@ -170,8 +171,8 @@ export function SidebarPluginWidgets({
                 <button
                   type="button"
                   className="sidebar-plugin-refresh"
-                  title="刷新"
-                  aria-label="刷新插件信息"
+                  title={t("Refresh")}
+                  aria-label={t("Refresh {title}", { title })}
                   onClick={() => void refresh()}
                   disabled={state?.loading}
                 >
@@ -182,7 +183,7 @@ export function SidebarPluginWidgets({
               {state?.loading && !view ? (
                 <div className="sidebar-plugin-loading">
                   <Spinner size={11} />
-                  加载中…
+                  {t("Loading plugins…")}
                 </div>
               ) : null}
               {view?.metrics?.length ? (
@@ -268,7 +269,7 @@ export function SidebarPluginWidgets({
             panelId={openPanel.panelId}
             title={openPanel.title}
             api={api}
-            backLabel="关闭"
+            backLabel={t("Close")}
             onBack={() => {
               setOpenPanel(null);
               void refresh();

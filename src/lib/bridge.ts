@@ -19,9 +19,11 @@ import type {
   WorkspaceReadResult,
 } from "./types";
 import { EMPTY_PEER_SETTINGS } from "./types";
+import { t } from "./i18n";
 
 export type AcpRemoteBridge = {
   platform: string;
+  /** System display languages in preference order (from Electron). */
   getState(): Promise<AppSnapshot>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
@@ -133,7 +135,7 @@ declare global {
 
 export function bridge(): AcpRemoteBridge {
   const b = window.acpRemote;
-  if (!b) throw new Error("桌面桥接不可用，请在 Electron 应用中打开");
+  if (!b) throw new Error(t("The desktop bridge is unavailable. Please open this in the Electron app."));
   return b;
 }
 
@@ -147,7 +149,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     profiles: [
       {
         id: "demo",
-        name: "我的服务器",
+        name: t("My server"),
         mode: "manual",
         alias: "",
         host: "125.40.95.125",
@@ -160,7 +162,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     connection: {
       status: "online",
       profileId: "demo",
-      label: "我的服务器",
+      label: t("My server"),
       error: null,
       probe: { nodeVersion: "v24.12.0", rsync: true, tar: true, uname: "Linux x86_64" },
       info: {
@@ -191,7 +193,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             args: [],
             available: false,
             version: null,
-            error: "未找到命令 codex-acp",
+            error: t("Command not found: codex-acp"),
           },
           {
             id: "claude",
@@ -201,7 +203,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             command: "claude-agent-acp",
             available: false,
             version: null,
-            error: "未找到命令 claude-agent-acp",
+            error: t("Command not found: claude-agent-acp"),
           },
         ],
       },
@@ -250,7 +252,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         error: null,
         lastSyncedAt: now,
         messages: [
-          { id: "m1", role: "user", text: "看看这个项目的结构，给我一个简要总结。", at: now },
+          { id: "m1", role: "user", text: t("Take a look at this project's structure and give me a brief summary."), at: now },
           {
             id: "m2",
             role: "assistant",
@@ -259,13 +261,13 @@ export function createDemoBridge(): AcpRemoteBridge {
               {
                 type: "tool",
                 toolCallId: "t1",
-                title: "读取文件 src/App.tsx",
+                title: t("Read file src/App.tsx"),
                 status: "completed",
                 summary: "export function App() { ... }",
               },
               {
                 type: "text",
-                text: "这是一个极简的桌面客户端：**Sidebar** 管理对话，**ConversationView** 负责消息流与输入。\n\n- `electron/` 负责 SSH 与远程 Host 连接\n- `src/` 负责界面\n- 工作区通过 rsync 同步到服务器并在回合结束后写回",
+                text: t("This is a minimalist desktop client: **Sidebar** manages conversations, and **ConversationView** handles the message stream and input.\n\n- `electron/` handles SSH and remote host connections\n- `src/` contains the UI\n- The workspace is synced to the server with rsync and written back after each turn"),
               },
             ],
           },
@@ -277,7 +279,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     peers: [
       {
         id: "demo-peer",
-        name: "小明的电脑",
+        name: t("Xiaoming's computer"),
         platform: "win32",
         online: true,
         lastSeenAt: now,
@@ -300,7 +302,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
       {
         id: "demo-peer-2",
-        name: "客厅台式机",
+        name: t("Living room desktop"),
         platform: "linux",
         online: false,
         lastSeenAt: now,
@@ -323,7 +325,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     discoveredPeers: [
       {
         peerId: "demo-peer",
-        name: "小明的电脑",
+        name: t("Xiaoming's computer"),
         hostname: "WIN-DEVBOX",
         platform: "win32",
         address: "192.168.1.23",
@@ -333,7 +335,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
       {
         peerId: "demo-peer-3",
-        name: "书房 Mac",
+        name: t("Study Mac"),
         hostname: "mac-studio",
         platform: "darwin",
         address: "192.168.1.66",
@@ -366,7 +368,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         error: null,
         lastSyncedAt: now,
         messages: [
-          { id: "sm1", role: "user", text: "帮我看看这个目录里有什么。", at: now },
+          { id: "sm1", role: "user", text: t("Show me what's in this directory."), at: now },
           {
             id: "sm2",
             role: "assistant",
@@ -374,14 +376,14 @@ export function createDemoBridge(): AcpRemoteBridge {
             blocks: [
               {
                 type: "text",
-                text: "这是从小明的电脑共享过来的会话：**会话仍在对方电脑上执行**，文件不会复制，记录也归对方所有。",
+                text: t("This is a conversation shared from Xiaoming's computer: **the conversation still runs on the other computer**; files are not copied, and the history belongs to the other computer."),
               },
             ],
           },
         ],
         shared: {
           peerId: "demo-peer",
-          peerName: "小明的电脑",
+          peerName: t("Xiaoming's computer"),
           workspaceId: "ws-acp-remote",
           workspaceName: "acp-remote",
           workspacePath: "/home/user/Projects/acp-remote",
@@ -393,13 +395,13 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
     ],
     pendingPeerPairings: [],
-    peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: "我的电脑" },
+    peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: t("My computer") },
     plugins: [
       {
         id: "official.session-title",
-        name: "会话自动标题",
+        name: t("Automatic conversation titles"),
         version: "0.1.0",
-        description: "根据第一条用户消息自动生成会话标题，不覆盖用户手动设置的标题。",
+        description: t("Automatically generates a conversation title from the first user message, without overwriting titles set manually."),
         source: "official",
         dir: "/opt/acp-remote/plugins/official-session-title",
         apiVersion: 1,
@@ -413,16 +415,16 @@ export function createDemoBridge(): AcpRemoteBridge {
       },
       {
         id: "official.quota-commons",
-        name: "额度公社",
+        name: t("Quota Commons"),
         version: "0.1.0",
-        description: "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+        description: t("Connect to Quota Commons (the gateway) to view your account balance, personal limits, and usage overview."),
         source: "official",
         dir: "/opt/acp-remote/plugins/official-quota-commons",
         apiVersion: 1,
         permissions: ["network"],
         enabled: true,
-        panels: [{ id: "quota", title: "额度总览", description: "查看当前账号的余额、个人限额与用量概览" }],
-        sidebar: [{ id: "quota", title: "额度公社", description: "今日用量与个人限额" }],
+        panels: [{ id: "quota", title: t("Quota overview"), description: t("View your account balance, personal limits, and usage overview") }],
+        sidebar: [{ id: "quota", title: t("Quota Commons"), description: t("Today's usage and personal limits") }],
         valid: true,
         status: "active",
         error: null,
@@ -438,21 +440,21 @@ export function createDemoBridge(): AcpRemoteBridge {
     "README.md": {
       kind: "text",
       text: [
-        "# ACP Remote 预览示例",
+        t("# ACP Remote preview demo"),
         "",
-        "这是右侧栏的 **Markdown 预览** 示例，支持 GFM 表格、任务列表、引用和代码块。",
+        t("This is an example of the **Markdown preview** in the right sidebar, with GFM tables, task lists, quotes, and code blocks."),
         "",
-        "- [x] 文件树",
-        "- [x] 代码预览",
-        "- [x] PDF 预览",
+        t("- [x] File tree"),
+        t("- [x] Code preview"),
+        t("- [x] PDF preview"),
         "",
-        "| 类型 | 支持 |",
+        t("| Type | Supported |"),
         "| --- | --- |",
         "| Markdown | ✅ |",
-        "| 代码 | ✅ |",
+        t("| Code | ✅ |"),
         "| PDF | ✅ |",
         "",
-        "> 点击上方文件树里的文件即可切换预览内容。",
+        t("> Click a file in the file tree above to switch the preview content."),
         "",
         "```ts",
         "const answer = 42;",
@@ -487,7 +489,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         "  return (",
         "    <main className=\"app-shell\">",
         "      <button type=\"button\" onClick={() => setOpen((value) => !value)}>",
-        "        {open ? \"关闭预览\" : \"打开预览\"}",
+        t("        {open ? \"Close preview\" : \"Open preview\"}"),
         "      </button>",
         "      {open ? <PreviewSidebar kind={kind} onKindChange={setKind} /> : null}",
         "    </main>",
@@ -499,13 +501,13 @@ export function createDemoBridge(): AcpRemoteBridge {
     "src/components/PreviewSidebar.tsx": {
       kind: "text",
       text: [
-        "// 右侧栏支持代码、Markdown 与 PDF 预览",
+        t("// The right sidebar supports code, Markdown, and PDF previews"),
         "export function PreviewSidebar({ kind, onKindChange }) {",
         "  const kinds = [\"code\", \"markdown\", \"pdf\"];",
-        "  const title = `当前预览：${kind}`;",
+        t("  const title = `Current preview: ${kind}`;"),
         "",
         "  return (",
-        "    <aside className=\"preview-sidebar\" aria-label=\"文件预览\">",
+        t("    <aside className=\"preview-sidebar\" aria-label=\"File preview\">"),
         "      <h2>{title}</h2>",
         "      {kinds.map((item) => (",
         "        <button key={item} onClick={() => onKindChange(item)}>",
@@ -521,15 +523,15 @@ export function createDemoBridge(): AcpRemoteBridge {
     "docs/guide.md": {
       kind: "text",
       text: [
-        "# 使用说明",
+        t("# Usage guide"),
         "",
-        "右侧栏会把当前会话工作区中的文件列出来，并按扩展名选择预览方式。",
+        t("The right sidebar lists the files in the current conversation workspace and chooses a preview mode by extension."),
         "",
-        "1. 点击文件夹展开目录",
-        "2. 点击文件打开预览",
-        "3. 点击刷新重新读取当前目录",
+        t("1. Click a folder to expand it"),
+        t("2. Click a file to open its preview"),
+        t("3. Click Refresh to reload the current directory"),
         "",
-        "返回项目首页：[README](../README.md)",
+        t("Back to the project home: [README](../README.md)"),
         "",
       ].join("\n"),
     },
@@ -589,7 +591,8 @@ export function createDemoBridge(): AcpRemoteBridge {
   };
   const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
   const reply = (): Promise<ActionResult> => Promise.resolve({ ok: true });
-  const demoUnavailable = (): Promise<ActionResult> => Promise.resolve({ ok: false, error: "演示模式：未连接真实附近电脑" });
+  const demoUnavailable = (): Promise<ActionResult> =>
+    Promise.resolve({ ok: false, error: t("Demo mode: no real nearby computer is connected") });
   return {
     platform: "linux",
     getState: async () => snapshot,
@@ -626,7 +629,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       const conv =
         snapshot.conversations.find((item) => item.id === conversationId) ||
         snapshot.sharedConversations.find((item) => item.id === conversationId);
-      if (!conv) return { ok: false, error: "会话不存在" };
+      if (!conv) return { ok: false, error: t("Conversation not found") };
       const all = conv.messages;
       const limit = options?.limit;
       const end = limit === undefined ? all.length : Math.min(options?.before ?? all.length, all.length);
@@ -647,8 +650,10 @@ export function createDemoBridge(): AcpRemoteBridge {
     openExternal: async () => ({ ok: true }),
     getUpdateState: async () => ({ ...updateState }),
     checkForUpdates: async () => {
-      if (updateState.status === "downloading") return { ok: false, error: "更新正在下载中，请稍候。" };
-      if (updateState.status === "downloaded") return { ok: false, error: "更新已下载，请重启应用完成安装。" };
+      if (updateState.status === "downloading") return { ok: false, error: t("An update is downloading. Please wait.") };
+      if (updateState.status === "downloaded") {
+        return { ok: false, error: t("The update has been downloaded. Restart the app to finish installing.") };
+      }
       patchUpdate({
         status: "checking",
         availableVersion: null,
@@ -668,7 +673,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     downloadUpdate: async () => {
-      if (updateState.status !== "available") return { ok: false, error: "当前没有可下载的更新。" };
+      if (updateState.status !== "available") return { ok: false, error: t("There is no update available to download.") };
       const total = 127065991;
       patchUpdate({ status: "downloading", error: null, percent: 0, transferred: 0, total, bytesPerSecond: null });
       for (const percent of [8, 27, 54, 78, 100]) {
@@ -683,7 +688,9 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     installUpdate: async () => {
-      if (updateState.status !== "downloaded") return { ok: false, error: "更新尚未下载完成，无法安装。" };
+      if (updateState.status !== "downloaded") {
+        return { ok: false, error: t("The update has not finished downloading and cannot be installed.") };
+      }
       const nextVersion = updateState.availableVersion;
       patchUpdate({ status: "installing", error: null });
       await wait(600);
@@ -709,9 +716,9 @@ export function createDemoBridge(): AcpRemoteBridge {
     refreshHarnesses: reply,
     switchConversationHost: demoUnavailable,
     createConversation: async () => {
-      return { ok: false, error: "演示模式：这是静态界面预览，未连接真实服务器" };
+      return { ok: false, error: t("Demo mode: this is a static UI preview with no real server connection") };
     },
-    sendPrompt: async () => ({ ok: false, error: "演示模式：未连接真实服务器" }),
+    sendPrompt: async () => ({ ok: false, error: t("Demo mode: not connected to a real server") }),
     cancelTurn: reply,
     replyPermission: reply,
     replyQuestion: reply,
@@ -719,9 +726,9 @@ export function createDemoBridge(): AcpRemoteBridge {
     deleteConversation: reply,
     renameConversation: async (conversationId, title) => {
       const next = title.trim();
-      if (!next) return { ok: false, error: "会话标题不能为空" };
+      if (!next) return { ok: false, error: t("Conversation title cannot be empty") };
       if (!snapshot.conversations.some((conv) => conv.id === conversationId)) {
-        return { ok: false, error: "共享会话由对方电脑管理，不能在这里重命名" };
+        return { ok: false, error: t("Shared conversations are managed by the other computer and cannot be renamed here") };
       }
       snapshot = {
         ...snapshot,
@@ -741,7 +748,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     readWorkspaceFile: async (_conversationId, path) => {
       const normalized = String(path || "").replace(/\\/g, "/");
       const file = demoWorkspaceFiles[normalized];
-      if (!file) return { ok: false, error: "文件不存在" };
+      if (!file) return { ok: false, error: t("File not found") };
       const name = normalized.split("/").pop() || normalized;
       if (file.kind === "text") {
         return {
@@ -774,8 +781,8 @@ export function createDemoBridge(): AcpRemoteBridge {
       emit();
       return { ok: true };
     },
-    beginPeerPair: async () => ({ ok: false, error: "演示模式：无法配对附近电脑" }),
-    confirmPeerPair: async () => ({ ok: false, error: "演示模式：无法配对附近电脑" }),
+    beginPeerPair: async () => ({ ok: false, error: t("Demo mode: pairing nearby computers is unavailable") }),
+    confirmPeerPair: async () => ({ ok: false, error: t("Demo mode: pairing nearby computers is unavailable") }),
     approvePeerPairing: demoUnavailable,
     rejectPeerPairing: demoUnavailable,
     connectPeer: demoUnavailable,
@@ -821,42 +828,42 @@ export function createDemoBridge(): AcpRemoteBridge {
     reloadPlugins: async () => ({ ok: true }),
     renderPluginPanel: async (_pluginId, _panelId) => {
       const view: PluginPanelView = {
-        title: "额度公社",
-        description: "演示模式：展示示例额度数据，不会请求真实网关。",
+        title: t("Quota Commons"),
+        description: t("Demo mode: shows sample quota data; no real gateway is queried."),
         controls: [
           {
             id: "range",
             value: "today",
             options: [
-              { value: "today", label: "今日" },
-              { value: "7d", label: "近 7 天" },
-              { value: "30d", label: "近 30 天" },
+              { value: "today", label: t("Today") },
+              { value: "7d", label: t("Last 7 days") },
+              { value: "30d", label: t("Last 30 days") },
             ],
           },
         ],
         sections: [
           {
             type: "metrics",
-            title: "全局用量（本周期）",
+            title: t("Global usage (this period)"),
             items: [
-              { label: "总费用", value: "¥123.45" },
-              { label: "请求数", value: "678" },
-              { label: "总 Tokens", value: "9,000" },
-              { label: "活跃成员", value: "2" },
+              { label: t("Total cost"), value: "¥123.45" },
+              { label: t("Requests"), value: "678" },
+              { label: t("Total Tokens"), value: "9,000" },
+              { label: t("Active members"), value: "2" },
             ],
           },
           {
             type: "bars",
-            title: "个人限额",
+            title: t("Personal limits"),
             items: [
               {
-                label: "DeepSeek · 个人限额 · 今日",
+                label: t("DeepSeek · Personal limit · Today"),
                 ratio: 0.25,
-                caption: "上限 ¥10.00 · 已用 ¥2.50 · 剩余 ¥7.50",
+                caption: t("Limit ¥10.00 · Used ¥2.50 · Remaining ¥7.50"),
               },
             ],
           },
-          { type: "notice", tone: "info", text: "演示模式：请在真实应用中登录额度公社查看实时额度。" },
+          { type: "notice", tone: "info", text: t("Demo mode: sign in to Quota Commons in the real app to see live quota.") },
         ],
       };
       return { ok: true, view };
@@ -867,29 +874,29 @@ export function createDemoBridge(): AcpRemoteBridge {
         return {
           ok: true,
           view: {
-            title: "额度公社",
-            subtitle: "今日 · 演示数据",
+            title: t("Quota Commons"),
+            subtitle: t("Today · Demo data"),
             metrics: [
-              { label: "我的费用", value: "¥1.50" },
-              { label: "请求", value: "3" },
+              { label: t("My cost"), value: "¥1.50" },
+              { label: t("Requests"), value: "3" },
             ],
             bars: [
               {
-                label: "DeepSeek · 个人限额",
+                label: t("DeepSeek · Personal limit"),
                 ratio: 0.25,
-                caption: "剩余 ¥7.50",
+                caption: t("Remaining ¥7.50"),
               },
             ],
-            action: { id: "details", label: "详情", openPanel: "quota" },
+            action: { id: "details", label: t("Details"), openPanel: "quota" },
           },
         };
       }
       return {
         ok: true,
         view: {
-          title: "侧栏插件",
-          subtitle: "演示模式",
-          action: { id: "login", label: "请登录", openPanel: "quota" },
+          title: t("Sidebar plugin"),
+          subtitle: t("Demo mode"),
+          action: { id: "login", label: t("Please sign in"), openPanel: "quota" },
         },
       };
     },
@@ -898,9 +905,9 @@ export function createDemoBridge(): AcpRemoteBridge {
       const plugins: PluginMarketEntry[] = [
         {
           id: "official.quota-commons",
-          name: "额度公社",
+          name: t("Quota Commons"),
           version: "0.1.0",
-          description: "连接额度公社（网关），查看当前账号的余额、个人限额与用量概览。",
+          description: t("Connect to Quota Commons (the gateway) to view your account balance, personal limits, and usage overview."),
           apiVersion: 1,
           permissions: ["network"],
           publisher: { id: "acp-remote", name: "ACP Remote", url: null },
@@ -925,9 +932,9 @@ export function createDemoBridge(): AcpRemoteBridge {
         plugins,
       };
     },
-    installPluginFromMarket: async () => ({ ok: false, error: "演示模式：无法安装插件" }),
-    updatePluginFromMarket: async () => ({ ok: false, error: "演示模式：无法更新插件" }),
-    createSharedConversation: async () => ({ ok: false, error: "演示模式：无法创建共享会话" }),
+    installPluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
+    updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
+    createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),
     onState: (callback) => {
       listeners.add(callback);
       return () => listeners.delete(callback);

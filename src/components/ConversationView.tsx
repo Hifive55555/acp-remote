@@ -19,8 +19,10 @@ import type {
 } from "../lib/types";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { loadDraft, saveDraft } from "../lib/drafts";
+import { t } from "../lib/i18n";
 import { BlockList, blocksEqual } from "./Blocks";
 import { Composer } from "./Composer";
+import { ConversationMetrics } from "./ConversationMetrics";
 import { Dropdown } from "./Dropdown";
 import { ErrorBanner } from "./ErrorBanner";
 import { PermissionCard } from "./PermissionCard";
@@ -28,9 +30,9 @@ import { QuestionCard } from "./QuestionCard";
 import { Spinner } from "./ui";
 
 const SUGGESTIONS = [
-  "介绍一下这个项目的结构",
-  "找出代码里的一个 bug 并修复",
-  "为这个目录补一份 README",
+  "Explain this project's structure",
+  "Find and fix a bug in the code",
+  "Write a README for this directory",
 ];
 
 /** Keep following the transcript while the latest content is within this many px of the bottom. */
@@ -108,7 +110,7 @@ function StatusPill({
     return (
       <span className="pill">
         <Loader2 size={11} className="spin" />
-        {conversation.cancelling ? "正在停止" : "运行中"}
+        {conversation.cancelling ? t("Stopping") : t("Running")}
       </span>
     );
   }
@@ -116,7 +118,7 @@ function StatusPill({
     return (
       <span className="pill warn">
         <Spinner size={11} />
-        {status === "starting" ? "启动中" : status === "syncing" ? "同步中" : "写回中"}
+        {status === "starting" ? t("Starting") : status === "syncing" ? t("Syncing") : t("Writing back")}
       </span>
     );
   }
@@ -124,7 +126,7 @@ function StatusPill({
     return (
       <span className="pill err">
         <AlertTriangle size={11} />
-        出错
+        {t("Error")}
       </span>
     );
   }
@@ -132,7 +134,7 @@ function StatusPill({
     return (
       <span className="pill warn">
         <AlertTriangle size={11} />
-        无法继续
+        {t("Cannot continue")}
       </span>
     );
   }
@@ -141,21 +143,21 @@ function StatusPill({
       return (
         <span className="pill warn">
           <AlertTriangle size={11} />
-          待恢复
+          {t("Waiting to resume")}
         </span>
       );
     }
     return (
       <span className="pill err">
         <AlertTriangle size={11} />
-        已断开
+        {t("Disconnected")}
       </span>
     );
   }
   return (
     <span className="pill ok">
       <Check size={11} />
-      就绪
+      {t("Ready")}
     </span>
   );
 }
@@ -234,15 +236,15 @@ export function ConversationView({
   const connected = shared ? shared.online : connection.status === "online";
   const sharedBlock = shared
     ? !shared.online
-      ? `对方电脑（${shared.peerName}）当前离线，共享会话暂时无法使用`
+      ? t("Peer computer ({peer}) is offline; this shared conversation is temporarily unavailable", { peer: shared.peerName })
       : shared.readOnly || shared.mode === "read"
-        ? "该共享工作区为只读模式，不能发送消息继续对话"
+        ? t("This shared workspace is read-only; you can't send messages to continue the conversation")
         : null
     : null;
   const blockedReason = shared
     ? conversation.blockedReason || sharedBlock
     : conversation.blockedReason ||
-      (connected ? null : "服务器未连接，请先连接服务器，或切换到其他 Host");
+      (connected ? null : t("Server not connected. Connect to a server first, or switch to another Host"));
   const blocked = Boolean(blockedReason);
   const onlineTargets = connections.filter(
     (item) =>
@@ -270,20 +272,20 @@ export function ConversationView({
   const permissionNote = !shared
     ? null
     : !shared.online
-      ? `对方电脑（${shared.peerName}）离线，暂时无法确认工具请求`
+      ? t("Peer computer ({peer}) is offline; tool requests can't be confirmed right now", { peer: shared.peerName })
       : sharedReadOnly
-        ? "该共享工作区为只读模式，不能确认工具请求"
+        ? t("This shared workspace is read-only; tool requests can't be confirmed")
         : peerOwnsApproval
-          ? "等待对方电脑确认工具请求（可在对方电脑的「附近电脑」里把本机设为「对方可审批工具」）"
+          ? t("Waiting for the peer computer to confirm the tool request (on the peer computer, set this computer to \"Allow peer to approve tools\" under \"Nearby computers\")")
           : null;
   const questionNote = !shared
     ? null
     : !shared.online
-      ? `对方电脑（${shared.peerName}）离线，暂时无法回答提问`
+      ? t("Peer computer ({peer}) is offline; questions can't be answered right now", { peer: shared.peerName })
       : sharedReadOnly
-        ? "该共享工作区为只读模式，不能回答提问"
+        ? t("This shared workspace is read-only; questions can't be answered")
         : peerOwnsApproval
-          ? "等待对方电脑回答提问（可在对方电脑的「附近电脑」里把本机设为「对方可审批工具」）"
+          ? t("Waiting for the peer computer to answer the question (on the peer computer, set this computer to \"Allow peer to approve tools\" under \"Nearby computers\")")
           : null;
 
   const lastAssistant = useMemo(() => {
@@ -385,7 +387,7 @@ export function ConversationView({
   const handleSend = useCallback(async (text: string): Promise<boolean> => {
     const result = await latestCallbacks.current.onSend(text);
     if (!result.ok) {
-      latestCallbacks.current.onToast(result.error || "发送失败", true);
+      latestCallbacks.current.onToast(result.error || t("Failed to send"), true);
       return false;
     }
     return true;
@@ -401,13 +403,13 @@ export function ConversationView({
 
   const handleCancel = useCallback(() => {
     void latestCallbacks.current.onCancel().then((result) => {
-      if (!result.ok) latestCallbacks.current.onToast(result.error || "停止失败", true);
+      if (!result.ok) latestCallbacks.current.onToast(result.error || t("Failed to stop"), true);
     });
   }, []);
 
   const handleSetOption = useCallback((configId: string, value: string) => {
     void latestCallbacks.current.onSetOption(configId, value).then((result) => {
-      if (!result.ok) latestCallbacks.current.onToast(result.error || "设置失败", true);
+      if (!result.ok) latestCallbacks.current.onToast(result.error || t("Failed to update setting"), true);
     });
   }, []);
 
@@ -451,8 +453,8 @@ export function ConversationView({
                 <button
                   type="button"
                   className="icon-btn header-rename-btn"
-                  title="重命名会话"
-                  aria-label="重命名会话"
+                  title={t("Rename conversation")}
+                  aria-label={t("Rename conversation")}
                   onClick={onRename}
                 >
                   <Pencil size={13} />
@@ -469,13 +471,15 @@ export function ConversationView({
               <span className="dot">·</span>
               {shared ? (
                 <>
-                  <span>来自 {shared.peerName}</span>
+                  <span>{t("From {peer}", { peer: shared.peerName })}</span>
                   <span className="dot">·</span>
                   <span>{shared.workspaceName}</span>
                   <span className="dot">·</span>
                   <span>
-                    {sharedModeReadOnly || shared.mode === "read" ? "共享 · 只读" : "共享 · 可继续"}
-                    {shared.online ? "" : " · 离线"}
+                    {sharedModeReadOnly || shared.mode === "read"
+                      ? t("Shared · Read-only")
+                      : t("Shared · Continue")}
+                    {shared.online ? "" : ` · ${t("Offline")}`}
                   </span>
                 </>
               ) : (
@@ -484,8 +488,11 @@ export function ConversationView({
                   <span className="dot">·</span>
                   <span>
                     {conversation.local
-                      ? "本机 · 工作区与环境统一"
-                      : `文件 ${conversation.filesSide === "B" ? "B" : "A"} · ${envLabel(envAllowOf(conversation))}`}
+                      ? t("Local · Workspace and environment both local")
+                      : t("Files {side} · {env}", {
+                          side: conversation.filesSide === "B" ? "B" : "A",
+                          env: envLabel(envAllowOf(conversation)),
+                        })}
                   </span>
                 </>
               )}
@@ -504,8 +511,12 @@ export function ConversationView({
             <button
               type="button"
               className="icon-btn preview-toggle-btn"
-              title={previewAvailable ? "打开文件预览" : "窗口宽度不足，无法打开文件预览"}
-              aria-label="打开文件预览"
+              title={
+                previewAvailable
+                  ? t("Open file preview")
+                  : t("Window is too narrow to open the file preview")
+              }
+              aria-label={t("Open file preview")}
               aria-expanded={false}
               disabled={!previewAvailable}
               onClick={onTogglePreview}
@@ -528,27 +539,27 @@ export function ConversationView({
                 disabled={loadingOlder}
               >
                 {loadingOlder ? <Spinner size={12} /> : null}
-                {loadingOlder ? "正在加载更早的消息…" : "加载更早的消息"}
+                {loadingOlder ? t("Loading earlier messages…") : t("Load earlier messages")}
               </button>
             </div>
           ) : null}
           {conversation.messages.length === 0 ? (
             <div style={{ textAlign: "center", padding: "44px 0 20px" }}>
               <div style={{ fontSize: "calc(15px * var(--ui-font-scale, 1))", fontWeight: 620, marginBottom: 4 }}>
-                和 {harnessName} 开始对话
+                {t("Start a conversation with {harness}", { harness: harnessName })}
               </div>
               <div style={{ fontSize: "calc(12.5px * var(--ui-font-scale, 1))", color: "var(--muted-foreground)", marginBottom: 16 }}>
-                本次会话的工作区：<span style={{ fontFamily: "var(--font-mono)" }}>{shortenPath(workspacePath, 48)}</span>
+                {t("Workspace for this conversation:")}<span style={{ fontFamily: "var(--font-mono)" }}>{shortenPath(workspacePath, 48)}</span>
               </div>
               <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
                 {SUGGESTIONS.map((text) => (
                   <button
                     key={text}
                     className="btn sm"
-                    onClick={() => setDraft(text)}
+                    onClick={() => setDraft(t(text))}
                     disabled={!connected || busy || blocked}
                   >
-                    {text}
+                    {t(text)}
                   </button>
                 ))}
               </div>
@@ -570,7 +581,9 @@ export function ConversationView({
                   <span className="typing-dot" />
                   <span className="typing-dot" />
                   <span className="typing-dot" />
-                  <span style={{ marginLeft: 4 }}>{conversation.cancelling ? "正在停止…" : "思考中…"}</span>
+                  <span style={{ marginLeft: 4 }}>
+                    {conversation.cancelling ? t("Stopping…") : t("Thinking…")}
+                  </span>
                 </div>
               </div>
             </div>
@@ -586,7 +599,7 @@ export function ConversationView({
                   conversation.pendingPermission!.requestId,
                   optionId,
                 );
-                if (!result.ok) onToast(result.error || "回复权限请求失败", true);
+                if (!result.ok) onToast(result.error || t("Failed to reply to the permission request"), true);
               }}
             />
           ) : null}
@@ -599,7 +612,7 @@ export function ConversationView({
               note={questionNote}
               onReply={async (action, content) => {
                 const result = await onReplyQuestion(question.requestId, action, content);
-                if (!result.ok) onToast(result.error || "回答提问失败", true);
+                if (!result.ok) onToast(result.error || t("Failed to answer the question"), true);
               }}
             />
           ))}
@@ -633,12 +646,12 @@ export function ConversationView({
                         style={{ width: 280, maxWidth: "100%" }}
                         value={switchTarget}
                         disabled={switching || running}
-                        ariaLabel="选择要切换到的 Host"
-                        placeholder="选择要切换到的 Host…"
+                        ariaLabel={t("Select a Host to switch to")}
+                        placeholder={t("Select a Host to switch to…")}
                         options={onlineTargets.map((item) => ({
                           value: item.profileId!,
                           label: item.local
-                            ? item.label || "本机 (localhost)"
+                            ? item.label || t("Local (localhost)")
                             : `${item.info?.hostname || item.label || item.profileId}${
                                 item.label && item.info?.hostname && item.label !== item.info.hostname
                                   ? ` · ${item.label}`
@@ -653,12 +666,12 @@ export function ConversationView({
                         disabled={!switchTarget || switching || running}
                       >
                         {switching ? <Spinner size={12} /> : null}
-                        切换 Host
+                        {t("Switch Host")}
                       </button>
                     </div>
                   ) : (
                     <div style={{ marginTop: 6, fontSize: "calc(12.5px * var(--ui-font-scale, 1))" }}>
-                      当前没有其他在线的 Host。请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」中连接一个服务器。
+                      {t("There are no other online Hosts. Click the server icon in the left connection bar, or connect a server in \"Settings → Servers\".")}
                     </div>
                   )
                 ) : null}
@@ -674,8 +687,8 @@ export function ConversationView({
               <AlertTriangle size={14} />
               <div>
                 {connected
-                  ? "远程会话已结束，当前处于暂停状态。发送消息会自动恢复这个远程会话；若无法恢复，将自动新建一个会话。"
-                  : "与服务器的连接已断开，当前会话处于暂停状态。请在左侧重新连接服务器；重连后发送消息会自动恢复这个远程会话。"}
+                  ? t("The remote conversation has ended and is paused. Sending a message will automatically resume this remote conversation; if it can't be resumed, a new conversation will be created automatically.")
+                  : t("The connection to the server was lost and this conversation is paused. Reconnect to the server on the left; after reconnecting, sending a message will automatically resume this remote conversation.")}
               </div>
             </div>
           ) : null}
@@ -686,25 +699,32 @@ export function ConversationView({
             type="button"
             className="btn sm scroll-bottom-btn"
             onClick={() => scrollToBottom("smooth")}
-            aria-label="回到底部"
+            aria-label={t("Back to bottom")}
           >
             <ChevronDown size={13} />
-            {hasNewContent ? "有新内容 · 回到底部" : "回到底部"}
+            {hasNewContent ? t("New content · Back to bottom") : t("Back to bottom")}
           </button>
         ) : null}
       </div>
 
-      <Composer
-        conversation={conversation}
-        disabled={!connected || blocked}
-        blockedReason={blockedReason}
-        draft={draft}
-        onDraftChange={handleDraftChange}
-        onSend={handleSend}
-        onCancel={handleCancel}
-        onSetOption={handleSetOption}
-        connected={connected}
-      />
+      <div className="conversation-composer">
+        <Composer
+          conversation={conversation}
+          disabled={!connected || blocked}
+          blockedReason={blockedReason}
+          draft={draft}
+          onDraftChange={handleDraftChange}
+          onSend={handleSend}
+          onCancel={handleCancel}
+          onSetOption={handleSetOption}
+          connected={connected}
+        />
+        <ConversationMetrics
+          messages={conversation.messages}
+          usage={conversation.usage}
+          partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
+        />
+      </div>
     </>
   );
 }

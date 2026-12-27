@@ -94,10 +94,8 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 880,
-    // Narrow windows use overlay sidebars over a full-width center column (the
-    // left stays a 48px rail), so the window only needs to keep the 560px
-    // center column plus that rail, with a little room for the window frame.
-    minWidth: 640,
+    // Narrow windows show the conversation or one full-width sidebar.
+    minWidth: 400,
     minHeight: 640,
     show: false,
     title: "ACP Remote",

@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   Info,
+  PanelLeftOpen,
   PanelRightClose,
   RefreshCw,
 } from "lucide-react";
@@ -31,6 +32,7 @@ import {
 import { MarkdownBlock } from "./MarkdownBlock";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
+import { t } from "../lib/i18n";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -67,10 +69,10 @@ function readStoredWidth(key: string, fallback: number): number {
 
 function fileKindLabel(file: WorkspaceFilePreview): string {
   if (file.kind === "pdf") return "PDF";
-  if (file.kind === "binary") return "二进制";
+  if (file.kind === "binary") return t("Binary");
   if (isMarkdownPath(file.path)) return "Markdown";
   const language = languageForPath(file.path);
-  return language ? languageLabel(language) : "文本";
+  return language ? languageLabel(language) : t("Text");
 }
 
 function entryIcon(entry: WorkspaceEntry, open: boolean) {
@@ -108,6 +110,8 @@ export function PreviewSidebar({
   maxWidth,
   onWidthChange,
   onClose,
+  fullscreen,
+  onOpenLeft,
   openFileRequest,
   onOpenFileRequestHandled,
 }: {
@@ -119,6 +123,8 @@ export function PreviewSidebar({
   maxWidth: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
+  fullscreen: boolean;
+  onOpenLeft?: () => void;
   /** A file requested by a link in the transcript; opened once per request. */
   openFileRequest?: { path: string; token: number } | null;
   onOpenFileRequestHandled?: () => void;
@@ -126,17 +132,17 @@ export function PreviewSidebar({
   const shared = "shared" in conversation ? conversation.shared : null;
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
   const workspaceSource = shared
-    ? `来自 ${shared.peerName}`
+    ? t("From {peer}", { peer: shared.peerName })
     : conversation.filesSide === "B"
-      ? `服务器 ${conversation.hostName || ""}`.trim()
-      : "本机";
+      ? t("Server {name}", { name: conversation.hostName || "" }).trim()
+      : t("Local");
 
   const [treeWidth, setTreeWidth] = useState(() =>
     readStoredWidth(TREE_WIDTH_STORAGE_KEY, TREE_DEFAULT_WIDTH),
   );
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [rowWidth, setRowWidth] = useState(0);
-  const effectiveWidth = Math.max(PREVIEW_MIN_WIDTH, Math.min(width, maxWidth));
+  const effectiveWidth = fullscreen ? width : Math.max(PREVIEW_MIN_WIDTH, Math.min(width, maxWidth));
 
   const [dirs, setDirs] = useState<Record<string, WorkspaceEntry[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -216,14 +222,14 @@ export function PreviewSidebar({
           if (item.result.ok) {
             next[item.path] = item.result.entries ?? [];
           } else if (!firstError) {
-            firstError = item.result.error || "加载文件列表失败";
+            firstError = item.result.error || t("Failed to load file list");
           }
         }
         setDirs(next);
         setTreeError(firstError);
       } catch (error) {
         if (generation === treeGeneration.current) {
-          setTreeError(errorText(error) || "加载文件列表失败");
+          setTreeError(errorText(error) || t("Failed to load file list"));
         }
       } finally {
         if (generation === treeGeneration.current) setRootLoading(false);
@@ -267,7 +273,7 @@ export function PreviewSidebar({
           setFileState({
             path: filePath,
             loading: false,
-            error: result.error || "读取文件失败",
+            error: result.error || t("Failed to read file"),
           });
         }
       } catch (error) {
@@ -275,7 +281,7 @@ export function PreviewSidebar({
         setFileState({
           path: filePath,
           loading: false,
-          error: errorText(error) || "读取文件失败",
+          error: errorText(error) || t("Failed to read file"),
         });
       }
     },
@@ -309,11 +315,11 @@ export function PreviewSidebar({
           }));
           setTreeError(null);
         } else {
-          setTreeError(result.error || "加载文件列表失败");
+          setTreeError(result.error || t("Failed to load file list"));
         }
       } catch (error) {
         if (generation === treeGeneration.current) {
-          setTreeError(errorText(error) || "加载文件列表失败");
+          setTreeError(errorText(error) || t("Failed to load file list"));
         }
       } finally {
         if (generation === treeGeneration.current) {
@@ -431,7 +437,7 @@ export function PreviewSidebar({
                     style={{ paddingLeft: 12 + (depth + 1) * 14 }}
                   >
                     <Spinner size={11} />
-                    正在加载…
+                    {t("Loading…")}
                   </div>,
                 ]
               : []
@@ -467,7 +473,7 @@ export function PreviewSidebar({
               className="preview-tree-state inline"
               style={{ paddingLeft: 12 + (depth + 1) * 14 }}
             >
-              空目录
+              {t("Empty directory")}
             </div>
           ) : null}
         </Fragment>
@@ -486,19 +492,32 @@ export function PreviewSidebar({
   return (
     <aside
       className="preview-sidebar"
-      aria-label="文件预览"
+      aria-label={t("File Preview")}
       style={{ width: effectiveWidth }}
     >
-      <div
-        className="preview-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="调整文件预览栏宽度"
-        tabIndex={0}
-        onPointerDown={startResize}
-        onKeyDown={onResizerKeyDown}
-      />
+      {!fullscreen ? (
+        <div
+          className="preview-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("Resize File Preview panel")}
+          tabIndex={0}
+          onPointerDown={startResize}
+          onKeyDown={onResizerKeyDown}
+        />
+      ) : null}
       <div className="preview-topbar">
+        {onOpenLeft ? (
+          <button
+            type="button"
+            className="icon-btn sidebar-switch-btn"
+            title={t("Expand sidebar")}
+            aria-label={t("Expand sidebar")}
+            onClick={onOpenLeft}
+          >
+            <PanelLeftOpen size={15} />
+          </button>
+        ) : null}
         <div className="preview-topbar-info">
           {selectedFile ? (
             <>
@@ -514,7 +533,7 @@ export function PreviewSidebar({
             </>
           ) : (
             <>
-              <div className="preview-topbar-title">文件预览</div>
+              <div className="preview-topbar-title">{t("File Preview")}</div>
               <div className="preview-topbar-sub" title={workspacePath}>
                 <span className="preview-source-badge">{workspaceSource}</span>
                 <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
@@ -524,14 +543,18 @@ export function PreviewSidebar({
         </div>
         <div className="preview-topbar-actions">
           {showMarkdown ? (
-            <div className="preview-mode-switch" role="group" aria-label="Markdown 显示方式">
+            <div
+              className="preview-mode-switch"
+              role="group"
+              aria-label={t("Markdown display mode")}
+            >
               <button
                 type="button"
                 className={markdownMode === "preview" ? "active" : ""}
                 aria-pressed={markdownMode === "preview"}
                 onClick={() => setMarkdownMode("preview")}
               >
-                预览
+                {t("Preview")}
               </button>
               <button
                 type="button"
@@ -539,7 +562,7 @@ export function PreviewSidebar({
                 aria-pressed={markdownMode === "source"}
                 onClick={() => setMarkdownMode("source")}
               >
-                源码
+                {t("Source")}
               </button>
             </div>
           ) : null}
@@ -547,8 +570,8 @@ export function PreviewSidebar({
             <button
               type="button"
               className="icon-btn"
-              title={copied ? "已复制" : "复制内容"}
-              aria-label={copied ? "已复制" : "复制内容"}
+              title={copied ? t("Copied") : t("Copy contents")}
+              aria-label={copied ? t("Copied") : t("Copy contents")}
               onClick={() => void copyFileText(file.text)}
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
@@ -557,8 +580,8 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn"
-            title="刷新文件列表和当前文件"
-            aria-label="刷新文件列表和当前文件"
+            title={t("Refresh file list and current file")}
+            aria-label={t("Refresh file list and current file")}
             onClick={refresh}
             disabled={rootLoading}
           >
@@ -567,8 +590,8 @@ export function PreviewSidebar({
           <button
             type="button"
             className={`icon-btn preview-tree-toggle ${treeOpen ? "active" : ""}`}
-            title={treeOpen ? "隐藏文件列表" : "显示文件列表"}
-            aria-label={treeOpen ? "隐藏文件列表" : "显示文件列表"}
+            title={treeOpen ? t("Hide file list") : t("Show file list")}
+            aria-label={treeOpen ? t("Hide file list") : t("Show file list")}
             aria-expanded={treeOpen}
             onClick={() => setTreeOpen((open) => !open)}
           >
@@ -577,8 +600,8 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn preview-collapse-btn"
-            title="收起右侧栏"
-            aria-label="收起右侧栏"
+            title={t("Collapse preview")}
+            aria-label={t("Collapse preview")}
             onClick={onClose}
           >
             <PanelRightClose size={16} />
@@ -593,7 +616,7 @@ export function PreviewSidebar({
               {fileState?.loading ? (
                 <div className="preview-content-state">
                   <Spinner size={16} />
-                  正在读取文件…
+                  {t("Reading file…")}
                 </div>
               ) : fileState?.error ? (
                 <div className="preview-content-state error" role="alert">
@@ -604,7 +627,7 @@ export function PreviewSidebar({
                     className="btn sm"
                     onClick={() => void openFile(currentPath, { fromTree: false })}
                   >
-                    重试
+                    {t("Retry")}
                   </button>
                 </div>
               ) : file?.kind === "pdf" ? (
@@ -612,7 +635,7 @@ export function PreviewSidebar({
                   fallback={
                     <div className="preview-content-state">
                       <Spinner size={16} />
-                      正在加载 PDF 预览…
+                      {t("Loading PDF preview…")}
                     </div>
                   }
                 >
@@ -622,7 +645,7 @@ export function PreviewSidebar({
                 <div className="preview-content-state">
                   <Info size={18} />
                   <div>
-                    暂不支持预览此二进制文件
+                    {t("This binary file cannot be previewed")}
                     <div className="preview-binary-hint">{formatFileSize(file.size)}</div>
                   </div>
                 </div>
@@ -642,7 +665,7 @@ export function PreviewSidebar({
                     fallback={
                       <div className="preview-content-state">
                         <Spinner size={16} />
-                        正在加载代码高亮…
+                        {t("Loading code highlighting…")}
                       </div>
                     }
                   >
@@ -652,7 +675,7 @@ export function PreviewSidebar({
               ) : (
                 <div className="preview-content-state">
                   <Spinner size={16} />
-                  正在读取文件…
+                  {t("Reading file…")}
                 </div>
               )}
             </div>
@@ -661,9 +684,11 @@ export function PreviewSidebar({
               <div className="preview-placeholder-icon">
                 <FileText size={22} />
               </div>
-              <div className="preview-placeholder-title">选择一个文件进行预览</div>
+              <div className="preview-placeholder-title">{t("Select a file to preview")}</div>
               <div className="preview-placeholder-sub">
-                支持代码、Markdown 与 PDF 文件。打开文件列表后点击文件即可查看内容。
+                {t(
+                  "Supports code, Markdown, and PDF files. Open the file list and click a file to view its contents.",
+                )}
               </div>
               {!treeOpen ? (
                 <button
@@ -672,7 +697,7 @@ export function PreviewSidebar({
                   onClick={() => setTreeOpen(true)}
                 >
                   <Folder size={13} />
-                  浏览工作区文件
+                  {t("Browse Workspace Files")}
                 </button>
               ) : null}
             </div>
@@ -688,7 +713,7 @@ export function PreviewSidebar({
               className="file-navigator-resizer"
               role="separator"
               aria-orientation="vertical"
-              aria-label="调整文件列表宽度"
+              aria-label={t("Resize file list")}
               tabIndex={0}
               onPointerDown={startTreeResize}
               onKeyDown={onTreeResizerKeyDown}
@@ -699,16 +724,20 @@ export function PreviewSidebar({
                 <span>{treeError}</span>
               </div>
             ) : null}
-            <div className="file-navigator-body preview-tree" role="tree" aria-label="工作区文件">
+            <div
+              className="file-navigator-body preview-tree"
+              role="tree"
+              aria-label={t("Workspace Files")}
+            >
               {rootLoading && !dirs[""] ? (
                 <div className="preview-tree-state">
                   <Spinner size={14} />
-                  正在加载文件…
+                  {t("Loading files…")}
                 </div>
               ) : !rootLoading && !dirs[""] && treeError ? (
-                <div className="preview-tree-state">无法加载文件列表</div>
+                <div className="preview-tree-state">{t("Unable to load file list")}</div>
               ) : !rootLoading && dirs[""] && dirs[""].length === 0 ? (
-                <div className="preview-tree-state">工作区是空的</div>
+                <div className="preview-tree-state">{t("Workspace is empty")}</div>
               ) : (
                 renderEntries("", 0)
               )}

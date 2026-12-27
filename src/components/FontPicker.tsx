@@ -16,6 +16,7 @@ import {
   normalizeFontFamily,
   systemFontValue,
 } from "../lib/appearance";
+import { t } from "../lib/i18n";
 import { Spinner } from "./ui";
 
 /** System fonts rendered at once; typing narrows the list further. */
@@ -121,8 +122,12 @@ export function FontPicker({
   const normalizedQuery = query.trim().toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(normalizedQuery);
   const presetOptions = FONT_FAMILY_OPTIONS.filter(
-    (option) => !normalizedQuery || matches(option.label) || matches(option.value),
-  ).map<PickerOption>((option) => ({ value: option.value, label: option.label }));
+    (option) =>
+      !normalizedQuery ||
+      matches(option.label) ||
+      matches(t(option.label)) ||
+      matches(option.value),
+  ).map<PickerOption>((option) => ({ value: option.value, label: t(option.label) }));
   const filteredSystem = systemOptions.filter(
     (option) => !normalizedQuery || matches(option.label),
   );
@@ -196,7 +201,7 @@ export function FontPicker({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label="界面字体"
+        aria-label={t("Interface font")}
         title={fontFamilyLabel(value)}
         onClick={() => {
           setQuery("");
@@ -219,8 +224,8 @@ export function FontPicker({
                   ref={inputRef}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="搜索系统字体…"
-                  aria-label="搜索系统字体"
+                  placeholder={t("Search system fonts…")}
+                  aria-label={t("Search system fonts")}
                   onKeyDown={(event) => {
                     if (event.key === "ArrowDown") {
                       event.preventDefault();
@@ -236,42 +241,51 @@ export function FontPicker({
               <div
                 className="font-picker-list"
                 role="listbox"
-                aria-label="界面字体"
+                aria-label={t("Interface font")}
                 onKeyDown={onListKeyDown}
               >
                 {presetOptions.length > 0 ? (
                   <>
-                    <div className="font-picker-group">预设</div>
+                    <div className="font-picker-group">{t("Presets")}</div>
                     {presetOptions.map(renderOption)}
                   </>
                 ) : null}
                 {loading ? (
                   <div className="font-picker-state">
                     <Spinner size={12} />
-                    正在读取系统字体…
+                    {t("Loading system fonts…")}
                   </div>
                 ) : null}
                 {!loading && error ? (
-                  <div className="font-picker-state">无法读取系统字体，仅显示预设选项</div>
+                  <div className="font-picker-state">
+                    {t("Could not read system fonts; showing presets only.")}
+                  </div>
                 ) : null}
                 {!loading && !error && visibleSystem.length > 0 ? (
                   <>
                     <div className="font-picker-group">
-                      系统字体（{systemOptions.length}）
+                      {t("System fonts ({count})", { count: systemOptions.length })}
                     </div>
                     {visibleSystem.map(renderOption)}
                     {hiddenSystem > 0 ? (
                       <div className="font-picker-state">
-                        还有 {hiddenSystem} 个字体，输入关键字可缩小范围
+                        {t(
+                          hiddenSystem === 1
+                            ? "1 more font; type to narrow the list"
+                            : "{count} more fonts; type to narrow the list",
+                          { count: hiddenSystem },
+                        )}
                       </div>
                     ) : null}
                   </>
                 ) : null}
                 {!loading && !error && fonts.length === 0 ? (
-                  <div className="font-picker-state">没有读取到系统字体，仅显示预设选项</div>
+                  <div className="font-picker-state">
+                    {t("No system fonts were found; showing presets only.")}
+                  </div>
                 ) : null}
                 {!loading && !error && fonts.length > 0 && noMatches ? (
-                  <div className="font-picker-state">没有匹配的字体</div>
+                  <div className="font-picker-state">{t("No matching fonts")}</div>
                 ) : null}
               </div>
             </div>,

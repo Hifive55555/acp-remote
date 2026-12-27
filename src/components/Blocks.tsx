@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { memo, useState, type ReactNode } from "react";
 import type { Block, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
+import { t, useLocale } from "../lib/i18n";
 import { MarkdownBlock } from "./MarkdownBlock";
 
 /**
@@ -106,29 +107,30 @@ function Disclosure({
 }
 
 function ToolStatus({ status }: { status: ToolBlock["status"] }) {
+  useLocale();
   if (status === "completed") {
     return (
-      <span className="tool-status completed" title="完成" aria-label="完成">
+      <span className="tool-status completed" title={t("Done")} aria-label={t("Done")}>
         <Check size={12} />
       </span>
     );
   }
   if (status === "failed") {
     return (
-      <span className="tool-status failed" title="失败" aria-label="失败">
+      <span className="tool-status failed" title={t("Failed")} aria-label={t("Failed")}>
         <X size={12} />
       </span>
     );
   }
   if (status === "in_progress") {
     return (
-      <span className="tool-status in_progress" title="执行中" aria-label="执行中">
+      <span className="tool-status in_progress" title={t("In progress")} aria-label={t("In progress")}>
         <Loader2 size={11} className="spin" />
       </span>
     );
   }
   return (
-    <span className="tool-status pending" title="等待中" aria-label="等待中">
+    <span className="tool-status pending" title={t("Waiting")} aria-label={t("Waiting")}>
       <Circle size={8} />
     </span>
   );
@@ -154,11 +156,12 @@ const ToolCard = memo(
 
 const PlanCard = memo(
   function PlanCard({ block }: { block: Extract<Block, { type: "plan" }> }) {
+    useLocale();
     const done = block.entries.filter((entry) => entry.status === "completed").length;
     return (
       <Disclosure
         icon={<ListTodo size={13} />}
-        title="任务计划"
+        title={t("Task plan")}
         trailing={<span className="plan-count">{done}/{block.entries.length}</span>}
       >
         <div className="plan-list">
@@ -186,10 +189,11 @@ const PlanCard = memo(
 
 export const BlockView = memo(
   function BlockView({ block }: { block: Block }) {
+    useLocale();
     if (block.type === "text") return <MarkdownBlock text={block.text} />;
     if (block.type === "thought") {
       return (
-        <Disclosure icon={<Brain size={14} />} title="思考过程">
+        <Disclosure icon={<Brain size={14} />} title={t("Thinking")}>
           <div className="thought-body">{block.text}</div>
         </Disclosure>
       );
@@ -208,10 +212,12 @@ function activitySummary(blocks: ActivityBlock[]): string {
   const tools = blocks.filter((block) => block.type === "tool").length;
   const plans = blocks.filter((block) => block.type === "plan").length;
   const parts: string[] = [];
-  if (thoughts > 0) parts.push("思考过程");
-  if (tools > 0) parts.push(`${tools} 个工具调用`);
-  if (plans > 0) parts.push("任务计划");
-  return parts.join(" · ") || "过程";
+  if (thoughts > 0) parts.push(t("Thinking"));
+  if (tools > 0) {
+    parts.push(t(tools === 1 ? "1 tool call" : "{count} tool calls", { count: tools }));
+  }
+  if (plans > 0) parts.push(t("Task plan"));
+  return parts.join(" · ") || t("Activity");
 }
 
 /**
@@ -221,6 +227,7 @@ function activitySummary(blocks: ActivityBlock[]): string {
  */
 const ActivityGroup = memo(
   function ActivityGroup({ blocks }: { blocks: ActivityBlock[] }) {
+    useLocale();
     const tools = blocks.filter((block): block is ToolBlock => block.type === "tool");
     const running = tools.some((tool) => tool.status === "pending" || tool.status === "in_progress");
     const failed = tools.filter((tool) => tool.status === "failed").length;
@@ -232,8 +239,8 @@ const ActivityGroup = memo(
           failed > 0 ? (
             <span
               className="tool-status failed"
-              title={`${failed} 个工具调用失败`}
-              aria-label={`${failed} 个工具调用失败`}
+              title={t(failed === 1 ? "1 tool call failed" : "{count} tool calls failed", { count: failed })}
+              aria-label={t(failed === 1 ? "1 tool call failed" : "{count} tool calls failed", { count: failed })}
             >
               <X size={12} />
             </span>

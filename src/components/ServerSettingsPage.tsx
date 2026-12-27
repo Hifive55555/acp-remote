@@ -1,5 +1,6 @@
 import { KeyRound, Server, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
+import { t } from "../lib/i18n";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
@@ -54,7 +55,7 @@ export function ServerSettingsPage({
     };
     try {
       const result = await onConnect(profile);
-      if (!result.ok) setError(result.error || "连接失败");
+      if (!result.ok) setError(result.error || t("Connection failed"));
     } finally {
       setSubmitting(false);
     }
@@ -66,7 +67,7 @@ export function ServerSettingsPage({
     <>
       {profiles.length > 0 ? (
         <div className="field">
-          <div className="field-label">已保存的服务器</div>
+          <div className="field-label">{t("Saved servers")}</div>
           <div className="profile-list">
             {profiles.map((profile) => {
               const active = profile.id === snapshot.activeProfileId;
@@ -85,17 +86,17 @@ export function ServerSettingsPage({
                     <div className="profile-item-name">{profile.name || profile.alias || profile.host}</div>
                     <div className="profile-item-sub">
                       {profile.mode === "local"
-                        ? "本机运行（不需要 SSH；工作区与环境统一）"
+                        ? t("Runs locally (no SSH needed; workspace and environment are shared)")
                         : profile.mode === "alias"
                           ? `ssh ${profile.alias}`
                           : `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`}
                       {connecting
-                        ? " · 连接中…"
+                        ? ` · ${t("Connecting…")}`
                         : online
-                          ? " · 已连接"
+                          ? ` · ${t("Connected")}`
                           : status === "error" && conn?.error
-                            ? ` · 连接失败：${conn.error}`
-                            : " · 未连接"}
+                            ? ` · ${t("Connection failed: {error}", { error: conn.error })}`
+                            : ` · ${t("Not connected")}`}
                     </div>
                   </div>
                   {online ? <Wifi size={13} style={{ color: "var(--ok)", flex: "none" }} /> : null}
@@ -104,19 +105,19 @@ export function ServerSettingsPage({
             })}
           </div>
           <div className="field-hint">
-            连接、断开与刷新 Harness 请点击左侧连接栏中的服务器图标；每个连接的单独设置都在图标的悬浮窗口中。
+            {t("To connect, disconnect, or refresh Harness, click the server icon in the connection bar on the left; per-connection settings are in its popover.")}
           </div>
         </div>
       ) : null}
 
       <div className="field">
-        <div className="field-label">添加服务器</div>
+        <div className="field-label">{t("Add server")}</div>
         <div className="segmented">
           <button className={mode === "alias" ? "active" : ""} onClick={() => setMode("alias")} disabled={submitting}>
-            SSH 配置别名
+            {t("SSH config alias")}
           </button>
           <button className={mode === "manual" ? "active" : ""} onClick={() => setMode("manual")} disabled={submitting}>
-            手动连接
+            {t("Manual connection")}
           </button>
         </div>
       </div>
@@ -124,7 +125,7 @@ export function ServerSettingsPage({
       {mode === "alias" ? (
         <div className="field">
           <label className="field-label" htmlFor="server-alias">
-            SSH 别名
+            {t("SSH alias")}
           </label>
           {sshAliases.length > 0 ? (
             <Dropdown
@@ -133,7 +134,7 @@ export function ServerSettingsPage({
               value={alias}
               onChange={setAlias}
               disabled={submitting}
-              ariaLabel="SSH 别名"
+              ariaLabel={t("SSH alias")}
               options={sshAliases.map((item) => ({
                 value: item.alias,
                 label: `${item.alias}${item.hostname ? ` → ${item.hostname}` : ""}${
@@ -143,23 +144,25 @@ export function ServerSettingsPage({
             />
           ) : (
             <div className="hint-box">
-              ~/.ssh/config 中没有可用的 Host 别名。请切换到「手动连接」，或先在终端配置 SSH。
+              {t("No Host aliases are available in ~/.ssh/config. Switch to Manual connection, or set up SSH in a terminal first.")}
             </div>
           )}
-          <div className="field-hint">使用本机 OpenSSH 的配置、密钥与 known_hosts。</div>
+          <div className="field-hint">
+            {t("Uses the local OpenSSH configuration, keys, and known_hosts.")}
+          </div>
         </div>
       ) : (
         <>
           <div className="field">
             <label className="field-label" htmlFor="server-host">
-              服务器地址
+              {t("Server address")}
             </label>
             <input
               id="server-host"
               className="input mono"
               value={host}
               onChange={(event) => setHost(event.target.value)}
-              placeholder="例如 125.40.95.125 或 server.example.com"
+              placeholder={t("e.g. 125.40.95.125 or server.example.com")}
               disabled={submitting}
               autoFocus
             />
@@ -167,20 +170,23 @@ export function ServerSettingsPage({
           <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 10 }}>
             <div className="field">
               <label className="field-label" htmlFor="server-user">
-                用户名 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>（可选）</span>
+                {t("Username")}{" "}
+                <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
+                  {t("(Optional)")}
+                </span>
               </label>
               <input
                 id="server-user"
                 className="input mono"
                 value={user}
                 onChange={(event) => setUser(event.target.value)}
-                placeholder="默认使用 ssh 配置/当前用户"
+                placeholder={t("Defaults to the SSH config / current user")}
                 disabled={submitting}
               />
             </div>
             <div className="field">
               <label className="field-label" htmlFor="server-port">
-                端口
+                {t("Port")}
               </label>
               <input
                 id="server-port"
@@ -194,19 +200,22 @@ export function ServerSettingsPage({
           </div>
           <div className="field">
             <label className="field-label" htmlFor="server-key">
-              私钥文件 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>（可选）</span>
+              {t("Private key file")}{" "}
+              <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
+                {t("(Optional)")}
+              </span>
             </label>
             <input
               id="server-key"
               className="input mono"
               value={identityFile}
               onChange={(event) => setIdentityFile(event.target.value)}
-              placeholder="留空使用 ssh 默认密钥，例如 ~/.ssh/id_ed25519"
+              placeholder={t("Leave empty to use the default SSH key, e.g. ~/.ssh/id_ed25519")}
               disabled={submitting}
             />
             <div className="field-hint">
               <KeyRound size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-              需要提前把公钥加入服务器的 ~/.ssh/authorized_keys，并且不需要输入密码（BatchMode）。
+              {t("Add the public key to ~/.ssh/authorized_keys on the server first; passwordless authentication (BatchMode) is required.")}
             </div>
           </div>
         </>
@@ -214,14 +223,17 @@ export function ServerSettingsPage({
 
       <div className="field">
         <label className="field-label" htmlFor="server-name">
-          显示名称 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>（可选）</span>
+          {t("Display name")}{" "}
+          <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
+            {t("(Optional)")}
+          </span>
         </label>
         <input
           id="server-name"
           className="input"
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="例如 我的服务器"
+          placeholder={t("e.g. My server")}
           disabled={submitting}
         />
       </div>
@@ -231,7 +243,7 @@ export function ServerSettingsPage({
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
         <button className="btn primary" onClick={() => void connectNew()} disabled={!canSubmit}>
           {submitting ? <Spinner size={13} /> : <Server size={13} />}
-          保存并连接
+          {t("Save and connect")}
         </button>
       </div>
     </>

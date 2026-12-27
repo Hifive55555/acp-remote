@@ -1,3 +1,5 @@
+import { t } from "./i18n.ts";
+
 const LANGUAGE_BY_EXTENSION: Record<string, string> = {
   bash: "bash",
   c: "c",
@@ -117,7 +119,7 @@ export function languageForPath(path: string): string | null {
 }
 
 export function languageLabel(language: string | null): string {
-  if (!language) return "文本";
+  if (!language) return t("Text");
   return LANGUAGE_LABELS[language] || language;
 }
 

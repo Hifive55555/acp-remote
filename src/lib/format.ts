@@ -1,3 +1,4 @@
+import { t } from "./i18n.ts";
 import type { Conversation, ServerProfile, SharedConversation } from "./types";
 
 export function shortenPath(path: string, max = 42): string {
@@ -25,11 +26,11 @@ export function envAllowOf(conv: { envAllow?: "A" | "B" | "AB" }): "A" | "B" | "
 export function envLabel(envAllow?: "A" | "B" | "AB"): string {
   switch (envAllow || "AB") {
     case "A":
-      return "仅 A 环境";
+      return t("A-only environment");
     case "B":
-      return "仅 B 环境";
+      return t("B-only environment");
     default:
-      return "A+B 环境";
+      return t("A+B environment");
   }
 }
 
@@ -51,19 +52,19 @@ export function harnessTone(kind: string): string {
 export function statusLabel(status: string): string {
   switch (status) {
     case "idle":
-      return "就绪";
+      return t("Ready");
     case "starting":
-      return "启动中";
+      return t("Starting");
     case "running":
-      return "运行中";
+      return t("Running");
     case "syncing":
-      return "同步中";
+      return t("Syncing");
     case "syncing-back":
-      return "写回中";
+      return t("Writing back");
     case "error":
-      return "出错";
+      return t("Error");
     case "disconnected":
-      return "已断开";
+      return t("Disconnected");
     default:
       return status;
   }
@@ -72,13 +73,13 @@ export function statusLabel(status: string): string {
 export function permissionKindLabel(kind: string): string {
   switch (kind) {
     case "allow_once":
-      return "允许一次";
+      return t("Allow once");
     case "allow_always":
-      return "始终允许";
+      return t("Allow always");
     case "reject_once":
-      return "拒绝一次";
+      return t("Reject once");
     case "reject_always":
-      return "始终拒绝";
+      return t("Reject always");
     default:
       return kind;
   }
@@ -233,8 +234,8 @@ export function groupConversationsByWorkspace(
         workspacePath,
         profileId: conv.profileId || null,
         filesSide: local ? "A" : conv.filesSide === "B" ? "B" : "A",
-        name: baseName(workspacePath) || "未命名工作区",
-        machine: local ? "本机" : profile?.name || conv.hostName || "服务器",
+        name: baseName(workspacePath) || t("Untitled workspace"),
+        machine: local ? t("Local") : profile?.name || conv.hostName || t("Server"),
         local,
         conversations: [],
       };
@@ -261,7 +262,7 @@ export function groupSharedConversations(sharedConversations: SharedConversation
         peerId: shared.peerId,
         peerName: shared.peerName,
         workspaceId: shared.workspaceId,
-        workspaceName: shared.workspaceName || baseName(shared.workspacePath) || "共享工作区",
+        workspaceName: shared.workspaceName || baseName(shared.workspacePath) || t("Shared workspace"),
         workspacePath: shared.workspacePath,
         mode: shared.mode,
         readOnly: shared.readOnly,

@@ -2,6 +2,7 @@ import { ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import type { PendingPermission } from "../lib/types";
 import { permissionKindLabel, permissionTone } from "../lib/format";
+import { t } from "../lib/i18n";
 
 export function PermissionCard({
   permission,
@@ -31,10 +32,10 @@ export function PermissionCard({
     <div className="perm-card">
       <div className="perm-head">
         <ShieldAlert size={15} style={{ color: "var(--warn)" }} />
-        {disabled ? "工具请求等待确认" : "需要你的批准"}
+        {disabled ? t("Tool request pending confirmation") : t("Your approval is needed")}
         <span className="perm-kind">{tool.kind || "tool"}</span>
       </div>
-      <div className="perm-title">{tool.title || "Harness 请求执行操作"}</div>
+      <div className="perm-title">{tool.title || t("Harness requests to perform an action")}</div>
       {tool.rawInput ? <div className="perm-input">{tool.rawInput}</div> : null}
       {note ? (
         <div className="perm-note">
@@ -62,7 +63,7 @@ export function PermissionCard({
             disabled={Boolean(submitting) || disabled}
             onClick={() => handle(null)}
           >
-            取消
+            {t("Cancel")}
           </button>
         ) : null}
       </div>

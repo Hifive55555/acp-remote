@@ -1,6 +1,7 @@
-import { Info, Laptop, Palette, Puzzle, Server } from "lucide-react";
+import { Info, Languages, Laptop, Palette, Puzzle, Server } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Modal } from "./ui";
 import { Dropdown } from "./Dropdown";
@@ -11,14 +12,15 @@ import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
 
-export type SettingsTab = "appearance" | "servers" | "peers" | "plugins" | "about";
+export type SettingsTab = "appearance" | "language" | "servers" | "peers" | "plugins" | "about";
 
 const SETTINGS_TITLES: Record<SettingsTab, string> = {
-  appearance: "外观",
-  servers: "服务器",
-  peers: "附近电脑共享",
-  plugins: "插件",
-  about: "关于与更新",
+  appearance: "Appearance",
+  language: "Language",
+  servers: "Server",
+  peers: "Nearby computer sharing",
+  plugins: "Plugins",
+  about: "About & updates",
 };
 
 export function AppSettingsModal({
@@ -50,6 +52,7 @@ export function AppSettingsModal({
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
 }) {
+  const language = useLanguagePreference();
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const [fontsLoading, setFontsLoading] = useState(true);
   const [fontsError, setFontsError] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export function AppSettingsModal({
       (result) => {
         if (!alive) return;
         setSystemFonts(Array.isArray(result.fonts) ? result.fonts : []);
-        setFontsError(result.ok ? null : result.error || "读取系统字体失败");
+        setFontsError(result.ok ? null : result.error || t("Failed to read system fonts"));
         setFontsLoading(false);
       },
       (error) => {
@@ -81,17 +84,17 @@ export function AppSettingsModal({
   if (!open) return null;
   return (
     <Modal
-      title="ACP Remote 设置"
+      title={t("ACP Remote Settings")}
       onClose={onClose}
       settings
       footer={
         <button className="btn" onClick={onClose}>
-          完成
+          {t("Done")}
         </button>
       }
     >
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="设置分类">
+        <nav className="settings-nav" aria-label={t("Settings categories")}>
           <button
             type="button"
             className={`settings-nav-item ${tab === "appearance" ? "active" : ""}`}
@@ -99,7 +102,16 @@ export function AppSettingsModal({
             onClick={() => onTabChange("appearance")}
           >
             <Palette size={14} />
-            外观
+            {t(SETTINGS_TITLES.appearance)}
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === "language" ? "active" : ""}`}
+            aria-current={tab === "language" ? "page" : undefined}
+            onClick={() => onTabChange("language")}
+          >
+            <Languages size={14} />
+            {t(SETTINGS_TITLES.language)}
           </button>
           <button
             type="button"
@@ -108,7 +120,7 @@ export function AppSettingsModal({
             onClick={() => onTabChange("servers")}
           >
             <Server size={14} />
-            服务器
+            {t(SETTINGS_TITLES.servers)}
           </button>
           <button
             type="button"
@@ -117,7 +129,7 @@ export function AppSettingsModal({
             onClick={() => onTabChange("peers")}
           >
             <Laptop size={14} />
-            附近电脑共享
+            {t(SETTINGS_TITLES.peers)}
           </button>
           <button
             type="button"
@@ -126,7 +138,7 @@ export function AppSettingsModal({
             onClick={() => onTabChange("plugins")}
           >
             <Puzzle size={14} />
-            插件
+            {t(SETTINGS_TITLES.plugins)}
           </button>
           <button
             type="button"
@@ -135,38 +147,40 @@ export function AppSettingsModal({
             onClick={() => onTabChange("about")}
           >
             <Info size={14} />
-            关于与更新
+            {t(SETTINGS_TITLES.about)}
           </button>
         </nav>
         <div className="settings-pane">
           <div className="settings-pane-head">
-            <div className="settings-pane-title">{SETTINGS_TITLES[tab]}</div>
+            <div className="settings-pane-title">{t(SETTINGS_TITLES[tab])}</div>
           </div>
           <div className="settings-pane-body">
             {tab === "appearance" ? (
               <>
                 <div className="field">
-                  <div className="field-label">主题</div>
+                  <div className="field-label">{t("Theme")}</div>
                   <div className="segmented">
                     <button
                       type="button"
                       className={theme === "light" ? "active" : ""}
                       onClick={() => onSetTheme("light")}
                     >
-                      浅色
+                      {t("Light")}
                     </button>
                     <button
                       type="button"
                       className={theme === "dark" ? "active" : ""}
                       onClick={() => onSetTheme("dark")}
                     >
-                      深色
+                      {t("Dark")}
                     </button>
                   </div>
-                  <div className="field-hint">也可以点击左侧栏右下角的月亮 / 太阳图标快速切换。</div>
+                  <div className="field-hint">
+                    {t("You can also click the moon / sun icon at the bottom right of the sidebar to switch quickly.")}
+                  </div>
                 </div>
                 <div className="field">
-                  <div className="field-label">字体</div>
+                  <div className="field-label">{t("Font")}</div>
                   <FontPicker
                     value={fontFamily}
                     fonts={systemFonts}
@@ -175,24 +189,49 @@ export function AppSettingsModal({
                     onChange={onSetFontFamily}
                   />
                   <div className="field-hint">
-                    从系统已安装的字体中搜索选择，也可使用预设项；代码和日志仍使用等宽字体。
+                    {t("Search and choose from installed system fonts, or use a preset. Code and logs still use a monospace font.")}
                   </div>
                 </div>
                 <div className="field">
-                  <div className="field-label">字号</div>
+                  <div className="field-label">{t("Font size")}</div>
                   <Dropdown
                     className="select"
                     value={String(fontSize)}
                     onChange={(value) => onSetFontSize(Number(value))}
-                    ariaLabel="界面字号"
+                    ariaLabel={t("Interface font size")}
                     options={FONT_SIZE_OPTIONS.map((size) => ({
                       value: String(size),
-                      label: `${size} px${size === 14 ? "（默认）" : ""}`,
+                      label: size === 14 ? t("{size} px (Default)", { size }) : `${size} px`,
                     }))}
                   />
-                  <div className="field-hint">按比例调整界面文字大小，窗口布局宽度保持不变。</div>
+                  <div className="field-hint">
+                    {t("Scales interface text proportionally; window layout widths stay the same.")}
+                  </div>
                 </div>
               </>
+            ) : null}
+            {tab === "language" ? (
+              <div className="field">
+                <div className="field-label">{t("Interface language")}</div>
+                <Dropdown
+                  className="select"
+                  value={language}
+                  onChange={(value) => {
+                    if (value === "system" || value === "en" || value === "zh-CN") {
+                      setLanguagePreference(value);
+                    }
+                  }}
+                  ariaLabel={t("Interface language")}
+                  options={[
+                    { value: "system", label: t("Follow system") },
+                    { value: "zh-CN", label: "简体中文" },
+                    { value: "en", label: "English" },
+                  ]}
+                />
+                <div className="field-hint">
+                  {t("Choose the language for ACP Remote menus and settings. Conversations keep their original language.")}
+                </div>
+              </div>
             ) : null}
             {tab === "servers" ? (
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />

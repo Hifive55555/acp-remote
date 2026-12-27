@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t } from "../lib/i18n";
 import { Modal, Spinner } from "./ui";
 
 export type RenameTarget = { id: string; title: string };
@@ -34,23 +35,23 @@ export function RenameConversationModal({
 
   return (
     <Modal
-      title="重命名会话"
+      title={t("Rename conversation")}
       onClose={submitting ? () => {} : onClose}
       footer={
         <>
           <button className="btn" onClick={onClose} disabled={submitting}>
-            取消
+            {t("Cancel")}
           </button>
           <button className="btn primary" onClick={() => void submit()} disabled={submitting || !title.trim()}>
             {submitting ? <Spinner size={13} /> : null}
-            保存
+            {t("Save")}
           </button>
         </>
       }
     >
       <div className="field">
         <label className="field-label" htmlFor="rename-conversation-title">
-          会话标题
+          {t("Conversation title")}
         </label>
         <input
           id="rename-conversation-title"
@@ -60,7 +61,7 @@ export function RenameConversationModal({
           maxLength={120}
           autoFocus
           disabled={submitting}
-          placeholder="输入会话标题"
+          placeholder={t("Enter a conversation title")}
           onKeyDown={(event) => {
             if (event.key === "Enter") void submit();
           }}

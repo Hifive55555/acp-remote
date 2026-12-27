@@ -1,6 +1,7 @@
 import { Check, MessageCircleQuestion, ShieldAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { PendingQuestion, QuestionReplyAction } from "../lib/types";
+import { t } from "../lib/i18n";
 import {
   buildQuestionContent,
   initialQuestionDraft,
@@ -130,7 +131,7 @@ export function QuestionCard({
             disabled={Boolean(submitting) || disabled}
             onChange={(event) => update(field.name, event.target.checked)}
           />
-          <span>{draft[field.name] ? "是" : "否"}</span>
+          <span>{draft[field.name] ? t("Yes") : t("No")}</span>
         </label>
       );
     }
@@ -145,7 +146,7 @@ export function QuestionCard({
           min={field.min ?? undefined}
           max={field.max ?? undefined}
           step={field.kind === "integer" ? 1 : "any"}
-          placeholder={field.kind === "integer" ? "输入整数" : "输入数字"}
+          placeholder={field.kind === "integer" ? t("Enter an integer") : t("Enter a number")}
           disabled={Boolean(submitting) || disabled}
           onChange={(event) => onInput(event.target.value)}
         />
@@ -153,10 +154,10 @@ export function QuestionCard({
     }
     const placeholder =
       field.kind === "array"
-        ? "每行一项"
+        ? t("One item per line")
         : field.kind === "json"
           ? "JSON"
-          : "输入你的回答";
+          : t("Enter your answer");
     return (
       <textarea
         className="question-input"
@@ -173,8 +174,8 @@ export function QuestionCard({
     <div className="question-card">
       <div className="question-head">
         <MessageCircleQuestion size={15} style={{ color: "var(--primary)" }} />
-        {disabled ? "等待回答" : "Agent 想请你回答"}
-        {question.toolCallId ? <span className="question-kind">提问</span> : null}
+        {disabled ? t("Waiting for an answer") : t("Agent has a question for you")}
+        {question.toolCallId ? <span className="question-kind">{t("Question")}</span> : null}
       </div>
       {question.message ? <div className="question-message">{question.message}</div> : null}
       {note ? (
@@ -189,7 +190,7 @@ export function QuestionCard({
             <div className="question-field" key={field.name}>
               <div className="question-field-head">
                 <span className="question-field-title">{field.title}</span>
-                {field.required ? <span className="question-required">必填</span> : null}
+                {field.required ? <span className="question-required">{t("Required")}</span> : null}
               </div>
               {field.description ? <div className="question-field-desc">{field.description}</div> : null}
               {renderControl(field)}
@@ -197,7 +198,7 @@ export function QuestionCard({
           ))}
         </div>
       ) : (
-        <div className="question-message">这张提问卡片没有可填写的字段。</div>
+        <div className="question-message">{t("This question card has no fields to fill in.")}</div>
       )}
       {error ? <div className="question-error">{error}</div> : null}
       <div className="question-actions">
@@ -207,25 +208,25 @@ export function QuestionCard({
           disabled={Boolean(submitting) || disabled}
           onClick={() => void submit()}
         >
-          {submitting === "accept" ? "提交中…" : "提交回答"}
+          {submitting === "accept" ? t("Submitting…") : t("Submit answer")}
         </button>
         <button
           type="button"
           className="question-skip"
-          title="不提供答案，让 Agent 继续"
+          title={t("Skip without an answer and let the Agent continue")}
           disabled={Boolean(submitting) || disabled}
           onClick={() => void respond("decline")}
         >
-          {submitting === "decline" ? "处理中…" : "跳过"}
+          {submitting === "decline" ? t("Working…") : t("Skip")}
         </button>
         <button
           type="button"
           className="question-cancel"
-          title="取消这次提问"
+          title={t("Cancel this question")}
           disabled={Boolean(submitting) || disabled}
           onClick={() => void respond("cancel")}
         >
-          {submitting === "cancel" ? "处理中…" : "取消"}
+          {submitting === "cancel" ? t("Working…") : t("Cancel")}
         </button>
       </div>
     </div>

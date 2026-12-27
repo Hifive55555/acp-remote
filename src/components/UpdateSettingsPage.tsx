@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { intlLocaleFor, t } from "../lib/i18n";
 import type { ActionResult, UpdateState } from "../lib/types";
 import { BrandMark, Spinner } from "./ui";
 
@@ -25,7 +26,7 @@ function platformLabel(platform: string): string {
     case "linux":
       return "Linux";
     default:
-      return platform || "未知平台";
+      return platform || t("Unknown platform");
   }
 }
 
@@ -44,59 +45,78 @@ function formatBytes(value: number | null | undefined): string {
 function formatCheckedAt(iso: string): string {
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return "";
-  return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleString(intlLocaleFor(), {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function statusTitle(state: UpdateState): string {
+  const version = state.availableVersion ?? "";
   switch (state.status) {
     case "checking":
-      return "正在检查更新…";
+      return t("Checking for updates…");
     case "available":
-      return `发现新版本 ${state.availableVersion ?? ""}`.trim();
+      return version
+        ? t("New version {version} available", { version })
+        : t("New version available");
     case "downloading":
-      return `正在下载更新 ${state.availableVersion ?? ""}`.trim();
+      return version
+        ? t("Downloading update {version}", { version })
+        : t("Downloading update");
     case "downloaded":
-      return `更新 ${state.availableVersion ?? ""} 已下载`;
+      return version ? t("Update {version} downloaded", { version }) : t("Update downloaded");
     case "installing":
-      return "正在重启并安装…";
+      return t("Restarting and installing…");
     case "not-available":
-      return "已是最新版本";
+      return t("You are up to date");
     case "error":
-      return "检查更新失败";
+      return t("Update check failed");
     case "unsupported":
-      return "无法在应用内检查更新";
+      return t("Cannot check for updates in the app");
     default:
-      return "尚未检查更新";
+      return t("Not checked yet");
   }
 }
 
 function statusDetail(state: UpdateState): string {
   switch (state.status) {
     case "checking":
-      return "正在连接更新服务器获取最新版本信息。";
+      return t("Connecting to the update server to fetch the latest version.");
     case "available":
-      return `当前版本 ${state.currentVersion}，可下载新版本 ${state.availableVersion ?? ""}。`;
+      return t("You are on version {current}; version {available} is available to download.", {
+        current: state.currentVersion,
+        available: state.availableVersion ?? "",
+      });
     case "downloading":
-      return "下载完成后可以选择立即重启安装。";
+      return t("Once the download finishes, you can restart and install right away.");
     case "downloaded":
-      return "重启应用即可完成安装；如果暂不重启，也会在退出应用时自动安装。";
+      return t(
+        "Restart the app to finish installing; if you don't restart now, it installs automatically when you quit.",
+      );
     case "installing":
-      return "应用即将退出并重新启动，请稍候。";
+      return t("The app will quit and restart shortly. Please wait.");
     case "not-available":
-      return `当前版本 ${state.currentVersion} 已是最新版本。`;
+      return t("Current version {version} is up to date.", { version: state.currentVersion });
     case "error":
-      return "请检查网络连接后重试，或前往下载页面手动下载。";
+      return t(
+        "Check your network connection and try again, or download manually from the downloads page.",
+      );
     case "unsupported":
-      return state.reason || "当前版本不支持应用内自动更新。";
+      return state.reason || t("This version does not support automatic updates in the app.");
     default:
-      return "应用启动时会自动检查更新服务器，也可以立即手动检查。";
+      return t("The app checks the update server on startup, or you can check manually now.");
   }
 }
 
 function progressText(state: UpdateState): string {
   if (state.status === "downloaded") {
     const size = state.total ?? state.transferred;
-    return size != null ? `下载完成 · ${formatBytes(size)}` : "下载完成";
+    return size != null
+      ? t("Download complete · {size}", { size: formatBytes(size) })
+      : t("Download complete");
   }
   const percent = Math.round(state.percent ?? 0);
   const parts = [`${percent}%`];
@@ -112,9 +132,9 @@ function progressText(state: UpdateState): string {
 }
 
 function errorPrefix(status: UpdateState["status"]): string {
-  if (status === "available") return "下载失败：";
-  if (status === "downloaded") return "安装失败：";
-  return "检查更新失败：";
+  if (status === "available") return t("Download failed: ");
+  if (status === "downloaded") return t("Install failed: ");
+  return t("Update check failed: ");
 }
 
 function statusIcon(state: UpdateState) {
@@ -195,7 +215,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
     setActionError(null);
     try {
       const result = await fn();
-      if (!result.ok) setActionError(result.error || "操作失败，请稍后重试。");
+      if (!result.ok) setActionError(result.error || t("Operation failed. Please try again later."));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -208,14 +228,16 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
       return (
         <div className="banner error" role="alert">
           <AlertTriangle size={14} />
-          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>读取版本信息失败：{loadError}</div>
+          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
+            {t("Failed to read version information: {error}", { error: loadError })}
+          </div>
         </div>
       );
     }
     return (
       <div className="settings-loading">
         <Spinner size={16} />
-        正在读取版本信息…
+        {t("Loading version information…")}
       </div>
     );
   }
@@ -230,7 +252,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
   return (
     <>
       <div className="field">
-        <div className="field-label">当前版本</div>
+        <div className="field-label">{t("Current version")}</div>
         <div className="about-card">
           <span className="about-mark">
             <BrandMark size={20} />
@@ -238,8 +260,8 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
           <div className="about-info">
             <div className="about-name">ACP Remote</div>
             <div className="about-version">
-              <span>版本 {state.currentVersion}</span>
-              {prerelease ? <span className="about-badge">预发布</span> : null}
+              <span>{t("Version {version}", { version: state.currentVersion })}</span>
+              {prerelease ? <span className="about-badge">{t("Pre-release")}</span> : null}
             </div>
           </div>
           <span className="about-platform">{platformLabel(state.platform)}</span>
@@ -247,7 +269,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
       </div>
 
       <div className="field">
-        <div className="field-label">软件更新</div>
+        <div className="field-label">{t("Software updates")}</div>
         <div className={`update-card ${busy ? "busy" : ""}`} aria-busy={busy}>
           <div className="update-main">
             <span className={`update-icon ${statusTone(state)}`}>{statusIcon(state)}</span>
@@ -262,7 +284,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
               <div
                 className="update-progress-track"
                 role="progressbar"
-                aria-label="更新下载进度"
+                aria-label={t("Update download progress")}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={percent}
@@ -294,7 +316,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
                     disabled={working}
                   >
                     {pendingAction === "download" ? <Spinner size={13} /> : <Download size={13} />}
-                    {state.error ? "重试下载" : "下载更新"}
+                    {state.error ? t("Retry download") : t("Download update")}
                   </button>
                   <button
                     type="button"
@@ -303,7 +325,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
                     disabled={working}
                   >
                     <RefreshCw size={13} />
-                    重新检查
+                    {t("Check for updates again")}
                   </button>
                 </>
               ) : null}
@@ -315,17 +337,17 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
                   disabled={working}
                 >
                   {pendingAction === "install" ? <Spinner size={13} /> : <RotateCcw size={13} />}
-                  立即重启并安装
+                  {t("Restart and install now")}
                 </button>
               ) : null}
               {state.status === "checking" || state.status === "downloading" || state.status === "installing" ? (
                 <button type="button" className="btn sm" disabled>
                   <Spinner size={13} />
                   {state.status === "checking"
-                    ? "正在检查…"
+                    ? t("Checking…")
                     : state.status === "downloading"
-                      ? "下载中…"
-                      : "正在重启…"}
+                      ? t("Downloading…")
+                      : t("Restarting…")}
                 </button>
               ) : null}
               {state.status === "idle" || state.status === "not-available" || state.status === "error" ? (
@@ -336,20 +358,24 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
                   disabled={working}
                 >
                   {pendingAction === "check" ? <Spinner size={13} /> : <RefreshCw size={13} />}
-                  {state.status === "error" ? "重试检查" : "检查更新"}
+                  {state.status === "error" ? t("Retry update check") : t("Check for updates")}
                 </button>
               ) : null}
             </div>
           ) : null}
 
           {state.lastCheckedAt ? (
-            <div className="update-meta">上次检查：{formatCheckedAt(state.lastCheckedAt)}</div>
+            <div className="update-meta">
+              {t("Last checked: {time}", { time: formatCheckedAt(state.lastCheckedAt) })}
+            </div>
           ) : null}
         </div>
       </div>
 
       <div className="field">
-        <div className="field-hint">无法在应用内更新时，可以前往下载页面手动下载安装包。</div>
+        <div className="field-hint">
+          {t("If in-app updates are unavailable, you can download the installer manually from the downloads page.")}
+        </div>
         <div>
           <button
             type="button"
@@ -357,7 +383,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
             onClick={() => void api.openExternal(DOWNLOADS_URL)}
           >
             <ExternalLink size={13} />
-            打开下载页面
+            {t("Open downloads page")}
           </button>
         </div>
       </div>

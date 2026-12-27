@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setLocale } from "../src/lib/i18n.ts";
 import {
   contextUsagePercent,
   formatRelativeTime,
@@ -16,6 +17,7 @@ test("session info: context percentage rounds and ignores missing or invalid usa
 });
 
 test("session info: formats relative update times", () => {
+  setLocale("zh-CN");
   const now = new Date(2026, 11, 27, 12, 0, 0).getTime();
   assert.equal(formatRelativeTime(new Date(2026, 11, 27, 11, 59, 30).toISOString(), now), "刚刚");
   assert.equal(formatRelativeTime(new Date(2026, 11, 27, 11, 55, 0).toISOString(), now), "5 分钟前");
@@ -27,6 +29,7 @@ test("session info: formats relative update times", () => {
 });
 
 test("session info: summary and tooltip detail combine available facts", () => {
+  setLocale("zh-CN");
   const now = new Date(2026, 11, 27, 12, 0, 0).getTime();
   const updatedAt = new Date(2026, 11, 27, 11, 41, 0).toISOString();
   const info = sessionInfo(
@@ -47,6 +50,7 @@ test("session info: summary and tooltip detail combine available facts", () => {
 });
 
 test("session info: hides unknown facts and marks empty conversations", () => {
+  setLocale("zh-CN");
   assert.deepEqual(
     sessionInfo(
       {

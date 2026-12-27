@@ -337,6 +337,8 @@ export type SharedConversation = Conversation & {
     attached: boolean;
     readOnly: boolean;
     online: boolean;
+    /** Older peer history was omitted from the transferred transcript. */
+    historyTruncated?: boolean;
     /** A 侧：对方是否已把本机设为可审批工具（由 controller 的 peer.info.approve 计算）。 */
     canApprove?: boolean;
   };

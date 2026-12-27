@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { AppSnapshot, HarnessInstance } from "../lib/types";
 import { harnessTone } from "../lib/format";
+import { t } from "../lib/i18n";
 import { BrandMark, Spinner } from "./ui";
 
 export function EmptyState({
@@ -40,24 +41,28 @@ export function EmptyState({
           <div className="hero-mark">
             {connecting ? <Spinner size={22} /> : <BrandMark size={24} />}
           </div>
-          <h1>{connecting ? "正在连接服务器…" : "连接服务器，开始远程 Harness"}</h1>
+          <h1>
+            {connecting
+              ? t("Connecting to the server…")
+              : t("Connect to a server to get started with remote Harness")}
+          </h1>
           <p>
-            个人电脑保留工作区，Harness（如 DSH）在服务器上运行。可以同时连接多个 Host（本机或 SSH 服务器），每个对话固定在一个 Host 上，新建对话时可以自由选择。
+            {t("Your personal computer keeps the workspace while Harness (such as DSH) runs on the server. You can connect to multiple Hosts at once (local or SSH servers); each conversation stays on one Host, and you can choose freely when creating a new conversation.")}
           </p>
           <div className="hero-flow">
             <span className="flow-chip">
               <Laptop size={13} />
-              <strong>本机</strong> 工作区 A
+              <strong>{t("Local")}</strong> {t("Workspace")} A
             </span>
             <ArrowRight size={13} />
             <span className="flow-chip">
               <Terminal size={13} />
-              SSH 通道
+              {t("SSH tunnel")}
             </span>
             <ArrowRight size={13} />
             <span className="flow-chip">
               <Server size={13} />
-              <strong>多个 Host</strong> Harness
+              <strong>{t("Multiple Hosts")}</strong> Harness
             </span>
           </div>
 
@@ -67,7 +72,9 @@ export function EmptyState({
               <div className="banner error" key={item.profileId || item.label || "error"} style={{ marginBottom: 8 }}>
                 <AlertTriangle size={14} />
                 <div>
-                  <div style={{ fontWeight: 600 }}>{item.label || "服务器"} 连接失败</div>
+                  <div style={{ fontWeight: 600 }}>
+                    {t("{server} connection failed", { server: item.label || t("Server") })}
+                  </div>
                   <div style={{ wordBreak: "break-word" }}>{item.error}</div>
                 </div>
               </div>
@@ -76,7 +83,7 @@ export function EmptyState({
           {profiles.length > 0 ? (
             <div style={{ width: "100%", maxWidth: 460, display: "flex", flexDirection: "column", gap: 8 }}>
               <div className="field-label" style={{ textAlign: "left" }}>
-                已保存的服务器
+                {t("Saved servers")}
               </div>
               {profiles.map((profile) => {
                 const conn =
@@ -97,17 +104,17 @@ export function EmptyState({
                       <div className="profile-item-name">{profile.name || profile.alias || profile.host}</div>
                       <div className="profile-item-sub">
                         {profile.mode === "local"
-                          ? "本机运行（localhost，工作区与环境统一）"
+                          ? t("Runs locally (localhost; workspace and environment are shared)")
                           : profile.mode === "manual"
                             ? `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`
                             : `ssh ${profile.alias}`}
                         {profileConnecting
-                          ? " · 连接中…"
+                          ? ` · ${t("Connecting…")}`
                           : profileOnline
-                            ? " · 已连接"
+                            ? ` · ${t("Connected")}`
                             : status === "error" && conn?.error
-                              ? ` · 连接失败：${conn.error}`
-                              : " · 未连接"}
+                              ? ` · ${t("Connection failed: {error}", { error: conn.error })}`
+                              : ` · ${t("Not connected")}`}
                       </div>
                     </div>
                     <button
@@ -116,7 +123,13 @@ export function EmptyState({
                       disabled={busy || profileConnecting || profileOnline}
                     >
                       {profileConnecting ? <Spinner size={12} /> : null}
-                      {profileConnecting ? "连接中" : profileOnline ? "已连接" : status === "error" ? "重试" : "连接"}
+                      {profileConnecting
+                        ? t("Connecting")
+                        : profileOnline
+                          ? t("Connected")
+                          : status === "error"
+                            ? t("Retry")
+                            : t("Connect")}
                     </button>
                   </div>
                 );
@@ -127,10 +140,12 @@ export function EmptyState({
           <div style={{ marginTop: 18 }}>
             <button className="btn primary" onClick={onOpenServer} disabled={busy}>
               <Server size={14} />
-              {profiles.length ? "管理服务器" : "配置服务器"}
+              {profiles.length ? t("Manage servers") : t("Configure server")}
             </button>
           </div>
-          <div className="hero-tip">连接使用本机的 OpenSSH。你可以选择 ~/.ssh/config 中的别名，或手动填写地址、端口、用户名和私钥。</div>
+          <div className="hero-tip">
+            {t("Connections use the local OpenSSH. You can pick an alias from ~/.ssh/config, or enter the address, port, username, and private key manually.")}
+          </div>
         </div>
       </div>
     );
@@ -142,9 +157,14 @@ export function EmptyState({
         <div className="hero-mark">
           <Sparkles size={22} />
         </div>
-        <h1>选择一个 Harness 开始对话</h1>
+        <h1>{t("Select a Harness to start a conversation")}</h1>
         <p>
-          已连接 {onlineConnections.length} 个 Host。Harness 在各自 Host 上运行；选择某个 Harness 后，新建对话会固定在该 Host 上，不会自动换服务器。
+          {t(
+            onlineConnections.length === 1
+              ? "1 Host connected. Each Harness runs on its own Host; after you select a Harness, a new conversation is pinned to that Host and will not automatically switch servers."
+              : "{count} Hosts connected. Each Harness runs on its own Host; after you select a Harness, a new conversation is pinned to that Host and will not automatically switch servers.",
+            { count: onlineConnections.length },
+          )}
         </p>
 
         {onlineConnections.map((conn) => {
@@ -158,11 +178,14 @@ export function EmptyState({
             >
               <div className="field-label" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span>
-                  {profile?.name || conn.label || "服务器"}
+                  {profile?.name || conn.label || t("Server")}
                   {conn.info?.hostname ? ` · ${conn.info.hostname}` : ""}
                 </span>
                 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
-                  {harnesses.filter((h) => h.available).length}/{harnesses.length} 个 Harness 可用
+                  {t("{available}/{total} Harness available", {
+                    available: harnesses.filter((h) => h.available).length,
+                    total: harnesses.length,
+                  })}
                 </span>
                 <button
                   className="btn sm"
@@ -171,14 +194,14 @@ export function EmptyState({
                   disabled={busy}
                 >
                   <RefreshCw size={12} />
-                  刷新
+                  {t("Refresh")}
                 </button>
               </div>
               {harnesses.length === 0 ? (
                 <div className="banner warn">
                   <AlertTriangle size={14} />
                   <div style={{ flex: 1 }}>
-                    该 Host 上没有发现任何 Harness 实例。请安装 dsh 或 Codex/Claude ACP，然后点击刷新。
+                    {t("No Harness instances were found on this Host. Install dsh or Codex/Claude ACP, then click Refresh.")}
                   </div>
                 </div>
               ) : (
@@ -198,7 +221,7 @@ export function EmptyState({
 
         <div className="hero-tip" style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <FolderOpen size={12} />
-          每个会话可以选择工作区文件放在电脑 A 还是所选 Host 上、以及命令允许在哪台机器上执行。
+          {t("For each conversation, you can choose whether workspace files stay on Computer A or on the selected Host, and which machine is allowed to run commands.")}
         </div>
       </div>
     </div>
@@ -211,18 +234,22 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
       className="harness-card"
       disabled={!harness.available}
       onClick={onPick}
-      title={harness.available ? `使用 ${harness.name} 新建对话` : harness.error || "不可用"}
+      title={
+        harness.available
+          ? t("Start a new conversation with {name}", { name: harness.name })
+          : harness.error || t("Unavailable")
+      }
     >
       <span className={`harness-bar ${harnessTone(harness.kind)}`} />
       <span className="harness-info">
         <span className="harness-name">
           {harness.name}
           {harness.source === "custom" ? (
-            <span style={{ fontSize: "calc(10.5px * var(--ui-font-scale, 1))", fontWeight: 500, color: "var(--muted-foreground)" }}>自定义</span>
+            <span style={{ fontSize: "calc(10.5px * var(--ui-font-scale, 1))", fontWeight: 500, color: "var(--muted-foreground)" }}>{t("Custom")}</span>
           ) : null}
         </span>
         <span className="harness-desc">
-          {harness.available ? harness.version || "已安装" : harness.error || "不可用"}
+          {harness.available ? harness.version || t("Installed") : harness.error || t("Unavailable")}
         </span>
       </span>
       <span className="harness-side">
@@ -232,7 +259,7 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
             {harness.kind.toUpperCase()}
           </>
         ) : (
-          "未安装"
+          t("Not installed")
         )}
       </span>
     </button>

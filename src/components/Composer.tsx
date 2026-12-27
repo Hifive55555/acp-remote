@@ -1,5 +1,6 @@
 import { Cpu, Send, Square } from "lucide-react";
 import { memo, useEffect, useRef } from "react";
+import { t, useLocale } from "../lib/i18n";
 import type { ConfigOption, Conversation, SharedConversation } from "../lib/types";
 import { Dropdown } from "./Dropdown";
 
@@ -55,6 +56,7 @@ export const Composer = memo(function Composer({
   connected: boolean;
   blockedReason?: string | null;
 }) {
+  useLocale();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
@@ -84,14 +86,14 @@ export const Composer = memo(function Composer({
           <textarea
             ref={textareaRef}
             value={draft}
-            aria-label={`给 ${harnessName} 发送消息`}
+            aria-label={t("Send a message to {harness}", { harness: harnessName })}
             onChange={(event) => onDraftChange(event.target.value)}
             placeholder={
               blocked
-                ? blockedReason || "此会话当前无法继续"
+                ? blockedReason || t("This conversation can't continue right now")
                 : connected
-                ? `给 ${harnessName} 发送消息…（Enter 发送，Shift+Enter 换行）`
-                : "未连接服务器，请先连接"
+                ? t("Send a message to {harness}… (Enter to send, Shift+Enter for a new line)", { harness: harnessName })
+                : t("Not connected to a server. Connect first")
             }
             disabled={!connected || disabled || blocked}
             onKeyDown={(event) => {
@@ -133,8 +135,8 @@ export const Composer = memo(function Composer({
                 type="button"
                 className="composer-send stop"
                 onClick={onCancel}
-                title="停止生成"
-                aria-label="停止生成"
+                title={t("Stop generating")}
+                aria-label={t("Stop generating")}
                 disabled={conversation.cancelling}
               >
                 <Square size={13} fill="currentColor" />
@@ -145,8 +147,8 @@ export const Composer = memo(function Composer({
                 className="composer-send"
                 onClick={() => void submit()}
                 disabled={!canSend}
-                title="发送"
-                aria-label="发送消息"
+                title={t("Send")}
+                aria-label={t("Send message")}
               >
                 <Send size={14} />
               </button>

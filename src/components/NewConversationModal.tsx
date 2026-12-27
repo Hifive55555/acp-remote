@@ -5,11 +5,12 @@ import { baseName, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
 import { Dropdown } from "./Dropdown";
+import { t } from "../lib/i18n";
 
 const MOUNT_UNSUPPORTED_REASON =
-  "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）";
+  "This environment cannot share Computer A's workspace with the Server (the Windows client or the Server lacks mount support)";
 const MOUNT_UNSUPPORTED_HINT =
-  "当前环境不支持把电脑 A 的工作区共享给服务器（Windows 客户端或服务器缺少挂载能力）。请选择“仅 A 环境”，或把工作区放到服务器 B。";
+  "This environment cannot share Computer A's workspace with the Server (the Windows client or the Server lacks mount support). Choose the “A-only environment” or put the workspace on Server B.";
 
 function mountUnsupportedFor(connection: Connection | null, local: boolean): boolean {
   if (!connection) return false;
@@ -123,17 +124,19 @@ export function NewConversationModal({
   if (!connection) {
     return (
       <Modal
-        title="新对话"
-        subtitle="没有已连接的 Host"
+        title={t("New Conversation")}
+        subtitle={t("No connected Hosts")}
         onClose={onClose}
         footer={
           <button className="btn" onClick={onClose}>
-            关闭
+            {t("Close")}
           </button>
         }
       >
         <div className="hint-box">
-          当前没有已连接的 Host。请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」中连接一个服务器后再新建对话。
+          {t(
+            "No Host is connected. Click the Server icon in the left connection bar, or connect a Server in “Settings → Servers”, then start a new Conversation.",
+          )}
         </div>
       </Modal>
     );
@@ -217,7 +220,7 @@ export function NewConversationModal({
       } else if (result.id) {
         onClose();
       } else {
-        setError(result.error || "创建对话失败");
+        setError(result.error || t("Failed to create Conversation"));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -227,53 +230,64 @@ export function NewConversationModal({
   };
 
   const hostLabel = (item: Connection) => {
-    const base = item.local ? "本机 (localhost)" : item.label || item.profileId || "服务器";
+    const base = item.local
+      ? t("Local (localhost)")
+      : item.label || item.profileId || t("Server");
     const host = item.info?.hostname && !item.local && !base.includes(item.info.hostname) ? ` · ${item.info.hostname}` : "";
     return `${base}${host}`;
   };
 
   return (
     <Modal
-      title="新对话"
+      title={t("New Conversation")}
       subtitle={
         local
-          ? "本机（localhost）：Harness 和你的工作区在同一台电脑上运行，文件与环境统一"
-          : `Harness 在 ${connection.info?.hostname || connection.label || "服务器"} 上运行；先选好工作区文件放在哪台机器、Harness 的命令允许在哪台机器上执行`
+          ? t(
+              "Local (localhost): Harness and your workspace run on the same computer, so files and environment are unified",
+            )
+          : t(
+              "Harness runs on {server}; choose where the workspace files live and which computer Harness may run commands on",
+              {
+                server: connection.info?.hostname || connection.label || t("Server"),
+              },
+            )
       }
       onClose={creating ? () => {} : onClose}
       wide
       footer={
         <>
           <button className="btn" onClick={onClose} disabled={creating}>
-            取消
+            {t("Cancel")}
           </button>
           <button className="btn primary" onClick={() => void submit()} disabled={!canCreate}>
             {creating ? <Spinner size={13} /> : <Sparkles size={13} />}
-            {creating ? "正在创建…" : "开始对话"}
+            {creating ? t("Creating…") : t("Start Conversation")}
           </button>
         </>
       }
     >
       <div className="field">
-        <div className="field-label">Host（运行 Harness 的服务器）</div>
+        <div className="field-label">{t("Host (Server running Harness)")}</div>
         <Dropdown
           className="select"
           value={connection.profileId || ""}
           onChange={selectHost}
           disabled={creating}
-          ariaLabel="Host（运行 Harness 的服务器）"
+          ariaLabel={t("Host (Server running Harness)")}
           options={onlineConnections.map((item) => ({
             value: item.profileId!,
             label: hostLabel(item),
           }))}
         />
         <div className="field-hint">
-          只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」里连接它。
+          {t(
+            "Only connected Hosts are listed. The Conversation is tied to this Host; to use another Server, click the Server icon in the left connection bar or connect it in “Settings → Servers”.",
+          )}
         </div>
       </div>
 
       <div className="field">
-        <div className="field-label">Harness 实例</div>
+        <div className="field-label">{t("Harness Instance")}</div>
         <div className="harness-pick">
           {harnesses.map((harness) => (
             <button
@@ -287,7 +301,9 @@ export function NewConversationModal({
               <span className="harness-info">
                 <span className="harness-name">{harness.name}</span>
                 <span className="harness-desc">
-                  {harness.available ? harness.version || "已安装" : harness.error || "未安装"}
+                  {harness.available
+                    ? harness.version || t("Installed")
+                    : harness.error || t("Not installed")}
                 </span>
               </span>
               <span className="harness-side">
@@ -298,7 +314,9 @@ export function NewConversationModal({
           {harnesses.length === 0 ? (
             <div className="hint-box">
               <Server size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-              {local ? "本机" : "服务器"}上没有发现可用的 Harness 实例。
+              {local
+                ? t("No Harness instances were found on this computer.")
+                : t("No Harness instances were found on the Server.")}
             </div>
           ) : null}
         </div>
@@ -307,13 +325,15 @@ export function NewConversationModal({
       {local ? (
         <div className="field">
           <div className="hint-box">
-            本机服务：工作区文件、Harness 进程和 Harness 的命令都在这一台电脑上，不需要 SSH、SSHFS 或桥接。
+            {t(
+              "Local service: workspace files, the Harness process, and Harness commands all run on this computer; no SSH, SSHFS, or bridge is required.",
+            )}
           </div>
         </div>
       ) : (
         <>
           <div className="field">
-            <div className="field-label">工作区文件放在哪里</div>
+            <div className="field-label">{t("Where workspace files are stored")}</div>
             <div className="segmented">
               <button
                 type="button"
@@ -321,7 +341,9 @@ export function NewConversationModal({
                 disabled={creating || (mountUnsupported && !supportsOnlyA)}
                 title={
                   mountUnsupported && !supportsOnlyA
-                    ? `${MOUNT_UNSUPPORTED_REASON}，请把工作区放到服务器 B。`
+                    ? t("{reason}, put the workspace on Server B.", {
+                        reason: t(MOUNT_UNSUPPORTED_REASON),
+                      })
                     : undefined
                 }
                 onClick={() => {
@@ -329,7 +351,7 @@ export function NewConversationModal({
                   if (mountUnsupported) setEnvAllow("A");
                 }}
               >
-                我的电脑 A
+                {t("Computer A")}
               </button>
               <button
                 type="button"
@@ -340,61 +362,77 @@ export function NewConversationModal({
                   setEnvAllow("B");
                 }}
               >
-                服务器 B
+                {t("Server B")}
               </button>
             </div>
           </div>
 
           <div className="field">
-            <div className="field-label">Harness 允许在哪台机器上执行命令</div>
+            <div className="field-label">{t("Which computer Harness may run commands on")}</div>
             <div className="segmented three">
               <button
                 type="button"
                 className={envAllow === "A" ? "active" : ""}
                 disabled={creating || filesSide === "B" || !supportsOnlyA}
-                title={!supportsOnlyA ? "该 Harness 无法隐藏服务器 B 的原生工具" : undefined}
+                title={
+                  !supportsOnlyA
+                    ? t("This Harness cannot hide Server B's native tools")
+                    : undefined
+                }
                 onClick={() => {
                   setFilesSide("A");
                   setEnvAllow("A");
                 }}
               >
-                仅 A
+                {t("A only")}
               </button>
               <button
                 type="button"
                 className={envAllow === "B" ? "active" : ""}
                 disabled={creating || (mountUnsupported && filesSide === "A")}
                 title={
-                  mountUnsupported && filesSide === "A" ? MOUNT_UNSUPPORTED_REASON : undefined
+                  mountUnsupported && filesSide === "A"
+                    ? t(MOUNT_UNSUPPORTED_REASON)
+                    : undefined
                 }
                 onClick={() => setEnvAllow("B")}
               >
-                仅 B
+                {t("B only")}
               </button>
               <button
                 type="button"
                 className={envAllow === "AB" ? "active" : ""}
                 disabled={creating || filesSide === "B" || mountUnsupported}
-                title={mountUnsupported ? MOUNT_UNSUPPORTED_REASON : undefined}
+                title={mountUnsupported ? t(MOUNT_UNSUPPORTED_REASON) : undefined}
                 onClick={() => setEnvAllow("AB")}
               >
-                A 和 B
+                {t("A and B")}
               </button>
             </div>
             <div className="field-hint">
               {mountUnsupported ? (
                 <div style={{ color: "var(--warn)", marginBottom: 4 }}>
-                  {MOUNT_UNSUPPORTED_HINT}
+                  {t(MOUNT_UNSUPPORTED_HINT)}
                 </div>
               ) : null}
               {filesSide === "A" && envAllow === "A"
-                ? "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。"
+                ? t(
+                    "Only tools on Computer A are available (Server B's native tools are hidden). Files and commands stay on A.",
+                  )
                 : filesSide === "A" && envAllow === "B"
-                  ? "命令只在服务器 B 上执行。服务器 B 会用 SSHFS 挂载电脑 A 的工作区（经现有 SSH 连接的反向隧道），两侧看到同一份文件，无需同步。需要电脑 A 运行 sshd、服务器 B 安装 sshfs。"
+                  ? t(
+                      "Commands run only on Server B. Server B mounts Computer A's workspace via SSHFS (over a reverse tunnel through the existing SSH connection), so both sides see the same files without syncing. Computer A must run sshd and Server B must have sshfs installed.",
+                    )
                   : filesSide === "A"
-                    ? "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。B 通过 SSHFS 挂载 A 的工作区，两侧看到同一份文件，无需同步。"
-                    : "工作区文件直接放在服务器 B 上，命令也在 B 上执行；不再同步回本地，也没有电脑 A 的工具。"}
-              {envAllow === "A" && !supportsOnlyA ? "（当前 Harness 不支持仅 A 环境）" : ""}
+                    ? t(
+                        "Shared environment: Harness can use B's native tools and the acp_remote_a tools to run commands and read/write files on A. B mounts A's workspace via SSHFS, so both sides see the same files without syncing.",
+                      )
+                    : t(
+                        "Workspace files live directly on Server B and commands run on B; nothing is synced back locally, and Computer A's tools are unavailable.",
+                      )}
+              {envAllow === "A" && !supportsOnlyA
+                ? t("(The current Harness does not support the A-only environment)")
+                : ""}
             </div>
           </div>
         </>
@@ -402,7 +440,11 @@ export function NewConversationModal({
 
       <div className="field">
         <div className="field-label">
-          {local ? "工作区目录" : filesSide === "A" ? "本地工作区" : "服务器 B 上的工作区路径"}
+          {local
+            ? t("Workspace Directory")
+            : filesSide === "A"
+              ? t("Local Workspace")
+              : t("Workspace path on Server B")}
         </div>
         {local || filesSide === "A" ? (
           <>
@@ -418,7 +460,7 @@ export function NewConversationModal({
                   </div>
                 </div>
                 <button className="btn sm" onClick={() => void pick()} disabled={creating}>
-                  更换
+                  {t("Change")}
                 </button>
               </div>
             ) : (
@@ -428,34 +470,45 @@ export function NewConversationModal({
                 </span>
                 <div className="workspace-info">
                   <div className="workspace-title" style={{ color: "var(--muted-foreground)", fontWeight: 500 }}>
-                    还没有选择工作区目录
+                    {t("No workspace directory selected yet")}
                   </div>
                 </div>
                 <button className="btn sm" onClick={() => void pick()} disabled={creating}>
-                  选择目录
+                  {t("Choose Directory")}
                 </button>
               </div>
             )}
             <div className="field-hint">
               {local
-                ? "Harness 直接在这个目录里运行，文件只有一份，不复制、不挂载、不同步。"
+                ? t(
+                    "Harness runs directly in this directory; there is only one copy of the files — no copying, mounting, or syncing.",
+                  )
                 : envAllow === "A"
-                  ? "文件直接留在电脑 A 上，不需要同步。"
-                  : `服务器 B 会把这个目录挂载到 ${connection.info?.home || "~"}/.acp-remote/workspaces/<会话 id>（SSHFS 经反向隧道），文件只保存在你的电脑上。首次使用会在 ~/.ssh/authorized_keys 追加一把只允许 SFTP 的公钥。`}
+                  ? t("Files stay on Computer A; no syncing is needed.")
+                  : t(
+                      "Server B mounts this directory at {home}/.acp-remote/workspaces/<conversation id> (SSHFS over a reverse tunnel); files are stored only on your computer. On first use, an SFTP-only public key is appended to ~/.ssh/authorized_keys.",
+                      { home: connection.info?.home || "~" },
+                    )}
             </div>
           </>
         ) : (
           <>
             <input
               className="input mono"
-              aria-label="服务器 B 上的工作区路径"
+              aria-label={t("Workspace path on Server B")}
               value={remoteWorkspace}
               onChange={(event) => setRemoteWorkspace(event.target.value)}
-              placeholder={`留空则自动创建 ${connection.info?.home || "~"}/.acp-remote/workspaces/…`}
+              placeholder={t(
+                "Leave empty to create {home}/.acp-remote/workspaces/… automatically",
+                { home: connection.info?.home || "~" },
+              )}
               disabled={creating}
             />
             <div className="field-hint">
-              文件只保存在服务器 B 上（默认在 {connection.info?.home || "~"}/.acp-remote/workspaces/&lt;会话 id&gt;，也可以是已存在的绝对路径）；本地不会保留副本。
+              {t(
+                "Files are stored only on Server B (by default in {home}/.acp-remote/workspaces/<conversation id>, or an existing absolute path); no local copy is kept.",
+                { home: connection.info?.home || "~" },
+              )}
             </div>
           </>
         )}
@@ -463,14 +516,21 @@ export function NewConversationModal({
 
       <div className="field">
         <label className="field-label" htmlFor="new-chat-title">
-          会话标题 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>（可选）</span>
+          {t("Conversation Title")}{" "}
+          <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
+            {t("(Optional)")}
+          </span>
         </label>
         <input
           id="new-chat-title"
           className="input"
           value={title}
           onChange={(event) => setTitle(event.target.value)}
-          placeholder={(local || filesSide === "A") && workspace ? baseName(workspace) : "默认使用工作区目录名"}
+          placeholder={
+            (local || filesSide === "A") && workspace
+              ? baseName(workspace)
+              : t("Defaults to the workspace directory name")
+          }
           disabled={creating}
           onKeyDown={(event) => {
             if (event.key === "Enter") void submit();
