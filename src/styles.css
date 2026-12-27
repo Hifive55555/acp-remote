@@ -197,8 +197,7 @@ textarea {
   gap: 4px;
   flex: none;
 }
-.sidebar-collapse-btn,
-.sidebar-switch-btn {
+.sidebar-collapse-btn {
   width: 26px;
   height: 26px;
   flex: none;
@@ -218,10 +217,24 @@ textarea {
   padding: 12px 0;
   visibility: hidden;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease, visibility 0s linear 0.18s;
+}
+.sidebar-rail-top,
+.sidebar-rail-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.sidebar-rail-bottom {
+  margin-top: auto;
 }
 .sidebar.collapsed .sidebar-rail {
   visibility: visible;
   pointer-events: auto;
+  opacity: 1;
+  transition: opacity 0.18s ease, visibility 0s linear 0s;
 }
 .sidebar-panel {
   position: absolute;
@@ -232,24 +245,44 @@ textarea {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  opacity: 1;
+  transition: opacity 0.18s ease;
 }
 .sidebar.collapsed .sidebar-panel {
   visibility: hidden;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease, visibility 0s linear 0.18s;
 }
 .app-shell.narrow .sidebar {
   flex: none;
-  transition: none;
 }
-.app-shell.show-left .sidebar {
-  border-right: 0;
-}
+.app-shell.show-left .sidebar,
 .app-shell.show-right .sidebar {
-  display: none;
+  border-right: 0;
 }
 .sidebar-expand-btn {
   width: 32px;
   height: 32px;
+}
+.sidebar-rail-settings {
+  position: relative;
+}
+.sidebar-rail-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--info) 15%, var(--card));
+  color: var(--info);
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .sidebar-rail-mark {
   width: 28px;
@@ -694,6 +727,49 @@ textarea {
   border-color: var(--border-strong);
 }
 
+.sidebar-search {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  margin: 0 12px 8px;
+}
+.sidebar-search > svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.sidebar-search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.sidebar-search-input:focus {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+.sidebar-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+.sidebar-search .icon-btn {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+}
+
 .chat-list {
   flex: 1;
   overflow-y: auto;
@@ -748,6 +824,9 @@ textarea {
 }
 .tone-violet {
   background: oklch(0.56 0.17 295);
+}
+.tone-banana {
+  background: oklch(0.84 0.17 96);
 }
 .tone-gray {
   background: oklch(0.5 0 0);
@@ -1032,10 +1111,10 @@ textarea {
   font-weight: 550;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: color 0.12s ease;
 }
 .ws-group-more:hover {
-  background: var(--sidebar-accent);
+  background: transparent;
   color: var(--foreground);
 }
 .ws-group-badges {
@@ -1101,21 +1180,25 @@ textarea {
 .main {
   flex: 1;
   /* Keep the conversation column readable instead of letting flex squeeze it. */
-  min-width: 560px;
+  min-width: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--background);
+}
+@media (min-width: 1024px) {
+  .main {
+    min-width: 560px;
+  }
 }
 .app-shell.narrow .main {
   min-width: 0;
 }
 .app-shell.show-left .main,
 .app-shell.show-right .main {
-  /* Keep the conversation mounted and at its previous width. */
-  position: absolute;
-  inset: 0 0 0 48px;
-  visibility: hidden;
+  /* Let the conversation column shrink smoothly while the sidebar animates. */
+  min-width: 0;
+  overflow: hidden;
 }
 @media (max-width: 520px) {
   .app-shell.narrow .main-header {
@@ -1512,6 +1595,82 @@ textarea {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: calc(13.5px * var(--ui-font-scale, 1));
+}
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+.message-attachment-thumb {
+  display: block;
+  max-width: min(240px, 100%);
+  max-height: 180px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  line-height: 0;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.message-attachment-thumb:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.message-attachment-thumb img {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.message-attachment-thumb.loading {
+  width: 120px;
+  height: 80px;
+  display: grid;
+  place-items: center;
+  cursor: default;
+  line-height: 1;
+}
+.message-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.message-attachment-chip:hover {
+  background: var(--accent);
+  border-color: var(--border-strong);
+}
+.message-attachment-chip svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.message-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+.message-attachment-size {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
 }
 .msg.system .sys-text {
   font-size: calc(12px * var(--ui-font-scale, 1));
@@ -4433,10 +4592,6 @@ body.preview-tree-resizing {
 }
 .app-shell.narrow .preview-shell {
   background: var(--background);
-  transition: none;
-}
-.app-shell.narrow .preview-shell.collapsed {
-  display: none;
 }
 .preview-loading {
   display: grid;
@@ -4531,6 +4686,81 @@ body.preview-tree-resizing {
   width: 26px;
   height: 26px;
   border-radius: 7px;
+}
+.preview-tabbar {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px 8px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: var(--muted);
+  scrollbar-width: thin;
+}
+.preview-tabbar::-webkit-scrollbar {
+  height: 4px;
+}
+.preview-tab {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 200px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 0;
+  border: none;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.preview-tab:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.preview-tab.active {
+  background: var(--background);
+  color: var(--foreground);
+}
+.preview-tab-menu {
+  min-width: 170px;
+}
+.preview-tab-main {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 4px 0 9px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  text-align: left;
+}
+.preview-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview-tab-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+.preview-tab-close:hover {
+  background: var(--accent);
+  opacity: 1;
 }
 .preview-tree-toggle.active {
   background: var(--accent);
@@ -4847,6 +5077,38 @@ body.preview-tree-resizing {
   height: auto;
   border-radius: 8px;
 }
+.preview-image-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+  background: var(--muted);
+}
+.preview-image {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+}
+.preview-audio-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.preview-audio {
+  width: min(420px, 100%);
+}
 
 /* Code preview ------------------------------------------------------------- */
 .code-scroll {
@@ -5029,13 +5291,6 @@ body.preview-tree-resizing {
   min-height: 0;
 }
 
-/* Streamed assistant text renders as plain pre-wrapped text until the turn
-   ends, then switches to the Markdown block (same text, same container). */
-.markdown.markdown-streaming {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .scroll-bottom-btn {
   position: absolute;
   right: 20px;
@@ -5074,6 +5329,7 @@ body.preview-tree-resizing {
 .conversation-metrics {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 3px 16px;
   padding-inline: 2px;
   color: var(--muted-foreground);

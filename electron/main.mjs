@@ -39,6 +39,7 @@ import {
   validateConversationHistoryOptions,
   validateWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateMessageAttachmentPayload,
   validateDraftPayload,
 } from "./lib/ipc-input.mjs";
 
@@ -124,7 +125,7 @@ function createWindow() {
     width: 1320,
     height: 880,
     // Narrow windows show the conversation or one full-width sidebar.
-    minWidth: 400,
+    minWidth: 320,
     minHeight: 640,
     show: false,
     title: "ACP Remote",
@@ -231,6 +232,17 @@ function registerIpc() {
   handle("workspace:read", (payload) => {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);
     return controller.readWorkspaceFile(conversationId, path);
+  });
+  handle("workspace:reveal", async (payload) => {
+    const { conversationId, path } = validateWorkspaceReadPayload(payload);
+    const result = await controller.resolveWorkspaceFileForReveal(conversationId, path);
+    if (!result.ok || !result.path) return result;
+    shell.showItemInFolder(result.path);
+    return { ok: true };
+  });
+  handle("message:readAttachment", (payload) => {
+    const { conversationId, attachmentId } = validateMessageAttachmentPayload(payload);
+    return controller.readMessageAttachment(conversationId, attachmentId);
   });
   handle("conversation:switchHost", (payload) => {
     const { conversationId, profileId } = validateSwitchHostPayload(payload);

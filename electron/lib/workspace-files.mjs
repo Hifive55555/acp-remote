@@ -9,6 +9,20 @@ import { t } from "./i18n.mjs";
 
 export const WORKSPACE_TEXT_PREVIEW_LIMIT = 4 * 1024 * 1024;
 export const WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
+export const WORKSPACE_IMAGE_PREVIEW_LIMIT = 25 * 1024 * 1024;
+
+/** Previewable image extensions mapped to the MIME type sent to the renderer. */
+export const WORKSPACE_IMAGE_MIME_TYPES = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+};
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
@@ -177,6 +191,26 @@ export async function readWorkspaceEntry(root, relativePath) {
         base64: buffer.toString("base64"),
       };
     }
+    const imageMimeType = WORKSPACE_IMAGE_MIME_TYPES[extension];
+    if (imageMimeType) {
+      if (info.size > WORKSPACE_IMAGE_PREVIEW_LIMIT) {
+        throw new Error(
+          t("Image file too large ({size}); only files up to {limit} can be previewed", {
+            size: formatSize(info.size),
+            limit: formatSize(WORKSPACE_IMAGE_PREVIEW_LIMIT),
+          }),
+        );
+      }
+      const buffer = await readFile(realTarget);
+      return {
+        kind: "image",
+        name,
+        path,
+        size: buffer.length,
+        mimeType: imageMimeType,
+        base64: buffer.toString("base64"),
+      };
+    }
     if (info.size > WORKSPACE_TEXT_PREVIEW_LIMIT) {
       throw new Error(
         t("File too large ({size}); only text files up to {limit} can be previewed", {
@@ -192,6 +226,31 @@ export async function readWorkspaceEntry(root, relativePath) {
     let text = buffer.toString("utf8");
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     return { kind: "text", name, path, size: buffer.length, text };
+  } catch (error) {
+    throw toFriendlyError(error);
+  }
+}
+
+/**
+ * Resolve one existing workspace file to its real absolute path so the main
+ * process can reveal it in the local file manager. The path stays confined to
+ * the workspace (including symlink targets).
+ */
+export async function resolveWorkspaceFilePath(root, relativePath) {
+  try {
+    const requested = normalizeRelativePath(relativePath);
+    if (!requested) throw new Error(t("Missing file path"));
+    const { realTarget } = await resolveRealWorkspacePath(root, requested, {
+      allowRoot: false,
+    });
+    let info;
+    try {
+      info = await stat(realTarget);
+    } catch (error) {
+      throw toFriendlyError(error);
+    }
+    if (!info.isFile()) throw new Error(t("Path is not a file"));
+    return realTarget;
   } catch (error) {
     throw toFriendlyError(error);
   }

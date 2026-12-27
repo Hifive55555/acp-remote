@@ -8,6 +8,7 @@ import type {
   ConversationMessageEvent,
   CreateConversationOptions,
   Message,
+  MessageAttachment,
   ServerProfile,
 } from "./lib/types";
 import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
@@ -180,13 +181,20 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     path: string;
     token: number;
   } | null>(null);
+  const [previewAttachmentRequest, setPreviewAttachmentRequest] = useState<{
+    conversationId: string;
+    attachment: MessageAttachment;
+    token: number;
+  } | null>(null);
   const previewRequestSeq = useRef(0);
+  const attachmentRequestSeq = useRef(0);
   const [leftOpen, setLeftOpen] = useState(
     () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
   );
   const [sidebarFocus, setSidebarFocus] = useState<SidebarFocus>(() =>
     localStorage.getItem("acp-remote-sidebar-focus") === "right" ? "right" : "left",
   );
+  const [sidebarSearchToken, setSidebarSearchToken] = useState(0);
   const [rightWidth, setRightWidth] = useState(() => {
     const saved = Number(localStorage.getItem("acp-remote-preview-width"));
     return Number.isFinite(saved) && saved > 0 ? saved : PREVIEW_DEFAULT_WIDTH;
@@ -195,6 +203,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   const [fullscreenSidebar, setFullscreenSidebar] = useState<FullscreenSidebar>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previousFullscreenSidebar = useRef<FullscreenSidebar>(null);
+  const skipSidebarFocusRef = useRef(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -535,6 +544,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     setPreviewFileRequest((current) =>
       current && current.conversationId !== effectiveSelectedId ? null : current,
     );
+    setPreviewAttachmentRequest((current) =>
+      current && current.conversationId !== effectiveSelectedId ? null : current,
+    );
   }, [effectiveSelectedId]);
 
   useEffect(() => {
@@ -820,6 +832,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     const previous = previousFullscreenSidebar.current;
     previousFullscreenSidebar.current = activeSidebar;
     if (!layout.narrow || previous === activeSidebar) return;
+    if (skipSidebarFocusRef.current) {
+      skipSidebarFocusRef.current = false;
+      return;
+    }
     const shell = shellRef.current;
     const selector = activeSidebar === "left"
       ? ".sidebar-collapse-btn"
@@ -853,6 +869,18 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     }
   }, [layout.leftCollapsed, layout.narrow]);
 
+  const openSidebarSearch = useCallback(() => {
+    if (layout.narrow) {
+      // The search field owns focus once the sidebar opens.
+      if (layout.fullscreenSidebar !== "left") skipSidebarFocusRef.current = true;
+      setFullscreenSidebar("left");
+    } else {
+      setSidebarFocus("left");
+      setLeftOpen(true);
+    }
+    setSidebarSearchToken((token) => token + 1);
+  }, [layout.narrow, layout.fullscreenSidebar]);
+
   const togglePreview = useCallback(() => {
     if (layout.narrow) {
       setFullscreenSidebar((current) => current === "right" ? null : "right");
@@ -873,6 +901,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
 
   const clearPreviewFileRequest = useCallback(() => {
     setPreviewFileRequest(null);
+  }, []);
+
+  const clearPreviewAttachmentRequest = useCallback(() => {
+    setPreviewAttachmentRequest(null);
   }, []);
 
   const openWorkspaceLink = useCallback(
@@ -896,6 +928,29 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         conversationId,
         path: target,
         token: previewRequestSeq.current,
+      });
+      if (layout.narrow) setFullscreenSidebar("right");
+      else {
+        setSidebarFocus("right");
+        setPreviewOpen(true);
+      }
+    },
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, showToast],
+  );
+
+  const openAttachment = useCallback(
+    (attachment: MessageAttachment) => {
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      if (!layout.rightAvailable) {
+        showToast(t("The window is too narrow to open the file preview."), true);
+        return;
+      }
+      attachmentRequestSeq.current += 1;
+      setPreviewAttachmentRequest({
+        conversationId,
+        attachment,
+        token: attachmentRequestSeq.current,
       });
       if (layout.narrow) setFullscreenSidebar("right");
       else {
@@ -958,11 +1013,12 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         onToast={showToast}
         width={layout.leftWidth}
         panelWidth={layout.leftPanelWidth}
-        onOpenPreview={activeSidebar === "left" && layout.rightAvailable ? togglePreview : undefined}
         collapsed={layout.leftCollapsed}
         autoCollapsed={layout.leftAutoCollapsed}
         expandable={layout.leftExpandable}
         onToggle={toggleLeftSidebar}
+        onSearch={openSidebarSearch}
+        searchFocusToken={sidebarSearchToken}
         pluginUpdateCount={pluginUpdateCount}
       />
 
@@ -996,6 +1052,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
               previewOpen={layout.rightVisible}
               previewAvailable={layout.rightAvailable}
               onTogglePreview={togglePreview}
+              onOpenAttachment={openAttachment}
             />
           ) : (
             <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
@@ -1014,7 +1071,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         )}
       </main>
 
-      {selected && (previewOpen || layout.rightVisible || previewMountedId === selected.id) ? (
+      {selected ? (
         <div
           className={`preview-shell ${layout.rightVisible ? "open" : "collapsed"}`}
           style={{ width: layout.rightVisible ? layout.rightWidth : 0 }}
@@ -1022,25 +1079,37 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
           inert={!layout.rightVisible}
           tabIndex={activeSidebar === "right" ? -1 : undefined}
         >
-          <Suspense fallback={<div className="preview-loading"><Spinner size={20} /></div>}>
-            <PreviewSidebar
-              key={selected.id}
-              conversation={selected}
-              api={api}
-              width={layout.rightWidth}
-              maxWidth={layout.rightMaxWidth}
-              onWidthChange={setRightWidth}
-              onClose={collapsePreview}
-              fullscreen={activeSidebar === "right"}
-              onOpenLeft={activeSidebar === "right" ? toggleLeftSidebar : undefined}
-              openFileRequest={
-                previewFileRequest && previewFileRequest.conversationId === selected.id
-                  ? { path: previewFileRequest.path, token: previewFileRequest.token }
-                  : null
-              }
-              onOpenFileRequestHandled={clearPreviewFileRequest}
-            />
-          </Suspense>
+          {previewOpen || layout.rightVisible || previewMountedId === selected.id ? (
+            <Suspense fallback={<div className="preview-loading"><Spinner size={20} /></div>}>
+              <PreviewSidebar
+                key={selected.id}
+                conversation={selected}
+                api={api}
+                width={layout.rightWidth}
+                maxWidth={layout.rightMaxWidth}
+                onWidthChange={setRightWidth}
+                onClose={collapsePreview}
+                fullscreen={activeSidebar === "right"}
+                openFileRequest={
+                  previewFileRequest && previewFileRequest.conversationId === selected.id
+                    ? { path: previewFileRequest.path, token: previewFileRequest.token }
+                    : null
+                }
+                onOpenFileRequestHandled={clearPreviewFileRequest}
+                openAttachmentRequest={
+                  previewAttachmentRequest &&
+                  previewAttachmentRequest.conversationId === selected.id
+                    ? {
+                        attachment: previewAttachmentRequest.attachment,
+                        token: previewAttachmentRequest.token,
+                      }
+                    : null
+                }
+                onOpenAttachmentRequestHandled={clearPreviewAttachmentRequest}
+                onToast={showToast}
+              />
+            </Suspense>
+          ) : null}
         </div>
       ) : null}
 

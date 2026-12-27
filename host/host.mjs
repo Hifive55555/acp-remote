@@ -224,6 +224,8 @@ const ZH_CN = {
   "Previewing this file type is not supported": "不支持预览此类型的文件",
   "PDF file is too large ({size}); only files up to {limit} can be previewed":
     "PDF 文件过大（{size}），仅支持预览不超过 {limit} 的文件",
+  "Image file is too large ({size}); only files up to {limit} can be previewed":
+    "图片文件过大（{size}），仅支持预览不超过 {limit} 的文件",
   "File is too large ({size}); only text files up to {limit} can be previewed":
     "文件过大（{size}），仅支持预览不超过 {limit} 的文本文件",
 
@@ -319,6 +321,18 @@ export const HOST_WORKSPACE_ROOT = () => join(homedir(), ".acp-remote", "workspa
 
 const HOST_WORKSPACE_TEXT_PREVIEW_LIMIT = 4 * 1024 * 1024;
 const HOST_WORKSPACE_PDF_PREVIEW_LIMIT = 25 * 1024 * 1024;
+const HOST_WORKSPACE_IMAGE_PREVIEW_LIMIT = 25 * 1024 * 1024;
+const HOST_WORKSPACE_IMAGE_MIME_TYPES = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".avif": "image/avif",
+  ".svg": "image/svg+xml",
+};
 
 const log = (...parts) => {
   try {
@@ -3004,7 +3018,7 @@ export async function listHostWorkspace(params = {}) {
   }
 }
 
-/** Read one workspace file on the server for preview (PDF bytes or text). */
+/** Read one workspace file on the server for preview (PDF/image bytes or text). */
 export async function readHostWorkspace(params = {}) {
   try {
     const { resolvedRoot, target, realTarget } = await hostRealWorkspacePath(
@@ -3041,6 +3055,27 @@ export async function readHostWorkspace(params = {}) {
         path,
         size: buffer.length,
         mimeType: "application/pdf",
+        base64: buffer.toString("base64"),
+      };
+    }
+    const imageMimeType = HOST_WORKSPACE_IMAGE_MIME_TYPES[extname(name).toLowerCase()];
+    if (imageMimeType) {
+      if (info.size > HOST_WORKSPACE_IMAGE_PREVIEW_LIMIT) {
+        throw acpError(
+          "E2BIG",
+          t("Image file is too large ({size}); only files up to {limit} can be previewed", {
+            size: formatHostSize(info.size),
+            limit: formatHostSize(HOST_WORKSPACE_IMAGE_PREVIEW_LIMIT),
+          }),
+        );
+      }
+      const buffer = await readFileAsync(realTarget);
+      return {
+        kind: "image",
+        name,
+        path,
+        size: buffer.length,
+        mimeType: imageMimeType,
         base64: buffer.toString("base64"),
       };
     }

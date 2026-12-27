@@ -131,6 +131,21 @@ test("composer: commands, history and attachments cross the real local Host boun
   const log = readFileSync(controller.conversationLogPath(created.id), "utf8");
   assert.match(log, /文件\.txt/);
   assert.ok(!log.includes(data) && !log.includes("secret-text"));
+  const attachedUser = conv.messages.find(
+    (message) => message.role === "user" && message.attachments?.some((item) => item.name === "icon.png"),
+  );
+  assert.ok(attachedUser, "the user message keeps attachment metadata");
+  const imageAttachment = attachedUser.attachments.find((item) => item.name === "icon.png");
+  const imagePreview = await controller.readMessageAttachment(created.id, imageAttachment.id);
+  assert.equal(imagePreview.ok, true, imagePreview.error);
+  assert.equal(imagePreview.file.kind, "image");
+  assert.equal(imagePreview.file.mimeType, "image/png");
+  assert.equal(imagePreview.file.base64, data);
+  const fileAttachment = attachedUser.attachments.find((item) => item.name === "文件.txt");
+  const textPreview = await controller.readMessageAttachment(created.id, fileAttachment.id);
+  assert.equal(textPreview.ok, true, textPreview.error);
+  assert.equal(textPreview.file.kind, "text");
+  assert.equal(textPreview.file.text, "secret-text");
   conv.agentInfo = { name: "deepseek-harness-acp" };
   const count = conv.messages.length;
   for (const text of ["/compact", "/goal 测试"]) {

@@ -35,7 +35,11 @@ export function envLabel(envAllow?: "A" | "B" | "AB"): string {
 }
 
 export function harnessTone(kind: string): string {
-  switch (kind) {
+  const normalized = String(kind || "").toLowerCase();
+  if (normalized === "smartrouter" || normalized.startsWith("smartrouter-")) {
+    return "tone-banana";
+  }
+  switch (normalized) {
     case "dsh":
       return "tone-blue";
     case "codex":
@@ -244,6 +248,33 @@ export function groupConversationsByWorkspace(
     group.conversations.push(conv);
   }
   return sortWorkspaceGroups(groups);
+}
+
+/**
+ * Filter the sidebar's conversation list by a user-entered query. Matching is
+ * case-insensitive and every whitespace-separated term must appear in the
+ * title, workspace path/name, host, or Harness label.
+ */
+export function filterConversationsByQuery(
+  conversations: Conversation[],
+  query: string,
+): Conversation[] {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return conversations;
+  return conversations.filter((conv) => {
+    const workspacePath = conv.local ? conv.workspaceLocal || "" : filesPathOf(conv);
+    const haystack = [
+      conv.title,
+      workspacePath,
+      baseName(workspacePath),
+      conv.hostName,
+      conv.harnessLabel,
+      conv.harnessKind,
+    ]
+      .join("\n")
+      .toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
 }
 
 /**

@@ -40,6 +40,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("workspace:list", { conversationId, path }),
   readWorkspaceFile: (conversationId, path) =>
     ipcRenderer.invoke("workspace:read", { conversationId, path }),
+  revealWorkspaceFile: (conversationId, path) =>
+    ipcRenderer.invoke("workspace:reveal", { conversationId, path }),
+  readMessageAttachment: (conversationId, attachmentId) =>
+    ipcRenderer.invoke("message:readAttachment", { conversationId, attachmentId }),
   setPluginEnabled: (pluginId, enabled) =>
     ipcRenderer.invoke("plugin:setEnabled", { pluginId, enabled }),
   reloadPlugins: () => ipcRenderer.invoke("plugin:reload"),

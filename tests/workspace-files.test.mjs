@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   listWorkspaceDirectory,
   readWorkspaceEntry,
+  resolveWorkspaceFilePath,
 } from "../electron/lib/workspace-files.mjs";
 import { listHostWorkspace, readHostWorkspace } from "../host/host.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
@@ -22,6 +23,13 @@ async function makeWorkspace() {
   await writeFile(join(root, "README.md"), "# Demo\n");
   await writeFile(join(root, "src", "main.ts"), "export const answer = 42;\n");
   await writeFile(join(root, "docs", "blank.pdf"), "%PDF-1.4\n");
+  await writeFile(
+    join(root, "docs", "pixel.png"),
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    ),
+  );
   await writeFile(join(root, "blob.bin"), Buffer.from([0, 1, 2, 3]));
   return root;
 }
@@ -64,6 +72,14 @@ test("workspace files: previews text, PDF bytes and binary metadata", async (t) 
   assert.equal(pdf.mimeType, "application/pdf");
   assert.equal(Buffer.from(pdf.base64, "base64").toString("utf8"), "%PDF-1.4\n");
 
+  const image = await readWorkspaceEntry(root, "docs/pixel.png");
+  assert.equal(image.kind, "image");
+  assert.equal(image.mimeType, "image/png");
+  assert.equal(
+    Buffer.from(image.base64, "base64").toString("base64"),
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  );
+
   const binary = await readWorkspaceEntry(root, "blob.bin");
   assert.equal(binary.kind, "binary");
   assert.equal(binary.size, 4);
@@ -87,6 +103,11 @@ test("workspace files: rejects traversal, absolute escapes and symlink escapes",
   await assert.rejects(() => readWorkspaceEntry(root, "src"), /目录/);
   await assert.rejects(() => readWorkspaceEntry(root, ""), /缺少文件路径/);
   await assert.rejects(() => listWorkspaceDirectory(root, "missing"), /不存在/);
+  const resolved = await resolveWorkspaceFilePath(root, "README.md");
+  assert.ok(resolved.endsWith("/README.md"));
+  await assert.rejects(() => resolveWorkspaceFilePath(root, "escape.txt"), /符号链接/);
+  await assert.rejects(() => resolveWorkspaceFilePath(root, "../secret.txt"), /超出工作区范围/);
+  await assert.rejects(() => resolveWorkspaceFilePath(root, "src"), /不是文件/);
 });
 
 test("host workspace preview: lists, reads and blocks escapes", async (t) => {
@@ -108,6 +129,11 @@ test("host workspace preview: lists, reads and blocks escapes", async (t) => {
   const pdf = await readHostWorkspace({ root, path: "docs/blank.pdf" });
   assert.equal(pdf.kind, "pdf");
   assert.equal(Buffer.from(pdf.base64, "base64").toString("utf8"), "%PDF-1.4\n");
+
+  const image = await readHostWorkspace({ root, path: "docs/pixel.png" });
+  assert.equal(image.kind, "image");
+  assert.equal(image.mimeType, "image/png");
+  assert.ok(image.base64.length > 0);
 
   const binary = await readHostWorkspace({ root, path: "blob.bin" });
   assert.equal(binary.kind, "binary");
@@ -206,6 +232,16 @@ test("controller workspace preview: reads local files and explains offline remot
   const offlineRead = await controller.readWorkspaceFile("ws-remote", "README.md");
   assert.equal(offlineRead.ok, false);
   assert.match(offlineRead.error, /服务器当前未连接/);
+
+  const revealed = await controller.resolveWorkspaceFileForReveal("ws-local", "README.md");
+  assert.equal(revealed.ok, true);
+  assert.ok(revealed.path.endsWith("/README.md"));
+  const revealedEscape = await controller.resolveWorkspaceFileForReveal("ws-local", "../secret.txt");
+  assert.equal(revealedEscape.ok, false);
+  assert.match(revealedEscape.error, /超出工作区范围/);
+  const revealedRemote = await controller.resolveWorkspaceFileForReveal("ws-remote", "README.md");
+  assert.equal(revealedRemote.ok, false);
+  assert.match(revealedRemote.error, /服务器当前未连接/);
 });
 
 test("host process answers workspace.list and workspace.read requests", async (t) => {

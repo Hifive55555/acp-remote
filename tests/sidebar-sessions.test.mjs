@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import {
   WORKSPACE_SESSION_AUTO_MAX,
   WORKSPACE_SESSION_PAGE_SIZE,
+  filterConversationsByQuery,
   groupConversationsByWorkspace,
   groupSharedConversations,
+  harnessTone,
   workspaceSessionWatermark,
 } from "../src/lib/format.ts";
 
@@ -93,6 +95,72 @@ test("sidebar sessions: workspace groups carry the host and file side for the ad
   );
   assert.equal(local[0].profileId, "local");
   assert.equal(local[0].filesSide, "A");
+});
+
+test("sidebar search: filters conversations by title, workspace, host, and Harness", () => {
+  const items = [
+    conversation("alpha", {
+      title: "Fix login bug",
+      hostName: "devbox",
+      harnessLabel: "DSH · 1.0",
+      harnessKind: "dsh",
+    }),
+    conversation("beta", {
+      title: "Polish sidebar",
+      workspaceLocal: "/home/me/design",
+      hostName: "studio",
+      harnessLabel: "Codex",
+      harnessKind: "codex",
+    }),
+    conversation("gamma", {
+      title: "Deploy notes",
+      workspaceLocal: "/srv/ops",
+      harnessLabel: "Claude",
+      harnessKind: "claude",
+    }),
+  ];
+
+  assert.deepEqual(
+    filterConversationsByQuery(items, "").map((conv) => conv.id),
+    ["alpha", "beta", "gamma"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "  ").map((conv) => conv.id),
+    ["alpha", "beta", "gamma"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "LOGIN").map((conv) => conv.id),
+    ["alpha"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "design").map((conv) => conv.id),
+    ["beta"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "studio").map((conv) => conv.id),
+    ["beta"],
+  );
+  assert.deepEqual(
+    filterConversationsByQuery(items, "claude").map((conv) => conv.id),
+    ["gamma"],
+  );
+  // Every whitespace-separated term must match.
+  assert.deepEqual(
+    filterConversationsByQuery(items, "sidebar design").map((conv) => conv.id),
+    ["beta"],
+  );
+  assert.deepEqual(filterConversationsByQuery(items, "sidebar login"), []);
+});
+
+test("sidebar sessions: SmartRouter harnesses use the banana tone", () => {
+  assert.equal(harnessTone("smartrouter"), "tone-banana");
+  assert.equal(harnessTone("smartrouter-conn-1"), "tone-banana");
+  assert.equal(harnessTone("SmartRouter-conn-1"), "tone-banana");
+  assert.equal(harnessTone("dsh"), "tone-blue");
+  assert.equal(harnessTone("codex"), "tone-green");
+  assert.equal(harnessTone("claude"), "tone-amber");
+  assert.equal(harnessTone("antigravity"), "tone-violet");
+  assert.equal(harnessTone("plugin-other"), "tone-gray");
 });
 
 const sidebarGroupings = {
