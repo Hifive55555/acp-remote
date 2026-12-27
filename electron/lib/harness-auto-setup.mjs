@@ -66,7 +66,7 @@ async function loginShellResolveMany(commands, env) {
       if (tab <= 0) continue;
       const command = body.slice(0, tab);
       const path = body.slice(tab + 1).trim();
-      if (command && path) resolved.set(command, path);
+      if (command && path.startsWith("/")) resolved.set(command, path);
     }
     if (resolved.size) return resolved;
   }
@@ -97,6 +97,7 @@ export async function findLocalCommands(commands, {
     if (!command || seen.has(command)) continue;
     seen.add(command);
     let found = resolve(command, { platform, env, cwd });
+    if (found && !isExecutableFile(found, platform, stat)) found = null;
     if (
       !found &&
       shellFallback &&
@@ -107,9 +108,7 @@ export async function findLocalCommands(commands, {
       unresolved.push(command);
       continue;
     }
-    if (found && isExecutableFile(found, platform, stat)) {
-      results.push({ command, path: found });
-    }
+    if (found) results.push({ command, path: found });
   }
   if (unresolved.length) {
     const resolved = await loginShellResolveMany(unresolved, env);
