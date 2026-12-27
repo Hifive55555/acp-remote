@@ -253,6 +253,8 @@ export default async function activate(ctx) {
 - 输入框下方显示会话轮数和工具调用次数。历史尚未加载完整时，计数带 `+`。Harness 上报上下文用量时，统计栏也会显示已用 token 和占比。
 - 「设置」→「语言」支持跟随系统、简体中文和 English。切换立即生效，聊天记录保留原语言。
 - 「设置」→「插件」的市场列表只显示尚未安装的插件，可按分类、标签和搜索词筛选；卡片显示分类徽标与可点击的标签。兼容的新版可在「已安装的插件」中直接更新。
+- 安装桌宠插件后，窗口右下角会出现可拖动的悬浮宠物；点击宠物、回合开始/完成/失败/取消都会触发对应表情与气泡。
+- 定时任务插件可从侧栏打开任务面板：支持一次性与 5 段 cron 计划，可向已有会话发送指令，或按模板会话首次新建后复用、每次新建会话；任务在 ACP Remote 运行期间执行。
 
 ## 工作区
 
@@ -339,13 +341,14 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 上面这条纵向主线之外，还有局域网对等协同 MVP（见上一节与 [docs/peer-collaboration.md](docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。
 
-应用不打包插件，Host 也不内置 Harness。独立仓库 `acp-remote-extensions` 维护插件源码与 `extension.hi55555.cn` 的静态市场。ACP Remote `0.1.0-beta.5` 对应的市场共 21 个插件。
+应用不打包插件，Host 也不内置 Harness。独立仓库 `acp-remote-extensions` 维护插件源码与 `extension.hi55555.cn` 的静态市场。ACP Remote `0.1.0-beta.6` 对应的市场共 26 个插件。
 
 - 16 个官方 Harness 插件提供 DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe 和 Factory Droid。可在「Harness 设置」中查看安装引导并按 Host 配置启动参数。
-- 过年主题色与 SmartRouter 主题可随浅色/深色模式切换。
+- 常用配色主题（Solarized、Catppuccin、Nord、Dracula、GitHub、Gruvbox、Tokyo Night、One Dark）、DSH 默认主题、Codex 默认主题、过年主题色与 SmartRouter 主题可随浅色/深色模式切换。
+- 桌宠插件提供可拖动的小橘猫，并由会话回合状态驱动表情与气泡；定时任务插件提供持久化的 Automation tasks 页面（侧栏 + 任务管理面板），计划在 ACP Remote 运行期间触发。
 - 会话自动标题、额度公社与 SmartRouter 接入。SmartRouter 0.6.0 需要 Beta.5 或更高版本，可在「新对话」表单选择项目。Linux 工作区远程控制需在项目设置中单独授权，授权范围覆盖该 Key 的所有会话。
 
-可信本地插件在独立扩展宿主运行，支持声明式设置页、插件面板、侧栏、密钥存储、Harness 与 ACP 适配器包同步及主题注册（`ctx.themes.register`）。连接方式插件化尚未实现。详见 [插件系统](docs/plugins.md) 与 [SmartRouter](docs/smartrouter.md)。
+可信本地插件在独立扩展宿主运行，支持声明式设置页、插件面板、侧栏、密钥存储、Harness 与 ACP 适配器包同步、主题注册（`ctx.themes.register`）、桌宠注册（`ctx.pets.register`）、插件持久化存储（`ctx.storage`）以及按模板创建/发送会话（`ctx.conversations.create/send`）。连接方式插件化尚未实现。详见 [插件系统](docs/plugins.md) 与 [SmartRouter](docs/smartrouter.md)。
 
 ## 文件
 
@@ -415,8 +418,8 @@ node --test tests/harness-market.test.mjs
 - 发布流程：把 `package.json` 的 `version` 改成新版本并提交，然后打同名 tag 并推送，例如：
 
   ```sh
-  git tag v0.1.0-beta.5
-  git push origin v0.1.0-beta.5
+  git tag v0.1.0-beta.6
+  git push origin v0.1.0-beta.6
   ```
 
   推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml`、带 GPG 签名的 `SHA256SUMS.txt`、AppImage `.asc` 签名、APT 仓库 tarball 和发布公钥。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）；正式版会同时生成 `stable` 和 `beta` 两个 APT 仓库，预发布版只生成 `beta`。

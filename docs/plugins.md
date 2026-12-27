@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 本文对应 ACP Remote `0.1.0-beta.5` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、按 Host 配置启动参数（§4.12）和主题插件（§4.13）。
+> 本文对应 ACP Remote `0.1.0-beta.6` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
@@ -22,8 +22,10 @@
   - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到所有已连接的 Host（本机或 SSH）——`hello` 后总是调用 `harness.sync`，不再按能力位跳过；Host 0.5.0 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）。Host 不再内置任何 Harness，也不读取 `harnesses.json`；DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe、Factory Droid 共 16 个 Harness 均由官方 Harness 插件贡献（见 §4.11）；
   - Harness 安装引导与启动设置（Host 0.6.0，见 §4.12）：命令型 Harness 插件可在 `ctx.harnesses.register` 中提供可选的 `setup` 元数据（安装文档、CLI/ACP 适配器安装组件、npm 包、手动命令）。「设置 → 插件 → 该插件 → Harness 设置」由核心统一渲染：显示目标 Host 的检测状态（命令、版本、错误）、安装说明与一键安装按钮（Host 通过 `harness.install` 用 npm 安装到 `~/.acp-remote/harness-tools/` 并前插 PATH），并允许按 Host 覆盖启动命令、附加参数与环境变量。`setup` 只留在客户端，不随 `harness.sync` 发送；
   - 主题插件：通过 `ctx.themes.register` 声明主题包，每个主题包可包含浅色/深色主题，渲染层按当前外观模式选择并只应用白名单设计变量（见 §4.13）；
+  - 桌宠插件：通过 `ctx.pets.register` 声明可拖动的悬浮桌宠，渲染层按回合状态刷新表情与气泡（见 §4.14）；
+  - 定时任务插件：插件通过 `ctx.storage` 持久化任务，并用 `ctx.conversations.create/send` 按计划创建会话或发送指令；面板表单支持 `select`（见 §4.15）；
   - 设置页的「插件」分页：已安装插件管理（启用/停用/重新加载、错误展示）、进入每个插件的设置页与插件市场安装/更新；插件面板（展示页）仍通过侧栏或弹窗打开。
-- 独立仓库 `acp-remote-extensions` 维护 21 个官方插件，包括会话自动标题（`official.session-title`）、额度公社（`official.quota-commons`）、SmartRouter（`official.smartrouter`，见 §4.10）、16 个 Harness 插件（§4.11）和两个主题插件（§4.13）。市场发布者、签名、审核等字段已预留但未启用。
+- 独立仓库 `acp-remote-extensions` 维护 26 个官方插件，包括会话自动标题（`official.session-title`）、额度公社（`official.quota-commons`）、SmartRouter（`official.smartrouter`，见 §4.10）、16 个 Harness 插件（§4.11）、主题插件（§4.13）、桌宠（§4.14）和定时任务（§4.15）。市场发布者、签名、审核等字段已预留但未启用。
 - 连接方式插件化和统一供应商管理（凭据与额度）仍在规划中。
 
 ## 2. 可以借鉴的成熟做法
@@ -116,6 +118,8 @@ export default async function activate(ctx) {
 | `ctx.conversations.rename(id, title)` | 显式动作：请求核心修改会话标题，核心负责校验和持久化 |
 | `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、宿主、工作区、插件作用域 `pluginId`/`pluginConnectionId`、是否固定工作区 `pluginWorkspacePinned`、状态等），用于插件查找已关联会话 |
 | `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
+| `ctx.conversations.create({ templateConversationId, title? })` | 按现有会话的 Host、Harness、工作区与文件/环境设置创建一个新会话，走正常创建校验并启动 Harness；返回 `{ ok, conversationId?, error? }`，用于定时任务等自动化场景 |
+| `ctx.conversations.send(conversationId, text)` | 通过正常的发送流程向已有会话发送一条用户指令；等待会话启动完成并受理提示后返回 `{ ok, turnId?, error? }`，不等待整个回合结束（回合结果仍通过插件事件观察） |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.newConversations.register({ id, title, description?, render(input), action(action, input) })` | 注册一个“新对话”来源；核心的统一“新对话”弹窗会在“创建方式”中列出它，并内嵌渲染与面板相同的声明式视图模型。来源动作返回 `conversationId` 时客户端打开对应会话。适合需要一个完整自定义面板的旧式来源；SmartRouter 0.5.0 已迁移到表单模式 |
 | `ctx.newConversations.registerForm({ id, title, description?, renderForm(input), action(action, input) })` | 注册一个**表单型**“新对话”来源。核心与 Host 会话共用同一张表单、字段校验和底部唯一主操作，`renderForm(input)` 返回 `{ description?, notices?, fields?, submit? }`，当前表单值在 `input.values` 中；`reloadOnChange` 字段变化时会重新请求表单。提交动作返回 `{ ok: true, conversationId }` 时客户端打开对应会话。旧 `register` 的 panel 模式继续保留，用于兼容未迁移来源 |
@@ -123,8 +127,10 @@ export default async function activate(ctx) {
 | `ctx.sidebar.register({ id, title, description?, render(input), action(action, input) })` | 注册一个左侧栏插件位组件；`render` 返回紧凑视图模型（标题、副标题、指标、环形仪表、进度条、提示、按钮），其 `input.context.selectedHarness` 提供当前选中会话的 Harness `{ id, kind, label }`；`action` 的 `input` 同样带 `context.selectedHarness`（见 §4.4） |
 | `ctx.connections.register({ id, title, description?, render(input), action(action, input) })` | 向左侧服务器连接栏注册组件；`render` 返回 `{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，点击条目触发 `action({ type: "select", id })` |
 | `ctx.secrets.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的密钥读写；由核心加密存储（Electron `safeStorage`，不可用时回退 0600 文件） |
+| `ctx.storage.get(key)` / `set(key, value)` / `delete(key)` | 按插件隔离的 JSON 持久化存储；key 1–120 字符、无控制字符，单插件总数据 ≤1 MiB，落盘在 `<stateDir>/plugin-data/<pluginId>.json`，不进入状态快照；返回 Promise |
 | `ctx.harnesses.register(contribution)` | 注册一个 Harness 描述符（可选带 Node ACP 适配器文件），返回取消注册函数；字段、限制、密钥映射与同步生命周期见 §4.9 |
 | `ctx.themes.register({ id, name, description?, themes })` | 注册一个主题包（可含浅色/深色主题），返回取消注册函数；字段、token 白名单与自动选择规则见 §4.13 |
+| `ctx.pets.register({ id, title, description?, render(input), action(action, input) })` | 注册一个可拖动的悬浮桌宠贡献；`render` 返回桌宠视图，`action` 处理点击互动；桌面层由核心渲染（见 §4.14） |
 
 API 版本保持 `1`；上述成员均为向后兼容的增量。
 
@@ -169,12 +175,12 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - `init`：`{ apiVersion, appVersion, plugins: [{ id, name, version, dir, main }] }`
 - `event`：`{ event, payload }`
 - `result`：插件发起的核心调用的结果
-- `request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId?, input?, action? } }`
+- `request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action" | "pet.render" | "pet.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId? / petId?, input?, action? } }`
 - `shutdown`：停用/重启
 
 宿主 → 主进程：
 
-- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, settings?, connections?, harnesses? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9；插件运行中通过 `ctx.harnesses.register` 变更时宿主会再发送 `op: "harnesses"` 更新）
+- `ready`：`{ results: [{ id, ok, error?, panels?, sidebar?, settings?, connections?, pets?, themes?, harnesses? }] }`（`harnesses` 为该插件注册的 Harness 贡献，由核心归一化校验，见 §4.9；插件运行中通过 `ctx.harnesses.register` 变更时宿主会再发送 `op: "harnesses"` 更新；`pets` 为桌宠贡献的 `{ id, title, description }` 元数据）
 - `call`：`{ id, pluginId, method, params }`
 - `log`：`{ pluginId, level, message }`
 
@@ -185,6 +191,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings`、`connections` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置/连接栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId?, input?, action? } }`。
 - 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, accent?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`gauges`、`donut`、`table`、`notice`、`form`、`list`（可带点击动作的条目）九种，`actions` 是面板顶部的操作按钮；其中 `openPanel` 可直接在同一弹窗中切到当前插件的另一个面板（例如从额度详情进入 API 密钥管理）。宿主负责渲染，插件不直接接触 DOM 或 React。面板动作与面板内表单提交返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话（设置页没有会话跳转上下文，保持原样）。
+- 面板内的 `form` 字段支持 `text`、`password`、`textarea` 与 `select`；`select` 使用 `options: [{ value, label }]`，提交值始终是字符串，必填字段在提交前由客户端校验（见 §4.15 的定时任务表单）。
 - 可视化分区：`gauges` 的每个条目是 `{ label, ratio, caption?, tone? }`，以圆环和中央百分比展示 0..1 的比例（常用于剩余额度）；`donut` 是 `{ items: [{ label, value, display?, tone? }], center? }`，按 `value` 计算并绘制占比环图与图例。`tone` 可选 `neutral | ok | warn | danger | info | violet`，缺省时使用中性色或调色板；无效比例会显示为 `—`。
 - 设置页 `render` 返回与面板相同的声明式视图模型，由「设置 → 插件 → 点击插件的设置」打开；插件配置表单应放在设置页中，面板只放展示内容。
 - 侧栏 `render` 返回：`{ title?, subtitle?, accent?, metrics?, gauges?, bars?, notice?, action?, actions?, headerActions? }`，其中 `gauges` 使用与面板相同的 `{ label, ratio, caption?, tone? }` 结构并以紧凑圆环展示；`action`/`actions` 在卡片底部渲染为按钮，可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页；`headerActions` 渲染在标题栏右侧、刷新图标左侧，支持 `icon: "info"`（信息）与 `icon: "settings"`（齿轮），同样支持 `openPanel`/`openSettings`；`accent` 是插件主题色，用于侧栏卡片标题与连接栏。
@@ -192,6 +199,8 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 侧栏 `action(action, input)` 的 `input` 也携带同一份 `context.selectedHarness`（包括 `headerActions` 与底部 `actions` 中需要宿主调用插件 `action` 的按钮；带 `openPanel`/`openSettings` 的按钮由渲染层直接打开面板/设置页，不调用插件 `action`），插件据此把动作路由到选中会话所属的 Harness/连接，而不是只跟随全局 active 状态。`input.context` 缺省时（旧内核）插件应回退到自己的 active 连接。
 - 回合结束自动刷新：渲染层监听会话运行状态，当某会话从 `running`/`starting` 转为非运行状态（回合完成/失败/取消）时，自动重新请求一次侧栏插件卡片视图；流式输出期间不逐 token 刷新。这样插件在 `turn.completed`/`turn.failed`/`turn.cancelled`/`message.completed` 后同步的历史、用量或额度能反映到卡片上，不依赖用户手动刷新或轮询。该刷新不会改变插件事件分发或视图模型的约定，旧内核没有这项增量时插件仍可用（只是需要手动刷新）。
 - 连接栏 `render` 返回：`{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，渲染在左侧服务器连接栏中；点击条目发送 `action({ type: "select", id })`，由插件切换当前连接。
+- 桌宠 `render` 返回：`{ title?, emoji?, image?, speech?, accent?, actions?: [{ id, label }], hidden? }`。`image` 只接受 `data:image/(png|jpeg|webp|gif|svg+xml);base64,...` 且限制 512 KiB；渲染层将其挂在应用窗口右下角，支持拖动、记住位置、多宠物错开、约 10 秒轮询；点击宠物触发 `action({ type: "pet", id: "pet" }, {})`，动作按钮触发 `action({ type: "action", id }, {})`。详情见 §4.14。
+- 插件发起的核心调用（`call`）新增 `storage.get/set/delete`、`conversations.create`、`conversations.send`；`conversations.create/send` 在宿主侧使用 180 秒超时，其它调用维持 30 秒。扩展宿主还会把面板/侧栏/连接栏/设置动作请求的等待时间放宽，避免插件在动作中串行建会话并发送时被超时截断。
 
 ### 4.5 设置页
 
@@ -505,9 +514,31 @@ export default function activate(ctx) {
 - 颜色值是 CSS 值（`#rgb`、`oklch(...)`、`rgb(... / ...)`、颜色混合或阴影表达式均可），最长 200 字符；校验拒绝控制字符、`;`、`{}`、`url(` 与 `expression(`。主题是纯数据，不执行插件代码，不打开任意样式表。
 - 渲染层从快照读取已启用且 active 插件的 `plugin.themes`，过滤后只把白名单 token 通过 `document.documentElement.style.setProperty("--token", value)` 写入根元素；选择保存在 localStorage 的 `acp-remote-color-theme`，键为 `<plugin id>::<theme pack id>`。切换浅色/深色时会自动切换变体，不重新下载或重启插件。
 - 宿主在 `ready` 中返回 `themes`，运行期通过 `ctx.themes.register` 的取消函数动态增删时发送 `op: "themes"`；插件管理器再次校验并写入 `plugin.themes`，随后通过状态快照通知界面。设置 → 插件卡片会显示“贡献的主题：…”。
-- 官方主题插件：`official.theme-new-year`（过年主题色，朱红/鎏金）与 `official.theme-smartrouter`（参考 SmartRouter 的暖色、低对比配色），各提供浅色与深色主题，要求 ACP Remote `>=0.1.0-beta.4`。
+- 官方主题插件：`official.theme-common`（常用配色，8 个主题包：Solarized、Catppuccin、Nord、Dracula、GitHub、Gruvbox、Tokyo Night、One Dark）、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 与 `official.theme-smartrouter`，均提供浅色与深色主题，要求 ACP Remote `>=0.1.0-beta.4`。
 
 测试：`tests/plugins.test.mjs` 覆盖主题贡献的注册、列表与无效数据导致插件加载失败；`tests/themes.test.mjs` 覆盖贡献校验、渲染层主题包收集/模式选择、token 白名单与根元素变量写入/清除。
+
+### 4.14 桌宠插件：`official.desktop-pet`
+
+桌宠通过 `ctx.pets.register({ id, title, description?, render(input), action(action, input) })` 贡献。宿主在 `ready` 中返回 `pets` 元数据，管理器把它们放进插件列表快照；渲染层只收集已启用且 active 插件的桌宠，按固定层（`z-index` 低于模态框）覆盖在窗口右下角，不占用普通布局。
+
+- `render(input)` 返回 `{ title?, emoji?, image?, speech?, accent?, actions?: [{ id, label }], hidden? }`。`image` 必须是受限的 base64 image data URL（支持 png/jpeg/webp/gif/svg+xml，整串 ≤512 KiB）；非法图片被忽略并回退到 emoji、标题首字符或通用图标。`hidden: true` 时不显示。
+- 桌宠可拖动并记住位置（localStorage 键包含插件 id 与宠物 id），多只宠物初始位置错开，窗口尺寸变化时重新约束位置。渲染层约每 10 秒刷新一次视图，也会在插件列表/状态、会话运行集合变化和互动动作完成后刷新。
+- 点击宠物发送 `{ type: "pet", id: "pet" }`；点击 `actions` 按钮发送 `{ type: "action", id }`；动作结果返回后重新请求 `render`。每个插件最多贡献 8 个桌宠。
+- 官方 `official.desktop-pet`（0.1.0，要求 `>=0.1.0-beta.6`）提供自绘的小橘猫及 5 套表情 SVG，监听 `turn.started`、`turn.completed`、`turn.failed`、`turn.cancelled`、`conversation.deleted` 切换工作/开心/难过/平静状态，并在闲置时轮换气泡；点击和“摸摸”“聊聊天”动作会在中英文界面下给出对应反馈。插件只读取自带资源，不联网、不写文件。
+
+测试：`tests/plugins.test.mjs` 覆盖桌宠贡献校验、元数据、render/action 转发与停用清理；`tests/pet-ui.test.mjs` 覆盖图片/视图净化、位置保存与越界约束、收集规则；扩展市场仓库的 `tests/desktop-pet.test.mjs` 覆盖插件的事件与状态机。
+
+### 4.15 定时任务插件：`official.schedule`
+
+定时任务插件把 DSH Automation tasks 的“指令 + 运行时间 + 目标会话”能力做成声明式插件。插件使用 `ctx.storage` 持久化任务，使用 `ctx.effect` 管理 10 秒调度定时器，并通过 `ctx.conversations.create/send` 走核心正常的会话创建与发送路径；因此核心仍负责 Host 连接、Harness 可用性、工作区、权限及运行状态校验。
+
+- 任务支持一次性时间与 5 段 cron（本地时区；`*`、列表、范围、步长、星期 0-7、英文月份/星期缩写；DOM 与 DOW 同时受限时按标准 OR 语义）；非法或永不命中的规则在保存时拒绝。
+- 目标三种模式：已有会话直接发送；`reuse` 首次按模板会话 `create` 后保存并复用已创建会话；`new` 每次按模板会话 `create` 新会话再发送。创建新会话时标题为任务名或“任务名 · 月-日 时:分”。
+- 任务字段、下一次运行时间、最近结果与最多 20 条运行历史持久化在插件的 `tasks` storage key；插件停用时定时器清理、任务不再执行。ACP Remote 运行期间调度；重启后一次性任务会补跑一次，周期任务只补跑最近一次错过的触发。同一任务不会重叠执行，失败写入历史后继续后续调度。
+- 界面由侧栏摘要（启用任务数、运行中数量、下次运行）和面板式任务管理组成：任务列表/选中、新建、编辑、暂停/恢复、立即运行、删除（二次确认）以及运行记录；表单使用新增的 `select` 字段从 `ctx.conversations.list()` 选择目标/模板会话。
+- 已知限制：ACP Remote 关闭期间不执行；目标 Host 未连接或目标会话正在运行时本次发送失败并记录，不排队；一次性任务失败后结束、不自动重试；cron 仅标准 5 段，不支持 `@daily` 宏、`?`、`L/W/#`。`ctx.storage` 单插件总量上限 1 MiB。
+- 官方 `official.schedule`（0.1.0，要求 `>=0.1.0-beta.6`）实现以上能力；其插件测试覆盖 cron 计算、一次性/周期补跑、三种目标模式、失败续跑、暂停/恢复/编辑/删除、存储容错与面板/侧栏流程；核心侧 `tests/plugin-schedule-core.test.mjs` 覆盖存储隔离/限制/损坏文件、`create/send` 参数与状态隔离、超时映射及表单 `select`。
 
 ## 5. 插件类型与内核边界
 
@@ -515,6 +546,8 @@ export default function activate(ctx) {
 | --- | --- | --- | --- |
 | 会话/事件插件 | 自动标题、通知、摘要、归档 | 事件订阅 + 核心动作/贡献点 | Phase 1（示例已有） |
 | 主题插件 | 配色主题包（浅色/深色、代码高亮色） | `ctx.themes.register` + 声明式 token；渲染层只应用白名单变量 | Phase 1（本分支已支持，见 §4.13） |
+| 桌宠插件 | 悬浮宠物、回合状态反馈 | `ctx.pets.register` + 声明式视图；渲染层负责悬浮、拖动与轮询 | Phase 1（本分支已支持，见 §4.14） |
+| 自动化/定时任务插件 | Automation tasks、周期指令 | `ctx.storage` + 调度 + `ctx.conversations.create/send` | Phase 1（本分支已支持，见 §4.15） |
 | 工具插件 | A 侧工具通过桥接 MCP 暴露给 Harness | 工具注册 | 后续 |
 | Connection Provider | SSH、本机、其他接入方式 | 配置 Schema + 代码提供者 | Phase 2 |
 | Workspace Provider | A 侧文件挂载、B 侧文件、同步 | 能力声明 + 代码提供者 | Phase 2 |
@@ -599,7 +632,7 @@ export default function activate(ctx) {
 ## 8. 阶段路线
 
 - **Phase 0（前置整理，未做）**：把 `Controller` 对 Host 的调用抽象成会话后端接口；整理统一事件；把连接能力声明从硬编码中抽出。
-- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、Harness 全面插件化（16 个官方 Harness 插件，§4.11）、安装引导与按 Host 配置启动参数（§4.12）、主题插件与设计 token（§4.13）、表单型新对话来源、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
+- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、Harness 全面插件化（16 个官方 Harness 插件，§4.11）、安装引导与按 Host 配置启动参数（§4.12）、主题插件与设计 token（§4.13）、桌宠（§4.14）、定时任务（§4.15）、插件持久化存储与会话创建/发送能力、表单型新对话来源、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
 - **Phase 2**：连接提供者（先 SSH 官方插件）、工具、配置 Schema 表单、声明式 UI 贡献。
 - **Phase 3**：插件市场发布/发布者/签名/审核/权限分级（索引与下载已完成，见 §11）、沙箱 UI 页面、AI 编写插件的模板与校验工具。
 - **独立线**：统一供应商管理（按 §7 确认后立项）。
@@ -612,7 +645,9 @@ export default function activate(ctx) {
 4. 如果插件要提供配置项：调用 `ctx.settings.register(...)`，把登录凭据、Key 等表单放在返回的视图模型里；面板（`ctx.panels.register`）只放展示内容。
 5. 如果插件要贡献 Harness：调用 `ctx.harnesses.register(...)`，带适配器时把入口和所有需要的文件放进插件目录并在 `adapter.files` 里列出；密钥用 `secrets` 映射，不要写进 `env`（见 §4.9）。启用后核心会把 Harness 同步到所有已连接的 Host（`hello` 后总是调用 `harness.sync`）。
 6. 如果插件要提供配色主题：调用 `ctx.themes.register(...)`，为主题包提供 `id`、`name` 与浅色/深色 `themes`（见 §4.13）；颜色用语义 token，不要写入任意 CSS 规则。
-7. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
+7. 如果需要持久化配置或按计划运行任务：用 `ctx.storage` 保存 JSON 状态，用 `ctx.effect` 清理定时器，用 `ctx.conversations.create/send` 按正常校验创建会话或发送指令（见 §4.15）；不要把任务记录写进插件目录或 `state.json`。
+8. 如果插件要提供桌宠：调用 `ctx.pets.register(...)`，在 `render` 中返回受限的视图字段（见 §4.14）；不要在插件里直接接触 DOM 或创建窗口。
+9. 在设置 → 插件中启用/重新加载，查看错误。第三方插件是受信代码，拥有扩展宿主进程的本机权限；带 Harness 的插件同步后也会在所选 Host 上执行适配器代码。
 
 ## 10. 未决问题
 
@@ -666,7 +701,7 @@ export default function activate(ctx) {
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
 - **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
-- `official.smartrouter` 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`，`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`。16 个官方 Harness 插件（`official.harness-dsh` 0.3.0，其余 15 个 0.2.0，详见 §4.11）要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
+- `official.smartrouter` 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。16 个官方 Harness 插件（`official.harness-dsh` 0.3.0，其余 15 个 0.2.0，详见 §4.11）要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 
