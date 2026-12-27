@@ -53,6 +53,7 @@ import {
   normalizeThemeContribution,
 } from "./theme-protocol.mjs";
 import { SecretStore } from "./plugin-secrets.mjs";
+import { PluginStorage } from "./plugin-storage.mjs";
 import { t } from "./i18n.mjs";
 import {
   DEFAULT_PLUGIN_MARKET_URL,
@@ -74,6 +75,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 const MAX_PENDING_EVENTS = 200;
 const HOST_READY_TIMEOUT_MS = 15000;
+const HOST_REQUEST_TIMEOUT_MS = 60000;
+// Panel/sidebar/settings actions can create or drive conversations, which may
+// wait for a slow Host session startup. Give those requests room to use the
+// longer plugin core-call budget (conversations.create/send) instead of
+// failing at the ordinary 60s request timeout.
+// A single action may create a conversation (up to ~180s) and then send a
+// prompt (up to ~180s), so leave enough room for both before the host request
+// itself is abandoned.
+const HOST_ACTION_TIMEOUT_MS = 400000;
 const CRASH_WINDOW_MS = 60000;
 const MAX_CRASHES = 3;
 
@@ -1088,6 +1098,12 @@ export class PluginManager {
       codec: secretCodec || null,
       log: (level, pluginId, message) => this.emitLog(pluginId, level, message),
     });
+    // Per-plugin JSON data for ctx.storage lives in its own directory so it is
+    // never serialized into state.json or mixed into the plugin secret store.
+    this.storage = new PluginStorage({
+      dir: join(stateDir, "plugin-data"),
+      log: (level, pluginId, message) => this.emitLog(pluginId, level, message),
+    });
     this.plugins = [];
     this.enabled = {};
     this.coreCall = null;
@@ -1442,6 +1458,18 @@ export class PluginManager {
     return true;
   }
 
+  getStorage(pluginId, key) {
+    return this.storage.get(pluginId, key);
+  }
+
+  setStorage(pluginId, key, value) {
+    return this.storage.set(pluginId, key, value);
+  }
+
+  deleteStorage(pluginId, key) {
+    return this.storage.delete(pluginId, key);
+  }
+
   /**
    * Re-validate a plugin's runtime harness contributions (used by plugins that
    * register Harnesses dynamically, e.g. SmartRouter connections).
@@ -1672,7 +1700,7 @@ export class PluginManager {
     return { env, missing };
   }
 
-  requestHost(method, payload) {
+  requestHost(method, payload, timeoutMs = HOST_REQUEST_TIMEOUT_MS) {
     if (!this.ready || !this.child?.stdin?.writable) {
       return Promise.reject(new Error(t("Plugin host is not running")));
     }
@@ -1682,7 +1710,7 @@ export class PluginManager {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);
         reject(new Error(t("Plugin request timed out")));
-      }, 60000);
+      }, timeoutMs);
       this.pendingRequests.set(id, { resolve, reject, timer });
       this.writeChild(child, { op: "request", id, method, payload });
     });
@@ -1716,12 +1744,16 @@ export class PluginManager {
     if (!plugin) return { ok: false, error: t("Plugin does not exist") };
     if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
-      const result = await this.requestHost("panel.action", {
-        pluginId,
-        panelId,
-        action: action && typeof action === "object" ? action : {},
-        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
-      });
+      const result = await this.requestHost(
+        "panel.action",
+        {
+          pluginId,
+          panelId,
+          action: action && typeof action === "object" ? action : {},
+          input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+        },
+        HOST_ACTION_TIMEOUT_MS,
+      );
       if (!result || typeof result !== "object" || Array.isArray(result)) {
         return { ok: false, error: t("Plugin returned an invalid action result") };
       }
@@ -1759,12 +1791,16 @@ export class PluginManager {
     if (!plugin) return { ok: false, error: t("Plugin does not exist") };
     if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
-      const result = await this.requestHost("sidebar.action", {
-        pluginId,
-        sidebarId,
-        action: action && typeof action === "object" ? action : {},
-        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
-      });
+      const result = await this.requestHost(
+        "sidebar.action",
+        {
+          pluginId,
+          sidebarId,
+          action: action && typeof action === "object" ? action : {},
+          input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+        },
+        HOST_ACTION_TIMEOUT_MS,
+      );
       if (!result || typeof result !== "object" || Array.isArray(result)) {
         return { ok: false, error: t("Plugin returned an invalid action result") };
       }
@@ -1827,12 +1863,16 @@ export class PluginManager {
     if (!plugin) return { ok: false, error: t("Plugin does not exist") };
     if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
-      const result = await this.requestHost("connections.action", {
-        pluginId,
-        connectionId,
-        action: action && typeof action === "object" ? action : {},
-        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
-      });
+      const result = await this.requestHost(
+        "connections.action",
+        {
+          pluginId,
+          connectionId,
+          action: action && typeof action === "object" ? action : {},
+          input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+        },
+        HOST_ACTION_TIMEOUT_MS,
+      );
       if (!result || typeof result !== "object" || Array.isArray(result)) {
         return { ok: false, error: t("Plugin returned an invalid action result") };
       }
@@ -1849,12 +1889,16 @@ export class PluginManager {
     if (!plugin) return { ok: false, error: t("Plugin does not exist") };
     if (plugin.status !== "active") return { ok: false, error: t("Plugin is not enabled or failed to load") };
     try {
-      const result = await this.requestHost("settings.action", {
-        pluginId,
-        settingsId,
-        action: action && typeof action === "object" ? action : {},
-        input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
-      });
+      const result = await this.requestHost(
+        "settings.action",
+        {
+          pluginId,
+          settingsId,
+          action: action && typeof action === "object" ? action : {},
+          input: input && typeof input === "object" && !Array.isArray(input) ? input : {},
+        },
+        HOST_ACTION_TIMEOUT_MS,
+      );
       if (!result || typeof result !== "object" || Array.isArray(result)) {
         return { ok: false, error: t("Plugin returned an invalid action result") };
       }

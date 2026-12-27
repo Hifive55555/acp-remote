@@ -8,6 +8,9 @@ import { pathToFileURL } from "node:url";
 import {
   HARNESS_ID_RE,
   PLUGIN_EVENTS,
+  isJsonValue,
+  isValidPluginStorageKey,
+  pluginCoreCallTimeout,
 } from "./plugin-protocol.mjs";
 import {
   MAX_PLUGIN_THEME_PACKS,
@@ -48,6 +51,27 @@ function isPlainObject(value) {
 
 function assignOwn(target, key, value) {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function formatStorageKey(key) {
+  let text;
+  if (typeof key === "string") text = JSON.stringify(key);
+  else {
+    try {
+      text = String(key);
+    } catch {
+      text = "<unprintable>";
+    }
+  }
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+}
+
+function storageKeyError(key) {
+  if (isValidPluginStorageKey(key)) return null;
+  return t(
+    "Invalid plugin storage key: {key} (must be 1-120 characters without control characters)",
+    { key: formatStorageKey(key) },
+  );
 }
 
 /**
@@ -291,7 +315,7 @@ function callCore(pluginId, method, params) {
     const timer = setTimeout(() => {
       pendingCalls.delete(id);
       reject(new Error(t("Core call timed out: {method}", { method })));
-    }, 30000);
+    }, pluginCoreCallTimeout(method));
     pendingCalls.set(id, { resolve, reject, timer });
     send({ op: "call", id, pluginId, method, params });
   });
@@ -390,6 +414,34 @@ function makeContext(state) {
       list: () => callCore(id, "conversations.list", {}),
       sync: (input) =>
         callCore(id, "conversations.sync", input && typeof input === "object" ? input : {}),
+      create: (input) => {
+        const source =
+          input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        const templateConversationId = source.templateConversationId;
+        if (typeof templateConversationId !== "string" || !templateConversationId.trim()) {
+          return Promise.reject(new Error(t("Missing template conversation ID")));
+        }
+        if (
+          source.title !== undefined &&
+          source.title !== null &&
+          typeof source.title !== "string"
+        ) {
+          return Promise.reject(new Error(t("Conversation title must be a string")));
+        }
+        return callCore(id, "conversations.create", {
+          templateConversationId,
+          ...(typeof source.title === "string" ? { title: source.title } : {}),
+        });
+      },
+      send: (conversationId, text) => {
+        if (typeof conversationId !== "string" || !conversationId.trim()) {
+          return Promise.reject(new Error(t("Missing conversation ID")));
+        }
+        if (typeof text !== "string") {
+          return Promise.reject(new Error(t("Message content must be a string")));
+        }
+        return callCore(id, "conversations.send", { conversationId, text });
+      },
     }),
     panels: Object.freeze({
       register: (panel) => registerContribution("panels", panel),
@@ -435,6 +487,24 @@ function makeContext(state) {
       get: (key) => callCore(id, "secrets.get", { key }),
       set: (key, value) => callCore(id, "secrets.set", { key, value }),
       delete: (key) => callCore(id, "secrets.delete", { key }),
+    }),
+    storage: Object.freeze({
+      get: (key) => {
+        const error = storageKeyError(key);
+        return error ? Promise.reject(new Error(error)) : callCore(id, "storage.get", { key });
+      },
+      set: (key, value) => {
+        const error = storageKeyError(key);
+        if (error) return Promise.reject(new Error(error));
+        if (!isJsonValue(value)) {
+          return Promise.reject(new Error(t("Plugin storage value must be JSON-serializable")));
+        }
+        return callCore(id, "storage.set", { key, value });
+      },
+      delete: (key) => {
+        const error = storageKeyError(key);
+        return error ? Promise.reject(new Error(error)) : callCore(id, "storage.delete", { key });
+      },
     }),
     harnesses: Object.freeze({
       register: (contribution) => registerHarness(state, contribution),
