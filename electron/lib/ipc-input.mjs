@@ -441,6 +441,7 @@ const PLUGIN_VIEW_FIELDS = {
   sidebar: { idField: "sidebarId", idLabel: "sidebar component ID" },
   settings: { idField: "settingsId", idLabel: "settings page ID" },
   connection: { idField: "connectionId", idLabel: "connection bar component ID" },
+  pet: { idField: "petId", idLabel: "pet ID" },
 };
 
 function pluginViewFields(kind) {

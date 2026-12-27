@@ -14,6 +14,13 @@ export default {
   "Duplicate harness id: {id}": "Harness id 重复：{id}",
   "Core call timed out: {method}": "核心调用超时：{method}",
   "Core call failed": "核心调用失败",
+  "Invalid plugin storage key: {key} (must be 1-120 characters without control characters)":
+    "插件存储 key 无效：{key}（必须为 1–120 个字符且不含控制字符）",
+  "Plugin storage value must be JSON-serializable": "插件存储值必须可 JSON 序列化",
+  "Missing template conversation ID": "缺少模板会话 ID",
+  "Conversation title must be a string": "会话标题必须是字符串",
+  "Missing conversation ID": "缺少会话 ID",
+  "Message content must be a string": "消息内容必须是字符串",
   "ctx.{kind}.register requires a {label} object": "ctx.{kind}.register 需要一个{label}对象",
   "ctx.newConversations.registerForm requires a plain object":
     "ctx.newConversations.registerForm 需要一个普通对象",
@@ -45,9 +52,11 @@ export default {
   "Plugin host is shutting down": "插件宿主正在关闭",
   Panel: "面板",
   "Sidebar component": "侧栏组件",
+  "Desktop pet": "桌宠",
   "Settings page": "设置页",
   "Connection bar component": "连接栏组件",
   Contribution: "贡献",
+  "Too many pets in one plugin (max {max})": "单个插件的桌宠过多（最多 {max} 个）",
 
   // Theme contributions
   "ctx.themes.register requires a plain object": "ctx.themes.register 需要一个普通对象",

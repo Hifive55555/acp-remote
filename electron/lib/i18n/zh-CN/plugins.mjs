@@ -170,6 +170,10 @@ export default {
   "Plugin returned invalid connection bar data": "插件返回的连接栏数据无效",
   "Missing settings page id": "缺少设置页 id",
   "Plugin returned invalid settings page data": "插件返回的设置页数据无效",
+  "Missing pet id": "缺少桌宠 id",
+  "Plugin returned invalid pet data": "插件返回的桌宠数据无效",
+  "Plugin pet count exceeds the limit of {max}": "插件桌宠数量超过上限 {max}",
+  "Duplicate pet id: {id}": "桌宠 id 重复：{id}",
   "Plugin host is not running": "插件宿主未运行",
   "Plugin request timed out": "插件请求超时",
   "Plugin host has stopped": "插件宿主已停止",
@@ -259,6 +263,10 @@ export default {
   "Duplicate plugin id {id} in plugin market index; later entries were ignored":
     "插件市场索引中 {id} 重复，已忽略后续条目",
   "Ignoring invalid market entry: {error}": "忽略无效的市场条目：{error}",
+  'Plugin {id} has an invalid category and was placed in "other"':
+    '插件 {id} 的分类无效，已归入 "other"',
+  "Plugin {id} has invalid tags that were ignored or truncated":
+    "插件 {id} 的标签无效，已忽略或截断部分标签",
   "Network requests are not supported in this environment": "当前环境不支持网络请求",
   "Invalid plugin market URL: {url}": "插件市场地址无效：{url}",
   "Unable to connect to plugin market: {error}": "无法连接插件市场：{error}",
@@ -289,6 +297,18 @@ export default {
   "Invalid secret name: {key}": "无效的密钥名：{key}",
   "Failed to encrypt plugin secret; storing it in plaintext locally instead: {error}":
     "加密插件密钥失败，改为本地明文存储：{error}",
+
+  // Per-plugin storage (ctx.storage)
+  "PluginStorage requires dir": "PluginStorage 需要 dir",
+  "Invalid plugin id: {pluginId}": "插件 id 无效：{pluginId}",
+  "Invalid plugin storage key: {key} (must be 1-120 characters without control characters)":
+    "插件存储 key 无效：{key}（必须为 1–120 个字符且不含控制字符）",
+  "Plugin storage value must be JSON-serializable": "插件存储值必须可 JSON 序列化",
+  'Plugin storage for "{pluginId}" exceeds the 1 MiB limit ({bytes} bytes)':
+    "插件「{pluginId}」的存储超过 1 MiB 上限（{bytes} 字节）",
+  "Unable to read plugin storage for {pluginId}: {error}": "无法读取插件「{pluginId}」的存储：{error}",
+  "Invalid plugin storage file format": "插件存储文件格式无效",
+  "Failed to save plugin storage for {pluginId}: {error}": "保存插件「{pluginId}」的存储失败：{error}",
 
   // Theme contributions
   "ctx.themes.register requires a plain object": "ctx.themes.register 需要一个普通对象",

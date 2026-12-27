@@ -7,7 +7,11 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
   HARNESS_ID_RE,
+  MAX_PLUGIN_PETS,
   PLUGIN_EVENTS,
+  isJsonValue,
+  isValidPluginStorageKey,
+  pluginCoreCallTimeout,
 } from "./plugin-protocol.mjs";
 import {
   MAX_PLUGIN_THEME_PACKS,
@@ -48,6 +52,27 @@ function isPlainObject(value) {
 
 function assignOwn(target, key, value) {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function formatStorageKey(key) {
+  let text;
+  if (typeof key === "string") text = JSON.stringify(key);
+  else {
+    try {
+      text = String(key);
+    } catch {
+      text = "<unprintable>";
+    }
+  }
+  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+}
+
+function storageKeyError(key) {
+  if (isValidPluginStorageKey(key)) return null;
+  return t(
+    "Invalid plugin storage key: {key} (must be 1-120 characters without control characters)",
+    { key: formatStorageKey(key) },
+  );
 }
 
 /**
@@ -252,6 +277,7 @@ const CONTRIBUTION_KINDS = Object.freeze({
   sidebar: "Sidebar component",
   settings: "Settings page",
   connections: "Connection bar component",
+  pets: "Desktop pet",
 });
 
 function contributionKindLabel(kind) {
@@ -291,7 +317,7 @@ function callCore(pluginId, method, params) {
     const timer = setTimeout(() => {
       pendingCalls.delete(id);
       reject(new Error(t("Core call timed out: {method}", { method })));
-    }, 30000);
+    }, pluginCoreCallTimeout(method));
     pendingCalls.set(id, { resolve, reject, timer });
     send({ op: "call", id, pluginId, method, params });
   });
@@ -390,6 +416,34 @@ function makeContext(state) {
       list: () => callCore(id, "conversations.list", {}),
       sync: (input) =>
         callCore(id, "conversations.sync", input && typeof input === "object" ? input : {}),
+      create: (input) => {
+        const source =
+          input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        const templateConversationId = source.templateConversationId;
+        if (typeof templateConversationId !== "string" || !templateConversationId.trim()) {
+          return Promise.reject(new Error(t("Missing template conversation ID")));
+        }
+        if (
+          source.title !== undefined &&
+          source.title !== null &&
+          typeof source.title !== "string"
+        ) {
+          return Promise.reject(new Error(t("Conversation title must be a string")));
+        }
+        return callCore(id, "conversations.create", {
+          templateConversationId,
+          ...(typeof source.title === "string" ? { title: source.title } : {}),
+        });
+      },
+      send: (conversationId, text) => {
+        if (typeof conversationId !== "string" || !conversationId.trim()) {
+          return Promise.reject(new Error(t("Missing conversation ID")));
+        }
+        if (typeof text !== "string") {
+          return Promise.reject(new Error(t("Message content must be a string")));
+        }
+        return callCore(id, "conversations.send", { conversationId, text });
+      },
       remove: (conversationId) =>
         callCore(id, "conversations.remove", { conversationId }),
     }),
@@ -427,6 +481,14 @@ function makeContext(state) {
     sidebar: Object.freeze({
       register: (contribution) => registerContribution("sidebar", contribution),
     }),
+    pets: Object.freeze({
+      register: (contribution) => {
+        if (state.pets.size >= MAX_PLUGIN_PETS) {
+          throw new Error(t("Too many pets in one plugin (max {max})", { max: MAX_PLUGIN_PETS }));
+        }
+        return registerContribution("pets", contribution);
+      },
+    }),
     connections: Object.freeze({
       register: (contribution) => registerContribution("connections", contribution),
     }),
@@ -437,6 +499,24 @@ function makeContext(state) {
       get: (key) => callCore(id, "secrets.get", { key }),
       set: (key, value) => callCore(id, "secrets.set", { key, value }),
       delete: (key) => callCore(id, "secrets.delete", { key }),
+    }),
+    storage: Object.freeze({
+      get: (key) => {
+        const error = storageKeyError(key);
+        return error ? Promise.reject(new Error(error)) : callCore(id, "storage.get", { key });
+      },
+      set: (key, value) => {
+        const error = storageKeyError(key);
+        if (error) return Promise.reject(new Error(error));
+        if (!isJsonValue(value)) {
+          return Promise.reject(new Error(t("Plugin storage value must be JSON-serializable")));
+        }
+        return callCore(id, "storage.set", { key, value });
+      },
+      delete: (key) => {
+        const error = storageKeyError(key);
+        return error ? Promise.reject(new Error(error)) : callCore(id, "storage.delete", { key });
+      },
     }),
     harnesses: Object.freeze({
       register: (contribution) => registerHarness(state, contribution),
@@ -459,6 +539,7 @@ async function disposeState(state) {
   state.handlers.clear();
   state.panels.clear();
   state.sidebar.clear();
+  state.pets.clear();
   state.connections.clear();
   state.settings.clear();
   state.harnesses.clear();
@@ -479,6 +560,7 @@ async function loadPlugin(entry) {
     handlers: new Map(),
     panels: new Map(),
     sidebar: new Map(),
+    pets: new Map(),
     connections: new Map(),
     settings: new Map(),
     harnesses: new Map(),
@@ -530,6 +612,7 @@ async function handleInit(msg) {
         ok: true,
         panels: loaded ? summarize(loaded.panels) : [],
         sidebar: loaded ? summarize(loaded.sidebar) : [],
+        pets: loaded ? summarize(loaded.pets) : [],
         connections: loaded ? summarize(loaded.connections) : [],
         settings: loaded ? summarize(loaded.settings) : [],
         harnesses: loaded ? [...loaded.harnesses.values()] : [],
@@ -555,27 +638,33 @@ async function handleRequest(msg) {
     const kind =
       msg.method === "sidebar.render" || msg.method === "sidebar.action"
         ? "sidebar"
-        : msg.method === "connections.render" || msg.method === "connections.action"
-          ? "connections"
-          : msg.method === "settings.render" || msg.method === "settings.action"
-            ? "settings"
-            : "panels";
+        : msg.method === "pet.render" || msg.method === "pet.action"
+          ? "pets"
+          : msg.method === "connections.render" || msg.method === "connections.action"
+            ? "connections"
+            : msg.method === "settings.render" || msg.method === "settings.action"
+              ? "settings"
+              : "panels";
     const itemId =
       kind === "sidebar"
         ? typeof payload.sidebarId === "string" && payload.sidebarId
           ? payload.sidebarId
           : "default"
-        : kind === "connections"
-          ? typeof payload.connectionId === "string" && payload.connectionId
-            ? payload.connectionId
+        : kind === "pets"
+          ? typeof payload.petId === "string" && payload.petId
+            ? payload.petId
             : "default"
-          : kind === "settings"
-            ? typeof payload.settingsId === "string" && payload.settingsId
-              ? payload.settingsId
+          : kind === "connections"
+            ? typeof payload.connectionId === "string" && payload.connectionId
+              ? payload.connectionId
               : "default"
-            : typeof payload.panelId === "string" && payload.panelId
-              ? payload.panelId
-              : "default";
+            : kind === "settings"
+              ? typeof payload.settingsId === "string" && payload.settingsId
+                ? payload.settingsId
+                : "default"
+              : typeof payload.panelId === "string" && payload.panelId
+                ? payload.panelId
+                : "default";
     const state = plugins.get(pluginId);
     if (!state || !state.active) {
       throw new Error(t("Plugin is not running: {pluginId}", { pluginId }));
@@ -591,6 +680,7 @@ async function handleRequest(msg) {
     if (
       msg.method === "panel.render" ||
       msg.method === "sidebar.render" ||
+      msg.method === "pet.render" ||
       msg.method === "connections.render" ||
       msg.method === "settings.render"
     ) {
@@ -598,6 +688,7 @@ async function handleRequest(msg) {
     } else if (
       msg.method === "panel.action" ||
       msg.method === "sidebar.action" ||
+      msg.method === "pet.action" ||
       msg.method === "connections.action" ||
       msg.method === "settings.action"
     ) {

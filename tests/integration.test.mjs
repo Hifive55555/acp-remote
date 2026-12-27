@@ -392,7 +392,7 @@ test(
   // Plugin IPC is registered and validated; the renderer snapshot still
   // carries the plugin list alongside the message-free conversation metadata.
   assert.ok(Array.isArray(snapshot.plugins), "renderer snapshot includes the plugin list");
-  for (const channel of ["plugin:setEnabled", "plugin:reload"]) {
+  for (const channel of ["plugin:setEnabled", "plugin:reload", "plugin:pet", "plugin:petAction"]) {
     assert.ok(state.handlers.has(channel), `plugin channel ${channel} has a main handler`);
   }
   const badPluginToggle = await invoke("plugin:setEnabled", { pluginId: "some.plugin", enabled: "yes" });
@@ -404,6 +404,28 @@ test(
   const unknownPlugin = await invoke("plugin:setEnabled", { pluginId: "no.such.plugin", enabled: true });
   assert.equal(unknownPlugin.ok, false);
   assert.match(unknownPlugin.error || "", /插件不存在/);
+  // Desktop pet IPC validates its pet id and forwards to the controller.
+  const badPet = await invoke("plugin:pet", { pluginId: "some.plugin", petId: "mochi", input: "nope" });
+  assert.equal(badPet.ok, false);
+  assert.ok(badPet.errorInfo, "pet validation errors are classified");
+  const missingPetId = await invoke("plugin:petAction", { pluginId: "some.plugin", action: {} });
+  assert.equal(missingPetId.ok, false);
+  assert.match(missingPetId.error || "", /桌宠 ID/);
+  const unknownPetPlugin = await invoke("plugin:pet", {
+    pluginId: "no.such.plugin",
+    petId: "mochi",
+    input: {},
+  });
+  assert.equal(unknownPetPlugin.ok, false);
+  assert.match(unknownPetPlugin.error || "", /插件不存在/);
+  const unknownPetAction = await invoke("plugin:petAction", {
+    pluginId: "no.such.plugin",
+    petId: "mochi",
+    action: { type: "pet", id: "pet" },
+    input: {},
+  });
+  assert.equal(unknownPetAction.ok, false);
+  assert.match(unknownPetAction.error || "", /插件不存在/);
 
   // Updater IPC: in an unpackaged build the manager reports unsupported and
   // manual check returns the reason instead of throwing.

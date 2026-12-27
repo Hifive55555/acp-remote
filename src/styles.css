@@ -4634,6 +4634,128 @@ summary:focus-visible {
   background: color-mix(in oklab, var(--muted) 35%, var(--card));
 }
 
+.plugin-market-categories {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 10px;
+}
+.plugin-category-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.plugin-category-filter:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.plugin-category-filter.active {
+  border-color: color-mix(in oklab, var(--primary) 38%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.plugin-category-count {
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.plugin-category-filter.active .plugin-category-count {
+  color: var(--foreground);
+}
+
+.plugin-market-active-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.plugin-market-tag-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in oklab, var(--primary) 35%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.plugin-market-tag-filter:hover {
+  background: color-mix(in oklab, var(--primary) 16%, transparent);
+}
+.plugin-market-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.plugin-category-badge {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklab, var(--primary) 18%, transparent);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--primary) 8%, transparent);
+  color: var(--muted-foreground);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.plugin-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.plugin-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.plugin-tag-chip:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.plugin-tag-chip.active {
+  border-color: color-mix(in oklab, var(--primary) 35%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
 /* Preview sidebar (DSH-style right panel) ----------------------------------- */
 body.preview-resizing,
 body.preview-tree-resizing {
@@ -5414,4 +5536,162 @@ body.preview-tree-resizing {
 }
 .plugin-panel .plugin-bar-fill {
   background: var(--plugin-accent);
+}
+
+/* Desktop pet overlay ------------------------------------------------------- */
+/* Floating pets are declarative plugin views rendered by PetOverlay. The layer
+   ignores pointer events (pets re-enable them on their own box) and stays below
+   modal dialogs (z-index 50) so dialogs always win. */
+.pet-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  overflow: hidden;
+}
+/* Avatar box size must match PET_VIEW_SIZE in src/lib/pet.ts. */
+.pet {
+  position: absolute;
+  width: 72px;
+  height: 72px;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  --pet-accent: var(--info);
+  --pet-float-delay: 0s;
+}
+.pet-figure {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 24px;
+  border: 1px solid color-mix(in oklab, var(--pet-accent) 28%, var(--border));
+  background: color-mix(in oklab, var(--pet-accent) 8%, var(--card));
+  color: var(--card-foreground);
+  box-shadow: var(--shadow-md);
+  cursor: grab;
+  touch-action: none;
+  overflow: hidden;
+  animation: pet-float 3.8s ease-in-out infinite;
+  animation-delay: var(--pet-float-delay);
+  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.pet-figure:hover {
+  border-color: color-mix(in oklab, var(--pet-accent) 60%, var(--border));
+  box-shadow: var(--shadow-lg);
+}
+.pet.dragging .pet-figure {
+  animation: none;
+  cursor: grabbing;
+}
+.pet-glyph {
+  font-size: 38px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", var(--font-sans);
+}
+.pet-fallback-icon {
+  color: var(--muted-foreground);
+}
+.pet-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+.pet-bubble {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: var(--shadow-md);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+  pointer-events: auto;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  animation: pet-bubble-in 0.16s ease;
+}
+.pet-bubble-left {
+  right: calc(100% + 8px);
+}
+.pet-bubble-right {
+  left: calc(100% + 8px);
+}
+.pet-bubble-top {
+  top: 0;
+}
+.pet-bubble-bottom {
+  bottom: 0;
+}
+.pet-speech {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.pet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.pet-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--pet-accent) 32%, var(--border));
+  background: color-mix(in oklab, var(--pet-accent) 10%, var(--card));
+  color: color-mix(in oklab, var(--pet-accent) 78%, var(--card-foreground));
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.pet-action:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--pet-accent) 18%, var(--card));
+  border-color: color-mix(in oklab, var(--pet-accent) 52%, var(--border));
+}
+.pet-action:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.pet-action:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+@keyframes pet-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes pet-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pet-figure,
+  .pet-bubble {
+    animation: none;
+  }
 }

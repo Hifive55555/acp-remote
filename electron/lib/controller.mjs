@@ -70,6 +70,22 @@ const PROMPT_TIMEOUT_MS = HOST_PROMPT_TIMEOUT_MS + 60_000;
 // discovery/mount setup on slower servers.
 const SESSION_CREATE_TIMEOUT_MS = 150_000;
 
+// Limits for plugin → core conversation calls (ctx.conversations.create/send).
+// They mirror the renderer IPC limits so plugins cannot bypass input bounds.
+const PLUGIN_CREATE_TITLE_MAX_CHARS = 500;
+const PLUGIN_PROMPT_MAX_CHARS = 2_000_000;
+const CONVERSATION_ID_MAX_CHARS = 512;
+
+/** Match the renderer IPC rule: reject control characters (allows \t \n \r when multiline). */
+function hasForbiddenControlChars(value, { multiline = false } = {}) {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code === 0 || code === 0x7f) return true;
+    if (code < 0x20 && !(multiline && (code === 9 || code === 10 || code === 13))) return true;
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------
 // History limits
 // ---------------------------------------------------------------------------
@@ -4016,9 +4032,10 @@ export class Controller extends EventEmitter {
    * trusted-plugin model.
    */
   async handlePluginCall(pluginId, method, params) {
+    const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
     if (method === "conversations.rename") {
-      const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
-      const title = typeof params.title === "string" ? params.title : "";
+      const conversationId = typeof input.conversationId === "string" ? input.conversationId : "";
+      const title = typeof input.title === "string" ? input.title : "";
       return this.renameConversationByPlugin(pluginId, conversationId, title);
     }
     if (method === "conversations.list") {
@@ -4046,26 +4063,137 @@ export class Controller extends EventEmitter {
       };
     }
     if (method === "conversations.sync") {
-      return this.syncPluginConversations(pluginId, params && typeof params === "object" ? params : {});
+      return this.syncPluginConversations(pluginId, input);
+    }
+    if (method === "conversations.create") {
+      return this.createConversationFromTemplate(input);
+    }
+    if (method === "conversations.send") {
+      return this.sendPromptByPlugin(input);
     }
     if (method === "conversations.remove") {
       const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
       return this.removePluginConversation(pluginId, conversationId);
     }
     if (method === "secrets.get") {
-      return this.pluginManager.getSecret(pluginId, params.key);
+      return this.pluginManager.getSecret(pluginId, input.key);
     }
     if (method === "secrets.set") {
-      if (typeof params.key !== "string" || !params.key) throw new Error(t("Missing secret name"));
-      if (typeof params.value !== "string") throw new Error(t("Secret value must be a string"));
-      this.pluginManager.setSecret(pluginId, params.key, params.value);
+      if (typeof input.key !== "string" || !input.key) throw new Error(t("Missing secret name"));
+      if (typeof input.value !== "string") throw new Error(t("Secret value must be a string"));
+      this.pluginManager.setSecret(pluginId, input.key, input.value);
       return true;
     }
     if (method === "secrets.delete") {
-      this.pluginManager.deleteSecret(pluginId, params.key);
+      this.pluginManager.deleteSecret(pluginId, input.key);
+      return true;
+    }
+    if (method === "storage.get") {
+      return this.pluginManager.getStorage(pluginId, input.key);
+    }
+    if (method === "storage.set") {
+      return this.pluginManager.setStorage(pluginId, input.key, input.value);
+    }
+    if (method === "storage.delete") {
+      this.pluginManager.deleteStorage(pluginId, input.key);
       return true;
     }
     throw new Error(t("Unknown plugin core call: {method}", { method: String(method) }));
+  }
+
+  /**
+   * Plugin core call: create a fresh conversation from an existing local
+   * conversation's harness/workspace configuration. The template only provides
+   * settings; creation runs through the normal createConversation validation
+   * and session startup path (Host connection, Harness availability, workspace
+   * checks, ...). Shared/peer conversations are rejected because their
+   * configuration is managed by the other computer.
+   */
+  async createConversationFromTemplate(params) {
+    const rawTemplateId = params.templateConversationId;
+    const templateConversationId = typeof rawTemplateId === "string" ? rawTemplateId.trim() : "";
+    if (!templateConversationId) {
+      return { ok: false, error: t("Missing template conversation ID") };
+    }
+    if (
+      templateConversationId.length > CONVERSATION_ID_MAX_CHARS ||
+      hasForbiddenControlChars(templateConversationId)
+    ) {
+      return { ok: false, error: t("Invalid conversation ID") };
+    }
+    if (isPeerConversationId(templateConversationId)) {
+      return { ok: false, error: t("Shared conversations cannot be used as templates") };
+    }
+    const template = this.findConversation(templateConversationId);
+    if (!template || this.isSharedConversation(template)) {
+      return { ok: false, error: t("Template conversation not found") };
+    }
+    if (this.deletingConversations.has(template)) {
+      return { ok: false, error: t("Template conversation is being deleted") };
+    }
+    let title;
+    if (params.title !== undefined && params.title !== null) {
+      if (typeof params.title !== "string") {
+        return { ok: false, error: t("Conversation title must be a string") };
+      }
+      if (params.title.length > PLUGIN_CREATE_TITLE_MAX_CHARS) {
+        return { ok: false, error: t("Conversation title cannot exceed 500 characters") };
+      }
+      if (hasForbiddenControlChars(params.title)) {
+        return { ok: false, error: t("Conversation title contains invalid characters") };
+      }
+      title = params.title;
+    }
+    if (typeof template.harnessId !== "string" || !template.harnessId) {
+      return { ok: false, error: t("Template conversation has no Harness") };
+    }
+    const result = await this.createConversation({
+      harnessId: template.harnessId,
+      profileId: template.profileId,
+      localWorkspace: template.workspaceLocal,
+      remoteWorkspace: template.workspaceRemote,
+      filesSide: template.filesSide,
+      envAllow: template.envAllow,
+      title,
+    });
+    if (result.ok) return { ok: true, conversationId: result.id };
+    return {
+      ok: false,
+      error: result.error || t("Unable to create the conversation"),
+      ...(result.id ? { conversationId: result.id } : {}),
+    };
+  }
+
+  /**
+   * Plugin core call: send a prompt into an existing conversation through the
+   * normal sendPrompt path, so running/deleted/not-found/new-session checks and
+   * title/event behavior stay exactly the same as for the UI. The call resolves
+   * once the prompt has been accepted (which may include session startup); the
+   * turn itself continues and reports through plugin events.
+   */
+  async sendPromptByPlugin(params) {
+    const rawConversationId = params.conversationId;
+    const conversationId = typeof rawConversationId === "string" ? rawConversationId.trim() : "";
+    if (!conversationId) {
+      return { ok: false, error: t("Missing conversation ID") };
+    }
+    if (
+      conversationId.length > CONVERSATION_ID_MAX_CHARS ||
+      hasForbiddenControlChars(conversationId)
+    ) {
+      return { ok: false, error: t("Invalid conversation ID") };
+    }
+    const text = params.text;
+    if (typeof text !== "string") {
+      return { ok: false, error: t("Message content must be a string") };
+    }
+    if (text.length > PLUGIN_PROMPT_MAX_CHARS) {
+      return { ok: false, error: t("Message content is too long") };
+    }
+    if (hasForbiddenControlChars(text, { multiline: true })) {
+      return { ok: false, error: t("Message content contains invalid characters") };
+    }
+    return this.sendPrompt(conversationId, text);
   }
 
   /**
@@ -4470,6 +4598,23 @@ export class Controller extends EventEmitter {
 
   async pluginSidebarAction(pluginId, sidebarId, action, input) {
     return this.pluginManager.sidebarAction(pluginId, sidebarId, action, input);
+  }
+
+  async renderPet(pluginId, petId, input) {
+    return this.pluginManager.renderPet(pluginId, petId, input);
+  }
+
+  async petAction(pluginId, petId, action, input) {
+    return this.pluginManager.petAction(pluginId, petId, action, input);
+  }
+
+  // IPC-facing names follow the other renderPlugin*/plugin*Action proxies.
+  async renderPluginPet(pluginId, petId, input) {
+    return this.renderPet(pluginId, petId, input);
+  }
+
+  async pluginPetAction(pluginId, petId, action, input) {
+    return this.petAction(pluginId, petId, action, input);
   }
 
   async renderPluginConnections(pluginId, connectionId, input) {

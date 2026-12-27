@@ -1,8 +1,14 @@
 import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
+import {
+  firstMissingRequiredPluginPanelField,
+  initialPluginPanelValues,
+  normalizePluginPanelFields,
+} from "../lib/plugin-panel";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
+import { Dropdown } from "./Dropdown";
 import { PluginDonutChart, PluginGaugeCard } from "./PluginVisuals";
 import { Spinner } from "./ui";
 
@@ -27,8 +33,9 @@ function PanelForm({
   onSubmittingChange?: (submitting: boolean) => void;
   busy?: boolean;
 }) {
+  const fields = useMemo(() => normalizePluginPanelFields(section.fields), [section.fields]);
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(section.fields.map((field) => [field.name, field.value ?? ""])),
+    initialPluginPanelValues(fields),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +44,13 @@ function PanelForm({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    // Select fields use the themed Dropdown instead of a native <select>, so
+    // enforce `required` here for every field (text inputs also keep the
+    // native attribute).
+    if (firstMissingRequiredPluginPanelField(fields, values)) {
+      setError(t("Fill in the required fields"));
+      return;
+    }
     setSubmitting(true);
     onSubmittingChange?.(true);
     setError(null);
@@ -55,14 +69,30 @@ function PanelForm({
     <form className="plugin-form" onSubmit={(event) => void submit(event)}>
       {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
       {section.hint ? <div className="field-hint">{section.hint}</div> : null}
-      {section.fields.map((field) => {
+      {fields.map((field) => {
         const id = `plugin-${section.id}-${field.name}`;
         return (
           <div className="field" key={field.name}>
             <label className="field-label" htmlFor={id}>
               {field.label}
             </label>
-            {field.type === "textarea" ? (
+            {field.type === "select" ? (
+              <Dropdown
+                id={id}
+                className="select"
+                value={values[field.name] ?? field.value ?? ""}
+                options={(field.options ?? []).map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                ariaLabel={field.label}
+                placeholder={field.placeholder}
+                disabled={disabled}
+                onChange={(next) =>
+                  setValues((current) => ({ ...current, [field.name]: next }))
+                }
+              />
+            ) : field.type === "textarea" ? (
               <textarea
                 id={id}
                 className="input"
