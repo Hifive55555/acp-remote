@@ -312,6 +312,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `version` | 版本字符串，可能为 `null`。插件 Harness 声明 `version` 时优先使用；适配器型未声明时用 `node <入口> ...versionArgs` 探测（没有 `versionArgs` 则为 `null`）；命令型用 `versionArgs`（默认 `["--version"]`）探测，`--version` 不可用时回退读取已安装包的 `package.json` 版本。 |
 | `env` | 插件 Harness 可能带：附加环境变量。键必须是标识符形式（`[A-Za-z_][A-Za-z0-9_]*`），值只接受字符串/数字/布尔并统一转成字符串；其它条目被忽略，最多 100 项。插件 Harness 写入注册表的 `env` 为明文，不应包含密钥。 |
 | `supportsOnlyA` | 是否支持“仅 A 环境”（隐藏 B 原生工具）。插件 Harness 取 `onlyA` 策略是否存在（`Boolean(onlyA)`，官方 `official.harness-dsh` 为 `true`，`codex` / `claude` / `antigravity` 为 `false`）。 |
+| `creatable` | 仅当插件声明 `creatable: false` 时出现；表示该 Harness 只能由插件自己的“新对话”来源创建会话，客户端不把它列进通用“新对话”的 Harness 选择器。旧客户端忽略该字段。 |
 | `onlyA` | 仅插件 Harness 可能带：`{ args: string[], env?: object }`；仅当 `session.create` 的 `envAllow === "A"` 时由 Host **先展开 `args` 中的 `$HOME` / `${HOME}`** 再追加，并合并 `env`。插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空 `onlyA.args` 或 `onlyA.env`。 |
 | `secrets` | 仅插件 Harness 可能带：`{ ENV名: 插件密钥key }` 映射。Host 只保存映射名，不含密钥值；客户端在 `session.create` 前解析为 `env` 发送。旧客户端忽略该字段，不会注入对应环境变量。 |
 | `pluginId` | 仅插件 Harness：贡献该 Harness 的插件 id。 |
@@ -329,7 +330,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - `pluginVersion`：可选字符串（≤200 字符），写入注册表；省略或 `null` 时记作 `null`。
   - `harness`：公开归一化描述符：
     - 必填 `id`、`kind`（均匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`）、`name`（非空字符串，≤120 字符）。
-    - 可选 `description`（字符串）、`supportsOnlyA`（布尔）、`env`（≤100 项；键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串）、`onlyA`（`{ args?: string[], env?: object }`）、`secrets`（`{ ENV名: 密钥名 }`，≤100 项；密钥名 1–200 字符，不含 NUL/CR/LF）、`version`（非空字符串，≤200 字符）、`versionArgs`（字符串数组）、`pluginConnectionId`（非空字符串，≤200 字符，不含 NUL/CR/LF/控制字符）。
+    - 可选 `description`（字符串）、`supportsOnlyA`（布尔）、`creatable`（布尔）、`env`（≤100 项；键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串）、`onlyA`（`{ args?: string[], env?: object }`）、`secrets`（`{ ENV名: 密钥名 }`，≤100 项；密钥名 1–200 字符，不含 NUL/CR/LF）、`version`（非空字符串，≤200 字符）、`versionArgs`（字符串数组）、`pluginConnectionId`（非空字符串，≤200 字符，不含 NUL/CR/LF/控制字符）。
     - `args`、`versionArgs`、`onlyA.args`：字符串数组，最多 64 项、每项 ≤1000 字符。
     - `command`：不带 `adapter` 时必填的非空字符串；带 `adapter` 时禁止出现（`EINVAL`）。
     - `adapter`：`{ entry, files? }`；`entry` 与 `files` 内的路径必须是安全相对路径（见下）；适配器型 Harness 的 `files` 必须包含 `entry`；若 `adapter.files` 给出，其中的每一项都必须出现在请求的 `files` 中。控制器实际只发送 `{ entry }`。

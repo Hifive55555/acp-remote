@@ -1,4 +1,11 @@
-import { AlertTriangle, ChevronDown, ChevronRight, Info, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Info,
+  RefreshCw,
+  Settings as SettingsIcon,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -334,7 +341,7 @@ export function SidebarPluginWidgets({
               loading={Boolean(state?.loading)}
               onRefresh={() => void refresh()}
               headerActions={view?.headerActions
-                ?.filter((action) => action.icon === "info")
+                ?.filter((action) => action.icon === "info" || action.icon === "settings")
                 .map((action) => (
                   <button
                     type="button"
@@ -345,7 +352,13 @@ export function SidebarPluginWidgets({
                     disabled={busyKey === key}
                     onClick={() => void runAction(plugin.id, sidebar.id, view, action)}
                   >
-                    {busyKey === key ? <Spinner size={11} /> : <Info size={11} />}
+                    {busyKey === key ? (
+                      <Spinner size={11} />
+                    ) : action.icon === "settings" ? (
+                      <SettingsIcon size={11} />
+                    ) : (
+                      <Info size={11} />
+                    )}
                   </button>
                 ))}
             >

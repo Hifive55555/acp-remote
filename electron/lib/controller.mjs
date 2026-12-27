@@ -2463,6 +2463,15 @@ export class Controller extends EventEmitter {
         error: t("Harness unavailable: {reason}", { reason: harness.error || harness.name }),
       };
     }
+    if (harness.creatable === false) {
+      return {
+        ok: false,
+        error: t(
+          'Harness "{name}" only creates conversations through its plugin, not through New Conversation',
+          { name: harness.name },
+        ),
+      };
+    }
     const local = isLocalProfile(rt.profile);
     // Localhost: workspace and environment are the same machine. Files and
     // env are stored as A/A and the host runs the harness directly here.
@@ -4304,6 +4313,7 @@ function publicHostInfo(info) {
       version: h.version,
       error: h.error || null,
       supportsOnlyA: Boolean(h.supportsOnlyA),
+      ...(h.creatable === false ? { creatable: false } : {}),
     })),
     warnings: info.warnings || [],
   };

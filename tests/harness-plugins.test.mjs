@@ -398,6 +398,18 @@ test("plugin runtime: normalizePluginHarness validates adapter containment, limi
 
   const defaults = ok({ id: "b", kind: "b", name: "B", adapter: { entry: "adapter.mjs" } });
   assert.deepEqual(defaults.files.map((file) => file.path), ["adapter.mjs"]);
+  const nonCreatable = ok({
+    id: "external",
+    kind: "external",
+    name: "External",
+    adapter: { entry: "adapter.mjs" },
+    creatable: false,
+  });
+  assert.equal(nonCreatable.harness.creatable, false);
+  bad(
+    { id: "bad-creatable", kind: "bad-creatable", name: "Bad Creatable", command: "node", creatable: "no" },
+    /creatable/,
+  );
 
   const withCommand = ok({ id: "c", kind: "c", name: "C", command: process.execPath, args: ["--version"] });
   assert.equal(withCommand.harness.command, process.execPath);

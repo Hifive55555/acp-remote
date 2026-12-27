@@ -154,6 +154,9 @@ function normalizeHarnessContribution(contribution) {
     contribution.supportsOnlyA === undefined || contribution.supportsOnlyA === null
       ? false
       : cloneTransferable(contribution.supportsOnlyA);
+  if (contribution.creatable !== undefined && contribution.creatable !== null) {
+    normalized.creatable = cloneTransferable(contribution.creatable);
+  }
   if (contribution.onlyA !== undefined && contribution.onlyA !== null) {
     normalized.onlyA = cloneTransferable(contribution.onlyA);
   }
@@ -271,7 +274,7 @@ function makeContext(state) {
     warn: (...args) => emitLog(id, "warn", args),
     error: (...args) => emitLog(id, "error", args),
   });
-  const registerContribution = (kind, contribution) => {
+  const registerContribution = (kind, contribution, options = {}) => {
     const label = contributionKindLabel(kind);
     if (!contribution || typeof contribution !== "object") {
       throw new Error(t("ctx.{kind}.register requires a {label} object", { kind, label }));
@@ -293,6 +296,8 @@ function makeContext(state) {
           : contributionId,
       description:
         typeof contribution.description === "string" ? contribution.description : "",
+      newConversation: kind === "panels" && contribution.newConversation === true,
+      form: kind === "panels" && options.form === true,
       render: contribution.render.bind(contribution),
       action:
         typeof contribution.action === "function" ? contribution.action.bind(contribution) : null,
@@ -343,6 +348,34 @@ function makeContext(state) {
     }),
     panels: Object.freeze({
       register: (panel) => registerContribution("panels", panel),
+    }),
+    newConversations: Object.freeze({
+      register: (contribution) =>
+        registerContribution("panels", {
+          ...(contribution && typeof contribution === "object" && !Array.isArray(contribution)
+            ? contribution
+            : {}),
+          newConversation: true,
+        }),
+      registerForm: (contribution) => {
+        if (!contribution || typeof contribution !== "object" || Array.isArray(contribution)) {
+          throw new Error(t("ctx.newConversations.registerForm requires a plain object"));
+        }
+        if (typeof contribution.renderForm !== "function") {
+          throw new Error(t("ctx.newConversations.registerForm requires a renderForm function"));
+        }
+        if (typeof contribution.action !== "function") {
+          throw new Error(t("ctx.newConversations.registerForm requires an action function"));
+        }
+        const formContribution = {
+          ...contribution,
+          render: contribution.renderForm,
+          newConversation: true,
+        };
+        delete formContribution.renderForm;
+        delete formContribution.form;
+        return registerContribution("panels", formContribution, { form: true });
+      },
     }),
     sidebar: Object.freeze({
       register: (contribution) => registerContribution("sidebar", contribution),
@@ -437,6 +470,8 @@ async function handleInit(msg) {
           id: item.id,
           title: item.title,
           description: item.description,
+          ...(item.newConversation ? { newConversation: true } : {}),
+          ...(item.form ? { form: true } : {}),
         }));
       results.push({
         id,

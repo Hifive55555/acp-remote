@@ -73,6 +73,10 @@ const messages: Record<string, string> = {
   "Demo mode: this is a static UI preview with no real server connection":
     "演示模式：这是静态界面预览，未连接真实服务器",
   "Demo mode: not connected to a real server": "演示模式：未连接真实服务器",
+  "Demo mode: New Conversation forms are unavailable.":
+    "演示模式：新对话表单不可用。",
+  "Demo mode: New Conversation forms are unavailable":
+    "演示模式：新对话表单不可用",
   "Conversation title cannot be empty": "会话标题不能为空",
   "Shared conversations are managed by the other computer and cannot be renamed here":
     "共享会话由对方电脑管理，不能在这里重命名",

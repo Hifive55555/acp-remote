@@ -91,17 +91,20 @@ export function PluginPanelView({
   onConversationOpen,
   onOpenPanel,
   kind = "panel",
+  embedded = false,
 }: {
   pluginId: string;
   panelId: string;
   title: string;
   api: AcpRemoteBridge;
-  onBack: () => void;
+  onBack?: () => void;
   backLabel?: string;
   onActionComplete?: () => void;
   onConversationOpen?: (conversationId: string) => void;
   onOpenPanel?: (panelId: string) => void;
   kind?: "panel" | "settings";
+  /** Render only the contribution body, for embedding inside another dialog. */
+  embedded?: boolean;
 }) {
   const [input, setInput] = useState<Record<string, unknown>>({});
   const [view, setView] = useState<PluginPanelViewModel | null>(null);
@@ -390,25 +393,27 @@ export function PluginPanelView({
 
   return (
     <div
-      className="plugin-panel"
+      className={`plugin-panel${embedded ? " embedded" : ""}`}
       style={view?.accent ? ({ "--plugin-accent": view.accent } as CSSProperties) : undefined}
     >
-      <div className="plugin-panel-head">
-        <button type="button" className="btn ghost sm" onClick={onBack}>
-          <ArrowLeft size={13} />
-          {backLabel}
-        </button>
-        <div className="plugin-panel-title">{view?.title || title}</div>
-        <button
-          type="button"
-          className="btn sm"
-          onClick={() => void load(input)}
-          disabled={loading}
-        >
-          {loading ? <Spinner size={12} /> : <RefreshCw size={12} />}
-          {t("Refresh")}
-        </button>
-      </div>
+      {embedded ? null : (
+        <div className="plugin-panel-head">
+          <button type="button" className="btn ghost sm" onClick={onBack}>
+            <ArrowLeft size={13} />
+            {backLabel}
+          </button>
+          <div className="plugin-panel-title">{view?.title || title}</div>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => void load(input)}
+            disabled={loading}
+          >
+            {loading ? <Spinner size={12} /> : <RefreshCw size={12} />}
+            {t("Refresh")}
+          </button>
+        </div>
+      )}
       {view?.description ? <div className="field-hint">{view.description}</div> : null}
       {view?.actions?.length ? (
         <div className="plugin-panel-actions">

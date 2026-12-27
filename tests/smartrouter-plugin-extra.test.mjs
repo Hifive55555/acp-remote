@@ -85,7 +85,7 @@ async function startController(t, home, statePrefix = "extra") {
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.3",
+    appVersion: "0.1.0-beta.5",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -120,7 +120,7 @@ function pluginSecrets(stateDir) {
   return out;
 }
 
-test("SmartRouter sidebar follows the selected conversation harness and keeps direct session creation", { timeout: 120000 }, async (t) => {
+test("SmartRouter sidebar follows the selected conversation harness and uses the unified creation source", { timeout: 120000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = isolateEnv(t);
   const first = await startFakeSmartRouter({ keyName: "first-gw", secret: "A".repeat(43) });
@@ -141,7 +141,7 @@ test("SmartRouter sidebar follows the selected conversation harness and keeps di
   assert.equal((await saveTicket(controller, second.ticket)).ok, true);
   const firstId = parseTicket(first.ticket, { allowInsecure: true }).id;
   const secondId = parseTicket(second.ticket, { allowInsecure: true }).id;
-  const firstHarness = { id: `smartrouter-${firstId}`, kind: `smartrouter-${firstId}`, label: "SmartRouter · 0.3.6" };
+  const firstHarness = { id: `smartrouter-${firstId}`, kind: `smartrouter-${firstId}`, label: "SmartRouter · 0.6.0" };
 
   // No selected SmartRouter conversation: the card and quota panel follow the
   // connection bar's active connection (the second one saved).
@@ -162,11 +162,12 @@ test("SmartRouter sidebar follows the selected conversation harness and keeps di
   assert.equal(selectedSidebar.view.accent, "oklch(0.82 0.17 96)");
   const details = selectedSidebar.view.headerActions?.find((action) => action.id === "details");
   assert.deepEqual(details, { id: "details", label: "额度详情", icon: "info", openPanel: "smartrouter" });
-  assert.deepEqual(selectedSidebar.view.actions?.map((action) => action.id), ["new-session", "configure"]);
-  assert.equal(
-    selectedSidebar.view.actions?.find((action) => action.id === "new-session")?.openPanel,
-    "new-session",
+  assert.deepEqual(
+    selectedSidebar.view.headerActions?.find((action) => action.id === "configure"),
+    { id: "configure", label: "配置", icon: "settings", openSettings: true },
+    "configuration is a header gear, not a bottom action",
   );
+  assert.equal(selectedSidebar.view.actions, undefined, "the sidebar has no bottom actions");
   const selectedQuota = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.ok(selectedQuota.view.description.includes(first.origin), "quota panel follows the selected connection");
   const refreshedQuota = await controller.pluginPanelAction(
@@ -183,8 +184,16 @@ test("SmartRouter sidebar follows the selected conversation harness and keeps di
   const selectedNewSession = await controller.renderPluginPanel("official.smartrouter", "new-session", {});
   assert.equal(selectedNewSession.ok, true, selectedNewSession.error);
   assert.ok(
-    selectedNewSession.view.description.includes(first.origin),
-    "the new-session panel targets the selected connection",
+    selectedNewSession.view.description.includes(second.origin),
+    "the New Conversation source defaults to the connection bar's active connection",
+  );
+  const connectionField = selectedNewSession.view.fields.find(
+    (field) => field.type === "select" && field.name === "connection",
+  );
+  assert.equal(
+    connectionField?.value,
+    secondId,
+    "multi-connection users can switch the SmartRouter connection inside the source",
   );
   const selectedProjects = await controller.renderPluginSettings("official.smartrouter", "projects", {});
   assert.equal(selectedProjects.ok, true, selectedProjects.error);
@@ -195,18 +204,22 @@ test("SmartRouter sidebar follows the selected conversation harness and keeps di
   const panelCreated = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "new-session", values: { projectId: "p-first" } },
-    { provider: "claude" },
+    {
+      type: "submit",
+      id: "create",
+      values: { connection: secondId, provider: "claude", project: "p-second" },
+    },
+    { values: { connection: secondId, provider: "claude", project: "p-second" } },
   );
   assert.equal(panelCreated.ok, true, panelCreated.error);
   assert.ok(panelCreated.conversationId);
   assert.equal(
-    first.requests.filter((request) => request.method === "POST" && request.path === "/v1/sessions").length,
+    second.requests.filter((request) => request.method === "POST" && request.path === "/v1/sessions").length,
     1,
-    "clicking a project in the new-session panel creates the session on the selected connection",
+    "submitting the selected project creates the session on the chosen connection",
   );
   assert.equal(
-    second.requests.some((request) => request.method === "POST" && request.path === "/v1/sessions"),
+    first.requests.some((request) => request.method === "POST" && request.path === "/v1/sessions"),
     false,
   );
 
@@ -220,71 +233,18 @@ test("SmartRouter sidebar follows the selected conversation harness and keeps di
     (await controller.renderPluginPanel("official.smartrouter", "smartrouter", {})).view.description.includes(second.origin),
   );
 
-  // Legacy direct sidebar action (old clients / tests) still creates a session,
-  // preferring input.context.selectedHarness over the active connection.
-  const directFirst = await controller.pluginSidebarAction(
-    "official.smartrouter",
-    "smartrouter",
-    { type: "action", id: "new-session" },
-    { context: { selectedHarness: firstHarness } },
-  );
-  assert.equal(directFirst.ok, true, directFirst.error);
-  assert.match(directFirst.sessionId, /^sess-/);
-  assert.ok(
-    first.requests.some(
-      (request) => request.method === "POST" && request.path === "/v1/sessions" && request.body.projectId === "p-first",
-    ),
-    "direct sidebar action creates the session on the selected conversation's connection",
-  );
-  assert.equal(
-    second.requests.some((request) => request.method === "POST" && request.path === "/v1/sessions"),
-    false,
-    "nothing is created on the active connection when another harness is selected",
-  );
-  const firstConversation = controller.findConversation(directFirst.conversationId);
-  assert.ok(firstConversation);
-  assert.equal(firstConversation.pluginConnectionId, firstId);
-  assert.equal(firstConversation.workspaceLocal, workspaceFirst);
-
-  // Sidebar render records the target so a direct action without input.context
-  // still targets the same connection.
-  await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {
-    context: { selectedHarness: firstHarness },
-  });
-  const directRecordedTarget = await controller.pluginSidebarAction(
+  // The sidebar no longer offers a direct-create action; SmartRouter sessions
+  // are created through the unified New Conversation source (the panel below).
+  const direct = await controller.pluginSidebarAction(
     "official.smartrouter",
     "smartrouter",
     { type: "action", id: "new-session" },
     {},
   );
-  assert.equal(directRecordedTarget.ok, true, directRecordedTarget.error);
-  assert.equal(
-    first.requests.filter((request) => request.method === "POST" && request.path === "/v1/sessions").length,
-    3,
-    "the recorded sidebar target is used when no harness context is passed",
-  );
-  assert.equal(
-    second.requests.some((request) => request.method === "POST" && request.path === "/v1/sessions"),
-    false,
-  );
-
-  // Rendering without a selected SmartRouter conversation resets the target to active.
-  const activeAgain = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
-  assert.ok(activeAgain.view.subtitle.includes("second-gw"));
-  const directActive = await controller.pluginSidebarAction(
-    "official.smartrouter",
-    "smartrouter",
-    { type: "action", id: "new-session" },
-    {},
-  );
-  assert.equal(directActive.ok, true, directActive.error);
-  const secondConversation = controller.findConversation(directActive.conversationId);
-  assert.ok(secondConversation);
-  assert.equal(secondConversation.pluginConnectionId, secondId);
-  assert.ok(second.requests.some((request) => request.method === "POST" && request.path === "/v1/sessions"));
+  assert.equal(direct.ok, false, "the sidebar does not expose direct session creation");
 });
 
-test("SmartRouter new-session panel and projects settings create projects and bind folders", { timeout: 120000 }, async (t) => {
+test("SmartRouter new-session form and projects settings create projects and bind folders", { timeout: 120000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = isolateEnv(t);
   const gateway = await startFakeSmartRouter({ keyName: "test-gw", secret: "C".repeat(43) });
@@ -300,9 +260,18 @@ test("SmartRouter new-session panel and projects settings create projects and bi
   const { controller, stateDir } = await startController(t, home, "projects");
   const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
   const pluginInfo = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.equal(pluginInfo.version, "0.3.6");
+  assert.equal(pluginInfo.version, "0.6.0");
   assert.ok(pluginInfo.panels.some((panel) => panel.id === "smartrouter"));
-  assert.ok(pluginInfo.panels.some((panel) => panel.id === "new-session" && panel.title === "新建会话"));
+  assert.ok(
+    pluginInfo.panels.some(
+      (panel) =>
+        panel.id === "new-session" &&
+        panel.title === "SmartRouter" &&
+        panel.newConversation === true &&
+        panel.form === true,
+    ),
+    "SmartRouter registers its creation form as a New Conversation source",
+  );
   assert.ok(pluginInfo.settings.some((item) => item.id === "config"));
   assert.ok(pluginInfo.settings.some((item) => item.id === "projects" && item.title === "项目"));
 
@@ -316,16 +285,23 @@ test("SmartRouter new-session panel and projects settings create projects and bi
   const syncedAlpha = controller
     .getSnapshot()
     .conversations.find((conversation) => conversation.nativeSessionId === "sess-alpha-1");
-  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.3.6", "contributed harness reports the plugin version");
+  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.6.0", "contributed harness reports the plugin version");
 
   const panel = await controller.renderPluginPanel("official.smartrouter", "new-session", {});
   assert.equal(panel.ok, true, panel.error);
-  assert.equal(panel.view.title, "新建会话");
-  assert.equal(panel.view.accent, "oklch(0.82 0.17 96)");
-  assert.equal(panel.view.controls?.length, 1);
-  assert.equal(panel.view.controls[0].id, "provider");
-  assert.equal(panel.view.controls[0].value, "claude", "defaults to the first ready provider");
-  const providerLabels = panel.view.controls[0].options.map((option) => option.label);
+  assert.equal(panel.view.title, undefined, "the shared New Conversation dialog owns the title");
+  assert.ok(panel.view.description.includes(gateway.origin));
+  assert.equal(
+    panel.view.fields.find((field) => field.name === "connection"),
+    undefined,
+    "a single saved connection does not need a connection selector",
+  );
+  const providerField = panel.view.fields.find(
+    (field) => field.name === "provider" && field.type === "select",
+  );
+  assert.ok(providerField);
+  assert.equal(providerField.value, "claude", "defaults to the first ready provider");
+  const providerLabels = providerField.options.map((option) => option.label);
   assert.ok(providerLabels.some((label) => label.includes("Claude Code")));
   assert.ok(providerLabels.some((label) => label.includes("Codex")));
   assert.ok(
@@ -337,32 +313,57 @@ test("SmartRouter new-session panel and projects settings create projects and bi
     ),
     "unready providers are marked with their reason",
   );
-  const providerRows = panel.view.sections.find((section) => section.type === "rows");
-  assert.ok(providerRows?.items.some((item) => item.label === "Antigravity" && item.value.includes("未就绪")));
-
-  const projectList = panel.view.sections.find((section) => section.type === "list");
-  assert.ok(projectList);
-  const alphaItem = projectList.items.find((item) => item.id === "p-alpha");
+  assert.equal(
+    providerField.options.find((option) => option.value === "agy")?.disabled,
+    true,
+    "unready providers cannot be selected",
+  );
+  const projectField = panel.view.fields.find(
+    (field) => field.name === "project" && field.type === "radio",
+  );
+  assert.ok(projectField);
+  assert.equal(projectField.value, "p-alpha", "defaults to the first project");
+  const alphaItem = projectField.options.find((option) => option.value === "p-alpha");
   assert.ok(alphaItem);
-  assert.ok(alphaItem.subtitle.includes("/srv/projects/alpha"), "project list shows the server path");
+  assert.ok(alphaItem.description.includes("/srv/projects/alpha"), "project option shows the server path");
   assert.ok(alphaItem.meta.includes(gatewayFolder), "project list shows the bound local folder");
-  assert.deepEqual(alphaItem.action, { id: "new-session", values: { projectId: "p-alpha" } });
-  const betaItem = projectList.items.find((item) => item.id === "p-beta");
+  assert.equal(alphaItem.action, undefined, "projects no longer create sessions on click");
+  const betaItem = projectField.options.find((option) => option.value === "p-beta");
   assert.ok(betaItem.meta.includes("未绑定"));
-  const createForm = panel.view.sections.find((section) => section.type === "form" && section.id === "create-project");
-  assert.ok(createForm);
-  assert.deepEqual(createForm.fields.map((field) => field.name), ["name", "folder"]);
-  assert.equal(createForm.fields[0].required, true);
-  assert.ok(!createForm.fields[1].required);
+  assert.equal(
+    panel.view.fields.some((field) => field.name === "name" || field.name === "folder"),
+    false,
+    "new-project fields appear only after selecting the new-project option",
+  );
+  assert.equal(panel.view.submit?.id, "create");
+  assert.equal(panel.view.submit?.disabled, false);
+  const newProjectForm = await controller.renderPluginPanel("official.smartrouter", "new-session", {
+    values: { project: "__new__" },
+  });
+  const newProjectName = newProjectForm.view.fields.find((field) => field.name === "name");
+  const newProjectFolder = newProjectForm.view.fields.find((field) => field.name === "folder");
+  assert.equal(newProjectName?.required, true);
+  assert.equal(newProjectFolder?.type, "directory");
+  assert.equal(newProjectFolder?.required, undefined);
+  assert.equal(newProjectForm.view.submit?.label, "创建项目并新建会话");
 
-  // Selecting a provider and clicking a project opens a session in that project.
-  const codexPanel = await controller.renderPluginPanel("official.smartrouter", "new-session", { provider: "codex" });
-  assert.equal(codexPanel.view.controls[0].value, "codex");
+  // Selecting a provider and submitting the selected project opens a session.
+  const codexPanel = await controller.renderPluginPanel("official.smartrouter", "new-session", {
+    values: { provider: "codex" },
+  });
+  assert.equal(
+    codexPanel.view.fields.find((field) => field.name === "provider")?.value,
+    "codex",
+  );
   const createdViaProject = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "new-session", values: { projectId: "p-alpha" } },
-    { provider: "codex" },
+    {
+      type: "submit",
+      id: "create",
+      values: { provider: "codex", project: "p-alpha" },
+    },
+    { values: { provider: "codex", project: "p-alpha" } },
   );
   assert.equal(createdViaProject.ok, true, createdViaProject.error);
   assert.ok(createdViaProject.conversationId);
@@ -386,8 +387,24 @@ test("SmartRouter new-session panel and projects settings create projects and bi
   const createdLinux = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "create-project", values: { name: "linux-proj", folder: workspaceB } },
-    { provider: "claude" },
+    {
+      type: "submit",
+      id: "create",
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "linux-proj",
+        folder: workspaceB,
+      },
+    },
+    {
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "linux-proj",
+        folder: workspaceB,
+      },
+    },
   );
   assert.equal(createdLinux.ok, true, createdLinux.error);
   assert.ok(createdLinux.conversationId);
@@ -414,8 +431,24 @@ test("SmartRouter new-session panel and projects settings create projects and bi
   const createdWindows = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "create-project", values: { name: "win-proj", folder: "D:\\work\\win" } },
-    { provider: "claude" },
+    {
+      type: "submit",
+      id: "create",
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "win-proj",
+        folder: "D:\\work\\win",
+      },
+    },
+    {
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "win-proj",
+        folder: "D:\\work\\win",
+      },
+    },
   );
   assert.equal(createdWindows.ok, true, createdWindows.error);
   const projectWindows = gateway.projects.find((project) => project.displayName === "win-proj");
@@ -430,36 +463,76 @@ test("SmartRouter new-session panel and projects settings create projects and bi
     join(home, ".acp-remote", "workspaces", "SmartRouter", "test-gw", "win-proj"),
   );
 
-  // Invalid create-project submissions return actionable errors and create nothing.
+  // Invalid project submissions return actionable errors and create nothing.
   const badFolder = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "create-project", values: { name: "bad-proj", folder: "relative/path" } },
-    { provider: "claude" },
+    {
+      type: "submit",
+      id: "create",
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "bad-proj",
+        folder: "relative/path",
+      },
+    },
+    {
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "bad-proj",
+        folder: "relative/path",
+      },
+    },
   );
   assert.equal(badFolder.ok, false);
   assert.ok(badFolder.error.includes("Windows 绝对路径"));
   const missingFolder = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "create-project", values: { name: "missing-proj", folder: join(home, "no-such-dir") } },
-    { provider: "claude" },
+    {
+      type: "submit",
+      id: "create",
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "missing-proj",
+        folder: join(home, "no-such-dir"),
+      },
+    },
+    {
+      values: {
+        provider: "claude",
+        project: "__new__",
+        name: "missing-proj",
+        folder: join(home, "no-such-dir"),
+      },
+    },
   );
   assert.equal(missingFolder.ok, false);
   assert.ok(missingFolder.error.includes("不存在或不是目录"));
   const emptyName = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "create-project", values: { name: "   ", folder: "" } },
-    { provider: "claude" },
+    {
+      type: "submit",
+      id: "create",
+      values: { provider: "claude", project: "__new__", name: "   ", folder: "" },
+    },
+    { values: { provider: "claude", project: "__new__", name: "   ", folder: "" } },
   );
   assert.equal(emptyName.ok, false);
   assert.ok(emptyName.error.includes("项目名称"));
   const unreadyProvider = await controller.pluginPanelAction(
     "official.smartrouter",
     "new-session",
-    { type: "submit", id: "create-project", values: { name: "agy-proj" } },
-    { provider: "agy" },
+    {
+      type: "submit",
+      id: "create",
+      values: { provider: "agy", project: "__new__", name: "agy-proj" },
+    },
+    { values: { provider: "agy", project: "__new__", name: "agy-proj" } },
   );
   assert.equal(unreadyProvider.ok, false);
   assert.ok(unreadyProvider.error.includes("未就绪"));

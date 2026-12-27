@@ -135,6 +135,7 @@ const ZH_CN = {
     "harness {id} 的 name 必须是非空字符串且不超过 {max} 个字符",
   "harness {id} description must be a string": "harness {id} 的 description 必须是字符串",
   "harness {id} supportsOnlyA must be a boolean": "harness {id} 的 supportsOnlyA 必须是布尔值",
+  "harness {id} creatable must be a boolean": "harness {id} 的 creatable 必须是布尔值",
   "harness {id} {field}": "harness {id} 的 {field}",
   "harness {id} version must be a valid string": "harness {id} 的 version 必须是有效字符串",
   "harness {id} declares supportsOnlyA=true and must provide non-empty onlyA.args or onlyA.env":
@@ -1058,6 +1059,7 @@ function discoverPluginHarnesses() {
         version,
         env,
         supportsOnlyA: Boolean(onlyA),
+        ...(rawHarness.creatable === false ? { creatable: false } : {}),
         adapterPath,
         versionArgs: declaredVersionArgs,
       };
@@ -1085,6 +1087,7 @@ function discoverPluginHarnesses() {
         version,
         env,
         supportsOnlyA: Boolean(onlyA),
+        ...(rawHarness.creatable === false ? { creatable: false } : {}),
         versionArgs,
       };
       if (!available) harness.error = t("Command not found: {command}", { command: rawHarness.command });
@@ -1367,6 +1370,9 @@ function normalizePluginHarnessStrict(raw, index) {
   if (raw.supportsOnlyA !== undefined && typeof raw.supportsOnlyA !== "boolean") {
     throw invalidHarnessSync(t("harness {id} supportsOnlyA must be a boolean", { id: raw.id }));
   }
+  if (raw.creatable !== undefined && typeof raw.creatable !== "boolean") {
+    throw invalidHarnessSync(t("harness {id} creatable must be a boolean", { id: raw.id }));
+  }
   const args = normalizePluginStringArray(raw.args, t("harness {id} {field}", { id: raw.id, field: "args" }));
   const versionArgs = normalizePluginStringArray(
     raw.versionArgs,
@@ -1425,6 +1431,7 @@ function normalizePluginHarnessStrict(raw, index) {
     pluginConnectionId = raw.pluginConnectionId.trim();
   }
   if (pluginConnectionId) harness.pluginConnectionId = pluginConnectionId;
+  if (raw.creatable === false) harness.creatable = false;
   if (env) harness.env = env;
   if (onlyA) harness.onlyA = onlyA;
   if (adapter) harness.adapter = { entry: adapter.entry };

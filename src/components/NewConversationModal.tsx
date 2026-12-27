@@ -1,10 +1,22 @@
 import { FolderOpen, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ActionResult, Connection, CreateConversationOptions, HarnessInstance } from "../lib/types";
+import type { AcpRemoteBridge } from "../lib/bridge";
+import type {
+  ActionResult,
+  Connection,
+  CreateConversationOptions,
+  HarnessInstance,
+  PluginInfo,
+} from "../lib/types";
 import { baseName, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
 import { Dropdown } from "./Dropdown";
+import { PluginPanelView } from "./PluginPanelView";
+import {
+  PluginConversationFormBody,
+  usePluginConversationForm,
+} from "./PluginConversationForm";
 import { t } from "../lib/i18n";
 
 const MOUNT_UNSUPPORTED_REASON =
@@ -37,10 +49,19 @@ function initialModel(connection: Connection | null, harnessId: string): { files
 }
 
 function firstHarnessId(connection: Connection | null, preferred?: string | null): string {
-  const harnesses = connection?.info?.harnesses || [];
+  const harnesses = (connection?.info?.harnesses || []).filter((h) => h.creatable !== false);
   if (preferred && harnesses.some((h) => h.id === preferred && h.available)) return preferred;
   return harnesses.find((h) => h.available)?.id || "";
 }
+
+type ConversationSource = {
+  id: string;
+  title: string;
+  description: string;
+  pluginId: string;
+  panelId: string;
+  form: boolean;
+};
 
 export function NewConversationModal({
   open,
@@ -49,6 +70,8 @@ export function NewConversationModal({
   preselectProfileId,
   preselectHarnessId,
   preselectWorkspace,
+  plugins,
+  api,
   onClose,
   onCreate,
   onPickDirectory,
@@ -60,12 +83,30 @@ export function NewConversationModal({
   preselectProfileId?: string | null;
   preselectHarnessId?: string | null;
   preselectWorkspace?: { path: string; filesSide?: "A" | "B" } | null;
+  plugins: PluginInfo[];
+  api: AcpRemoteBridge;
   onClose: () => void;
   onCreate: (opts: CreateConversationOptions) => Promise<ActionResult>;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
 }) {
   const onlineConnections = connections.filter((item) => item.status === "online" && item.profileId);
+  const pluginSources: ConversationSource[] = [];
+  for (const plugin of plugins || []) {
+    if (plugin.status !== "active") continue;
+    for (const panel of plugin.panels || []) {
+      if (!panel.newConversation) continue;
+      pluginSources.push({
+        id: `plugin:${plugin.id}:${panel.id}`,
+        title: panel.title || plugin.name,
+        description: panel.description || "",
+        pluginId: plugin.id,
+        panelId: panel.id,
+        form: panel.form === true,
+      });
+    }
+  }
+  const [sourceId, setSourceId] = useState<string>("host");
   const [profileId, setProfileId] = useState<string>("");
   const [harnessId, setHarnessId] = useState<string>("");
   const [workspace, setWorkspace] = useState("");
@@ -81,11 +122,21 @@ export function NewConversationModal({
     onlineConnections.find((item) => item.profileId === activeProfileId) ||
     onlineConnections[0] ||
     null;
-  const harnesses = connection?.info?.harnesses || [];
+  const harnesses = (connection?.info?.harnesses || []).filter((h) => h.creatable !== false);
   const local = Boolean(connection?.local);
   const selectedHarness = harnesses.find((h) => h.id === harnessId);
   const supportsOnlyA = Boolean(selectedHarness?.supportsOnlyA);
   const mountUnsupported = mountUnsupportedFor(connection, local);
+  const pluginSource = pluginSources.find((item) => item.id === sourceId) || null;
+  const pluginForm = usePluginConversationForm({
+    active: open && pluginSource?.form === true,
+    pluginId: pluginSource?.pluginId || "",
+    sourceId: pluginSource?.panelId || "",
+    api,
+    onCreated,
+    onClose,
+  });
+  const busy = creating || pluginForm.submitting;
 
   useEffect(() => {
     if (!open) return;
@@ -93,6 +144,7 @@ export function NewConversationModal({
     setCreating(false);
     setTitle("");
     setRemoteWorkspace("");
+    const firstPluginSource = pluginSources[0]?.id || "";
     const preferredProfileId =
       preselectProfileId && onlineConnections.some((item) => item.profileId === preselectProfileId)
         ? preselectProfileId
@@ -100,6 +152,7 @@ export function NewConversationModal({
           ? activeProfileId
           : onlineConnections[0]?.profileId || "";
     setProfileId(preferredProfileId);
+    setSourceId(preferredProfileId ? "host" : firstPluginSource || "host");
     const target = onlineConnections.find((item) => item.profileId === preferredProfileId) || null;
     const nextHarnessId = firstHarnessId(target, preselectHarnessId);
     setHarnessId(nextHarnessId);
@@ -120,27 +173,6 @@ export function NewConversationModal({
   }, [open, preselectProfileId, preselectHarnessId, preselectWorkspace]);
 
   if (!open) return null;
-
-  if (!connection) {
-    return (
-      <Modal
-        title={t("New Conversation")}
-        subtitle={t("No connected Hosts")}
-        onClose={onClose}
-        footer={
-          <button className="btn" onClick={onClose}>
-            {t("Close")}
-          </button>
-        }
-      >
-        <div className="hint-box">
-          {t(
-            "No Host is connected. Click the Server icon in the left connection bar, or connect a Server in “Settings → Servers”, then start a new Conversation.",
-          )}
-        </div>
-      </Modal>
-    );
-  }
 
   const selectHost = (nextProfileId: string) => {
     setProfileId(nextProfileId);
@@ -185,7 +217,7 @@ export function NewConversationModal({
   const canCreate = Boolean(connection && harnessId) && (local || filesSide === "B" || Boolean(workspace.trim())) && !creating;
 
   const submit = async () => {
-    if (!canCreate) return;
+    if (!connection || !canCreate) return;
     setCreating(true);
     setError(null);
     try {
@@ -241,31 +273,96 @@ export function NewConversationModal({
     <Modal
       title={t("New Conversation")}
       subtitle={
-        local
-          ? t(
-              "Local (localhost): Harness and your workspace run on the same computer, so files and environment are unified",
-            )
-          : t(
-              "Harness runs on {server}; choose where the workspace files live and which computer Harness may run commands on",
-              {
-                server: connection.info?.hostname || connection.label || t("Server"),
-              },
-            )
+        sourceId !== "host" && pluginSource
+          ? (pluginSource.form && pluginForm.view?.description) || pluginSource.description
+          : connection
+            ? local
+              ? t(
+                  "Local (localhost): Harness and your workspace run on the same computer, so files and environment are unified",
+                )
+              : t(
+                  "Harness runs on {server}; choose where the workspace files live and which computer Harness may run commands on",
+                  {
+                    server: connection.info?.hostname || connection.label || t("Server"),
+                  },
+                )
+            : t("No connected Hosts")
       }
-      onClose={creating ? () => {} : onClose}
+      onClose={busy ? () => {} : onClose}
       wide
       footer={
-        <>
-          <button className="btn" onClick={onClose} disabled={creating}>
-            {t("Cancel")}
+        sourceId === "host" ? (
+          <>
+            <button className="btn" onClick={onClose} disabled={busy}>
+              {t("Cancel")}
+            </button>
+            <button className="btn primary" onClick={() => void submit()} disabled={!canCreate || busy}>
+              {creating ? <Spinner size={13} /> : <Sparkles size={13} />}
+              {creating ? t("Creating…") : t("Start Conversation")}
+            </button>
+          </>
+        ) : pluginSource?.form ? (
+          <>
+            <button className="btn" onClick={onClose} disabled={busy}>
+              {t("Cancel")}
+            </button>
+            <button
+              className="btn primary"
+              onClick={() => void pluginForm.submit()}
+              disabled={!pluginForm.canSubmit || busy}
+              title={pluginForm.submitDisabledReason || undefined}
+            >
+              {pluginForm.submitting ? <Spinner size={13} /> : <Sparkles size={13} />}
+              {pluginForm.submitting ? t("Creating…") : pluginForm.submitLabel}
+            </button>
+          </>
+        ) : (
+          <button className="btn" onClick={onClose} disabled={busy}>
+            {t("Close")}
           </button>
-          <button className="btn primary" onClick={() => void submit()} disabled={!canCreate}>
-            {creating ? <Spinner size={13} /> : <Sparkles size={13} />}
-            {creating ? t("Creating…") : t("Start Conversation")}
-          </button>
-        </>
+        )
       }
     >
+      {pluginSources.length ? (
+        <div className="field">
+          <div className="field-label">{t("Create via")}</div>
+          <div
+            className="segmented"
+            role="group"
+            aria-label={t("Create via")}
+            style={{ gridTemplateColumns: `repeat(${1 + pluginSources.length}, 1fr)` }}
+          >
+            <button
+              type="button"
+              className={sourceId === "host" ? "active" : ""}
+              disabled={busy}
+              onClick={() => {
+                setSourceId("host");
+                setError(null);
+              }}
+            >
+              {t("Host Session")}
+            </button>
+            {pluginSources.map((source) => (
+              <button
+                type="button"
+                key={source.id}
+                className={sourceId === source.id ? "active" : ""}
+                disabled={busy}
+                onClick={() => {
+                  setSourceId(source.id);
+                  setError(null);
+                }}
+              >
+                {source.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {sourceId === "host" ? (
+        connection ? (
+          <>
       <div className="field">
         <div className="field-label">{t("Host (Server running Harness)")}</div>
         <Dropdown
@@ -538,8 +635,35 @@ export function NewConversationModal({
         />
       </div>
 
-      {error ? (
-        <ErrorBanner error={error} />
+          {error ? <ErrorBanner error={error} /> : null}
+          </>
+        ) : (
+          <div className="hint-box">
+            {t(
+              "No Host is connected. Click the Server icon in the left connection bar, or connect a Server in “Settings → Servers”, then start a new Conversation.",
+            )}
+          </div>
+        )
+      ) : pluginSource?.form ? (
+        <PluginConversationFormBody
+          state={pluginForm}
+          onChange={pluginForm.changeValue}
+          onReload={pluginForm.reload}
+          onPickDirectory={onPickDirectory}
+        />
+      ) : pluginSource ? (
+        <PluginPanelView
+          key={pluginSource.id}
+          pluginId={pluginSource.pluginId}
+          panelId={pluginSource.panelId}
+          title={pluginSource.title}
+          api={api}
+          embedded
+          onConversationOpen={(conversationId) => {
+            onCreated(conversationId);
+            onClose();
+          }}
+        />
       ) : null}
     </Modal>
   );

@@ -15,6 +15,8 @@ export type HarnessInstance = {
   version: string | null;
   error?: string | null;
   supportsOnlyA?: boolean;
+  /** False for plugin-managed sessions that only its plugin may create. */
+  creatable?: boolean;
   env?: Record<string, string>;
   onlyA?: { args?: string[]; env?: Record<string, string> };
   secrets?: Record<string, string>;
@@ -462,6 +464,7 @@ export type PluginInfo = {
     kind: string;
     name: string;
     supportsOnlyA?: boolean;
+    creatable?: boolean;
     adapter?: boolean;
   }[];
   harnessErrors?: string[];
@@ -474,6 +477,10 @@ export type PluginPanelMeta = {
   id: string;
   title: string;
   description?: string;
+  /** True when the panel is offered as a source in the New Conversation dialog. */
+  newConversation?: boolean;
+  /** True for form-mode New Conversation sources registered with registerForm. */
+  form?: boolean;
 };
 
 export type PluginSidebarMeta = {
@@ -522,7 +529,7 @@ export type PluginDonutItem = {
 };
 
 /** A small icon button shown in the header of a plugin sidebar card. */
-export type PluginSidebarIcon = "info";
+export type PluginSidebarIcon = "info" | "settings";
 
 export type PluginSidebarAction = {
   id: string;
@@ -648,6 +655,45 @@ export type PluginPanelView = {
     openPanel?: string;
   }[];
   sections?: PluginPanelSection[];
+};
+
+export type PluginConversationFormOption = {
+  value: string;
+  label: string;
+  description?: string;
+  meta?: string;
+  hint?: string;
+  disabled?: boolean;
+};
+
+export type PluginConversationFormField = {
+  type: "text" | "password" | "select" | "radio" | "directory";
+  name: string;
+  label: string;
+  value?: string;
+  placeholder?: string;
+  required?: boolean;
+  hint?: string;
+  /** Re-ask the plugin for the form whenever this field changes. */
+  reloadOnChange?: boolean;
+  options?: PluginConversationFormOption[];
+};
+
+export type PluginConversationFormNotice = {
+  tone?: "info" | "warn" | "error";
+  text: string;
+};
+
+export type PluginConversationFormView = {
+  description?: string;
+  notices?: PluginConversationFormNotice[];
+  fields?: PluginConversationFormField[];
+  submit?: {
+    id: string;
+    label?: string;
+    disabled?: boolean;
+    reason?: string;
+  };
 };
 
 export type ActionResult = {
