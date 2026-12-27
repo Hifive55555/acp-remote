@@ -8,6 +8,7 @@ import type {
   ConversationMessageEvent,
   CreateConversationOptions,
   Message,
+  MessageAttachment,
   ServerProfile,
 } from "./lib/types";
 import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
@@ -180,7 +181,13 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     path: string;
     token: number;
   } | null>(null);
+  const [previewAttachmentRequest, setPreviewAttachmentRequest] = useState<{
+    conversationId: string;
+    attachment: MessageAttachment;
+    token: number;
+  } | null>(null);
   const previewRequestSeq = useRef(0);
+  const attachmentRequestSeq = useRef(0);
   const [leftOpen, setLeftOpen] = useState(
     () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
   );
@@ -535,6 +542,9 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
   // A file request belongs to the conversation that produced it.
   useEffect(() => {
     setPreviewFileRequest((current) =>
+      current && current.conversationId !== effectiveSelectedId ? null : current,
+    );
+    setPreviewAttachmentRequest((current) =>
       current && current.conversationId !== effectiveSelectedId ? null : current,
     );
   }, [effectiveSelectedId]);
@@ -893,6 +903,10 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
     setPreviewFileRequest(null);
   }, []);
 
+  const clearPreviewAttachmentRequest = useCallback(() => {
+    setPreviewAttachmentRequest(null);
+  }, []);
+
   const openWorkspaceLink = useCallback(
     (href: string) => {
       const target = resolveWorkspaceLink("", href);
@@ -914,6 +928,29 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
         conversationId,
         path: target,
         token: previewRequestSeq.current,
+      });
+      if (layout.narrow) setFullscreenSidebar("right");
+      else {
+        setSidebarFocus("right");
+        setPreviewOpen(true);
+      }
+    },
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, showToast],
+  );
+
+  const openAttachment = useCallback(
+    (attachment: MessageAttachment) => {
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      if (!layout.rightAvailable) {
+        showToast(t("The window is too narrow to open the file preview."), true);
+        return;
+      }
+      attachmentRequestSeq.current += 1;
+      setPreviewAttachmentRequest({
+        conversationId,
+        attachment,
+        token: attachmentRequestSeq.current,
       });
       if (layout.narrow) setFullscreenSidebar("right");
       else {
@@ -1015,6 +1052,7 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
               previewOpen={layout.rightVisible}
               previewAvailable={layout.rightAvailable}
               onTogglePreview={togglePreview}
+              onOpenAttachment={openAttachment}
             />
           ) : (
             <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
@@ -1058,6 +1096,16 @@ function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
                     : null
                 }
                 onOpenFileRequestHandled={clearPreviewFileRequest}
+                openAttachmentRequest={
+                  previewAttachmentRequest &&
+                  previewAttachmentRequest.conversationId === selected.id
+                    ? {
+                        attachment: previewAttachmentRequest.attachment,
+                        token: previewAttachmentRequest.token,
+                      }
+                    : null
+                }
+                onOpenAttachmentRequestHandled={clearPreviewAttachmentRequest}
                 onToast={showToast}
               />
             </Suspense>

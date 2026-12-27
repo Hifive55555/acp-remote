@@ -143,11 +143,21 @@ export type ThoughtBlock = { type: "thought"; text: string };
 
 export type Block = TextBlock | ThoughtBlock | ToolBlock | PlanBlock;
 
+/** Lightweight metadata for a file attached to a sent user message. */
+export type MessageAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
   text?: string;
   blocks?: Block[];
+  /** Files attached to a user prompt (bytes stay in the local attachment store). */
+  attachments?: MessageAttachment[];
   at: string;
 };
 
@@ -672,6 +682,14 @@ export type WorkspaceFilePreview =
     }
   | {
       kind: "image";
+      name: string;
+      path: string;
+      size: number;
+      mimeType: string;
+      base64: string;
+    }
+  | {
+      kind: "audio";
       name: string;
       path: string;
       size: number;

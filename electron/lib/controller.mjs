@@ -42,6 +42,11 @@ import {
   readWorkspaceEntry,
   resolveWorkspaceFilePath,
 } from "./workspace-files.mjs";
+import {
+  readStoredAttachment,
+  removeConversationAttachments,
+  saveMessageAttachments,
+} from "./message-attachments.mjs";
 
 const STATUS_LABELS = {
   idle: "Ready",
@@ -219,6 +224,30 @@ function normalizeImportedMessages(input) {
     out.push({ id, role, blocks, at });
   }
   return out;
+}
+
+/**
+ * Carry local attachment metadata across a plugin history replacement when a
+ * user message still has the same displayed text (including its 📎 lines).
+ */
+function preserveAttachmentMetadata(existing, incoming) {
+  const queues = new Map();
+  for (const message of Array.isArray(existing) ? existing : []) {
+    if (!message || message.role !== "user" || !Array.isArray(message.attachments)) continue;
+    if (!message.attachments.length) continue;
+    const key = `user\u0000${message.text || ""}`;
+    const list = queues.get(key) || [];
+    list.push(message.attachments);
+    queues.set(key, list);
+  }
+  if (!queues.size) return incoming;
+  return (Array.isArray(incoming) ? incoming : []).map((message) => {
+    if (!message || message.role !== "user") return message;
+    if (Array.isArray(message.attachments) && message.attachments.length) return message;
+    const list = queues.get(`user\u0000${message.text || ""}`);
+    if (!list || !list.length) return message;
+    return { ...message, attachments: list.shift() };
+  });
 }
 
 function normalizePluginConfigOptions(input) {
@@ -811,6 +840,8 @@ export class Controller extends EventEmitter {
     this.hostScriptPath = hostScriptPath;
     this.stateDir = dirname(statePath);
     this.conversationsDir = join(this.stateDir, "conversations");
+    /** Local copies of attachment bytes for message previews. */
+    this.attachmentsDir = join(this.stateDir, "attachments");
     this.pluginManager = new PluginManager({
       stateDir: this.stateDir,
       officialPluginsDir: officialPluginsDir || null,
@@ -2866,7 +2897,16 @@ export class Controller extends EventEmitter {
       const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
       const displayText = [text, ...attachments.map(({ name }) => "📎 " + name)].filter(Boolean).join("\n");
-      const userMessage = { id: randomUUID(), role: "user", text: displayText, at: submittedAt };
+      const storedAttachments = attachments.length
+        ? saveMessageAttachments(this.attachmentsDir, conv.id, attachments)
+        : [];
+      const userMessage = {
+        id: randomUUID(),
+        role: "user",
+        text: displayText,
+        at: submittedAt,
+        ...(storedAttachments.length ? { attachments: storedAttachments } : {}),
+      };
       if (slashCommand) userMessage.slashCommand = true;
       conv.messages.push(userMessage, assistant);
       conv.lastUserMessageAt = userMessage.at;
@@ -3506,6 +3546,7 @@ export class Controller extends EventEmitter {
     } catch {
       /* the log may not exist yet */
     }
+    removeConversationAttachments(this.attachmentsDir, conversationId);
     for (const mirror of staleMirrors) {
       await this.removeStalePluginConversation(mirror);
     }
@@ -3659,6 +3700,37 @@ export class Controller extends EventEmitter {
     try {
       const target = await resolveWorkspaceFilePath(ctx.root, relativePath);
       return { ok: true, path: target };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  /**
+   * Read a stored copy of a message attachment for the right preview sidebar.
+   * Only ids referenced by a message of this conversation are readable.
+   */
+  async readMessageAttachment(conversationId, attachmentId) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: t("Missing conversation") };
+    }
+    if (typeof attachmentId !== "string" || !attachmentId) {
+      return { ok: false, error: t("Missing attachment") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    let metadata = null;
+    for (const message of conv.messages) {
+      const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+      const match = attachments.find((item) => item && item.id === attachmentId);
+      if (match) {
+        metadata = match;
+        break;
+      }
+    }
+    if (!metadata) return { ok: false, error: t("Attachment not found") };
+    try {
+      const file = readStoredAttachment(this.attachmentsDir, conversationId, metadata);
+      return { ok: true, file };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
@@ -3975,11 +4047,12 @@ export class Controller extends EventEmitter {
           if (messages.length === 0 && existing.messages.length === 0) {
             /* nothing to import */
           } else if (existing.messages.length === 0 || item.replaceMessages === true) {
-            existing.messages = messages;
-            this.writeConversationLog(existing, messages);
+            const imported = preserveAttachmentMetadata(existing.messages, messages);
+            existing.messages = imported;
+            this.writeConversationLog(existing, imported);
             setNativeSessionEntry(existing, profileId, {
               nativeSessionId,
-              watermark: messages.length,
+              watermark: imported.length,
               harnessKind: existing.harnessKind || harness.kind,
             });
             existing.updatedAt = nowIso();
@@ -4039,6 +4112,7 @@ export class Controller extends EventEmitter {
     } catch {
       /* the log may not exist yet */
     }
+    removeConversationAttachments(this.attachmentsDir, conv.id);
   }
 
   async renameConversationByPlugin(pluginId, conversationId, title) {

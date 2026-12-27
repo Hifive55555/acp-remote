@@ -39,6 +39,7 @@ import {
   validateConversationHistoryOptions,
   validateWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateMessageAttachmentPayload,
   validateDraftPayload,
 } from "./lib/ipc-input.mjs";
 
@@ -238,6 +239,10 @@ function registerIpc() {
     if (!result.ok || !result.path) return result;
     shell.showItemInFolder(result.path);
     return { ok: true };
+  });
+  handle("message:readAttachment", (payload) => {
+    const { conversationId, attachmentId } = validateMessageAttachmentPayload(payload);
+    return controller.readMessageAttachment(conversationId, attachmentId);
   });
   handle("conversation:switchHost", (payload) => {
     const { conversationId, profileId } = validateSwitchHostPayload(payload);

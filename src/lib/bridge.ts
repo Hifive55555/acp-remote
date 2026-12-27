@@ -62,6 +62,8 @@ export type AcpRemoteBridge = {
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
+  /** Read a stored attachment of a sent user message for preview. */
+  readMessageAttachment(conversationId: string, attachmentId: string): Promise<WorkspaceReadResult>;
   /** Reveal a local workspace file in the operating system's file manager. */
   revealWorkspaceFile(conversationId: string, path: string): Promise<ActionResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
@@ -863,6 +865,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, file: { kind: "binary", name, path: normalized, size: file.size } };
     },
     revealWorkspaceFile: async () => ({ ok: true }),
+    readMessageAttachment: async () => ({ ok: false, error: t("Attachment not found") }),
     scanPeers: async () => {
       emit();
       return { ok: true };

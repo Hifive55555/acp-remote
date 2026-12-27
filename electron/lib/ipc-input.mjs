@@ -137,6 +137,15 @@ export function validateWorkspaceReadPayload(payload) {
   };
 }
 
+/** Payload for message attachment preview reads. */
+export function validateMessageAttachmentPayload(payload) {
+  const source = requireObject(payload, t("message attachment arguments"));
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    attachmentId: validateId(source.attachmentId, t("attachment ID")),
+  };
+}
+
 /** Options for conversation:create. */
 export function validateCreateConversation(input) {
   const source = requireObject(input, t("create conversation arguments"));

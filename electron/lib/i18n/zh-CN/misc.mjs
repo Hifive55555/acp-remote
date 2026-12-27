@@ -67,6 +67,11 @@ export default {
   "This workspace is on the other computer and cannot be shown in the local file manager":
     "此工作区位于另一台电脑，无法在本机文件管理器中显示",
   "Preview is not supported for this file type": "不支持预览此类型的文件",
+  "Attachment not found": "找不到附件",
+  "Attachment file not found": "附件文件不存在",
+  "Attachment is too large to preview": "附件过大，无法预览",
+  "Missing attachment": "缺少附件",
+  "Invalid attachment": "无效的附件",
   "Restart now": "立即重启",
   'Restart the app now to finish installing? Choosing "Later" installs automatically the next time the app quits.':
     "立即重启应用以完成安装？选择“稍后”会在下次退出应用时自动安装。",

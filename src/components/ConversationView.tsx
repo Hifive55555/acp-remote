@@ -14,6 +14,7 @@ import type {
   Conversation,
   Connection,
   Message,
+  MessageAttachment,
   PromptAttachment,
   QuestionReplyAction,
   SharedConversation,
@@ -30,6 +31,11 @@ import { ErrorBanner } from "./ErrorBanner";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { Spinner } from "./ui";
+import { UserMessageAttachments } from "./UserMessageAttachments";
+import {
+  messageAttachmentsEqual,
+  messageTextWithoutAttachmentLines,
+} from "../lib/attachments";
 
 const SUGGESTIONS = [
   "Explain this project's structure",
@@ -46,7 +52,17 @@ const SCROLL_FOLLOW_THRESHOLD = 80;
  * their Markdown blocks skip parsing).
  */
 const MessageRow = memo(
-  function MessageRow({ message }: { message: Message }) {
+  function MessageRow({
+    message,
+    conversationId,
+    api,
+    onOpenAttachment,
+  }: {
+    message: Message;
+    conversationId: string;
+    api: AcpRemoteBridge;
+    onOpenAttachment: (attachment: MessageAttachment) => void;
+  }) {
     if (message.role === "system") {
       return (
         <div className="msg system">
@@ -55,10 +71,20 @@ const MessageRow = memo(
       );
     }
     if (message.role === "user") {
+      const attachments = message.attachments ?? [];
+      const body = messageTextWithoutAttachmentLines(message.text, attachments);
       return (
         <div className="msg user">
           <div className="msg-body">
-            <div className="bubble">{message.text}</div>
+            {body ? <div className="bubble">{body}</div> : null}
+            {attachments.length > 0 ? (
+              <UserMessageAttachments
+                api={api}
+                conversationId={conversationId}
+                attachments={attachments}
+                onOpen={onOpenAttachment}
+              />
+            ) : null}
           </div>
         </div>
       );
@@ -75,7 +101,11 @@ const MessageRow = memo(
     previous.message.id === next.message.id &&
     previous.message.role === next.message.role &&
     previous.message.text === next.message.text &&
-    blocksEqual(previous.message.blocks, next.message.blocks),
+    blocksEqual(previous.message.blocks, next.message.blocks) &&
+    messageAttachmentsEqual(previous.message.attachments, next.message.attachments) &&
+    previous.conversationId === next.conversationId &&
+    previous.api === next.api &&
+    previous.onOpenAttachment === next.onOpenAttachment,
 );
 
 /**
@@ -179,6 +209,7 @@ export function ConversationView({
   previewOpen,
   previewAvailable,
   onTogglePreview,
+  onOpenAttachment,
   hasOlderMessages = false,
   onLoadOlder,
 }: {
@@ -201,6 +232,8 @@ export function ConversationView({
   previewOpen: boolean;
   previewAvailable: boolean;
   onTogglePreview: () => void;
+  /** Open a sent message attachment in the right preview sidebar. */
+  onOpenAttachment?: (attachment: MessageAttachment) => void;
   /** True when older messages exist before the loaded window. */
   hasOlderMessages?: boolean;
   /** Load and prepend the next older page (when hasOlderMessages is true). */
@@ -232,8 +265,8 @@ export function ConversationView({
   // The App passes fresh inline callbacks every snapshot. The composer is
   // memoized, so its handlers must stay referentially stable and read the
   // latest props through this ref instead.
-  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast });
-  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast };
+  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast, onOpenAttachment });
+  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast, onOpenAttachment };
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -407,6 +440,10 @@ export function ConversationView({
     });
   }, []);
 
+  const handleOpenAttachment = useCallback((attachment: MessageAttachment) => {
+    latestCallbacks.current.onOpenAttachment?.(attachment);
+  }, []);
+
   const handleSetOption = useCallback((configId: string, value: string) => {
     void latestCallbacks.current.onSetOption(configId, value).then((result) => {
       if (!result.ok) latestCallbacks.current.onToast(result.error || t("Failed to update setting"), true);
@@ -567,7 +604,13 @@ export function ConversationView({
           ) : null}
 
           {conversation.messages.map((message) => (
-            <MessageRow key={message.id} message={message} />
+            <MessageRow
+              key={message.id}
+              message={message}
+              conversationId={conversationId}
+              api={api}
+              onOpenAttachment={handleOpenAttachment}
+            />
           ))}
 
           {running && lastAssistantEmpty && !conversation.pendingPermission && pendingQuestions.length === 0 ? (

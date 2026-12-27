@@ -9,6 +9,8 @@ export default {
   "Argument too long or contains invalid characters: option value": "参数过长或包含无效字符：选项值",
   "At most 4 attachments can be sent": "最多发送 4 个附件",
   attachment: "附件",
+  "attachment ID": "附件 ID",
+  "message attachment arguments": "消息附件参数",
   "Attachment cannot be empty; total at most 2 MiB": "附件不能为空，合计最多 2 MiB",
   "attachment name": "附件名称",
   "Attachments total at most 2 MiB": "附件合计最多 2 MiB",
