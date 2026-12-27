@@ -11,6 +11,7 @@ import {
 import { useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { groupSharedConversations } from "../lib/format";
+import { sessionInfo } from "../lib/session-info";
 import type { ActionResult, PeerInfo, PeerSettings, SharedConversation } from "../lib/types";
 import { Dropdown } from "./Dropdown";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
@@ -217,22 +218,32 @@ export function PeerConnectionMenu({
                 </span>
                 {!group.online ? <span className="ws-badge offline">离线</span> : null}
               </div>
-              {group.conversations.map((conv) => (
-                <button
-                  key={conv.id}
-                  type="button"
-                  role="menuitem"
-                  className="conn-menu-item peer-menu-conv"
-                  title={conv.title}
-                  onClick={() => {
-                    onSelect(conv.id);
-                    onClose();
-                  }}
-                >
-                  <FolderOpen size={12} />
-                  <span className="peer-menu-conv-title">{conv.title}</span>
-                </button>
-              ))}
+              {group.conversations.map((conv) => {
+                const info = sessionInfo(conv);
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    role="menuitem"
+                    className="conn-menu-item peer-menu-conv"
+                    title={conv.title}
+                    onClick={() => {
+                      onSelect(conv.id);
+                      onClose();
+                    }}
+                  >
+                    <FolderOpen size={12} />
+                    <span className="peer-menu-conv-text">
+                      <span className="peer-menu-conv-title">{conv.title}</span>
+                      {info.summary ? (
+                        <span className="peer-menu-conv-meta" title={info.detail || undefined}>
+                          {info.summary}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ))
         )}

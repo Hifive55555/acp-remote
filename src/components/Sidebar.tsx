@@ -34,6 +34,7 @@ import {
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";
+import { sessionInfo } from "../lib/session-info";
 import type { SettingsTab } from "./AppSettingsModal";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
@@ -265,6 +266,10 @@ type ConversationRowProps = {
   active: boolean;
   harnessName: string;
   harnessKind: string;
+  /** Compact metadata line (messages, context usage, last activity). */
+  infoText: string;
+  /** Full metadata shown when hovering the info line. */
+  infoDetail: string;
   actions: SidebarActions;
 };
 
@@ -276,6 +281,8 @@ const ConversationRow = memo(
     active,
     harnessName,
     harnessKind,
+    infoText,
+    infoDetail,
     actions,
   }: ConversationRowProps) {
     return (
@@ -292,18 +299,25 @@ const ConversationRow = memo(
             aria-label={harnessName}
             title={harnessName}
           />
-          <span className="chat-item-title">
-            {status !== "idle" ? (
-              <span
-                className={`mini-dot ${status}`}
-                role="img"
-                aria-label={statusLabel(status)}
-                title={statusLabel(status)}
-              />
-            ) : null}
-            <span className="chat-item-title-text" title={title}>
-              {title}
+          <span className="chat-item-text">
+            <span className="chat-item-title">
+              {status !== "idle" ? (
+                <span
+                  className={`mini-dot ${status}`}
+                  role="img"
+                  aria-label={statusLabel(status)}
+                  title={statusLabel(status)}
+                />
+              ) : null}
+              <span className="chat-item-title-text" title={title}>
+                {title}
+              </span>
             </span>
+            {infoText ? (
+              <span className="chat-item-meta" title={infoDetail || undefined}>
+                {infoText}
+              </span>
+            ) : null}
           </span>
         </button>
         <button
@@ -340,6 +354,8 @@ const ConversationRow = memo(
     previous.active === next.active &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
+    previous.infoText === next.infoText &&
+    previous.infoDetail === next.infoDetail &&
     previous.actions === next.actions,
 );
 
@@ -396,6 +412,12 @@ export function Sidebar({
     id: string;
     anchor: HTMLElement;
   } | null>(null);
+  // Refresh relative timestamps in the session list once a minute.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const connectionBarRef = useRef<HTMLDivElement>(null);
   // The App hands us fresh inline callbacks every render; rows compare
   // content only, so they call through this stable dispatcher that always
@@ -691,18 +713,23 @@ export function Sidebar({
                   </div>
                   {isCollapsed
                     ? null
-                    : visibleConversations.map((conv) => (
-                        <ConversationRow
-                          key={conv.id}
-                          id={conv.id}
-                          title={conv.title}
-                          status={conv.status}
-                          active={conv.id === selectedId}
-                          harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
-                          harnessKind={conv.harnessKind}
-                          actions={actions}
-                        />
-                      ))}
+                    : visibleConversations.map((conv) => {
+                        const info = sessionInfo(conv, now);
+                        return (
+                          <ConversationRow
+                            key={conv.id}
+                            id={conv.id}
+                            title={conv.title}
+                            status={conv.status}
+                            active={conv.id === selectedId}
+                            harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
+                            harnessKind={conv.harnessKind}
+                            infoText={info.summary}
+                            infoDetail={info.detail}
+                            actions={actions}
+                          />
+                        );
+                      })}
                   {isCollapsed ? null : canCollapse ? (
                     <button
                       type="button"

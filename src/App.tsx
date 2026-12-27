@@ -67,6 +67,18 @@ const PreviewSidebar = lazy(() =>
   import("./components/PreviewSidebar").then((module) => ({ default: module.PreviewSidebar })),
 );
 
+/**
+ * Keep a lightweight message count before dropping embedded bodies (browser
+ * demo and snapshot from controllers that predate `messageCount`).
+ */
+function withMessageCount<T extends { messageCount?: number; messages: Message[] }>(
+  conv: T,
+): T {
+  const messageCount =
+    conv.messageCount ?? (Array.isArray(conv.messages) ? conv.messages.length : undefined);
+  return { ...conv, ...(messageCount !== undefined ? { messageCount } : {}), messages: [] };
+}
+
 /** Tolerate snapshots from a controller that predates the peer fields. */
 function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
   return {
@@ -77,11 +89,13 @@ function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
         ? [state.connection]
         : [],
     // Renderer snapshots omit message bodies; the message cache owns them.
+    // Older hosts and the browser demo still embed messages, so derive the
+    // lightweight count before dropping the bodies.
     conversations: Array.isArray(state.conversations)
-      ? state.conversations.map((conv) => ({ ...conv, messages: [] }))
+      ? state.conversations.map(withMessageCount)
       : [],
     sharedConversations: Array.isArray(state.sharedConversations)
-      ? state.sharedConversations.map((conv) => ({ ...conv, messages: [] }))
+      ? state.sharedConversations.map(withMessageCount)
       : [],
     peers: state.peers ?? [],
     discoveredPeers: state.discoveredPeers ?? [],
