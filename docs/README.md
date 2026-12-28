@@ -17,4 +17,4 @@
 
 ## 技术参考
 
-[客户端与 Host 协议](protocol.md) · [插件系统](plugins.md) · [国际化](i18n.md) · [Windows 支持计划](windows-support-plan.md)
+[客户端与 Host 协议](protocol.md) · [插件系统](plugins.md) · [可插拔节点网络（原型）](pluggable-network.md) · [国际化](i18n.md) · [Windows 支持计划](windows-support-plan.md)
