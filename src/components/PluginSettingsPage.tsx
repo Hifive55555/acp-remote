@@ -385,7 +385,7 @@ export function PluginSettingsPage({
       </div>
 
       <div className="field">
-        <div className="field-label">{t("Installed plugins")}</div>
+        <div data-guide="installed" className="field-label">{t("Installed plugins")}</div>
         {plugins.length === 0 ? (
           <div className="field-hint">
             {t("No plugins installed yet. You can install them from the plugin market below.")}
@@ -554,7 +554,7 @@ export function PluginSettingsPage({
       <div className="field">
         <div className="plugin-market-head">
           <div>
-            <div className="field-label">{t("Plugin market")}</div>
+            <div data-guide="market" className="field-label">{t("Plugin market")}</div>
             <div className="field-hint">
               {t("Download and update plugins from the extension source.")}
               {marketUrl ? (

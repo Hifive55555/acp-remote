@@ -1,3 +1,4 @@
+import { offerIntro, useTutorialRun } from "./features/tutorial/store";
 import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "./lib/bridge";
@@ -124,13 +125,12 @@ function initialTheme(): "light" | "dark" {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+const TutorialExperience = lazy(() => import("./features/tutorial/TutorialExperience"));
+
 export default function App({
-  openServersOnMount = false,
   preview,
 }: {
   preview?: {id: string} | null;
-  /** One-shot entry from onboarding: show the real server settings as soon as the app is ready. */
-  openServersOnMount?: boolean;
 }) {
   const [api, setApi] = useState<AcpRemoteBridge | null>(() => window.acpRemote ?? null);
   // A plain browser preview has no preload bridge; load the demo bridge as a
@@ -159,7 +159,6 @@ export default function App({
     <AppContent
       api={api}
       demo={!window.acpRemote}
-      openServersOnMount={openServersOnMount}
       preview={preview}
     />
   );
@@ -169,14 +168,13 @@ function AppContent({
   api,
   demo,
   preview,
-  openServersOnMount = false,
 }: {
   api: AcpRemoteBridge;
   preview?: {id: string} | null;
   demo: boolean;
-  openServersOnMount?: boolean;
 }) {
   useLocale();
+  const tutorial = useTutorialRun();
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
   const [messageCache, setMessageCache] = useState<MessageCache>(emptyMessageCache);
@@ -201,10 +199,8 @@ function AppContent({
     path: string;
     filesSide?: "A" | "B";
   } | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(openServersOnMount);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
-    openServersOnMount ? "servers" : "appearance",
-  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
@@ -496,8 +492,10 @@ function AppContent({
     ]).then(([state, drafts]) => {
       if (!alive) return;
       if (drafts?.ok && drafts.drafts) hydrateDrafts(drafts.drafts);
-      setSnapshot(normalizeSnapshot(state));
+      const initial = normalizeSnapshot(state);
+      setSnapshot(initial);
       setLoaded(true);
+      if (!demo && !preview) offerIntro(initial);
     });
     return () => {
       alive = false;
@@ -1053,6 +1051,11 @@ function AppContent({
         <a className="skip-link" href="#main-content" hidden={activeSidebar !== null}>
           {t("Skip to main content")}
         </a>
+      {tutorial && (
+        <Suspense fallback={null}>
+          <TutorialExperience key={tutorial} run={tutorial} />
+        </Suspense>
+      )}
       <Sidebar
         snapshot={snapshot}
         selectedId={effectiveSelectedId}

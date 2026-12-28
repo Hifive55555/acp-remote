@@ -1,4 +1,6 @@
+import { startTutorial } from "../features/tutorial/store";
 import {
+  BookOpen,
   AlertTriangle,
   ChevronDown,
   ChevronRight,
@@ -642,6 +644,7 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            data-guide="new"
             className="icon-btn sidebar-rail-new"
             data-tooltip={t("New conversation")}
             aria-label={t("New conversation")}
@@ -652,6 +655,7 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            data-guide="search"
             className="icon-btn sidebar-rail-search"
             data-tooltip={t("Search conversations")}
             aria-label={t("Search conversations")}
@@ -661,8 +665,10 @@ export function Sidebar({
           </button>
         </div>
         <div className="sidebar-rail-bottom">
+          <GuideButton compact />
           <button
             type="button"
+            data-guide="settings"
             className="icon-btn sidebar-rail-settings"
             data-tooltip={
               pluginUpdateCount > 0
@@ -713,6 +719,7 @@ export function Sidebar({
           <div className="sidebar-head-actions">
             <button
               type="button"
+              data-guide="search"
               className="icon-btn sidebar-search-btn"
               data-tooltip={t("Search conversations")}
               aria-label={t("Search conversations")}
@@ -740,6 +747,7 @@ export function Sidebar({
 
         <div className="sidebar-section">
           <button
+            data-guide="new"
             className="new-chat-btn"
             onClick={() => actions.newConversation()}
             disabled={onlineCount === 0 || busy}
@@ -1025,8 +1033,10 @@ export function Sidebar({
         />
 
         <div className="sidebar-foot">
+          <GuideButton />
           <button
             type="button"
+            data-guide="settings"
             className="sidebar-settings-btn"
             onClick={() => actions.openSettings()}
             data-tooltip={
@@ -1057,5 +1067,17 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+function GuideButton({ compact = false }: { compact?: boolean }) {
+  return (
+    <button type="button" data-guide="library"
+      className={compact ? "icon-btn" : "sidebar-settings-btn"}
+      aria-label={t("Guides")} data-tooltip={t("Guides")}
+      onClick={() => startTutorial()}>
+      <BookOpen size={compact ? 16 : 14} />
+      {!compact && t("Guides")}
+    </button>
   );
 }
