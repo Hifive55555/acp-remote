@@ -9,12 +9,11 @@ import {
   RefreshCw,
   Settings,
   Trash2,
-  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
-import { getLocale, t, useLocale, type Locale } from "../lib/i18n";
+import { t, useLocale, type Locale } from "../lib/i18n";
 import {
   availablePluginUpdates,
   countInstalledPluginCategories,
@@ -111,7 +110,6 @@ export function PluginSettingsPage({
 }) {
   const locale = useLocale();
   const plugins = snapshot.plugins ?? [];
-  const locale = useLocale();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
