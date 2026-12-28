@@ -17,6 +17,7 @@ import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
 import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
 import { PetOverlay } from "./components/PetOverlay";
+import { LinkContextMenu } from "./components/LinkContextMenu";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -1258,6 +1259,7 @@ function AppContent({
       ) : null}
       </div>
       <PetOverlay snapshot={snapshot} api={api} />
+      <LinkContextMenu onToast={showToast} />
     </MarkdownFileLinkContext.Provider>
   );
 }

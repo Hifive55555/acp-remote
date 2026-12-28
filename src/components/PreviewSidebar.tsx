@@ -48,6 +48,7 @@ import { ImagePreview } from "./ImagePreview";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
 import { t } from "../lib/i18n";
+import { copyTextToClipboard } from "../lib/clipboard";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -192,27 +193,6 @@ function TabContextMenu({
     </div>,
     document.body,
   );
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const area = document.createElement("textarea");
-      area.value = text;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      const copied = document.execCommand("copy");
-      area.remove();
-      return copied;
-    } catch {
-      return false;
-    }
-  }
 }
 
 export function PreviewSidebar({
@@ -683,7 +663,7 @@ export function PreviewSidebar({
   };
 
   const copyFileText = async (text: string) => {
-    const ok = await copyToClipboard(text);
+    const ok = await copyTextToClipboard(text);
     if (!ok) return;
     setCopied(true);
     if (copyTimer.current) clearTimeout(copyTimer.current);

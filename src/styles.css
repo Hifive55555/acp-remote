@@ -3032,6 +3032,33 @@ textarea.input {
   overscroll-behavior: contain;
   animation: pop 0.12s ease;
 }
+.context-menu {
+  min-width: 176px;
+  max-width: min(320px, calc(100vw - 16px));
+}
+.context-menu-head {
+  padding: 4px 7px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.context-menu-url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+.context-menu .dropdown-option {
+  justify-content: flex-start;
+}
+.context-menu .dropdown-option svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
 
 /* Themed tooltip for elements carrying a data-tooltip label. ----------------- */
 .tooltip-layer {
