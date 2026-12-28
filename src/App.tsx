@@ -1,3 +1,4 @@
+import { MobileTopBar } from "./components/MobileTopBar";
 import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "./lib/bridge";
@@ -11,7 +12,7 @@ import type {
   MessageAttachment,
   ServerProfile,
 } from "./lib/types";
-import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
+import { DEFAULT_NETWORK_PROXY, EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
@@ -118,6 +119,7 @@ function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
     discoveredPeers: state.discoveredPeers ?? [],
     pendingPeerPairings: state.pendingPeerPairings ?? [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, ...(state.peerSettings || {}) },
+    networkProxy: { ...DEFAULT_NETWORK_PROXY, ...(state.networkProxy || {}) },
     plugins: state.plugins ?? [],
   };
 }
@@ -126,6 +128,24 @@ function initialTheme(): "light" | "dark" {
   const saved = localStorage.getItem("acp-remote-theme");
   if (saved === "light" || saved === "dark") return saved;
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+/**
+ * Width of the actual CSS layout viewport. Window.innerWidth can disagree with
+ * the rendered width in Android WebView when the soft keyboard opens, which
+ * used to flip the mobile layout back to the docked desktop layout.
+ */
+function measureViewportWidth(): number {
+  const root = document.getElementById("root");
+  const rootWidth = root?.getBoundingClientRect().width;
+  if (rootWidth && Number.isFinite(rootWidth) && rootWidth > 0) {
+    return Math.round(rootWidth);
+  }
+  const docWidth = document.documentElement?.clientWidth;
+  if (docWidth && Number.isFinite(docWidth) && docWidth > 0) {
+    return Math.round(docWidth);
+  }
+  return Math.round(window.innerWidth);
 }
 
 export default function App({
@@ -245,7 +265,7 @@ function AppContent({
     const saved = Number(localStorage.getItem("acp-remote-preview-width"));
     return Number.isFinite(saved) && saved > 0 ? saved : PREVIEW_DEFAULT_WIDTH;
   });
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [viewportWidth, setViewportWidth] = useState(measureViewportWidth);
   const [fullscreenSidebar, setFullscreenSidebar] = useState<FullscreenSidebar>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previousFullscreenSidebar = useRef<FullscreenSidebar>(null);
@@ -469,21 +489,23 @@ function AppContent({
 
   useEffect(() => {
     const updateViewport = () => {
-      const width = window.innerWidth;
+      const width = measureViewportWidth();
       setViewportWidth(width);
       if (width >= SIDEBAR_FULLSCREEN_BREAKPOINT) setFullscreenSidebar(null);
     };
     updateViewport();
     window.addEventListener("resize", updateViewport);
     window.visualViewport?.addEventListener("resize", updateViewport);
+    window.addEventListener("orientationchange", updateViewport);
     // Browser zoom (Ctrl+= in Electron) changes the CSS viewport without
     // always emitting a window resize; observing the root catches both.
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateViewport);
-    observer?.observe(document.documentElement);
+    observer?.observe(document.getElementById("root") ?? document.documentElement);
     return () => {
       window.removeEventListener("resize", updateViewport);
       window.visualViewport?.removeEventListener("resize", updateViewport);
+      window.removeEventListener("orientationchange", updateViewport);
       observer?.disconnect();
     };
   }, []);
@@ -900,6 +922,21 @@ function AppContent({
     [viewportWidth, leftOpen, previewOpen, effectiveSelectedId, rightWidth, sidebarFocus, fullscreenSidebar],
   );
   const activeSidebar = layout.fullscreenSidebar;
+  useEffect(() => {
+    // Resolve theme tokens (including OKLCH plugin colors) to sRGB for Android.
+    const bars = (window as Window & { acpBars?: { setColor: (rgb: number) => void } }).acpBars;
+    if (!bars) return;
+    const surface = shellRef.current?.querySelector(activeSidebar === "left" ? ".sidebar" : ".main");
+    if (!surface) return;
+    const pixel = document.createElement("canvas");
+    pixel.width = pixel.height = 1;
+    const ctx = pixel.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = getComputedStyle(surface).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = ctx.getImageData(0, 0, 1, 1).data;
+    bars.setColor((red << 16) | (green << 8) | blue);
+  }, [theme, colorThemeSignature, activeSidebar, loaded]);
 
   useEffect(() => {
     if (fullscreenSidebar === "right" && !effectiveSelectedId) setFullscreenSidebar(null);
@@ -918,8 +955,8 @@ function AppContent({
       ? ".sidebar-collapse-btn"
       : activeSidebar === "right"
         ? ".preview-shell"
-        : previous === "left" ? ".sidebar-expand-btn" : ".preview-toggle-btn";
-    (shell?.querySelector<HTMLElement>(selector) ?? shell?.querySelector("main"))?.focus();
+        : previous === "left" ? ".mobile-menu-btn" : ".mobile-preview-btn";
+    (shell?.querySelector<HTMLElement>(selector) ?? shell?.querySelector("main"))?.focus({ preventScroll: true });
   }, [activeSidebar, layout.narrow]);
 
   useEffect(() => {
@@ -1128,6 +1165,7 @@ function AppContent({
       />
 
       <main className="main" id="main-content" tabIndex={-1} inert={activeSidebar !== null}>
+        {layout.narrow && <MobileTopBar title={selected?.title || "ACP Remote"} hasConversation={Boolean(selected)} canNewConversation={!busy} sidebarOpen={activeSidebar==="left"} previewAvailable={layout.rightAvailable} previewOpen={layout.rightVisible} onOpenSidebar={toggleLeftSidebar} onNewConversation={()=>openNewConversation(null,null,null)} onTogglePreview={togglePreview} onShare={()=>openSettings("peers")} />}
         {selected ? (
           selectedMessagesLoaded ? (
             <ConversationView

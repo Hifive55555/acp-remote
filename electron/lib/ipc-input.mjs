@@ -8,6 +8,7 @@
 
 import { isHttpUrl } from "./security-policy.mjs";
 import { t } from "./i18n.mjs";
+import { isValidHttpProxyUrl, NETWORK_PROXY_MODES } from "./proxy-env.mjs";
 
 const MAX_ID = 512;
 const MAX_PATH = 4096;
@@ -16,6 +17,7 @@ const MAX_TITLE = 500;
 const MAX_PROMPT_CHARS = 2_000_000;
 const MAX_DRAFT_CHARS = 2_000_000;
 const MAX_PEER_CODE = 64;
+const MAX_PROXY_URL = 2048;
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -395,6 +397,31 @@ export function validatePeerSettingsPatch(patch) {
     out[key] = n;
   }
   return out;
+}
+
+/** Network proxy setting for ACP Remote's local plugin host and local Host. */
+export function validateNetworkProxySettings(input) {
+  const source = requireObject(input, t("proxy settings"));
+  if (typeof source.mode !== "string" || !NETWORK_PROXY_MODES.includes(source.mode)) {
+    throw new Error(t("Invalid proxy mode"));
+  }
+  const mode = source.mode;
+  let url = "";
+  if (source.url !== undefined && source.url !== null) {
+    url = requireString(source.url, t("Proxy URL"), {
+      maxLength: MAX_PROXY_URL,
+      allowEmpty: true,
+    }).trim();
+  }
+  if (mode === "manual") {
+    if (!url) throw new Error(t("Enter a proxy URL"));
+    if (!isValidHttpProxyUrl(url)) throw new Error(t("Only http:// and https:// proxy URLs are supported"));
+  } else if (url && !isValidHttpProxyUrl(url)) {
+    // Non-manual modes do not use the URL; drop an invalid draft instead of
+    // failing a switch back to the system/direct modes.
+    url = "";
+  }
+  return { mode, url };
 }
 
 export function validateCreateSharedConversationPayload(input) {

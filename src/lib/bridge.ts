@@ -6,6 +6,7 @@ import type {
   ConversationMessagesResult,
   CreateConversationOptions,
   DraftsResult,
+  NetworkProxySettings,
   QuestionReplyAction,
   PeerSettings,
   PluginMarketEntry,
@@ -33,6 +34,7 @@ export type AcpRemoteBridge = {
   getState(): Promise<AppSnapshot>;
   /** Tell the main process which interface language is active. */
   setLocale(locale: string): Promise<ActionResult & { locale?: string }>;
+  setNetworkProxy(settings: NetworkProxySettings): Promise<ActionResult & { networkProxy?: NetworkProxySettings }>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
   getSystemFonts(): Promise<SystemFontsResult>;
@@ -161,6 +163,7 @@ export type AcpRemoteBridge = {
     pluginId: string,
   ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
   // Peer / LAN collaboration -------------------------------------------------
+  peerGateway?(options?: {address:string}|null): Promise<{active:boolean;online?:boolean;address?:string;nodes:{id:string;name:string;enabled:boolean;platform:string}[];error?:string}>;
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
   confirmPeerPair(input: {
@@ -495,6 +498,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     ],
     pendingPeerPairings: [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: t("My computer") },
+    networkProxy: { mode: "system", url: "" },
     plugins: [
       {
         id: "official.session-title",
@@ -958,6 +962,11 @@ export function createDemoBridge(): AcpRemoteBridge {
       snapshot = { ...snapshot, peerSettings: { ...snapshot.peerSettings, ...patch } };
       emit();
       return { ok: true };
+    },
+    setNetworkProxy: async (settings) => {
+      snapshot = { ...snapshot, networkProxy: { ...settings } };
+      emit();
+      return { ok: true, networkProxy: { ...settings } };
     },
     setPluginEnabled: async (pluginId, enabled) => {
       snapshot = {

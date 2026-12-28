@@ -115,10 +115,17 @@ html,
 body,
 #root {
   height: 100%;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 body {
   margin: 0;
+  /* Lock the viewport so a temporary large floating layer cannot leave the
+     document scrollable (or scrolled away) after it closes on mobile. */
+  position: fixed;
+  inset: 0;
   font-family: var(--font-sans);
   font-size: calc(14px * var(--ui-font-scale, 1));
   line-height: 1.55;

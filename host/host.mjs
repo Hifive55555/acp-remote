@@ -871,6 +871,24 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+/**
+ * Node only reads HTTP(S)_PROXY at startup when NODE_USE_ENV_PROXY is set.
+ * Remote Hosts may receive the standard proxy variables through their SSH
+ * environment or ~/.acp-remote/env. Enable the opt-in for ACP adapters while
+ * preserving an explicit value from the user.
+ */
+function withNodeEnvProxy(env) {
+  if (!env || env.NODE_USE_ENV_PROXY !== undefined) return env;
+  for (const [name, value] of Object.entries(env)) {
+    const lower = name.toLowerCase();
+    if (lower !== "http_proxy" && lower !== "https_proxy") continue;
+    if (typeof value === "string" && value.trim()) {
+      return { ...env, NODE_USE_ENV_PROXY: "1" };
+    }
+  }
+  return env;
+}
+
 function firstLine(text) {
   return String(text || "")
     .split("\n")
@@ -2831,7 +2849,7 @@ class AcpSession {
   start() {
     // process.env carries the managed harness-tools .bin dirs (refreshed at
     // startup and after harness.install), so installed CLIs resolve here too.
-    const env = { ...process.env, ...(this.harness.env || {}) };
+    const env = withNodeEnvProxy({ ...process.env, ...(this.harness.env || {}) });
     const spec = buildSpawnSpec(this.harness.command, this.harness.args || []);
     // POSIX: detached puts the harness in its own process group so the whole
     // tree can be signalled with process.kill(-pid). Windows uses taskkill /T.

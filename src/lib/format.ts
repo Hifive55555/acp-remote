@@ -255,16 +255,20 @@ export function groupConversationsByWorkspace(
  * case-insensitive and every whitespace-separated term must appear in the
  * title, workspace path/name, host, or Harness label.
  */
-export function filterConversationsByQuery(
-  conversations: Conversation[],
+export function filterConversationsByQuery<T extends Conversation & { shared?: SharedConversation["shared"] }>(
+  conversations: T[],
   query: string,
-): Conversation[] {
+): T[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return conversations;
   return conversations.filter((conv) => {
     const workspacePath = conv.local ? conv.workspaceLocal || "" : filesPathOf(conv);
+    const shared = conv.shared;
     const haystack = [
       conv.title,
+      shared?.peerName,
+      shared?.workspaceName,
+      shared?.workspacePath,
       workspacePath,
       baseName(workspacePath),
       conv.hostName,
