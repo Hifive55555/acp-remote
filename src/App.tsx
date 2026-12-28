@@ -1,5 +1,6 @@
 import { readPreference, savePreference } from "./lib/preferences";
 import { AndroidHome, AndroidNewConversation } from "./components/AndroidHome";
+import { applyDelta, dropPages, trimCache, type MessageCache } from "./lib/message-cache";
 import { MobileTopBar } from "./components/MobileTopBar";
 import { offerIntro, useTutorialRun } from "./features/tutorial/store";
 import { AlertTriangle, X } from "lucide-react";
@@ -71,14 +72,6 @@ type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
 /** Recent messages fetched initially and per older-history page. */
 const HISTORY_PAGE_SIZE = 50;
-
-type MessageCache = {
-  messages: Record<string, Message[]>;
-  loaded: Record<string, boolean>;
-  hasMore: Record<string, boolean>;
-  nextCursor: Record<string, number | null>;
-  totalCount: Record<string, number>;
-};
 
 function emptyMessageCache(): MessageCache {
   return { messages: {}, loaded: {}, hasMore: {}, nextCursor: {}, totalCount: {} };
@@ -323,6 +316,13 @@ function AppContent({
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
 
+  const cacheVisits = useRef(new Map<string, number>());
+  const activeIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (snapshot.loadError) showToast(snapshot.loadError, true);
+  }, [snapshot.loadError, showToast]);
+
   const applyMessageEvent = useCallback((event: ConversationMessageEvent) => {
     const { conversationId, revision } = event;
     if (typeof conversationId !== "string" || typeof revision !== "number") return;
@@ -330,10 +330,24 @@ function AppContent({
     if (revision < currentRevision) return;
     messageRevisionsRef.current[conversationId] = revision;
     const prev = messageCacheRef.current;
+    function invalidate() {
+      const next = dropPages(prev, [conversationId]);
+      messageCacheRef.current = next;
+      setMessageCache(next);
+    }
+    // Ignore background bodies after invalidating their page once. Selection
+    // reloads only the newest window, including after a missed delta.
+    if (!prev.loaded[conversationId]) return;
+    if (activeIdRef.current !== conversationId || "invalidate" in event) return invalidate();
     const currentMessages = prev.messages[conversationId] ?? [];
     const replaced = "messages" in event;
     let nextMessages: Message[];
-    if (replaced) {
+    if ("delta" in event) {
+      if (revision <= currentRevision) return;
+      const merged = applyDelta(currentMessages, event.delta, currentRevision);
+      if (!merged) return invalidate();
+      nextMessages = merged;
+    } else if (replaced) {
       nextMessages = Array.isArray(event.messages) ? event.messages : [];
     } else if (event.message && typeof event.message.id === "string") {
       const index = currentMessages.findIndex((message) => message.id === event.message.id);
@@ -373,6 +387,7 @@ function AppContent({
       const revision = typeof result?.revision === "number" ? result.revision : 0;
       const currentRevision = messageRevisionsRef.current[conversationId] ?? -1;
       if (!result?.ok) {
+        if (result?.error) showToast(result.error, true);
         if (revision < currentRevision) return;
         messageRevisionsRef.current[conversationId] = revision;
         const prev = messageCacheRef.current;
@@ -392,7 +407,9 @@ function AppContent({
       if (revision < currentRevision) {
         // A newer message event arrived while the history was in flight; keep
         // the incremental cache and only retry if we never had a full history.
-        if (!messageCacheRef.current.loaded[conversationId]) void fetchMessages(conversationId);
+        if (activeIdRef.current === conversationId && !messageCacheRef.current.loaded[conversationId]) {
+          void fetchMessages(conversationId);
+        }
         return;
       }
       messageRevisionsRef.current[conversationId] = revision;
@@ -418,7 +435,7 @@ function AppContent({
       messageCacheRef.current = next;
       setMessageCache(next);
     },
-    [api],
+    [api, showToast],
   );
 
   /** Prepend the next older page of a conversation's history. */
@@ -442,6 +459,8 @@ function AppContent({
         }
         if (!result?.ok) return;
         const prev = messageCacheRef.current;
+        if (!prev.loaded[conversationId] ||
+            (result.revision ?? 0) < (messageRevisionsRef.current[conversationId] ?? -1)) return;
         const existing = prev.messages[conversationId] ?? [];
         const existingIds = new Set(existing.map((message) => message.id));
         const older = (Array.isArray(result.messages) ? result.messages : []).filter(
@@ -644,6 +663,16 @@ function AppContent({
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  useEffect(() => {
+    activeIdRef.current = effectiveSelectedId;
+    if (effectiveSelectedId) cacheVisits.current.set(effectiveSelectedId, performance.now());
+    const prev = messageCacheRef.current;
+    const next = trimCache(prev, effectiveSelectedId, cacheVisits.current);
+    if (prev !== next) {
+      messageCacheRef.current = next;
+      setMessageCache(next);
+    }
+  }, [effectiveSelectedId, messageCache.loaded]);
   const selectedUnreadId = selectedMeta?.unread ? selectedMeta.id : null;
   useEffect(() => {
     if (!loaded || !selectedUnreadId) return;
@@ -744,6 +773,9 @@ function AppContent({
       } else {
         changed = true;
       }
+    }
+    for (const id of cacheVisits.current.keys()) {
+      if (!validIds.has(id)) cacheVisits.current.delete(id);
     }
     for (const id of Object.keys(messageRevisionsRef.current)) {
       if (!validIds.has(id)) delete messageRevisionsRef.current[id];
