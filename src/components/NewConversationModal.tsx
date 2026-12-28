@@ -364,7 +364,7 @@ export function NewConversationModal({
         connection ? (
           <>
       <div className="field">
-        <div className="field-label">{t("Host (Server running Harness)")}</div>
+        <div data-guide="host" className="field-label">{t("Host (Server running Harness)")}</div>
         <Dropdown
           className="select"
           value={connection.profileId || ""}
@@ -384,7 +384,7 @@ export function NewConversationModal({
       </div>
 
       <div className="field">
-        <div className="field-label">{t("Harness Instance")}</div>
+        <div data-guide="harness" className="field-label">{t("Harness Instance")}</div>
         <div className="harness-pick">
           {harnesses.map((harness) => (
             <button
@@ -536,7 +536,7 @@ export function NewConversationModal({
       )}
 
       <div className="field">
-        <div className="field-label">
+        <div data-guide="directory" className="field-label">
           {local
             ? t("Workspace Directory")
             : filesSide === "A"

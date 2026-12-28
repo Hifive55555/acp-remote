@@ -11,9 +11,11 @@ import {
   X,
 } from "lucide-react";
 import { memo, useState, type ReactNode } from "react";
-import type { Block, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
+import type { Block, ImageBlock, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
 import { t, useLocale } from "../lib/i18n";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { ReplyImageBlock } from "./ReplyImage";
+import type { AcpRemoteBridge } from "../lib/bridge";
 
 /**
  * Content comparison for blocks. IPC snapshots (and streamed updates) create
@@ -31,6 +33,16 @@ function blockEquals(a: Block, b: Block): boolean {
     case "thought": {
       const other = b as ThoughtBlock;
       return a.text === other.text;
+    }
+    case "image": {
+      const other = b as ImageBlock;
+      return (
+        a.mimeType === other.mimeType &&
+        a.name === other.name &&
+        a.attachmentId === other.attachmentId &&
+        a.size === other.size &&
+        a.data === other.data
+      );
     }
     case "tool": {
       const other = b as ToolBlock;
@@ -83,7 +95,7 @@ function Disclosure({
   const [open, setOpen] = useState(false);
   const Head = hasBody ? "button" : "div";
   return (
-    <div className="disclosure">
+    <div className={`disclosure${open ? " open" : ""}`}>
       <Head
         // A disclosure with nothing to reveal must not be an interactive button.
         {...(hasBody ? { type: "button" as const } : {})}
@@ -270,9 +282,13 @@ function buildSegments(blocks: Block[]): Segment[] {
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index];
     const last = segments[segments.length - 1];
-    if (block.type === "text") {
-      segments.push({ key: `text-${index}`, blocks: [block] });
-    } else if (last && last.blocks[0].type !== "text") {
+    if (block.type === "text" || block.type === "image") {
+      segments.push({ key: `${block.type}-${index}`, blocks: [block] });
+    } else if (
+      last &&
+      last.blocks[0].type !== "text" &&
+      last.blocks[0].type !== "image"
+    ) {
       last.blocks.push(block);
     } else {
       // First block of an activity run: prefer the tool's stable id so the
@@ -293,7 +309,15 @@ function buildSegments(blocks: Block[]): Segment[] {
  * still streaming.
  */
 export const BlockList = memo(
-  function BlockList({ blocks }: { blocks: Block[] }) {
+  function BlockList({
+    blocks,
+    api,
+    conversationId,
+  }: {
+    blocks: Block[];
+    api: AcpRemoteBridge;
+    conversationId: string;
+  }) {
     const segments = buildSegments(blocks);
     return (
       <>
@@ -304,16 +328,33 @@ export const BlockList = memo(
               <MarkdownBlock key={segment.key} text={(first as TextBlock).text} />
             );
           }
+          if (first.type === "image") {
+            return (
+              <ReplyImageBlock
+                key={segment.key}
+                block={first}
+                api={api}
+                conversationId={conversationId}
+              />
+            );
+          }
           if (segment.blocks.length === 1) {
             return <BlockView key={segment.key} block={first} />;
           }
-          return <ActivityGroup key={segment.key} blocks={segment.blocks as ActivityBlock[]} />;
+          return (
+            <ActivityGroup
+              key={segment.key}
+              blocks={segment.blocks as ActivityBlock[]}
+            />
+          );
         })}
       </>
     );
   },
   (previous, next) =>
-    blocksEqual(previous.blocks, next.blocks),
+    blocksEqual(previous.blocks, next.blocks) &&
+    previous.api === next.api &&
+    previous.conversationId === next.conversationId,
 );
 
 export function AlertIcon({ size = 14 }: { size?: number }) {

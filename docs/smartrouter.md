@@ -35,7 +35,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | `~/.config/SmartRouter Client/linux-folders.json` | SmartRouter Linux 客户端保存的“项目 → 本机文件夹”绑定；插件读取它决定工作区，也会在「项目」设置页把本机 POSIX 目录的绑定写入该文件（可用 `ACP_SMARTROUTER_CLIENT_DIR` 指定数据目录） |
 | `~/.acp-remote/workspaces/SmartRouter/<服务器名>/<项目名>/` | 项目未绑定可用本机文件夹时的回退关联会话工作区（由插件通过 `ctx.conversations.sync` 指定） |
 | `~/.acp-remote/smartrouter/isolation/` | 会话隔离运行记录与当前 Key 级放行状态；`sessions/` 保存每个 SmartRouter 原生会话的选择，`active.json` 保存当前归属会话、工作区与放行状态（可用 `ACP_SMARTROUTER_ACCESS_DIR` 覆盖根目录） |
-| Host 的 `~/.acp-remote/plugin-harnesses/` | 插件通过 `ctx.harnesses.register` 贡献的适配器文件（由 ACP Remote 内核同步） |
+| Host 的 `~/.acp-remote/harness-connections/host-<随机串>/plugin-harnesses/` | 插件通过 `ctx.harnesses.register` 贡献的适配器文件（由 ACP Remote 内核同步） |
 | 左侧栏卡片与标题栏（`ctx.sidebar`） | 跟随选中会话所属连接显示额度条与提示；标题栏信息图标（`headerActions`）打开「额度详情」面板，齿轮图标（`headerActions`，`icon: "settings"`）打开设置页；底部不再有按钮 |
 | 「额度详情」面板（`ctx.panels`，id `smartrouter`） | 显示所选连接的额度条（Claude/Codex/Antigravity）与「刷新额度」；可从侧栏标题栏信息图标或面板入口打开 |
 | SmartRouter“新对话”来源（`ctx.newConversations.registerForm`，id `new-session`） | 与 Host 共用 ACP Remote 统一「新对话」弹窗的表单壳和底部主操作；多连接时选择连接，选择对话类型（Claude/Codex/Antigravity，未就绪项标出原因）和项目后点击“开始对话”；选择「新建项目」后在同一表单填写名称，并通过本机目录选择器选择可选本机文件夹；成功后返回 `conversationId` 供客户端打开；不再支持点击项目即创建 |
@@ -160,7 +160,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **历史与同步**：首次同步/打开会话、刷新侧栏卡片或回合结束（`turn.*`/`message.completed` 防抖）时，插件会导入/刷新 SmartRouter 历史；正在运行的会话不会被历史替换。外部其他设备产生的新消息没有主动推送，仍依赖侧栏刷新、连接切换、回合结束回写与周期性同步。
 - **历史单会话上限**：插件同步时每个会话最多取 5 页 × 200 条（1000 条）；适配器 `session/load` 最多 5 页 × 500 条（2500 条），更早历史不导入。
 - **从网关导入的历史消息**只追加「📎 名称」，插件不会重新下载附件。用本机 ACP Remote 发送的附件有本地预览副本，历史刷新时客户端尝试保留匹配消息的附件信息。删除会话时会清理本地副本。
-- **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。「隔离运行」是本插件自己的选项，适配器重启后会从本机持久化记录恢复。
+- **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。ACP Remote 会把每个会话的选择写入本地会话状态，恢复会话后按当前选项重新校验并通过 `session/set_config_option` 重新应用；「隔离运行」还会由插件从本机持久化记录恢复。
 - **隔离运行仍是 Key 级伪隔离**：任一 SmartRouter 会话选择「完全放行（整个 Key）」都会启动该 Key 的全局本机通道，并持久化到下次打开 ACP Remote；它隔离的是“本项目/当前归属工作区”的 SSH 提示与当前授权目录，不是不同会话的底层权限。上游支持按会话/工作区授权后可替换为真正隔离。
 - **权限选项仍只有允许/拒绝**：SmartRouter 协议只提供 `allow` + `message`/`updatedInput`，不支持“始终允许”等更细粒度审批选项；提问卡片是唯一的多选/表单入口。
 - **不支持 `supportsOnlyA`**：适配器无法隐藏 SmartRouter 服务端原生工具，`supportsOnlyA: false`。

@@ -87,3 +87,46 @@
 .composer-files button > :not(span) {
   flex: none;
 }
+
+.composer-files .composer-file-thumb {
+  position: relative;
+  display: block;
+  width: 58px;
+  height: 58px;
+  max-width: none;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.composer-files .composer-file-thumb:hover {
+  background: var(--muted);
+  border-color: var(--border-strong);
+}
+.composer-file-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-files .composer-file-thumb .composer-file-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  overflow: visible;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+  line-height: 0;
+}
+.composer-files .composer-file-thumb .composer-file-remove svg {
+  color: var(--foreground);
+}

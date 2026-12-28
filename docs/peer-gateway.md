@@ -27,7 +27,7 @@ node --env-file=tests/test.env --test --test-concurrency=1 tests/peer*.test.mjs 
 ACP_TEST_GATEWAY=https://api.hi55555.cn/acp-peer node --env-file=tests/test.env --test --test-name-pattern='duplex pairing' tests/peer.test.mjs
 ```
 
-产物为工作树根目录下的 ACP-Remote-Android.apk。签名密钥留在 .local/android/test.jks。应用标识 cn.hi55555.acpremote，版本号 3，可以升级同一测试签名的前一版。
+产物为工作树根目录下的 ACP-Remote-Android.apk。签名密钥留在 .local/android/test.jks。应用标识 cn.hi55555.acpremote，版本号 4，可以升级同一测试签名的前一版。
 
 ## 网关运行方式
 

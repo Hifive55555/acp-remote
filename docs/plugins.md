@@ -19,7 +19,7 @@
   - 插件设置页贡献（在 ACP 设置 → 插件中进入）、插件面板贡献（用于详情等展示页）与左侧栏插件位（`ctx.sidebar`），均为声明式视图模型，由宿主统一渲染；
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
-  - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到所有已连接的 Host（本机或 SSH）——`hello` 后总是调用 `harness.sync`，不再按能力位跳过；Host 0.5.0 部署到 `~/.acp-remote/plugin-harnesses/` 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）。Host 不再内置任何 Harness，也不读取 `harnesses.json`；DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe、Factory Droid 共 16 个 Harness 均由官方 Harness 插件贡献（见 §4.11）；
+  - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到所有已连接的 Host（本机或 SSH）——`hello` 后总是调用 `harness.sync`，不再按能力位跳过；Host 按连接部署到独立目录 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）。Host 不再内置任何 Harness，也不读取 `harnesses.json`；DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe、Factory Droid 共 16 个 Harness 均由官方 Harness 插件贡献（见 §4.11）；
   - Harness 安装引导与启动设置（Host 0.6.0，见 §4.12）：命令型 Harness 插件可在 `ctx.harnesses.register` 中提供可选的 `setup` 元数据（安装文档、CLI/ACP 适配器安装组件、npm 包、手动命令）。「设置 → 插件 → 该插件 → Harness 设置」由核心统一渲染：显示目标 Host 的检测状态（命令、版本、错误）、安装说明与一键安装按钮（Host 通过 `harness.install` 用 npm 安装到 `~/.acp-remote/harness-tools/` 并前插 PATH），并允许按 Host 覆盖启动命令、附加参数与环境变量。`setup` 只留在客户端，不随 `harness.sync` 发送；
   - 主题插件：通过 `ctx.themes.register` 声明主题包，每个主题包可包含浅色/深色主题，渲染层按当前外观模式选择并只应用白名单设计变量（见 §4.13）；
   - 桌宠插件：通过 `ctx.pets.register` 声明可拖动的悬浮桌宠，渲染层按回合状态刷新表情与气泡（见 §4.14）；
@@ -74,6 +74,12 @@
   "name": "会话自动标题",
   "version": "0.1.0",
   "description": "根据第一条用户消息自动生成会话标题。",
+  "locales": {
+    "en": {
+      "name": "Automatic session titles",
+      "description": "Generate the title from the first user message."
+    }
+  },
   "apiVersion": 1,
   "engines": { "acpRemote": ">=0.1.0-beta.1" },
   "main": "index.mjs",
@@ -116,6 +122,7 @@ export default async function activate(ctx) {
 | 成员 | 说明 |
 | --- | --- |
 | `ctx.plugin` | `{ id, name, version, dir }` 只读元数据 |
+| `ctx.locale` | 当前界面语言与插件文案解析：`current` 为 `en` 或 `zh-CN`；`text(value, vars)` / `t(value, vars)` 接受字符串或 `{ en: "...", "zh-CN": "..." }` 语言映射并支持 `{name}` 占位符。宿主重启或语言切换后以新语言重新激活插件 |
 | `ctx.logger` | `info` / `warn` / `error`，转发到扩展宿主日志 |
 | `ctx.on(event, handler)` | 订阅核心事件，返回取消订阅函数；事件名必须是已声明的事件 |
 | `ctx.effect(fn)` | 立即执行 `fn`（可返回清理函数），清理函数在停用时调用 |
@@ -178,7 +185,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 主进程 → 宿主：
 
-- `init`：`{ apiVersion, appVersion, plugins: [{ id, name, version, dir, main }] }`
+- `init`：`{ apiVersion, appVersion, locale, plugins: [{ id, name, version, dir, main }] }`（`locale` 为 `en` 或 `zh-CN`，用于 `ctx.locale` 与宿主自身文案；`plugins[].name` 是当前语言的显示名）
 - `event`：`{ event, payload }`
 - `result`：插件发起的核心调用的结果
 - `request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action" | "pet.render" | "pet.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId? / petId?, input?, action? } }`
@@ -210,7 +217,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 ### 4.5 设置页
 
-「设置 → 插件」是插件的**设置与管理**页，不放插件的展示页：列出已安装插件的名称、版本、来源、状态、错误信息、启用/停用与重新加载按钮；从市场或插件包安装的插件还提供「移除」，开发目录提供「停止调试」。下方提供「插件市场」区域，从 `extension.hi55555.cn` 拉取索引，按分类、标签和搜索词筛选并安装/更新插件；安装与更新按钮使用不同样式区分。插件自己的展示页通过左侧栏插件位或弹窗呈现。
+「设置 → 插件」是插件的**设置与管理**页，不放插件的展示页：已安装插件区列出名称、版本、来源、状态、错误信息、启用/停用与重新加载按钮，并按 manifest/市场元数据提供搜索、分类、标签筛选与分页；从市场或插件包安装的插件可移除，开发目录可停止调试。下方提供「插件市场」区域，从 `extension.hi55555.cn` 拉取索引，按分类、标签、搜索词筛选并安装/更新插件，同样支持分页；安装与更新按钮使用不同样式区分。插件自己的展示页通过左侧栏插件位或弹窗呈现。
 
 ### 4.6 插件市场上维护的示例插件：`official.session-title`
 
@@ -231,7 +238,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 ### 4.8 插件市场上的额度公社插件：`official.quota-commons`
 
-该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-quota-commons`），对接额度公社网关 `https://gateway.hi55555.cn`（Quota Commons，接口为 `/user/login`、`/user/login/totp`、`GET /api/member/summary?range=today|7d|30d` 以及 `/user/api-keys`），用当前用户账号登录后展示用量，并管理当前账号自己的 API 密钥。0.1.7 起使用标题栏小图标，要求 ACP Remote `>=0.1.0-beta.3`：
+该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-quota-commons`），对接额度公社网关 `https://gateway.hi55555.cn`（Quota Commons，接口为 `/user/login`、`/user/login/totp`、`GET /api/member/summary?range=today|7d|30d` 以及 `/user/api-keys`），用当前用户账号登录后展示用量，并管理当前账号自己的 API 密钥。0.1.7 起使用标题栏小图标；0.1.8 起支持插件界面多语言，要求 ACP Remote `>=0.1.0-beta.3`：
 
 左侧栏（摘要，位于左侧栏底部）：
 
@@ -314,7 +321,7 @@ export default async function activate(ctx) {
 - 未知字段被忽略；所有已启用插件合计最多贡献 **32** 个 Harness。
 - 校验分两层：
   1. `ctx.harnesses.register` 立即同步抛错：贡献不是普通对象；`id`/`kind` 不匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`；缺少/空 `name`；同一插件内 `id` 重复；字段类型不对（`description`/`version` 非字符串，`args`/`versionArgs`/`onlyA.args`/`onlyA.env`/`env`/`onlyA`/`adapter`/`secrets` 的形状不对，`adapter.entry` 为空，`adapter.files` 非数组）；同时提供 `adapter` 与 `command`；既没有 `adapter` 也没有非空 `command`；声明 `supportsOnlyA: true` 却没有非空的 `onlyA.args`/`onlyA.env`。这些错误发生在插件 `activate` 阶段，插件会加载失败并显示原因。
-  2. 插件宿主 `ready` 后由核心 `normalizePluginHarness` 校验：`name` 长度（≤120）、`description` 去空白、`version` 长度（≤200 字符，去除首尾空白，不含 NUL/CR/LF）、`pluginConnectionId`（非空字符串，≤200 字符，不含控制字符）、`args`/`versionArgs`/`onlyA.args` 的条数与每项长度（≤64 项、每项 ≤1000 字符）、`env`/`onlyA.env` 的键与值（≤100 项、键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`、值为标量）、`secrets` 的键与密钥名（≤100 项、密钥名匹配 `^[A-Za-z0-9_.:-]{1,120}$`）、`setup`（文档 URL、组件、npm 包名与命令，见 §4.12.1）、适配器路径语法/越界/符号链接/存在性/普通文件/大小/文件数/总大小，以及跨插件 `id`/`kind` 冲突、全局 32 个上限。这些失败项记入插件的 `harnessErrors` 且不贡献该 Harness，插件本身仍保持启用；Host 在 `harness.sync` 时还会拒绝本次请求内重复的 `id`/`kind`，错误记录到该连接的 `harnessSyncError`。错误信息为中文并尽量指出具体字段/文件。
+  2. 插件宿主 `ready` 后由核心 `normalizePluginHarness` 校验：`name` 长度（≤120）、`description` 去空白、`version` 长度（≤200 字符，去除首尾空白，不含 NUL/CR/LF）、`pluginConnectionId`（非空字符串，≤200 字符，不含控制字符）、`args`/`versionArgs`/`onlyA.args` 的条数与每项长度（≤64 项、每项 ≤1000 字符）、`env`/`onlyA.env` 的键与值（≤100 项、键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`、值为标量）、`secrets` 的键与密钥名（≤100 项、密钥名匹配 `^[A-Za-z0-9_.:-]{1,120}$`）、`setup`（文档 URL、组件、npm 包名与命令，见 §4.12.1）、适配器路径语法/越界/符号链接/存在性/普通文件/大小/文件数/总大小，以及跨插件 `id`/`kind` 冲突、全局 32 个上限。这些失败项记入插件的 `harnessErrors` 且不贡献该 Harness，插件本身仍保持启用；Host 在 `harness.sync` 时还会拒绝本次请求内重复的 `id`/`kind`，错误记录到该连接的 `harnessSyncError`。错误信息按当前界面语言输出，并尽量指出具体字段/文件。
 - `register` 返回取消注册函数；在 `ready` 之前取消注册会把它从 `ready.harnesses` 中移除，取消后可以再次注册相同 `id`。插件停用/重载时由宿主自动清理。
 - 插件的 Harness 元数据（`{ id, kind, name, supportsOnlyA, creatable?, adapter }`）和 `harnessErrors` 会出现在插件管理接口的列表结果中；「设置 → 插件」的插件卡片会显示贡献的 Harness 与无效条目原因。命令型 Harness 插件的设置页会由核心额外注入一个「Harness 设置」页（见 §4.12）；`setup` 元数据本身不进入 `plugin.harnesses` 的列表快照，也不发送给 Host。
 - 插件需要自己决定创建参数（例如选择外部项目或对话类型）时，应把 Harness 标记为 `creatable: false`，并通过 `ctx.newConversations.registerForm` 注册表单型“新对话”来源；统一弹窗会在“创建方式”里显示该来源，并与 Host 共用同一张表单和底部主操作，核心不会把这类 Harness 放进通用 Harness 选择器。
@@ -324,12 +331,12 @@ export default async function activate(ctx) {
 - 适配器是随插件目录打包的 Node 脚本（入口推荐 `.mjs`），按 ACP（stdio JSON-RPC）与 Host 通信；Host 以 `[适配器入口绝对路径, ...描述符 args]` 启动它。
 - `adapter.entry` 是入口文件相对插件目录的路径；`adapter.files` 是要部署的全部文件（相对路径），省略时为 `[entry]`，`entry` 不在 `files` 中时会自动补入。文件必须真实位于插件目录内（解析符号链接后仍在插件目录内，且必须是普通文件）；路径必须是相对路径、用 `/` 分隔，不含 `\`、NUL/CR/LF、`.`/`..` 段，长度 ≤200 字符，不能有前导/结尾斜杠。
 - 限制（控制器与 Host 两侧一致）：每个 Harness 最多 **16** 个文件、单文件 ≤**1 MiB**、单 Harness 合计 ≤**8 MiB**；所有插件合计最多 **32** 个 Harness。
-- 控制器读取每个文件的内容（UTF-8），随 `harness.sync` 发送 `{ path, content, sha256 }`；Host 校验路径、大小与 SHA-256 后，把文件写到 `~/.acp-remote/plugin-harnesses/<pluginId>/<相对路径>`（尽量 `0600`），注册表写到 `~/.acp-remote/plugin-harnesses.json`（`{ version: 1, harnesses: [{ pluginId, pluginVersion, harness }] }`，`0600`）。注册表只保存描述符，不含文件内容与密钥值；完整协议见 [docs/protocol.md](protocol.md) 的 `harness.sync`。
+- 控制器读取每个文件的内容（UTF-8），随 `harness.sync` 发送 `{ path, content, sha256 }`；Host 校验路径、大小与 SHA-256 后，在 `~/.acp-remote/harness-connections/host-<随机串>/` 下写入 `plugin-harnesses/<pluginId>/<相对路径>`（尽量 `0600`）和 `plugin-harnesses.json`（`{ version: 1, harnesses: [{ pluginId, pluginVersion, harness }] }`，`0600`）。注册表只保存描述符，不含文件内容与密钥值；完整协议见 [docs/protocol.md](protocol.md) 的 `harness.sync`。
 - 启动适配器 Harness 时，Host 用 Host 自己的 Node 运行：`command` = Host 上解析到的 Node 可执行文件（`process.execPath`，优先 `whichSync` 结果），`args` = `[已部署入口的绝对路径, ...描述符 args]`。因此适配器必须能直接用 Host 的 Node 运行（Host 保持零依赖，只有 Node 内置模块；需要其它依赖时把依赖文件一并放进 `adapter.files`，Host 不会执行 `npm install`）。
 - 版本显示：描述符声明了 `version` 就直接使用；适配器 Harness 未声明 `version` 时，若 `versionArgs` 非空则执行 `node <入口> ...versionArgs` 探测，否则版本为 `null`。命令型 Harness 沿用现有版本探测逻辑。
-- `~/.acp-remote/plugin-harnesses/` 由 `harness.sync` 独占管理：每次同步后 Host 会移除不再属于期望集合的旧文件和插件目录；同步空列表会清空注册表并删除该目录内容。不要手工往该目录放文件。
+- 每条连接的 `plugin-harnesses/` 由 `harness.sync` 独占管理：每次同步后 Host 会移除不再属于期望集合的旧文件和插件目录；同步空列表会清空注册表并删除该目录内容。不要手工往该目录放文件。
 - 如果插件目录中的适配器文件在同步前被改动或删除（读取失败或 SHA-256 与归一化时不一致），该 Harness 会被跳过并记入同步错误，不会把坏文件发到 Host。
-- Host 发现阶段若发现注册表里的适配器入口文件缺失，会跳过该 Harness 并写 `warnings`；注册表中重复或冲突的 `id`/`kind`（后出现者）也会被跳过并告警。
+- 列出 Harness 或创建会话时，Host 会用最近一次成功同步的内容恢复缺失或损坏的文件。插件停用后的同步会移除相应的恢复副本。
 
 #### 4.9.3 密钥映射与环境变量
 
@@ -349,8 +356,8 @@ export default async function activate(ctx) {
 
 - **插件操作**：启用/停用、重新加载、从市场安装或更新插件后，控制器触发同步（即使操作失败或插件被停用也会同步，以便移除已停用的 Harness）。只有插件宿主成功重启并处理完所有已启用插件后，核心才发出 Harness 变更事件；加载/重启的中间状态不触发同步；宿主崩溃且尚未恢复时不触发（连续崩溃达到上限后插件标记失败，会触发一次空贡献同步，把对应 Harness 从 Host 移除）。
 - **建立连接**：`hello` 成功、连接标记在线后，控制器先等待插件宿主就绪（确保首次同步带上已启用插件的贡献），然后对所有已连接 Host 做一次全量同步（包括空列表，用于清理），再刷新 Harness 列表，之后才同步会话列表/状态。`hello` 自带发现结果，因此未同步过的 Host 在同步完成前的短暂窗口内不会包含插件 Harness。
-- **Host 崩溃/重连**：Host 重启后仍可从落盘的注册表和 `plugin-harnesses/` 发现插件 Harness；控制器重连成功后会再次全量同步，修正离线期间插件启停/更新造成的差异。
-- **离线 Host**：收不到同步，可能暂时保留旧的插件 Harness；离线期间停用或更新的插件，会在该 Host 下次连接后的首次同步中移除或替换。
+- **Host 崩溃/重连**：Host 退出时会尝试清理本连接的目录。重连后控制器重新同步当前的插件集合，其他连接和异常退出遗留的目录都不会参与发现。
+- **离线 Host**：离线期间停用或更新的插件在下次连接的首次同步中生效。
 - **串行与错误**：同一连接上的同步串行执行，避免并发全量替换交错。同步失败不会导致连接失败或中断已有会话，也不向连接流程抛错（连接流程会等本次同步尝试结束再返回）；错误写入该连接的 `harnessSyncError` 并通过连接快照暴露（「服务器设置」的服务器列表会显示「Harness 同步失败」，不会泄漏密钥值）；同步成功但部分插件 Harness 校验/读取失败时，错误信息也汇总到 `harnessSyncError`。对不支持 `harness.sync` 的旧 Host，调用失败同样记入 `harnessSyncError`，不视为连接错误，但旧 Host 不是兼容目标。
 - **对已有会话的影响**：同步只替换 Host 上的注册表与适配器文件，不重启、不迁移正在运行的会话进程。之后新建/恢复会话按最新 Harness 列表解析：被停用的 Harness 不可再选，已有对话会因 Harness 不可用而禁用/报错。
 
@@ -398,22 +405,22 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 
 | 插件 | 版本 | `id` / `kind` | 启动命令与参数 | onlyA |
 | --- | --- | --- | --- | --- |
-| `official.harness-dsh` | `0.3.0` | `dsh` | `dsh --profile acp` | `supportsOnlyA: true`；`onlyA.args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]` |
-| `official.harness-codex` | `0.2.0` | `codex` | `codex-acp` | 否（`supportsOnlyA: false`） |
-| `official.harness-claude` | `0.2.0` | `claude` | `claude-agent-acp` | 否 |
-| `official.harness-antigravity` | `0.2.0` | `antigravity` | `agy acp --app-data-dir appdata --disable-telemetry` | 否 |
-| `official.harness-gemini` | `0.2.0` | `gemini` | `gemini --acp` | 否 |
-| `official.harness-qwen` | `0.2.0` | `qwen` | `qwen --acp` | 否 |
-| `official.harness-kimi` | `0.2.0` | `kimi` | `kimi acp` | 否 |
-| `official.harness-opencode` | `0.2.0` | `opencode` | `opencode acp` | 否 |
-| `official.harness-cursor` | `0.2.0` | `cursor` | `cursor-agent acp` | 否 |
-| `official.harness-copilot` | `0.2.0` | `copilot` | `copilot --acp` | 否 |
-| `official.harness-kiro` | `0.2.0` | `kiro` | `kiro-cli acp` | 否 |
-| `official.harness-goose` | `0.2.0` | `goose` | `goose acp` | 否 |
-| `official.harness-cline` | `0.2.0` | `cline` | `cline --acp` | 否 |
-| `official.harness-auggie` | `0.2.0` | `auggie` | `auggie --acp` | 否 |
-| `official.harness-mistral-vibe` | `0.2.0` | `mistral-vibe` | `vibe-acp` | 否 |
-| `official.harness-factory-droid` | `0.2.0` | `factory-droid` | `droid exec --output-format acp-daemon` | 否 |
+| `official.harness-dsh` | `0.3.1` | `dsh` | `dsh --profile acp` | `supportsOnlyA: true`；`onlyA.args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]` |
+| `official.harness-codex` | `0.2.1` | `codex` | `codex-acp` | 否（`supportsOnlyA: false`） |
+| `official.harness-claude` | `0.2.1` | `claude` | `claude-agent-acp` | 否 |
+| `official.harness-antigravity` | `0.2.1` | `antigravity` | `agy acp --app-data-dir appdata --disable-telemetry` | 否 |
+| `official.harness-gemini` | `0.2.1` | `gemini` | `gemini --acp` | 否 |
+| `official.harness-qwen` | `0.2.1` | `qwen` | `qwen --acp` | 否 |
+| `official.harness-kimi` | `0.2.1` | `kimi` | `kimi acp` | 否 |
+| `official.harness-opencode` | `0.2.1` | `opencode` | `opencode acp` | 否 |
+| `official.harness-cursor` | `0.2.1` | `cursor` | `cursor-agent acp` | 否 |
+| `official.harness-copilot` | `0.2.1` | `copilot` | `copilot --acp` | 否 |
+| `official.harness-kiro` | `0.2.1` | `kiro` | `kiro-cli acp` | 否 |
+| `official.harness-goose` | `0.2.1` | `goose` | `goose acp` | 否 |
+| `official.harness-cline` | `0.2.1` | `cline` | `cline --acp` | 否 |
+| `official.harness-auggie` | `0.2.1` | `auggie` | `auggie --acp` | 否 |
+| `official.harness-mistral-vibe` | `0.2.1` | `mistral-vibe` | `vibe-acp` | 否 |
+| `official.harness-factory-droid` | `0.2.1` | `factory-droid` | `droid exec --output-format acp-daemon` | 否 |
 
 - 这 16 个插件都通过 `ctx.harnesses.register` 贡献命令型 Harness（不携带 ACP 适配器文件）；插件只提供 Harness 描述符，**对应的可执行命令仍需在 Host 上安装并能直接运行**，否则条目会以 `available: false` 出现（例如 `未找到命令 dsh`）。用户可在该插件的「Harness 设置」页查看安装说明、触发一键安装（要求 Host 0.6.0+ 且有 npm）或手动安装后填写自定义命令路径（见 §4.12）。首次连接本机 Host 时，客户端还会按插件的 `detection` 元数据自动安装命中的官方插件和缺失的 npm 适配器：`plugin.json` 中 `detection: { commands: [...], autoInstall: true }` 会进入市场索引；`commands` 是用于扫描本机 PATH（POSIX 上回退登录 shell）的 Harness/基础 CLI 命令名，例如 Codex 为 `["codex-acp", "codex"]`、Claude 为 `["claude-agent-acp", "claude"]`、DSH 为 `["dsh"]`。插件安装后，Host 若有该 Harness 但命令不可用，控制器会对 `setup.install` 中必装且带 `packages` 的组件调用 `harness.install`；每个插件版本的同一组件在 24 小时内最多自动尝试一次（记录在客户端 `state.json` 的 `harnessAutoInstall`），手动一键安装不受此限制。自动扫描只针对本机 Host。
 - 16 个插件都提供 `setup` 元数据：DSH、Codex、Claude、Gemini CLI、Qwen Code、Kimi Code、OpenCode、GitHub Copilot CLI、Cline、Auggie CLI 与 Factory Droid 给出 npm 包（支持一键安装到 Host 托管目录）；Antigravity、Goose、Mistral Vibe 给出官方安装脚本命令；Cursor 与 Kiro 提供安装文档链接与状态检测。Codex / Claude 的 ACP 适配器包自带兼容的 Codex / Claude 运行时；其余 CLI 内置 ACP。`setup.docs`、`setup.envHint` 与手动命令只用于引导，不会自动执行手动命令。
@@ -712,7 +719,7 @@ export default function activate(ctx) {
 - **下载与安装**：主进程拉取索引 → 在设置页/管理接口展示 → 用户点「安装」→ 下载相对地址解析后的 tar.gz → 校验 **SHA-256 和大小** → 安全解压（拒绝绝对路径、`..`、符号链接等）→ 校验包内 `plugin.json` 的 `id`、`version`、`apiVersion`、`engines` → 原子替换到 `<stateDir>/plugins/<id>/`（失败恢复旧版本）→ 重新扫描并重启扩展宿主。
 - **移除**：从市场或插件包安装的插件可由主进程确认后停止扩展宿主、删除安装目录、清除启用状态、移除内存日志，并重新扫描/重启宿主与全量同步 Harness；按插件 ID 保存的设置、密钥和 `ctx.storage` 数据保留，便于之后重新安装。开发目录只能停止调试，源目录不会被删除。
 - **更新**：比较已安装版本与索引版本，较旧时显示「更新」并用同一流程原地更新，保留原来的启用状态；新安装的插件默认启用。更新失败保留旧版本。
-- **分类与标签**：`plugin.json` 与索引条目可带 `category`（单个主分类，固定为 `harness` / `integrations` / `appearance` / `productivity` / `other`）和 `tags`（最多 6 个、每项 1–24 字符的自由检索标签）。市场构建脚本严格校验，客户端对旧索引或无效字段宽容降级；两者只用于分类筛选、标签筛选和搜索，不参与权限、安装或安全判断。设置页市场区显示分类计数与卡片标签，并与搜索词按 AND 组合；已安装插件列表不参与市场筛选。
+- **分类与标签**：`plugin.json` 与索引条目可带 `category`（单个主分类，固定为 `harness` / `integrations` / `appearance` / `productivity` / `other`）和 `tags`（最多 6 个、每项 1–24 字符的自由检索标签）。市场构建脚本严格校验，客户端对旧索引或无效字段宽容降级；两者只用于分类筛选、标签筛选和搜索，不参与权限、安装或安全判断。设置页的已安装插件区和市场区都提供搜索、分类筛选、标签筛选与分类计数，并与搜索词按 AND 组合；两个列表分别筛选，每页展示 8 个插件并支持分页。
 - **更新提醒**：应用启动后后台检查一次插件市场，若有已安装且兼容的插件可更新，会弹出 toast 提醒，并在左侧栏设置按钮、设置页「插件」分页和已安装插件列表中显示可更新标记；在设置页刷新市场或完成安装/更新后同步刷新提醒状态。
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。

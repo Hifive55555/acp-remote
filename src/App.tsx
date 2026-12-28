@@ -1,4 +1,5 @@
 import { MobileTopBar } from "./components/MobileTopBar";
+import { offerIntro, useTutorialRun } from "./features/tutorial/store";
 import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "./lib/bridge";
@@ -16,8 +17,12 @@ import { DEFAULT_NETWORK_PROXY, EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./li
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
-import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
+import {
+  MarkdownFileLinkContext,
+  MarkdownFileLinkTargetContext,
+} from "./components/MarkdownBlock";
 import { PetOverlay } from "./components/PetOverlay";
+import { LinkContextMenu } from "./components/LinkContextMenu";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -143,14 +148,12 @@ function measureViewportWidth(): number {
   }
   return Math.round(window.innerWidth);
 }
+const TutorialExperience = lazy(() => import("./features/tutorial/TutorialExperience"));
 
 export default function App({
-  openServersOnMount = false,
   preview,
 }: {
   preview?: {id: string} | null;
-  /** One-shot entry from onboarding: show the real server settings as soon as the app is ready. */
-  openServersOnMount?: boolean;
 }) {
   const [api, setApi] = useState<AcpRemoteBridge | null>(() => window.acpRemote ?? null);
   // A plain browser preview has no preload bridge; load the demo bridge as a
@@ -179,7 +182,6 @@ export default function App({
     <AppContent
       api={api}
       demo={!window.acpRemote}
-      openServersOnMount={openServersOnMount}
       preview={preview}
     />
   );
@@ -189,14 +191,18 @@ function AppContent({
   api,
   demo,
   preview,
-  openServersOnMount = false,
 }: {
   api: AcpRemoteBridge;
   preview?: {id: string} | null;
   demo: boolean;
-  openServersOnMount?: boolean;
 }) {
-  useLocale();
+  const locale = useLocale();
+  // Keep the main process, plugin host, and existing menus on the same
+  // language as the renderer (the preference is stored in localStorage).
+  useEffect(() => {
+    void api.setLocale(locale).catch(() => {});
+  }, [api, locale]);
+  const tutorial = useTutorialRun();
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
   const [messageCache, setMessageCache] = useState<MessageCache>(emptyMessageCache);
@@ -221,10 +227,8 @@ function AppContent({
     path: string;
     filesSide?: "A" | "B";
   } | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(openServersOnMount);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
-    openServersOnMount ? "servers" : "appearance",
-  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
@@ -518,8 +522,10 @@ function AppContent({
     ]).then(([state, drafts]) => {
       if (!alive) return;
       if (drafts?.ok && drafts.drafts) hydrateDrafts(drafts.drafts);
-      setSnapshot(normalizeSnapshot(state));
+      const initial = normalizeSnapshot(state);
+      setSnapshot(initial);
       setLoaded(true);
+      if (!demo && !preview) offerIntro(initial);
     });
     return () => {
       alive = false;
@@ -599,6 +605,11 @@ function AppContent({
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  const selectedUnreadId = selectedMeta?.unread ? selectedMeta.id : null;
+  useEffect(() => {
+    if (!loaded || !selectedUnreadId) return;
+    void api.markConversationRead(selectedUnreadId).catch(() => {});
+  }, [api, loaded, selectedUnreadId]);
   const previewRequested = previewOpen || fullscreenSidebar === "right";
   useEffect(() => {
     if (previewRequested && effectiveSelectedId) setPreviewMountedId(effectiveSelectedId);
@@ -622,6 +633,11 @@ function AppContent({
   )?.shared?.workspacePath;
   const selectedWorkspaceRoot =
     sharedWorkspacePath ?? (selectedMeta ? filesPathOf(selectedMeta) : "");
+  const canRevealWorkspaceFile = Boolean(
+    selectedMeta &&
+      !("shared" in selectedMeta) &&
+      (selectedMeta.local || selectedMeta.filesSide !== "B"),
+  );
   const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
 
   // A file request belongs to the conversation that produced it.
@@ -860,6 +876,14 @@ function AppContent({
     [api, showToast],
   );
 
+  const pinConversation = useCallback(
+    async (id: string, pinned: boolean) => {
+      const result = await api.setConversationPinned(id, pinned);
+      if (!result.ok) showToast(result.error || t("Operation failed"), true);
+    },
+    [api, showToast],
+  );
+
   const reconnect = useCallback((profileId: string) => {
     const profile = snapshot.profiles.find((p) => p.id === profileId);
     if (profile) void connectProfile(profile);
@@ -1007,9 +1031,14 @@ function AppContent({
     setPreviewAttachmentRequest(null);
   }, []);
 
+  const resolveWorkspaceLinkTarget = useCallback(
+    (href: string) => resolveWorkspaceLink("", href, selectedWorkspaceRoot),
+    [selectedWorkspaceRoot],
+  );
+
   const openWorkspaceLink = useCallback(
     (href: string) => {
-      const target = resolveWorkspaceLink("", href, selectedWorkspaceRoot);
+      const target = resolveWorkspaceLinkTarget(href);
       if (!target) {
         showToast(
           t("Cannot open this link: the file must be inside the current workspace."),
@@ -1035,7 +1064,26 @@ function AppContent({
         setPreviewOpen(true);
       }
     },
-    [effectiveSelectedId, layout.narrow, layout.rightAvailable, selectedWorkspaceRoot, showToast],
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, resolveWorkspaceLinkTarget, showToast],
+  );
+
+  const revealWorkspaceLink = useCallback(
+    async (targetPath: string) => {
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      try {
+        const result = await api.revealWorkspaceFile(conversationId, targetPath);
+        if (!result.ok) {
+          showToast(result.error || t("Failed to show file in folder"), true);
+        }
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : String(error),
+          true,
+        );
+      }
+    },
+    [api, effectiveSelectedId, showToast],
   );
 
   const openAttachment = useCallback(
@@ -1083,6 +1131,7 @@ function AppContent({
 
   return (
     <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
+      <MarkdownFileLinkTargetContext.Provider value={resolveWorkspaceLinkTarget}>
       <div
         ref={shellRef}
         className={`app-shell${layout.narrow ? " narrow" : ""}${activeSidebar ? ` show-${activeSidebar}` : ""}`}
@@ -1090,6 +1139,11 @@ function AppContent({
         <a className="skip-link" href="#main-content" hidden={activeSidebar !== null}>
           {t("Skip to main content")}
         </a>
+      {tutorial && (
+        <Suspense fallback={null}>
+          <TutorialExperience key={tutorial} run={tutorial} />
+        </Suspense>
+      )}
       <Sidebar
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
@@ -1106,6 +1160,7 @@ function AppContent({
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
+        onPin={(id, pinned) => void pinConversation(id, pinned)}
         onReconnect={(profileId) => void reconnect(profileId)}
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
@@ -1136,6 +1191,7 @@ function AppContent({
               connections={snapshot.connections}
               api={api}
               onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
+              onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>
@@ -1304,6 +1360,13 @@ function AppContent({
       ) : null}
       </div>
       <PetOverlay snapshot={snapshot} api={api} />
+      <LinkContextMenu
+        onToast={showToast}
+        onRevealFile={revealWorkspaceLink}
+        revealDisabled={!canRevealWorkspaceFile}
+        revealDisabledReason={t("Files in this workspace are not on this computer.")}
+      />
+      </MarkdownFileLinkTargetContext.Provider>
     </MarkdownFileLinkContext.Provider>
   );
 }

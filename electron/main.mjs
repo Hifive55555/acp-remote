@@ -14,7 +14,7 @@ import {
   isAllowedNavigation,
   isHttpUrl,
 } from "./lib/security-policy.mjs";
-import { resolveLocale } from "./lib/locale.mjs";
+import { matchLocale, resolveLocale } from "./lib/locale.mjs";
 import { setLocale, t } from "./lib/i18n.mjs";
 import {
   validateProfile,
@@ -27,6 +27,8 @@ import {
   validateQuestionPayload,
   validateSetOptionPayload,
   validateRenamePayload,
+  validateSetPinnedPayload,
+  validateContinuePayload,
   validateOpenExternalUrl,
   validatePeerPairPayload,
   validateConfirmPairPayload,
@@ -271,6 +273,14 @@ function registerIpc() {
   };
 
   handle("app:state", () => controller.getRendererSnapshot());
+  handle("app:setLocale", async (locale) => {
+    const next = matchLocale(locale);
+    if (!next) return { ok: false, error: t("Unsupported interface language") };
+    appLocale = next;
+    setLocale(next);
+    process.env.ACP_REMOTE_LOCALE = next;
+    return controller.setLocale(next);
+  });
   handle("app:setNetworkProxy", (settings) =>
     controller.setNetworkProxy(validateNetworkProxySettings(settings)),
   );
@@ -344,6 +354,17 @@ function registerIpc() {
   handle("conversation:setOption", (payload) => {
     const { conversationId, configId, value } = validateSetOptionPayload(payload);
     return controller.setOption(conversationId, configId, value);
+  });
+  handle("conversation:markRead", (conversationId) =>
+    controller.markConversationRead(validateId(conversationId, t("conversation ID"))),
+  );
+  handle("conversation:setPinned", (payload) => {
+    const { conversationId, pinned } = validateSetPinnedPayload(payload);
+    return controller.setConversationPinned(conversationId, pinned);
+  });
+  handle("conversation:continue", (payload) => {
+    const { conversationId, text } = validateContinuePayload(payload);
+    return controller.continueConversation(conversationId, text);
   });
   handle("conversation:delete", (conversationId) =>
     controller.deleteConversation(validateId(conversationId, t("conversation ID"))),

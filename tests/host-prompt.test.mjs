@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPromptBlocks } from "../host/host.mjs";
+import { buildPromptBlocks, usesDshAcpProfile } from "../host/host.mjs";
 
 const caps = { image: true, audio: true, embeddedContext: true };
 const data = Buffer.from("内容").toString("base64");
@@ -55,4 +55,12 @@ test("Host enforces aggregate decoded byte budgets, including base64 padding bou
     assert.equal(buildPromptBlocks({ attachments: [half, half] }, caps).length, 2);
     assert.throws(() => buildPromptBlocks({ attachments: [half, larger] }, caps), { code: "EINVAL" });
   }
+});
+
+test("Host recognizes DSH CLI ACP harnesses for the default-model overlay", () => {
+  assert.equal(usesDshAcpProfile({ kind: "dsh", command: "dsh", args: ["--profile", "acp"] }), true);
+  assert.equal(usesDshAcpProfile({ kind: "other", command: "/opt/bin/dsh", args: ["--profile=acp"] }), true);
+  assert.equal(usesDshAcpProfile({ kind: "dsh", command: "node", args: ["--profile", "acp"], adapterPath: "/adapter.mjs" }), false);
+  assert.equal(usesDshAcpProfile({ kind: "dsh", command: "dsh", args: ["--profile", "web"] }), false);
+  assert.equal(usesDshAcpProfile({ kind: "other", command: "other-agent", args: ["--profile", "acp"] }), false);
 });

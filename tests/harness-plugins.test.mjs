@@ -29,7 +29,7 @@ import {
 } from "../electron/lib/plugins.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { closeSshControlMaster } from "../electron/lib/ssh.mjs";
-import { findSshd, startSshd } from "./helpers.mjs";
+import { connectionHarnessRoot, findSshd, startSshd } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -161,23 +161,26 @@ function spawnRawHost({ home, env = {} }) {
       child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
     });
   const stop = async () => {
-    if (child.exitCode !== null) return;
-    child.kill("SIGTERM");
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-        resolve();
-      }, 2000);
-      timer.unref?.();
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    // Closing stdin triggers the Host's graceful shutdown and connection
+    // cleanup on every platform. Windows cannot deliver SIGTERM to a child,
+    // so killing it would skip the cleanup that removes adapter files.
+    try {
+      child.stdin.end();
+    } catch {
+      /* ignore */
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+    }, 2000);
+    timer.unref?.();
+    await exited;
+    clearTimeout(timer);
   };
   return { request, stop };
 }
@@ -207,6 +210,7 @@ const ECHO_ADAPTER_SOURCE = [
   "// Deterministic ACP adapter used by plugin harness tests. It reports its",
   "// startup argv and selected environment variables as assistant text.",
   'import { createInterface } from "node:readline";',
+  'import { writeFileSync } from "node:fs";',
   "",
   'const VERSION = "echo-adapter 0.9.0";',
   "const argv = process.argv.slice(2);",
@@ -215,6 +219,7 @@ const ECHO_ADAPTER_SOURCE = [
   '  process.stdout.write(VERSION + "\\n");',
   "  process.exit(0);",
   "}",
+  'if (process.env.ECHO_ADAPTER_ARGV_FILE) writeFileSync(process.env.ECHO_ADAPTER_ARGV_FILE, JSON.stringify(argv));',
   "",
   "const env = {};",
   "for (const name of Object.keys(process.env).sort()) {",
@@ -910,6 +915,114 @@ test("host discovery: only plugin-registry harnesses are listed; legacy custom h
   );
 });
 
+test("two Host connections sharing HOME cannot replace each other's adapters", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-host-shared-"));
+  const first = spawnRawHost({ home });
+  const second = spawnRawHost({ home });
+  const legacy = spawnRawHost({ home });
+  t.after(async () => {
+    await Promise.all([first.stop(), second.stop(), legacy.stop()]);
+    rmSync(home, { recursive: true, force: true });
+  });
+  const hello = { harnessScope: "connection" };
+  const harnessId = "smartrouter-test";
+  const entry = (source) => ({
+    pluginId: "test.router",
+    harness: { id: harnessId, kind: harnessId, name: "Router", adapter: { entry: "adapter.mjs" } },
+    files: [{ path: "adapter.mjs", content: source, sha256: sha256(source) }],
+  });
+  await first.request("hello", hello);
+  await first.request("harness.sync", { harnesses: [entry(ECHO_ADAPTER_SOURCE)] });
+  const [adapter] = (await first.request("harness.list")).harnesses;
+  assert.deepEqual((await second.request("hello", hello)).harnesses, []);
+  await second.request("harness.sync", { harnesses: [entry("// different version")] });
+  const [other] = (await second.request("harness.list")).harnesses;
+  await second.request("harness.sync", { harnesses: [] });
+  assert.deepEqual((await legacy.request("hello")).harnesses, []);
+  await legacy.request("harness.sync", { harnesses: [] });
+  const listed = await first.request("harness.list");
+  assert.deepEqual(listed.harnesses.map(h => h.id), [harnessId]);
+  assert.notEqual(other.adapterPath, adapter.adapterPath);
+  assert.equal(existsSync(other.adapterPath), false);
+  assert.equal(readFileSync(adapter.adapterPath, "utf8"), ECHO_ADAPTER_SOURCE);
+  const invalid = entry("// rejected version");
+  invalid.files[0].sha256 = sha256("different content");
+  await assert.rejects(first.request("harness.sync", { harnesses: [invalid] }), /sha256/i);
+  writeFileSync(adapter.adapterPath, Buffer.alloc(Buffer.byteLength(ECHO_ADAPTER_SOURCE)));
+  const created = await first.request("session.create", { harnessId, cwd: home, clientBridge: false });
+  assert.equal(created.nativeSessionId, "echo-session-1");
+  assert.equal(readFileSync(adapter.adapterPath, "utf8"), ECHO_ADAPTER_SOURCE);
+  await first.stop();
+  assert.equal(existsSync(adapter.adapterPath), false);
+});
+
+test("host: DSH ACP command harnesses get the Host-owned default-model override for image prompts", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-dsh-acp-model-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const argvFile = join(home, "argv.json");
+  for (const name of ["dsh", "other-agent"]) {
+    const file = join(binDir, name);
+    writeFileSync(file, ECHO_ADAPTER_SOURCE);
+    chmodSync(file, 0o755);
+  }
+  const host = spawnRawHost({
+    home,
+    env: {
+      PATH: `${binDir}:${process.env.PATH || ""}`,
+      ECHO_ADAPTER_ARGV_FILE: argvFile,
+    },
+  });
+  t.after(() => host.stop());
+  const syncEntry = (pluginId, harness) => ({
+    pluginId,
+    pluginVersion: "1.0.0",
+    harness: { args: [], versionArgs: [], supportsOnlyA: false, ...harness },
+  });
+  await host.request("harness.sync", {
+    harnesses: [
+      syncEntry("test.dsh", {
+        id: "dsh", kind: "dsh", name: "DeepSeek Harness", command: "dsh", args: ["--profile", "acp"],
+      }),
+      syncEntry("test.other", {
+        id: "other", kind: "other", name: "Other", command: "other-agent", args: ["--profile", "acp"],
+      }),
+    ],
+  });
+  const workspace = join(home, "workspace");
+  mkdirSync(workspace, { recursive: true });
+
+  const created = await host.request("session.create", {
+    harnessId: "dsh", cwd: workspace, clientBridge: false,
+  });
+  assert.ok(created.sessionId);
+  const patchPath = join(home, ".acp-remote", "patches", "dsh-acp-model.yml");
+  assert.deepEqual(
+    JSON.parse(readFileSync(argvFile, "utf8")),
+    ["--profile", "acp", "--patch", patchPath],
+    "DSH ACP receives the Host-owned model overlay",
+  );
+  assert.equal(existsSync(patchPath), true);
+  const patchText = readFileSync(patchPath, "utf8");
+  assert.match(patchText, /Generated by acp-remote/);
+  assert.match(patchText, /- id: acp/);
+  assert.match(patchText, /ctx\.get\('agentDefaultModel'\)\?\.currentSelection\?\.\(\)\.provider/);
+  await host.request("session.close", { sessionId: created.sessionId });
+
+  const otherCreated = await host.request("session.create", {
+    harnessId: "other", cwd: workspace, clientBridge: false,
+  });
+  assert.ok(otherCreated.sessionId);
+  assert.deepEqual(
+    JSON.parse(readFileSync(argvFile, "utf8")),
+    ["--profile", "acp"],
+    "non-DSH harnesses keep their declared args",
+  );
+  await host.request("session.close", { sessionId: otherCreated.sessionId });
+});
+
 // ---------------------------------------------------------------------------
 // 3. Local Host + Controller end-to-end
 // ---------------------------------------------------------------------------
@@ -1014,10 +1127,11 @@ test("local host controller: plugin adapter harness syncs, delivers secrets, run
   assert.equal(mockHarness.version, "0.1.0", "mock --version probe result is reported");
 
   // Adapter files are deployed under the local HOME managed directory.
-  const deployedRoot = join(home, ".acp-remote", "plugin-harnesses", pluginId);
+  const root = connectionHarnessRoot(home);
+  const deployedRoot = join(root, "plugin-harnesses", pluginId);
   assert.equal(readFileSync(join(deployedRoot, "adapter-echo.mjs"), "utf8"), ECHO_ADAPTER_SOURCE);
   assert.equal(readFileSync(join(deployedRoot, "mock-acp-agent.mjs"), "utf8"), mockSource);
-  const localRegistryPath = join(home, ".acp-remote", "plugin-harnesses.json");
+  const localRegistryPath = join(root, "plugin-harnesses.json");
   const localRegistry = JSON.parse(readFileSync(localRegistryPath, "utf8"));
   assert.equal(localRegistry.version, 1);
   assert.deepEqual(localRegistry.harnesses.map((entry) => entry.harness.id), ["local-echo", "local-mock"]);
@@ -1037,12 +1151,16 @@ test("local host controller: plugin adapter harness syncs, delivers secrets, run
   assert.equal(controller.getSnapshot().conversations.length, conversationsBefore);
 
   controller.pluginManager.setSecret(pluginId, "mockKey", "s3cr3t-local");
+  // A warm discovery cache must not launch a replaced adapter with the secret.
+  writeFileSync(join(deployedRoot, "adapter-echo.mjs"), "throw new Error('unexpected adapter');");
+  rmSync(localRegistryPath);
   const createdEcho = await controller.createConversation({
     harnessId: "local-echo",
     localWorkspace: workspace,
     title: "local echo",
   });
   assert.equal(createdEcho.ok, true, createdEcho.error);
+  assert.deepEqual(JSON.parse(readFileSync(localRegistryPath, "utf8")), localRegistry);
   const echoConvId = createdEcho.id;
   let echoConv = controller.findConversation(echoConvId);
   assert.equal(echoConv.status, "idle", echoConv.error || echoConv.statusText);
@@ -1062,6 +1180,7 @@ test("local host controller: plugin adapter harness syncs, delivers secrets, run
   assert.equal(echoReport.env.MOCK_SECRET, "s3cr3t-local");
 
   // The copied upstream mock adapter runs directly as a plugin harness.
+  rmSync(root, { recursive: true });
   const createdMock = await controller.createConversation({
     harnessId: "local-mock",
     localWorkspace: workspace,
@@ -1245,7 +1364,7 @@ test("plugin harness on a remote Host: onlyA expands $HOME args, writes the only
   assert.equal(listedDsh.available, true);
 
   // The Host registry keeps the placeholders; expansion happens at session.create.
-  const registry = JSON.parse(readFileSync(join(sshd.home, ".acp-remote", "plugin-harnesses.json"), "utf8"));
+  const registry = JSON.parse(readFileSync(join(connectionHarnessRoot(sshd.home), "plugin-harnesses.json"), "utf8"));
   assert.deepEqual(registry.harnesses[0].harness.onlyA.args, ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]);
 
   const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-onlya-ws-"));
@@ -1367,7 +1486,7 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
   assert.equal(readyPlugin.status, "active", readyPlugin.error || "");
   assert.equal(controller.pluginManager.harnessContributions().items.length, 2);
   assert.equal(
-    existsSync(join(sshd.home, ".acp-remote", "plugin-harnesses.json")),
+    existsSync(join(sshd.home, ".acp-remote", "harness-connections")),
     false,
     "nothing is synced to an offline Host",
   );
@@ -1394,7 +1513,8 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
   assert.equal(echo.secrets, undefined, "public snapshot hides the secret mapping");
   assert.equal(echo.onlyA, undefined, "public snapshot hides the onlyA strategy");
   assert.equal(echo.env, undefined, "public snapshot hides harness env");
-  const deployedAdapter = join(sshd.home, ".acp-remote", "plugin-harnesses", pluginId, "adapter-echo.mjs");
+  const root = connectionHarnessRoot(sshd.home);
+  const deployedAdapter = join(root, "plugin-harnesses", pluginId, "adapter-echo.mjs");
   assert.equal(echo.args[0], deployedAdapter);
   assert.equal(echo.args[1], "--declared");
 
@@ -1405,9 +1525,9 @@ test("remote host via loopback sshd: plugin adapter deploys, runs onlyA and secr
   assert.equal(plain.supportsOnlyA, false);
   assert.equal(plain.version, null, "adapter without version or versionArgs reports null");
 
-  // Remote deployment: files under ~/.acp-remote/plugin-harnesses/<pluginId>/, registry 0600, no secrets/file contents.
+  // Remote deployment: files in this connection's directory, registry 0600, no secrets/file contents.
   assert.equal(readFileSync(deployedAdapter, "utf8"), ECHO_ADAPTER_SOURCE);
-  const registryPath = join(sshd.home, ".acp-remote", "plugin-harnesses.json");
+  const registryPath = join(root, "plugin-harnesses.json");
   const registryText = readFileSync(registryPath, "utf8");
   const registry = JSON.parse(registryText);
   assert.equal(registry.version, 1);

@@ -166,3 +166,38 @@ export async function addAttachments(
   }
   return result;
 }
+
+/**
+ * Per-conversation pending composer attachments.
+ *
+ * File bytes are only kept in memory (never localStorage or the message log),
+ * but switching conversations must not drop files the user already selected.
+ * Entries use the same local/shared namespacing as drafts.
+ */
+const pendingAttachmentCache = new Map<string, SelectedFile[]>();
+
+export function composerAttachmentCacheKey(conversationId: string, shared = false): string {
+  return `${shared ? "shared" : "local"}:${conversationId}`;
+}
+
+export function loadComposerAttachments(
+  conversationId: string,
+  shared = false,
+): SelectedFile[] {
+  const cached = pendingAttachmentCache.get(composerAttachmentCacheKey(conversationId, shared));
+  return cached ? [...cached] : [];
+}
+
+export function saveComposerAttachments(
+  conversationId: string,
+  shared: boolean,
+  files: SelectedFile[],
+): void {
+  const key = composerAttachmentCacheKey(conversationId, shared);
+  if (files.length === 0) pendingAttachmentCache.delete(key);
+  else pendingAttachmentCache.set(key, [...files]);
+}
+
+export function clearComposerAttachments(conversationId: string, shared = false): void {
+  pendingAttachmentCache.delete(composerAttachmentCacheKey(conversationId, shared));
+}

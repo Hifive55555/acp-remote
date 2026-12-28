@@ -74,6 +74,7 @@ export default {
   "question request ID": "提问请求 ID",
   "remote workspace path": "远程工作区路径",
   "rename arguments": "重命名参数",
+  "pin arguments": "置顶参数",
   "send message arguments": "发送消息参数",
   "server address": "服务器地址",
   "server ID": "服务器 ID",

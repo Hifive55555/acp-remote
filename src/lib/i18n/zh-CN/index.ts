@@ -1,3 +1,4 @@
+import tutorial from "./tutorial.ts";
 // Chinese (Simplified) catalogue. Keys are the English source strings used by
 // `t(...)`; values are the Chinese copy. Every group lives in its own file so
 // translations can be maintained without touching unrelated UI code.
@@ -13,6 +14,7 @@ import demo from "./demo.ts";
 
 export const zhCN: Record<string, string> = {
   ...app,
+  ...tutorial,
   ...sidebar,
   ...conversation,
   ...newConversation,

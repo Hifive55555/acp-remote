@@ -4,7 +4,8 @@ import { validateNetworkProxySettings } from "../electron/lib/ipc-input.mjs";
 import { join } from "node:path";
 import { DraftStore } from "../electron/lib/drafts.mjs";
 import { classifyError } from "../electron/lib/error-info.mjs";
-import { getLocale, t } from "../electron/lib/i18n.mjs";
+import { getLocale, setLocale, t } from "../electron/lib/i18n.mjs";
+import { matchLocale } from "../electron/lib/locale.mjs";
 import { listSystemFonts } from "../electron/lib/system-fonts.mjs";
 import {
   validateCreateConversation,
@@ -75,6 +76,13 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
   return {
     "app:state": handle(() => controller.getRendererSnapshot()),
     "peer:gateway": handle((options) => gateway(controller, options)),
+    "app:setLocale": handle(async (locale) => {
+      const next = matchLocale(locale);
+      if (!next) return { ok: false, error: t("Unsupported interface language") };
+      setLocale(next);
+      process.env.ACP_REMOTE_LOCALE = next;
+      return controller.setLocale(next);
+    }),
     "app:setNetworkProxy": handle((options) => controller.setNetworkProxy(validateNetworkProxySettings(options))),
     "app:pickFile": handle(() => null),
     "drafts:get": handle(() => ({ ok: true, drafts: drafts().snapshot() })),

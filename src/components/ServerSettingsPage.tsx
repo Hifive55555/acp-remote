@@ -114,7 +114,7 @@ export function ServerSettingsPage({
       ) : null}
 
       <div className="field">
-        <div className="field-label">{t("Add server")}</div>
+        <div data-guide="add" className="field-label">{t("Add server")}</div>
         <div className="segmented">
           <button className={mode === "alias" ? "active" : ""} onClick={() => setMode("alias")} disabled={submitting}>
             {t("SSH config alias")}

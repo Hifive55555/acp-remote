@@ -1,6 +1,7 @@
 // Translations for controller.mjs. Keys are the English source strings.
 export default {
   Ready: "就绪",
+  "Unsupported interface language": "不支持的界面语言",
   "\n… (content too long and was truncated; original length {length} characters)":
     "\n…（内容过长已截断，原文 {length} 字符）",
   "Invalid history paging parameters": "无效的历史分页参数",
@@ -118,6 +119,7 @@ export default {
   "Shared conversations do not support attachments yet": "共享会话暂不支持附件",
   "Message cannot be empty": "消息不能为空",
   "Conversation is being deleted": "会话正在删除",
+  Continue: "继续",
   "The current turn is still running": "当前回合仍在运行",
   "The current conversation is starting; please wait": "当前会话正在启动，请稍候",
   "Startup cancelled": "已取消启动",

@@ -157,6 +157,7 @@ export function AppSettingsModal({
           </button>
           <button
             type="button"
+            data-guide="servers"
             className={`settings-nav-item ${tab === "servers" ? "active" : ""}`}
             aria-current={tab === "servers" ? "page" : undefined}
             onClick={() => onTabChange("servers")}
@@ -175,6 +176,7 @@ export function AppSettingsModal({
           </button>
           <button
             type="button"
+            data-guide="plugins"
             className={`settings-nav-item ${tab === "plugins" ? "active" : ""}`}
             aria-current={tab === "plugins" ? "page" : undefined}
             onClick={() => onTabChange("plugins")}
@@ -326,23 +328,34 @@ export function AppSettingsModal({
                 <div className="field">
                   <div className="field-label">{t("First steps")}</div>
                   <div className="field-hint">
-                    {t("Walk through the core workflow with sample data. Nothing connects to a real server or changes your files.")}
+                    {t("Explore the workspace or choose a feature to learn step by step.")}
                   </div>
                   <div>
                     <button
                       type="button"
                       className="btn ghost sm"
-                      onClick={() => startTutorial("replay")}
+                      onClick={() => { onClose(); startTutorial(); }}
                     >
                       <Sparkles size={13} />
-                      {t("Replay the tutorial")}
+                      {t("Guides")}
                     </button>
                   </div>
                 </div>
                 <div className="field">
                   <div className="field-label">{t("License")}</div>
                   <div className="field-hint">
-                    ACP Remote by Hifive (https://github.com/Hifive55555)
+                    ACP Remote by Hifive (
+                    <a
+                      className="inline-link"
+                      href="https://github.com/Hifive55555"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        void api.openExternal("https://github.com/Hifive55555");
+                      }}
+                    >
+                      https://github.com/Hifive55555
+                    </a>
+                    )
                   </div>
                   <div className="field-hint">
                     {t("Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.")}

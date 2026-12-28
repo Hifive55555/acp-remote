@@ -946,13 +946,15 @@ textarea {
     opacity: 0.65;
   }
 }
-.chat-rename:hover {
+.chat-pin:hover,
+.chat-more:hover,
+.chat-more.open {
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
   color: var(--foreground);
 }
-.chat-delete:hover {
-  background: color-mix(in oklab, var(--destructive) 14%, transparent);
-  color: var(--destructive);
+.chat-pin.pinned {
+  opacity: 1;
+  color: var(--foreground);
 }
 
 /* Workspace groups + sidebar bottom dock ----------------------------------- */
@@ -1777,7 +1779,7 @@ textarea {
 }
 .markdown a {
   color: var(--link);
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 2px;
 }
 .markdown blockquote {
@@ -1825,6 +1827,18 @@ textarea {
   color: var(--muted-foreground);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-align: left;
+}
+/* Keep an expanded disclosure's title bar reachable while scrolling through
+   long tool output, so collapsing never requires scrolling back to the top. */
+.msg-body > .disclosure.open > .disclosure-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 6px 4px;
+  margin: 0 -4px;
+  border-radius: 6px;
+  background: var(--background);
+  box-shadow: 0 1px 0 var(--border);
 }
 .disclosure-icon {
   width: 16px;
@@ -3037,6 +3051,42 @@ textarea.input {
   overscroll-behavior: contain;
   animation: pop 0.12s ease;
 }
+.context-menu {
+  min-width: 176px;
+  max-width: min(320px, calc(100vw - 16px));
+}
+.context-menu-head {
+  padding: 4px 7px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.context-menu-url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+.context-menu .dropdown-option {
+  justify-content: flex-start;
+}
+.context-menu .dropdown-option svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.context-menu .dropdown-option.danger {
+  color: var(--destructive);
+}
+.context-menu .dropdown-option.danger svg {
+  color: var(--destructive);
+}
+.context-menu .dropdown-option.danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+}
 
 /* Themed tooltip for elements carrying a data-tooltip label. ----------------- */
 .tooltip-layer {
@@ -3563,7 +3613,7 @@ textarea.input {
   padding: 0;
   color: var(--info);
   font-size: calc(12px * var(--ui-font-scale, 1));
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 2px;
 }
 
@@ -3613,6 +3663,18 @@ summary:focus-visible {
   outline-offset: -2px;
 }
 
+/* Containers focused programmatically for focus management (main content,
+   fullscreen sidebars, dialogs) are not interactive controls; never draw the
+   browser's default focus ring around them. */
+.main:focus,
+.main:focus-visible,
+.preview-shell:focus,
+.preview-shell:focus-visible,
+.modal:focus,
+.modal:focus-visible {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -3637,6 +3699,7 @@ summary:focus-visible {
 /* Plugins settings page ------------------------------------------------ */
 .plugin-settings-section {
   gap: 6px;
+  scroll-margin-top: 12px;
 }
 .plugin-section-head {
   display: flex;
@@ -3674,6 +3737,11 @@ summary:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--card);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.plugin-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
 }
 .plugin-main {
   display: flex;
@@ -4672,6 +4740,18 @@ summary:focus-visible {
 }
 
 /* Plugin market ------------------------------------------------------------ */
+.plugin-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+}
+.plugin-filters .plugin-market-search,
+.plugin-filters .plugin-market-categories,
+.plugin-filters .plugin-market-active-filters {
+  margin-top: 0;
+}
 .plugin-market-head {
   display: flex;
   align-items: flex-start;
@@ -4837,6 +4917,65 @@ summary:focus-visible {
   background: color-mix(in oklab, var(--primary) 10%, transparent);
   color: var(--foreground);
   font-weight: 600;
+}
+
+/* Plugin pagination ------------------------------------------------------- */
+.plugin-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+}
+.plugin-pagination-summary {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.plugin-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.plugin-pagination-arrow {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.plugin-pagination-page {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.plugin-pagination-page:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.plugin-pagination-page.active {
+  border-color: color-mix(in oklab, var(--primary) 38%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.plugin-pagination-ellipsis {
+  min-width: 18px;
+  color: var(--muted-foreground);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  text-align: center;
 }
 
 /* Preview sidebar (DSH-style right panel) ----------------------------------- */
@@ -5342,26 +5481,191 @@ body.preview-tree-resizing {
   height: auto;
   border-radius: 8px;
 }
-.preview-image-scroll {
+.preview-image-view {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+}
+.preview-image-toolbar {
+  flex: none;
+  display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.preview-image-zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.preview-image-toolbar .icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.preview-image-toolbar .icon-btn.active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.preview-image-zoom-label {
+  min-width: 46px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.preview-image-zoom-label:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.preview-image-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  align-items: safe center;
+  justify-items: safe center;
   overflow: auto;
   padding: 16px;
   background: var(--muted);
 }
 .preview-image {
-  max-width: 100%;
-  max-height: 100%;
+  display: block;
   width: auto;
   height: auto;
   object-fit: contain;
   border-radius: 6px;
   background: var(--card);
   box-shadow: var(--shadow-sm);
+  user-select: none;
+}
+
+/* Assistant reply images --------------------------------------------------- */
+.reply-image-block {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+.reply-image-button {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+  line-height: 0;
+  cursor: zoom-in;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.reply-image-button:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.reply-image-button img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+}
+.reply-image-button.loading {
+  width: 160px;
+  height: 100px;
+  display: grid;
+  place-items: center;
+  cursor: default;
+  line-height: 1;
+}
+.reply-image-missing {
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.reply-image-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--overlay);
+  backdrop-filter: blur(3px);
+  animation: fade 0.14s ease;
+}
+.reply-image-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, calc(100vw - 48px));
+  height: min(700px, calc(100vh - 48px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--background);
+  box-shadow: var(--shadow-lg);
+}
+.reply-image-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.reply-image-panel-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+.reply-image-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Link affordance ----------------------------------------------------------- */
+/* Links and file-opening controls underline only on hover/focus. */
+.inline-link {
+  color: var(--link);
+  text-decoration: none;
+  text-underline-offset: 2px;
+}
+.inline-link:hover,
+.inline-link:focus-visible,
+.markdown a:hover,
+.markdown a:focus-visible,
+.link-btn:hover,
+.link-btn:focus-visible {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+.preview-tree-row:hover .preview-tree-name,
+.preview-tree-row:focus-visible .preview-tree-name,
+.message-attachment-chip:hover .message-attachment-name,
+.message-attachment-chip:focus-visible .message-attachment-name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .preview-audio-scroll {
   flex: 1;

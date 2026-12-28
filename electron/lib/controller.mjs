@@ -36,6 +36,7 @@ import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
+import { matchLocale } from "./locale.mjs";
 import { PluginManager } from "./plugins.mjs";
 import {
   DEFAULT_NETWORK_PROXY,
@@ -198,6 +199,15 @@ export const TOOL_SUMMARY_LIMIT = 20000;
 export const TOOL_TITLE_LIMIT = 500;
 export const THOUGHT_BLOCK_LIMIT = 200_000;
 export const TEXT_BLOCK_LIMIT = 1_000_000;
+export const REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const REPLY_IMAGE_MAX_COUNT = 16;
+export const REPLY_IMAGE_MIME_TYPES = Object.freeze([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+const REPLY_IMAGE_MIME_SET = new Set(REPLY_IMAGE_MIME_TYPES);
 /** Maximum messages returned by one paginated history request. */
 export const MAX_HISTORY_PAGE_SIZE = 1000;
 
@@ -541,6 +551,29 @@ function normalizeImportedMessages(input) {
       if (block.type === "text" || block.type === "thought") {
         if (typeof block.text !== "string" || !block.text) continue;
         blocks.push({ type: block.type, text: block.text });
+      } else if (block.type === "image") {
+        if (blocks.filter((item) => item.type === "image").length >= REPLY_IMAGE_MAX_COUNT) continue;
+        const image = normalizeReplyImageContent(block);
+        if (image) {
+          blocks.push(image);
+          continue;
+        }
+        // Attachment-backed image blocks (written by this controller) keep
+        // only metadata in the log; inline bytes are not repeated there.
+        if (
+          typeof block.attachmentId === "string" &&
+          block.attachmentId &&
+          typeof block.mimeType === "string" &&
+          block.mimeType.startsWith("image/")
+        ) {
+          blocks.push({
+            type: "image",
+            attachmentId: block.attachmentId,
+            mimeType: block.mimeType,
+            name: typeof block.name === "string" ? block.name.slice(0, 200) : undefined,
+            size: Number.isFinite(block.size) ? block.size : undefined,
+          });
+        }
       } else if (block.type === "tool") {
         const toolCallId =
           typeof block.toolCallId === "string" && block.toolCallId ? block.toolCallId : nextId();
@@ -639,6 +672,83 @@ function mergePluginConfigOptions(existing, incoming) {
     const allowed = option.choices.some((choice) => choice.value === old.currentValue);
     return allowed ? { ...option, currentValue: old.currentValue } : option;
   });
+}
+
+function cloneConfigOptions(options) {
+  if (!Array.isArray(options)) return [];
+  return options
+    .filter((option) => option && typeof option === "object" && typeof option.id === "string" && option.id)
+    .map((option) => ({
+      ...option,
+      choices: Array.isArray(option.choices)
+        ? option.choices
+            .filter((choice) => choice && typeof choice === "object" && typeof choice.value === "string")
+            .map((choice) => ({ ...choice }))
+        : [],
+    }));
+}
+
+function configValueAllowed(option, value) {
+  if (value === null || value === undefined) return false;
+  if (!Array.isArray(option.choices) || option.choices.length === 0) return true;
+  return option.choices.some((choice) => choice.value === value);
+}
+
+/**
+ * Re-apply locally saved config selections after a native session is resumed
+ * or recreated. Adapters may return fresh defaults on resume (or omit config
+ * options entirely), so validate each saved choice against the live options
+ * and push it back through session.setOption. Unsupported/stale choices are
+ * dropped and the Harness default remains.
+ */
+async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput) {
+  const saved = cloneConfigOptions(savedInput);
+  const fresh = cloneConfigOptions(freshInput);
+  if (!saved.length) return fresh;
+  const hasFresh = fresh.length > 0;
+  let current = hasFresh ? fresh : saved;
+  const savedById = new Map(saved.map((option) => [option.id, option]));
+  const order = [];
+  const seen = new Set();
+  // Apply the model first: reasoning-effort choices usually depend on it.
+  const modelId = modelConfigOption(current)?.id ?? modelConfigOption(saved)?.id ?? null;
+  if (modelId && savedById.has(modelId)) {
+    order.push(savedById.get(modelId));
+    seen.add(modelId);
+  }
+  for (const option of saved) {
+    if (seen.has(option.id)) continue;
+    order.push(option);
+    seen.add(option.id);
+  }
+  for (const previous of order) {
+    const value = previous.currentValue;
+    if (value === null || value === undefined) continue;
+    const target = current.find((option) => option.id === previous.id);
+    if (!target) continue;
+    if (hasFresh && !configValueAllowed(target, value)) continue;
+    // An adapter that omitted options on resume did not report its current
+    // state, so push every saved value; otherwise only changed values.
+    if (hasFresh && target.currentValue === value) continue;
+    try {
+      const result = await agent.request(
+        "session.setOption",
+        { sessionId, configId: previous.id, value },
+        30000,
+      );
+      const updated = cloneConfigOptions(result?.configOptions);
+      if (updated.length) {
+        current = updated;
+      } else {
+        current = current.map((option) =>
+          option.id === previous.id ? { ...option, currentValue: value } : option,
+        );
+      }
+    } catch {
+      // A stale or unsupported saved choice must not block resuming the chat.
+    }
+  }
+  return current;
 }
 
 /** Normalize a Host `session.question` payload into the stored pending shape. */
@@ -1083,12 +1193,99 @@ function safeJsonStringify(value) {
 }
 
 /**
+ * Validate and normalize an assistant reply image block (ACP `image` or an
+ * embedded image `resource`). Returns null for unsupported or oversized data.
+ */
+export function normalizeReplyImageContent(content) {
+  if (!content || typeof content !== "object") return null;
+  let mimeType = "";
+  let data = "";
+  if (content.type === "image") {
+    mimeType = typeof content.mimeType === "string" ? content.mimeType.toLowerCase() : "";
+    data = content.data;
+  } else if (
+    content.type === "resource" &&
+    content.resource &&
+    typeof content.resource === "object" &&
+    typeof content.resource.mimeType === "string" &&
+    content.resource.mimeType.toLowerCase().startsWith("image/")
+  ) {
+    mimeType = content.resource.mimeType.toLowerCase();
+    data = content.resource.blob;
+  } else {
+    return null;
+  }
+  if (!REPLY_IMAGE_MIME_SET.has(mimeType)) return null;
+  if (typeof data !== "string" || !data) return null;
+  if (data.length > Math.ceil(REPLY_IMAGE_MAX_BYTES / 3) * 4) return null;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > REPLY_IMAGE_MAX_BYTES) return null;
+  if (bytes.toString("base64") !== data) return null;
+  const normalized = { type: "image", mimeType, data };
+  if (typeof content.name === "string" && content.name.trim()) {
+    normalized.name = content.name.trim().slice(0, 200);
+  }
+  return normalized;
+}
+
+const REPLY_IMAGE_EXTENSIONS = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/**
+ * Store an assistant reply image as a conversation attachment and return the
+ * lightweight metadata block persisted in the message log. The renderer reads
+ * the bytes through the existing message-attachment API.
+ */
+function saveReplyImageBlock(attachmentsDir, conversationId, image, index) {
+  const rawName = typeof image.name === "string" ? image.name.trim() : "";
+  const fallback = `image-${index}.${REPLY_IMAGE_EXTENSIONS[image.mimeType] || "img"}`;
+  const name =
+    (rawName ? rawName.replace(/[\\/\x00-\x1f\x7f]/g, "_").slice(0, 200) : "") || fallback;
+  try {
+    const [saved] = saveMessageAttachments(attachmentsDir, conversationId, [
+      { name, mimeType: image.mimeType, data: image.data },
+    ]);
+    if (!saved) return null;
+    return {
+      type: "image",
+      attachmentId: saved.id,
+      name: saved.name,
+      mimeType: saved.mimeType,
+      size: saved.size,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeReplyMessageContent(content) {
+  if (!content || typeof content !== "object") return content;
+  const isImage =
+    content.type === "image" ||
+    (content.type === "resource" &&
+      typeof content.resource?.mimeType === "string" &&
+      content.resource.mimeType.toLowerCase().startsWith("image/"));
+  if (!isImage) return content;
+  const normalized = normalizeReplyImageContent(content);
+  return normalized || { type: "text", text: "" };
+}
+
+/**
  * Bound tool-call payloads in a display update before they are stored in a
  * message, broadcast to peers, or sent to the renderer. The harness/model
  * never receives this copy, so prompt context is unaffected.
  */
 export function sanitizeDisplayUpdate(update) {
   if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate === "agent_message_chunk") {
+    const content = sanitizeReplyMessageContent(update.content);
+    if (content === update.content) return update;
+    return { ...update, content };
+  }
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
     return update;
   }
@@ -1202,6 +1399,7 @@ export class Controller extends EventEmitter {
       marketUrl: pluginMarketUrl || undefined,
       appVersion: appVersion || undefined,
       secretCodec: pluginSecretCodec || null,
+      locale: this.locale,
       onChange: () => this.emitState(),
     });
     this.pluginManager.setCoreCall((pluginId, method, params) =>
@@ -1371,7 +1569,12 @@ export class Controller extends EventEmitter {
       }
       conv.filesSide = normalizeFilesSide(conv.filesSide);
       conv.envAllow = normalizeEnvAllow(conv.envAllow);
-      if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
+      if (["running", "starting", "syncing", "syncing-back"].includes(conv.status)) {
+        if (conv.status === "running") conv.interrupted = true;
+        conv.status = "disconnected";
+        conv.statusText = null;
+        conv.cancelling = false;
+      } else if (conv.status === "disconnected") {
         conv.status = "disconnected";
         conv.statusText = null;
         conv.cancelling = false;
@@ -2687,6 +2890,7 @@ export class Controller extends EventEmitter {
     for (const conv of this.state.conversations) {
       if (conv.profileId !== profileId) continue;
       const state = this.runtime.get(conv.id);
+      const wasRunning = conv.status === "running";
       if (state) {
         this.runtime.delete(conv.id);
         if (conv.status !== "error") conv.status = "disconnected";
@@ -2695,7 +2899,8 @@ export class Controller extends EventEmitter {
       conv.cancelling = false;
       conv.pendingPermission = null;
       clearPendingQuestions(conv);
-      if (conv.status === "running") {
+      if (wasRunning) {
+        conv.interrupted = true;
         conv.status = "disconnected";
         conv.statusText = null;
       }
@@ -2982,6 +3187,9 @@ export class Controller extends EventEmitter {
       nativeSessions: {},
       agentInfo: null,
       configOptions: [],
+      unread: false,
+      pinned: false,
+      interrupted: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -3107,6 +3315,7 @@ export class Controller extends EventEmitter {
     try {
       const sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
       if (usesWorkspaceMount(conv)) await this.ensureWorkspaceMount(rt, conv);
+      const savedConfigOptions = cloneConfigOptions(conv.configOptions);
       let result;
       let resumed = false;
       const interrupted = startupError();
@@ -3156,7 +3365,17 @@ export class Controller extends EventEmitter {
         harnessKind: conv.harnessKind || storedEntry?.harnessKind || null,
       });
       if (Array.isArray(result.configOptions)) {
-        conv.configOptions = result.configOptions;
+        conv.configOptions = await restoreConversationConfigOptions(
+          agent,
+          result.sessionId,
+          savedConfigOptions,
+          result.configOptions,
+        );
+        const restoreAborted = startupError();
+        if (restoreAborted) {
+          await agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
+          throw new Error(restoreAborted);
+        }
       }
       conv.agentInfo = result.agentInfo || null;
       conv.status = "idle";
@@ -3201,6 +3420,46 @@ export class Controller extends EventEmitter {
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
     return this.startConversationSession(conv);
+  }
+
+  /**
+   * One-click recovery for an interrupted conversation: reconnect its Host if
+   * needed, resume the native session, and continue the interrupted turn with
+   * either the supplied text or a short continuation prompt.
+   */
+  async continueConversation(conversationId, text = "") {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    const existing = this.runtime.get(conv.id);
+    if (existing?.running) return { ok: false, error: t("The current turn is still running") };
+    if (existing?.starting || conv.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      if (rt?.status === "connecting") {
+        return { ok: false, error: t("This server is already connecting") };
+      }
+      const profile = this.state.profiles.find((item) => item.id === conv.profileId);
+      if (!profile) return { ok: false, error: t("Not connected to a server") };
+      const connected = await this.connectProfile(profile);
+      if (!connected.ok) return connected;
+    }
+    const blocked = this.conversationBlockedReason(conv);
+    if (blocked) return { ok: false, error: blocked };
+    const customText = typeof text === "string" ? text.trim() : "";
+    const shouldPrompt = Boolean(customText) || Boolean(conv.interrupted);
+    if (!shouldPrompt) return this.startConversationSession(conv);
+    return this.startConversationSession(conv, {
+      text: customText || t("Continue"),
+      attachments: [],
+    });
   }
 
   async sendPrompt(conversationId, text, attachments = []) {
@@ -3321,6 +3580,8 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       clearConversationError(conv);
       conv.cancelling = false;
+      conv.unread = false;
+      conv.interrupted = false;
       conv.status = "running";
       conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
@@ -3446,6 +3707,8 @@ export class Controller extends EventEmitter {
       });
     }
     conv.status = promptError ? "error" : "idle";
+    conv.interrupted = Boolean(promptError);
+    if (!promptError && !cancelled) conv.unread = true;
     conv.statusText = null;
     conv.updatedAt = nowIso();
     this.persistLatestAssistant(conv);
@@ -3516,7 +3779,7 @@ export class Controller extends EventEmitter {
     if (update.sessionUpdate === "config_option_update") {
       if (Array.isArray(update.configOptions)) conv.configOptions = update.configOptions;
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId: turnId || null, update });
       return;
@@ -3542,6 +3805,19 @@ export class Controller extends EventEmitter {
 
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
+        const image = normalizeReplyImageContent(update.content);
+        if (image) {
+          if (blocks.filter((item) => item.type === "image").length >= REPLY_IMAGE_MAX_COUNT) return;
+          const saved = saveReplyImageBlock(
+            this.attachmentsDir,
+            conv.id,
+            image,
+            blocks.filter((item) => item.type === "image").length + 1,
+          );
+          if (!saved) return;
+          blocks.push(saved);
+          break;
+        }
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
         if (last()?.type === "text") appendBoundedText(last(), "text", text, TEXT_BLOCK_LIMIT);
@@ -3727,6 +4003,7 @@ export class Controller extends EventEmitter {
               this.locale,
             );
           }
+          conv.interrupted = true;
           conv.status = "error";
         } else if (conv.status === "idle" || conv.status === "starting") {
           conv.status = "disconnected";
@@ -3941,11 +4218,55 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      conv.updatedAt = nowIso();
+      this.flush();
       this.emitState();
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
+  }
+
+  async markConversationRead(conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      if (conv.unread) {
+        conv.unread = false;
+        this.emitState();
+      }
+      return { ok: true };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (conv.unread) {
+      conv.unread = false;
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+    }
+    return { ok: true };
+  }
+
+  async setConversationPinned(conversationId, pinned) {
+    const next = pinned === true;
+    if (isPeerConversationId(conversationId)) {
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      if (Boolean(conv.pinned) !== next) {
+        conv.pinned = next;
+        this.emitState();
+      }
+      return { ok: true };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (Boolean(conv.pinned) !== next) {
+      conv.pinned = next;
+      this.flush();
+      this.emitState();
+    }
+    return { ok: true };
   }
 
   async deleteConversation(conversationId) {
@@ -4186,9 +4507,23 @@ export class Controller extends EventEmitter {
     let metadata = null;
     for (const message of conv.messages) {
       const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
-      const match = attachments.find((item) => item && item.id === attachmentId);
+      const match =
+        attachments.find((item) => item && item.id === attachmentId) ||
+        (Array.isArray(message?.blocks)
+          ? message.blocks.find(
+              (block) => block?.type === "image" && block.attachmentId === attachmentId,
+            )
+          : null);
       if (match) {
-        metadata = match;
+        metadata =
+          match.type === "image"
+            ? {
+                id: match.attachmentId,
+                name: match.name || "image",
+                mimeType: match.mimeType,
+                size: match.size,
+              }
+            : match;
         break;
       }
     }
@@ -4729,6 +5064,9 @@ export class Controller extends EventEmitter {
           },
           agentInfo: null,
           configOptions: [],
+          unread: false,
+          pinned: false,
+          interrupted: false,
           usage: null,
           currentModeId: null,
           pendingPermission: null,
@@ -4997,6 +5335,16 @@ export class Controller extends EventEmitter {
 
   getPluginLogs(pluginId) {
     return this.pluginManager.getPluginLogs(pluginId);
+  }
+
+  async setLocale(locale) {
+    const next = matchLocale(locale);
+    if (!next) return { ok: false, error: t("Unsupported interface language") };
+    this.locale = next;
+    const result = await this.pluginManager.setLocale(next);
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return { ...result, locale: next };
   }
 
   async renderPluginPanel(pluginId, panelId, input) {

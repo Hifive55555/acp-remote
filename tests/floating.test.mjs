@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { placeFloatingMenu, placeTooltip } from "../src/lib/floating.ts";
+import { placeContextMenu, placeFloatingMenu, placeTooltip } from "../src/lib/floating.ts";
 
 const base = {
   anchor: { left: 20, right: 48, top: 100 },
@@ -66,4 +66,21 @@ test("floating: tooltip flips above near the bottom edge and stays inside the vi
   assert.equal(placement.placement, "top");
   assert.equal(placement.top, 512);
   assert.equal(placement.left, 250);
+});
+
+test("floating: context menus open at the pointer and stay inside the viewport", () => {
+  const base = {
+    menuWidth: 200,
+    menuHeight: 120,
+    viewportWidth: 800,
+    viewportHeight: 600,
+  };
+  assert.deepEqual(placeContextMenu({ ...base, x: 100, y: 150 }), { left: 100, top: 150 });
+  // Near the right/bottom edge the menu shifts left/up instead of overflowing.
+  assert.deepEqual(placeContextMenu({ ...base, x: 750, y: 550 }), { left: 550, top: 430 });
+  // Extremely small viewports clamp inside the margin.
+  assert.deepEqual(
+    placeContextMenu({ ...base, x: 10, y: 10, viewportWidth: 120, viewportHeight: 80 }),
+    { left: 8, top: 8 },
+  );
 });
