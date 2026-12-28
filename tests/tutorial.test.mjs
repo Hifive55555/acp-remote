@@ -3,105 +3,46 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  initialTutorialState,
-  tutorialReducer,
-} from "../src/features/tutorial/state.ts";
-import {
-  decideTutorialOffer,
-  isTutorialSeen,
-  markTutorialSeen,
-} from "../src/features/tutorial/store.ts";
+import { closeTutorial, offerIntro, startTutorial, useTutorialRun } from "../src/features/tutorial/store.ts";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 
-test("tutorial: the five-step path is linear before a decision is made", () => {
-  let state = initialTutorialState;
-  assert.equal(state.screen, "welcome");
-
-  state = tutorialReducer(state, { type: "next" });
-  assert.equal(state.screen, "welcome");
-
-  state = tutorialReducer(state, { type: "start" });
-  assert.deepEqual(state, {
-    screen: "tour",
-    step: 1,
-    decision: null,
-    previewOpen: false,
-  });
-
-  state = tutorialReducer(state, { type: "next" });
-  assert.equal(state.step, 2);
-  state = tutorialReducer(state, { type: "createConversation" });
-  assert.equal(state.step, 3);
-  state = tutorialReducer(state, { type: "sendPrompt" });
-  assert.equal(state.step, 4);
-  assert.equal(state.decision, null);
-});
-
-for (const decision of ["allow", "deny"]) {
-  test(`tutorial: ${decision} is a valid ending and reaches completion only after preview`, () => {
-    let state = tutorialReducer(initialTutorialState, { type: "start" });
-    state = tutorialReducer(state, { type: "next" });
-    state = tutorialReducer(state, { type: "createConversation" });
-    state = tutorialReducer(state, { type: "sendPrompt" });
-    state = tutorialReducer(state, { type: "decide", decision });
-    assert.equal(state.step, 5);
-    assert.equal(state.decision, decision);
-
-    state = tutorialReducer(state, { type: "finish" });
-    assert.equal(state.screen, "tour");
-
-    state = tutorialReducer(state, { type: "openPreview" });
-    assert.equal(state.previewOpen, true);
-    state = tutorialReducer(state, { type: "finish" });
-    assert.equal(state.screen, "complete");
-  });
+function Run() {
+  return useTutorialRun();
 }
 
-test("tutorial: invalid or out-of-order actions leave the lesson untouched", () => {
-  const state = tutorialReducer(initialTutorialState, { type: "start" });
-  assert.equal(tutorialReducer(state, { type: "openPreview" }), state);
-  assert.equal(
-    tutorialReducer(state, { type: "decide", decision: "allow" }),
-    state,
-  );
-  assert.equal(tutorialReducer(state, { type: "finish" }), state);
-});
+const active = () => renderToString(createElement(Run));
+const fresh = {
+  profiles: [{ id: "localhost", mode: "local" }],
+  conversations: [], sharedConversations: [], peers: [],
+};
 
-test("tutorial: first-run offer is isolated to a fresh snapshot and stored locally", async () => {
+test("first launch opens the introduction once and the library stays replayable", () => {
   const values = new Map();
-  const localStorage = {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, String(value)),
-  };
-  const snapshot = {
-    profiles: [{ id: "localhost", mode: "local" }],
-    conversations: [],
-    sharedConversations: [],
-    peers: [],
-  };
-  globalThis.window = {
-    localStorage,
-    acpRemote: { getState: async () => snapshot },
-  };
-
-  assert.equal(await decideTutorialOffer(), "offer");
-  markTutorialSeen();
-  assert.equal(isTutorialSeen(), true);
-  assert.equal(await decideTutorialOffer(), "skip");
-
-  values.clear();
-  window.acpRemote = {
-    getState: async () => ({ ...snapshot, profiles: [{ id: "existing" }] }),
-  };
-  assert.equal(await decideTutorialOffer(), "existing");
-  assert.equal(isTutorialSeen(), true);
-
-  values.clear();
-  window.acpRemote = undefined;
-  assert.equal(await decideTutorialOffer(), "skip");
-
-  window.acpRemote = { getState: async () => { throw new Error("not ready"); } };
-  assert.equal(await decideTutorialOffer(), "skip");
+  globalThis.window = { localStorage: {
+    getItem: key => values.get(key),
+    setItem: (key, value) => values.set(key, value),
+  }};
+  offerIntro(fresh);
+  assert.equal(active(), "intro");
+  closeTutorial();
+  offerIntro(fresh);
+  assert.equal(active(), "");
+  startTutorial();
+  assert.equal(active(), "library");
+  for (const topic of ["intro", "servers", "conversation", "plugins"]) {
+    startTutorial(topic);
+    assert.equal(active(), topic);
+  }
+  closeTutorial();
+  for (const field of Object.keys(fresh)) {
+    values.clear();
+    offerIntro({ ...fresh, [field]: [{ id: "saved" }] });
+    assert.equal(active(), "");
+    offerIntro(fresh);
+    assert.equal(active(), "");
+  }
+  delete globalThis.window;
 });
 
 test("tutorial: feature stays off the real app runtime surface", () => {

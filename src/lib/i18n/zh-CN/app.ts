@@ -253,9 +253,6 @@ const messages: Record<string, string> = {
 
   // AppSettingsModal.tsx
   "First steps": "新手教程",
-  "Walk through the core workflow with sample data. Nothing connects to a real server or changes your files.":
-    "用示例数据走一遍核心流程；不会连接真实服务器，也不会改动文件。",
-  "Replay the tutorial": "重新查看教程",
   License: "许可证",
   "Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.":
     "仅限个人非商业学习（含自然人的非商业课堂使用与学术研究）；商业或组织使用需另行取得书面许可。详情见 LICENSE。",
