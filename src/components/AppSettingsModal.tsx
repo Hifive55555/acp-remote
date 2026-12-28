@@ -1,7 +1,8 @@
-import { Globe, Info, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
+import { Globe, Info, Keyboard, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
+import type { ResolvedShortcuts } from "../lib/shortcuts";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import {
   collectThemePacks,
@@ -17,12 +18,14 @@ import { PeerSettingsPage } from "./PeerSettingsPage";
 import { NetworkSettingsPage } from "./NetworkSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
+import { ShortcutsSettingsPage } from "./ShortcutsSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
 import { startTutorial } from "../features/tutorial/store";
 
 export type SettingsTab =
   | "appearance"
   | "language"
+  | "shortcuts"
   | "network"
   | "servers"
   | "peers"
@@ -32,6 +35,7 @@ export type SettingsTab =
 const SETTINGS_TITLES: Record<SettingsTab, string> = {
   appearance: "Appearance",
   language: "Language",
+  shortcuts: "Keyboard shortcuts",
   network: "Network",
   servers: "Server",
   peers: "Nearby computer sharing",
@@ -52,6 +56,11 @@ export function AppSettingsModal({
   onSetFontFamily,
   fontSize,
   onSetFontSize,
+  shortcutPlatform,
+  shortcuts,
+  onSetShortcut,
+  onResetShortcut,
+  onResetAllShortcuts,
   snapshot,
   api,
   onConnectServer,
@@ -72,6 +81,11 @@ export function AppSettingsModal({
   onSetFontFamily: (fontFamily: string) => void;
   fontSize: number;
   onSetFontSize: (fontSize: number) => void;
+  shortcutPlatform: string;
+  shortcuts: ResolvedShortcuts;
+  onSetShortcut: (actionId: string, binding: string | null) => void;
+  onResetShortcut: (actionId: string) => void;
+  onResetAllShortcuts: () => void;
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
@@ -145,6 +159,15 @@ export function AppSettingsModal({
           >
             <Languages size={14} />
             {t(SETTINGS_TITLES.language)}
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === "shortcuts" ? "active" : ""}`}
+            aria-current={tab === "shortcuts" ? "page" : undefined}
+            onClick={() => onTabChange("shortcuts")}
+          >
+            <Keyboard size={14} />
+            {t(SETTINGS_TITLES.shortcuts)}
           </button>
           <button
             type="button"
@@ -305,6 +328,15 @@ export function AppSettingsModal({
                   {t("Choose the language for ACP Remote menus and settings. Conversations keep their original language.")}
                 </div>
               </div>
+            ) : null}
+            {tab === "shortcuts" ? (
+              <ShortcutsSettingsPage
+                platform={shortcutPlatform}
+                shortcuts={shortcuts}
+                onSetShortcut={onSetShortcut}
+                onResetShortcut={onResetShortcut}
+                onResetAllShortcuts={onResetAllShortcuts}
+              />
             ) : null}
             {tab === "network" ? (
               <NetworkSettingsPage snapshot={snapshot} api={api} />

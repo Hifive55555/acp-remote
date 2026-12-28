@@ -11,6 +11,7 @@ import plugins from "./plugins.ts";
 import peers from "./peers.ts";
 import lib from "./lib.ts";
 import demo from "./demo.ts";
+import shortcuts from "./shortcuts.ts";
 
 export const zhCN: Record<string, string> = {
   ...app,
@@ -23,4 +24,5 @@ export const zhCN: Record<string, string> = {
   ...peers,
   ...lib,
   ...demo,
+  ...shortcuts,
 };

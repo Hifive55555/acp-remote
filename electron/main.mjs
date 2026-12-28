@@ -1,5 +1,5 @@
 import {gateway,disconnectGateway} from "../gateway/native.mjs";
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session, shell } from "electron";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, statSync } from "node:fs";
@@ -120,6 +120,32 @@ function guardNavigation(webContents) {
   webContents.on("will-attach-webview", (event) => {
     event.preventDefault();
   });
+}
+
+/**
+ * Remove Electron's hidden default menu accelerators (Reload, DevTools, ...)
+ * in packaged runs so they cannot steal custom shortcuts. Development keeps a
+ * small View menu for reloading and inspecting the renderer.
+ */
+function configureApplicationMenu() {
+  if (!DEV_SERVER_URL) {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: "View",
+        submenu: [
+          { role: "reload" },
+          { role: "forceReload" },
+          { role: "toggleDevTools" },
+          { type: "separator" },
+          { role: "togglefullscreen" },
+        ],
+      },
+    ]),
+  );
 }
 
 function createWindow() {
@@ -638,6 +664,7 @@ if (!hasSingleInstanceLock) {
     Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
     await createUpdaterManager();
     registerIpc();
+    configureApplicationMenu();
     createWindow();
 
     if (process.env.ACP_REMOTE_NO_AUTOCONNECT !== "1") {
