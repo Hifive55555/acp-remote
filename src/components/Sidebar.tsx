@@ -43,6 +43,7 @@ import { sessionInfo } from "../lib/session-info";
 import {
   loadSessionWatermarks,
   loadWorkspaceCollapsed,
+  preserveWorkspaceSessionWatermark,
   saveSessionWatermarks,
   saveWorkspaceCollapsed,
 } from "../lib/sidebar-state";
@@ -954,7 +955,19 @@ export function Sidebar({
                     <button
                       type="button"
                       className="ws-group-toggle"
-                      onClick={() => toggle(key)}
+                      onClick={() => {
+                        if (!isCollapsed) {
+                          setSessionWatermarks((prev) =>
+                            preserveWorkspaceSessionWatermark(
+                              prev,
+                              pageKey,
+                              visibleConversations.length,
+                              group.conversations.length,
+                            ),
+                          );
+                        }
+                        toggle(key);
+                      }}
                       aria-expanded={!isCollapsed}
                     >
                       {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
