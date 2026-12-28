@@ -2585,7 +2585,7 @@ echo "deb [signed-by=/usr/share/keyrings/acp-remote-archive-keyring.gpg] ${SITE_
 </details>`;
 }
 
-function renderDownloadSection(channelEntries, apt, anyWindows) {
+function renderDownloadSection(channelEntries, apt, anyWindows, androidPreview) {
   const tabsEnabled = channelEntries.length > 1;
   const tabsHtml = tabsEnabled
     ? `<div class="channel-tabs" role="tablist" aria-label="版本通道" data-channel-tabs hidden>
@@ -2628,7 +2628,7 @@ function renderDownloadSection(channelEntries, apt, anyWindows) {
       <div class="section-head-copy">
         <p class="eyebrow"><span class="eyebrow-dot"></span>DOWNLOAD</p>
         <h2>选择你的平台</h2>
-        <p class="section-desc">安装包由 GitHub Releases 镜像提供，各平台的安装包以所选通道列出的文件为准。</p>
+        <p class="section-desc">桌面安装包由 GitHub Releases 镜像提供。Android 预览版可单独下载。</p>
         ${hint}
       </div>
       ${tabsHtml}
@@ -2636,6 +2636,7 @@ function renderDownloadSection(channelEntries, apt, anyWindows) {
     <div class="channel-panels">
     ${bodies}
     </div>
+    ${androidPreview ? `<div class="platform-grid">${renderPlatformCard(androidPreview)}</div>` : ""}
     ${notes.length ? `<div class="download-notes">${notes.join("\n      ")}</div>` : ""}
     ${renderAptBlock(apt)}
   </div>
@@ -2895,6 +2896,23 @@ export async function renderIndex(linksDir, releasesDir, channels) {
     // beta is merely an alias of the newest stable release in this case.
     channelEntries = [channelEntries[0]];
   }
+  const androidFile = "ACP-Remote-Android.apk";
+  const androidPath = join(linksDir, "android", androidFile);
+  const androidSpec = DOWNLOAD_PLATFORMS.find((platform) => platform.id === "android");
+  const hasAndroidRelease = channelEntries.some((entry) =>
+    entry.items.some((item) => item.platform === "android"),
+  );
+  const androidStat = hasAndroidRelease ? null : await stat(androidPath).catch(() => null);
+  const androidPreview = androidStat?.isFile() && androidStat.size > 0
+    ? {
+        ...androidSpec,
+        title: "Android 预览版",
+        description: "使用测试签名，通过共享网关连接电脑会话。",
+        file: androidFile,
+        href: "/dl/acp-remote/android/" + androidFile,
+        sizeLabel: formatFileSize(androidStat.size),
+      }
+    : null;
   const primary =
     channelEntries.find((entry) => entry.channel === "stable") || channelEntries[0] || null;
   const anyWindows = channelEntries.some((entry) =>
@@ -2931,7 +2949,7 @@ export async function renderIndex(linksDir, releasesDir, channels) {
 ${renderHeader(primary)}
 <main id="main">
 ${renderHero(primary, renderTrustBar(primarySigned))}
-${renderDownloadSection(channelEntries, apt, anyWindows)}
+${renderDownloadSection(channelEntries, apt, anyWindows, androidPreview)}
 ${renderFeatures()}
 ${renderVerification(primary, channelEntries, keyringAvailable)}
 </main>

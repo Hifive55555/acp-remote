@@ -403,6 +403,10 @@ test("download page renders channels, tabs and signed verification details", asy
   }
 
   await makeRelease("v1.0.0", "1.0.0");
+  await mkdir(join(linksDir, "android"));
+  await writeFile(join(linksDir, "android", "ACP-Remote-Android.apk"), "standalone preview");
+  const preview = await renderIndex(linksDir, releasesDir, { stable: { tag_name: "v1.0.0" } });
+  assert.match(preview, /href="\/dl\/acp-remote\/android\/ACP-Remote-Android\.apk"/);
   await makeRelease("v1.1.0-beta.1", "1.1.0-beta.1");
   const index = await renderIndex(linksDir, releasesDir, {
     stable: { tag_name: "v1.0.0" },
@@ -410,6 +414,7 @@ test("download page renders channels, tabs and signed verification details", asy
   });
 
   assert.match(index, /href="\/dl\/acp-remote\/beta\/ACP-Remote-Android\.apk"/);
+  assert.doesNotMatch(index, /href="\/dl\/acp-remote\/android\/ACP-Remote-Android\.apk"/);
   assert.doesNotMatch(index, /href="\/dl\/acp-remote\/stable\/ACP-Remote-Android\.apk"/);
   assert.match(index, /data-channel-tabs/);
   assert.match(index, /data-channel-tab="stable"/);
