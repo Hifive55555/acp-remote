@@ -957,7 +957,11 @@ export function PreviewSidebar({
       ) : null}
 
       <div className="preview-content-row" ref={contentRowRef}>
-        <div className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}>
+        <div
+          className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}
+          // Clicking the preview dismisses the floating file list.
+          onClick={treeOpen ? () => setTreeOpen(false) : undefined}
+        >
           {activeTab ? (
             <div className="preview-file-view" key={activeTab.key}>
               {activeTab.loading ? (
