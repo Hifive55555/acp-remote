@@ -1,0 +1,52 @@
+# 测试与发布
+
+## 测试
+
+```sh
+pnpm test
+```
+
+- `tests/vertical.test.mjs`：用临时 sshd（只监听 `127.0.0.1`，独立 `HOME`，不动个人 SSH 配置）连接、发现 mock Harness、创建会话、发送消息、审批工具权限、流式回复。
+- `tests/questions.test.mjs`：ACP form 提问端到端（本机 Host + mock Harness）：`session.question` 转发、提交/跳过/取消、无效内容校验、`$/cancel_request` 收回卡片，以及旧客户端未声明 `elicitation.form` 时不下发提问。
+- `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。
+- `tests/unit.test.mjs`：SSH 参数、`~/.ssh/config` 解析、DSH 配置选项归一化。
+- `tests/platform.test.mjs`、`tests/bridge-windows.test.mjs`、`tests/host-platform.test.mjs`、`tests/transport.test.mjs`：Windows 平台语义（命令查找、`cmd.exe` 启动 `.cmd`/`.bat`、PowerShell 桥接、win32 路径边界、进程树终止、协议 v2 握手与共享挂载拦截）。在 Linux 上通过注入平台语义运行；真实 Windows 机器的人工验证清单见 [docs/windows.md](../docs/windows.md)。
+- `tests/peer.test.mjs`：局域网对等协同端到端（回环 TCP/UDP，两个真实 `Controller` + 本地 Host + mock Harness）——单侧监听形态下的发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对；双方都监听时配对后两个方向自动连接并自动同步、镜像与本地历史一致；以及两方向独立性（只读只影响单方向、审批按方向生效、按方向断开/重连、手动暂停被尊重、任一侧取消配对双向清理）。`tests/peer-unit.test.mjs` 覆盖对等协议的加解密/签名/配对 proof、发现帧/目标选择/回环应答，以及 `PeerStore` 的监听即共享、`listen` 校验与旧 `role` 记录迁移。详见 [docs/peer-collaboration.md](../docs/peer-collaboration.md) §10。
+- `tests/harness-plugins.test.mjs`：插件贡献 Harness 端到端——插件运行时与 API 校验、适配器路径/大小/SHA-256 校验、跨插件 `id`/`kind` 冲突与全局上限、本机与回环 sshd 远端 `harness.sync` 部署/使用/停用清理、onlyA 策略与 `$HOME` 展开、插件密钥映射为会话环境变量。
+- `tests/harness-setup.test.mjs`：Harness 安装引导与启动设置——`setup` 元数据校验、核心注入的「Harness 设置」页、Host 离线/缺失/就绪状态、命令/附加参数/环境变量按 Host 覆盖与 `state.json` 持久化、同步失败回滚，以及通过假 npm 的 `harness.install` 一键安装与托管 PATH 发现。
+- `tests/harness-install-host.test.mjs`：直接启动 Host 子进程验证 `harness.install` 参数校验、假 npm 安装到 `~/.acp-remote/harness-tools/`、托管 PATH 前插、版本探测、失败输出截断/脱敏与新建目录清理。
+- `tests/harness-market.test.mjs`：官方 Harness 插件（`official.harness-*`，见 [docs/plugins.md](../docs/plugins.md) §4.11）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。
+- `tests/themes.test.mjs`：主题插件支持——主题贡献校验、渲染层主题包收集与浅色/深色变体选择、token 白名单、根元素 CSS 变量写入与清除；`tests/plugins.test.mjs` 验证主题贡献进入插件列表、无效主题数据使插件加载失败。
+- `tests/tutorial.test.mjs`：首次安装教程的五步状态机、允许/拒绝两条分支、首屏展示资格与本地标记，以及教程 feature 不依赖真实 App/桥接运行时的边界检查。
+- `tests/smartrouter.test.mjs`：SmartRouter 插件端到端——连接栏/多 Key 切换、会话镜像与新建、模型/思考强度等会话选项、隔离运行选项在适配器重启后的持久化、额度面板与刷新、旧版本从「新对话」创建的会话按原生会话 ID 收编并保留工作区/标题、删除关联会话后归档网关会话且不再复活，以及从构建市场安装（0.7.0）。`tests/smartrouter-plugin-extra.test.mjs` 覆盖 0.7.0 插件功能：选中会话 `selectedHarness` 下的侧栏卡片/额度面板/项目设置目标、标题栏 `headerActions`、`new-session` 表单来源（选连接/对话类型/项目、创建项目并开会话、统一底部提交）、`projects` 设置页逐行显示项目和工作区并通过行内目录选择动作绑定本机文件夹（Linux 写 `linux-folders.json`、Windows 路径写网关）、按会话隔离运行选项的 Key 级聚合与插件重载后的恢复、重命名回写、回合结束后自动同步历史、移除连接、`TodoWrite`/`text.compact`/附件名历史导入。`tests/smartrouter-adapter-extra.test.mjs` 覆盖适配器能力：`AskUserQuestion` → 提问表单、`ExitPlanMode` 计划审批、普通 permission 带 `updatedInput`、`TodoWrite` → 任务计划、`usage_update`、`availableCommands`、附件上传与首次派发/重连的回合结束判定；SmartRouter Harness 由插件贡献，不再写 `~/.acp-remote/harnesses.json`。
+- `tests/plugin-sidebar-refresh.test.mjs`：插件侧栏卡片刷新逻辑——会话运行状态识别（`starting`/`running`）、回合结束时触发刷新、流式期间不重复触发与空输入安全。
+- `tests/plugins.test.mjs` 的模型调用用例：插件通过 `ctx.models.complete` 启动临时 Harness 会话生成文本（默认使用会话当前模型，可指定模型），验证临时会话不进入会话列表、不向原会话追加消息，以及模型调用失败回落本地规则。
+
+对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟两台对称的电脑，覆盖双工自动连接/同步、按方向只读与审批、按方向断开/重连与取消配对）：
+
+```sh
+node scripts/peer-demo.mjs
+```
+
+真实 DSH 冒烟（可选，需要本地能跑 `dsh`，并且已构建扩展市场；构建缺失时该测试自动跳过）：
+
+```sh
+# 隔离 HOME：市场安装 DSH 插件 → 本机 Host → 真实 DSH 会话与仅 A 参数
+node --test tests/harness-market.test.mjs
+```
+
+## 发布版本
+
+- 推送到 `master` 或开 Pull Request 时，GitHub Actions 会在 Ubuntu 和 Windows 上运行类型检查、测试和前端构建（`.github/workflows/ci.yml`）。
+- 发布流程：把 `package.json` 的 `version` 改成新版本并提交，然后打同名 tag 并推送，例如：
+
+  ```sh
+  git tag v0.1.0-beta.7
+  git push origin v0.1.0-beta.7
+  ```
+
+  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb，并自动创建 GitHub Release，上传安装包、自动更新所需的 `latest.yml` / `latest-linux.yml`、带 GPG 签名的 `SHA256SUMS.txt`、AppImage `.asc` 签名、APT 仓库 tarball 和发布公钥。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）；正式版会同时生成 `stable` 和 `beta` 两个 APT 仓库，预发布版只生成 `beta`。
+- **版本管理**：应用版本号以 `package.json` 的 `version` 为准，构建时写入安装包和 `app-update.yml`，发布 tag 必须与之一致（`v` 前缀）。目前没有自动递增版本号或自动生成变更日志的工具，发布前手动修改 `version`、提交、打 tag 并推送。版本号中是否带 `-` 决定应用使用 `beta` 还是 `stable` 更新通道。
+- **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查更新服务器；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。更新清单和安装包来自 `https://api.hi55555.cn/dl/acp-remote/<通道>/`，构建时 `publish` 配置为 generic provider；服务器上的 `acp-remote-downloads.timer` 每 5 分钟把 GitHub Release 的新产物同步到该目录。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
+- **发布签名**：GPG 签名密钥只存在于 GitHub Actions Secret（`GPG_PRIVATE_KEY`、`GPG_PASSPHRASE`）和仓库外的离线备份中，公钥与验证方式见 [signing/README.md](../signing/README.md)。签名密钥丢失或过期时按该文件的轮换步骤处理。
+- 当前构建未做 Windows 代码签名。
