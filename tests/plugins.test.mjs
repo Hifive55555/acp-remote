@@ -443,9 +443,16 @@ test("development folders reload in the host, preserve identity, and detach with
 test("local archives require trust, reject unsafe paths, persist and never replace an installation", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "acp-archive-"));
   const manager = new PluginManager({ stateDir: root, hostScriptPath });
-  t.after(() => {
+  const waitForExit = (child) =>
+    child && child.exitCode === null && child.signalCode === null
+      ? new Promise((resolve) => child.once("close", resolve))
+      : Promise.resolve();
+  let previousHostExit;
+  t.after(async () => {
+    const activeHostExit = waitForExit(manager.child);
     manager.dispose();
-    // Windows can hold the child process's working directory briefly after kill().
+    // Windows locks the temporary working directory until the hosts exit.
+    await Promise.all([previousHostExit, activeHostExit]);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   manager.load();
@@ -465,6 +472,7 @@ test("local archives require trust, reject unsafe paths, persist and never repla
   const result = await manager.importLocalPlugin(file, options);
   assert.equal(result.ok, true, result.error);
   assert.equal((await manager.importLocalPlugin(file, options)).ok, false);
+  previousHostExit = waitForExit(manager.child);
   await manager.reload();
   assert.equal(manager.list()[0].status, "active");
   assert.equal(manager.list()[0].development, undefined);
