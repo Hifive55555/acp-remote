@@ -321,6 +321,31 @@ export function validateRenamePayload(payload) {
   };
 }
 
+export function validateContinuePayload(payload) {
+  const source = requireObject(payload, t("send message arguments"));
+  const conversationId = validateId(source.conversationId, t("conversation ID"));
+  const text =
+    typeof source.text === "string"
+      ? requireString(source.text, t("message content"), {
+          maxLength: MAX_PROMPT_CHARS,
+          multiline: true,
+          allowEmpty: true,
+        })
+      : "";
+  return { conversationId, text };
+}
+
+export function validateSetPinnedPayload(payload) {
+  const source = requireObject(payload, t("pin arguments"));
+  if (typeof source.pinned !== "boolean") {
+    throw new Error(t("Invalid argument: {label}", { label: "pinned" }));
+  }
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    pinned: source.pinned,
+  };
+}
+
 /** Optional paging options for conversation:getMessages. */
 export function validateConversationHistoryOptions(options) {
   if (options === undefined || options === null) return {};

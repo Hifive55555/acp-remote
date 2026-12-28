@@ -305,8 +305,8 @@ const peerMethods = {
     // predates messageCount).
     const meta = {};
     for (const key of Object.keys(conv)) {
-      // Unread attention is per viewer; the guest tracks its own green dot.
-      if (key === "messages" || key === "unread") continue;
+      // Unread and pin state are per viewer; the guest tracks its own.
+      if (key === "messages" || key === "unread" || key === "pinned") continue;
       meta[key] = conv[key];
     }
     return {

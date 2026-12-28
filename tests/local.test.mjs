@@ -474,3 +474,76 @@ test("conversation unread: completed turns show a green dot until viewed", { tim
   const disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
   assert.equal(disk.conversations.find((item) => item.id === id).unread, false);
 });
+
+test("conversation pin: pinned state persists and reaches renderer snapshots", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  assert.equal(Boolean(conv.pinned), false);
+
+  const pinned = await controller.setConversationPinned(id, true);
+  assert.ok(pinned.ok, pinned.error);
+  assert.equal(conv.pinned, true);
+  assert.equal(
+    controller.getRendererSnapshot().conversations.find((item) => item.id === id).pinned,
+    true,
+  );
+  let disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).pinned, true);
+
+  const unpinned = await controller.setConversationPinned(id, false);
+  assert.ok(unpinned.ok, unpinned.error);
+  assert.equal(conv.pinned, false);
+  disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).pinned, false);
+});
+
+test("conversation continue: reconnects and continues an interrupted turn", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  assert.ok((await controller.disconnect("localhost")).ok);
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(() => conv.status === "idle" && conv.messages.some((m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text")));
+  assert.equal(controller.getSnapshot().connection.status, "online");
+  assert.equal(conv.interrupted, false);
+  const lastUser = [...conv.messages].reverse().find((message) => message.role === "user");
+  assert.match(lastUser?.text || "", /继续|Continue/);
+});
+
+test("conversation continue: an idle disconnected conversation only reconnects", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const beforeChat = conv.messages.filter((message) => message.role !== "system").length;
+  assert.equal(conv.interrupted, false);
+  assert.ok((await controller.disconnect("localhost")).ok);
+  assert.equal(conv.status, "disconnected");
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  assert.equal(conv.status, "idle");
+  assert.equal(
+    conv.messages.filter((message) => message.role !== "system").length,
+    beforeChat,
+    "idle recovery resumes without injecting a prompt",
+  );
+  assert.equal(controller.getRendererSnapshot().conversations.find((item) => item.id === id).hostSessionActive, true);
+});

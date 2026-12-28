@@ -946,13 +946,15 @@ textarea {
     opacity: 0.65;
   }
 }
-.chat-rename:hover {
+.chat-pin:hover,
+.chat-more:hover,
+.chat-more.open {
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
   color: var(--foreground);
 }
-.chat-delete:hover {
-  background: color-mix(in oklab, var(--destructive) 14%, transparent);
-  color: var(--destructive);
+.chat-pin.pinned {
+  opacity: 1;
+  color: var(--foreground);
 }
 
 /* Workspace groups + sidebar bottom dock ----------------------------------- */
@@ -1825,6 +1827,18 @@ textarea {
   color: var(--muted-foreground);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-align: left;
+}
+/* Keep an expanded disclosure's title bar reachable while scrolling through
+   long tool output, so collapsing never requires scrolling back to the top. */
+.msg-body > .disclosure.open > .disclosure-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 6px 4px;
+  margin: 0 -4px;
+  border-radius: 6px;
+  background: var(--background);
+  box-shadow: 0 1px 0 var(--border);
 }
 .disclosure-icon {
   width: 16px;
@@ -3063,6 +3077,15 @@ textarea.input {
 .context-menu .dropdown-option svg {
   flex: none;
   color: var(--muted-foreground);
+}
+.context-menu .dropdown-option.danger {
+  color: var(--destructive);
+}
+.context-menu .dropdown-option.danger svg {
+  color: var(--destructive);
+}
+.context-menu .dropdown-option.danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
 }
 
 /* Themed tooltip for elements carrying a data-tooltip label. ----------------- */
