@@ -31,7 +31,7 @@ Harness 自身的原生工具（读文件、跑命令等）在服务器 B 上执
 | 文件 A · 仅 A 环境 | A 的目录，不复制到 B | 仅 A 的桥接工具；B 原生工具被隐藏（Harness 需由插件声明 `onlyA` 策略，DSH 由 `official.harness-dsh` 提供） | 文件只在 A，命令也只在 A |
 | 文件 A · A+B 共享环境 | A 的目录 | B 原生工具 + A 桥接工具 | B 用 SSHFS 挂载 A 的目录（经反向隧道） |
 
-“仅 A 环境”的实现：Host 在启动仅 A 会话时确保 `~/.acp-remote/patches/only-a.yml` 存在；官方插件 `official.harness-dsh` 通过 `onlyA.args` 显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`，Host 在 `session.create` 时把 `harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 展开为服务器用户主目录（只替换这两个变量，不经过 shell），再追加 `onlyA.args` 并合并 `onlyA.env`。Host 不再对 `kind: "dsh"` 做特判，也不会自动追加 `--patch`。该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。插件贡献的 Harness 若声明 `supportsOnlyA: true`，必须同时提供非空的 `onlyA.args` 或 `onlyA.env` 策略（Host 在仅 A 时展开并追加这些参数、合并环境变量），否则不会被接受，详见 [docs/plugins.md](docs/plugins.md) §4.9。
+“仅 A 环境”的实现：Host 在启动仅 A 会话时确保 `~/.acp-remote/patches/only-a.yml` 存在；官方插件 `official.harness-dsh` 通过 `onlyA.args` 显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`，Host 在 `session.create` 时把 `harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 展开为服务器用户主目录（只替换这两个变量，不经过 shell），再追加 `onlyA.args` 并合并 `onlyA.env`。Host 不对 `kind: "dsh"` 特判“仅 A”，但会识别以 `dsh --profile acp` 启动的 CLI Harness，并额外追加 `--patch ~/.acp-remote/patches/dsh-acp-model.yml`（`acp` 行改用 profile 当前的默认模型），避免 DSH ACP 包内置的无图片模型让图片附件能力被误判为不支持。该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。插件贡献的 Harness 若声明 `supportsOnlyA: true`，必须同时提供非空的 `onlyA.args` 或 `onlyA.env` 策略（Host 在仅 A 时展开并追加这些参数、合并环境变量），否则不会被接受，详见 [docs/plugins.md](docs/plugins.md) §4.9。
 
 “文件 B · 仅 B 环境”时 `cwd` 是 B 上的目录，Host 会在不存在时创建它（`mkdir -p` 语义）；`workspaceLocal` 为空。
 
@@ -150,7 +150,7 @@ Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下
 - 在消息开头输入 `/` 查看当前 Harness 的原生命令。旧会话可选择「连接会话并加载原生命令」，无需先发消息。用方向键选中，按 Tab 或 Enter 补全，填写参数后发送。Esc 关闭菜单。
 - 命令取决于当前 ACP 适配器和会话，例如 `/compact` 和 `/goal`。命令作为首个文本块原样交给 Harness，客户端不展开为提示词。若尚未收到命令列表，客户端仅为已核对版本的 Codex ACP 2.17.0 和 Claude Agent ACP 0.119.2 提供补全提示。收到列表后以该列表为准，包括空列表（SmartRouter 会话由适配器提供 `/compact`：Claude/Antigravity 有，Codex 为空）。
 - 输入 `@` 浏览当前工作区，或用 `@src/` 逐层查找。选中文件会插入相对路径，如 `@"docs/设计 1.md"`。文件内容不会自动随引用发送。
-- 用回形针随消息发送本机文件。每次最多 4 个，共 2 MiB，其中 UTF-8 文本共 256 KiB。图片、音频和 PDF 需要 Harness 声明相应的输入能力，实际解析取决于模型。若不支持内嵌资源，文本附件会以普通文本发送。共享会话暂不支持附件。
+- 用回形针随消息发送本机文件。每次最多 4 个，共 2 MiB，其中 UTF-8 文本共 256 KiB。图片、音频和 PDF 需要 Harness 声明相应的输入能力，实际解析取决于模型。DSH CLI 的 ACP 配置由 Host 额外传入默认模型 overlay，使图片输入能力按 DSH profile 当前默认模型（如 `deepseek-official` / `deepseek-flash`）判断。若不支持内嵌资源，文本附件会以普通文本发送。共享会话暂不支持附件。
 - 附件内容会发给当前 Host 和 Harness（SmartRouter 会话由适配器上传到网关后随消息发送）。草稿只保存文字，切换会话后需要重新选择附件。客户端在应用数据目录的 `attachments/` 下按会话保存已发送附件的本机副本，供消息预览使用。删除会话时会清理这些副本。模型回复、工具输出和服务端记录仍可能包含附件内容。
 - AI 回复里包含的图片（ACP `agent_message_chunk` 的 `image` 内容块或内嵌图片资源）会直接显示在消息流中，点击图片可打开带缩放和适应窗口的预览。图片按会话保存在本机 `attachments/` 目录，对话日志只记录引用，不重复保存 base64 数据；单张图片最大 5 MiB，仅接受 PNG/JPEG/GIF/WebP。
 - 点击左侧栏插件卡片的标题即可折叠或展开，客户端会记住每张卡片的状态。插件卡片的标题栏小图标（`headerActions`）可用于打开详情面板；回合结束时会自动刷新一次插件卡片，不需要手动刷新即可看到插件同步的额度/历史。
@@ -242,7 +242,7 @@ export default async function activate(ctx) {
 
 - 带 `adapter` 时不能再写 `command`（两者互斥）；Host 用 Host 自己的 Node 启动适配器，参数为 `[适配器入口绝对路径, ...args]`。所有依赖文件都要列进 `adapter.files`，Host 不执行 `npm install`。
 - 密钥不落 Host：`secrets` 只保存“环境变量 ← 插件密钥 key”的映射；创建/恢复会话前客户端按映射从插件密钥存储取值，随 `session.create` 的 `env` 发送。缺少密钥会阻止创建并提示 `插件 Harness 缺少密钥：<ENV>`。会话环境优先级：Host 环境 < `harness.env` < `onlyA.env`（仅 A 环境）< 会话 `env`。
-- 仅 A 环境：插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空的 `onlyA.args` 或 `onlyA.env`；`envAllow: "A"` 时 Host 先展开 `harness.args` 与 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`，同时在启动前确保 `~/.acp-remote/patches/only-a.yml` 存在。Host 不再按 `kind: "dsh"` 特判或自动追加 `--patch`；官方 `official.harness-dsh` 已在 `onlyA.args` 中显式引用 `--patch $HOME/.acp-remote/patches/only-a.yml`。
+- 仅 A 环境：插件 Harness 声明 `supportsOnlyA: true` 时必须提供非空的 `onlyA.args` 或 `onlyA.env`；`envAllow: "A"` 时 Host 先展开 `harness.args` 与 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`，同时在启动前确保 `~/.acp-remote/patches/only-a.yml` 存在。Host 不按 `kind: "dsh"` 特判“仅 A”或自动追加 `only-a.yml`；官方 `official.harness-dsh` 已在 `onlyA.args` 中显式引用 `--patch $HOME/.acp-remote/patches/only-a.yml`。另外，Host 会对任何以 `dsh --profile acp` 启动的 CLI Harness 追加 `--patch ~/.acp-remote/patches/dsh-acp-model.yml`，让 DSH ACP 初始化时采用 profile 的默认模型（图片输入能力随之正确声明）。
 - 限制：所有已启用插件合计最多 32 个 Harness；每个 Harness 最多 16 个文件、单文件 ≤1 MiB、合计 ≤8 MiB；`id`/`kind` 只需在本次 `harness.sync` 内唯一（不再有内置或 `harnesses.json` 的保留冲突；跨插件冲突仍由控制器校验）。
 - 旧 Host（`0.5.0` 之前）不再是 Harness 同步的兼容目标：控制器在 `hello` 成功后总是调用 `harness.sync`，旧 Host 上该调用会失败并记录到该连接的 `harnessSyncError`（连接本身不中断，但不会出现插件 Harness）。客户端重连时会按现有 Host 上传逻辑把 `~/.acp-remote/host.mjs` 更新到当前版本。
 - 已知限制：适配器只能用 Host 的 Node 运行；插件是可信代码，其 Harness/适配器会被同步到所有已连接的 Host，目前没有按插件选择 Host 的授权/白名单，也没有签名或沙箱；Harness 设置页由核心按 `setup` 元数据统一渲染（不接受插件提交任意 UI）；Host 只执行 `onlyA` 策略，无法验证适配器是否真的隐藏了原生工具。一键安装会运行 npm 并执行包内安装脚本，只应安装信任的包；托管到 `~/.acp-remote/harness-tools/` 的包不会被自动清理。
