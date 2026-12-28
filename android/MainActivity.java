@@ -1,6 +1,10 @@
 package cn.hi55555.acpremote;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
 import android.content.res.Configuration;
@@ -38,7 +42,48 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private final class BarTheme {
+    private static final class Preferences {
+        private final SharedPreferences storage;
+        Preferences(Context context) {
+            storage = context.getSharedPreferences("interface", MODE_PRIVATE);
+        }
+        private boolean allowed(String key) {
+            return key != null && key.matches("acp-remote-(theme|color-theme|font-size|font-family|language|selected|gateway)");
+        }
+        @JavascriptInterface public String getPreference(String key) {
+            return allowed(key) ? storage.getString(key, null) : null;
+        }
+        @JavascriptInterface public void setPreference(String key, String value) {
+            if (allowed(key) && (value == null || value.length() <= 1024)) {
+                storage.edit().putString(key, value).apply();
+            }
+        }
+    }
+
+    private final class WebActions {
+        @JavascriptInterface public void ready() {
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                loading.removeCallbacks(pageTimeout);
+                loading.setVisibility(View.GONE);
+            });
+        }
+
+        @JavascriptInterface public void openLink(String url) {
+            if (url == null || url.length() > 8192) return;
+            Uri uri = Uri.parse(url);
+            if (!"https".equals(uri.getScheme()) && !"http".equals(uri.getScheme())) return;
+            if (uri.getHost() == null || uri.getUserInfo() != null) return;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                } catch (RuntimeException e) {
+                    Toast.makeText(MainActivity.this, "无法打开此链接", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
         @JavascriptInterface public void setColor(int rgb) {
             runOnUiThread(() -> applyBarColor(0xff000000 | rgb));
         }
@@ -73,6 +118,16 @@ public final class MainActivity extends Activity {
     }
     private TextView loading;
     private File runtime;
+    private volatile boolean stopped;
+    private final Runnable pageTimeout = () -> pageError("界面未能加载，请检查 Android System WebView 是否已更新。");
+
+    private void pageError(String message) {
+        if (stopped) return;
+        loading.removeCallbacks(pageTimeout);
+        loading.setText("ACP Remote\n" + message + "\n\n点按重试");
+        loading.setVisibility(View.VISIBLE);
+        loading.setOnClickListener(v -> recreate());
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -83,7 +138,9 @@ public final class MainActivity extends Activity {
         int background = night ? 0xff0a0a0a : Color.WHITE;
         view = new WebView(this);
         view.setBackgroundColor(background);
-        view.addJavascriptInterface(new BarTheme(), "acpBars");
+        view.addJavascriptInterface(new WebActions(), "acpBars");
+        view.addJavascriptInterface(new Preferences(this), "acpPreferences");
+        view.setWebChromeClient(new WebChromeClient());
         WebSettings prefs = view.getSettings();
         prefs.setJavaScriptEnabled(true);
         prefs.setDomStorageEnabled(true);
@@ -91,7 +148,7 @@ public final class MainActivity extends Activity {
         prefs.setAllowContentAccess(false);
         prefs.setSupportMultipleWindows(false);
         prefs.setUseWideViewPort(true);
-        prefs.setLoadWithOverviewMode(true);
+        prefs.setLoadWithOverviewMode(false);
         prefs.setSupportZoom(false);
         prefs.setBuiltInZoomControls(false);
         prefs.setDisplayZoomControls(false);
@@ -105,8 +162,15 @@ public final class MainActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request){
                 return true;
             }
-            @Override public void onPageFinished(WebView v,String url){
-                loading.setVisibility(View.GONE);
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError failure) {
+                if (req.isForMainFrame()) pageError("本机会话服务连接失败。");
+            }
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
+                root.removeView(v);
+                v.destroy();
+                view = null;
+                pageError("页面已被系统关闭。");
+                return true;
             }
         });
         root.addView(view);
@@ -120,31 +184,32 @@ public final class MainActivity extends Activity {
         setContentView(root);
         applyBarColor(background);
         root.requestApplyInsets();
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
         if(!started){
             started=true;
-            new Thread(null, this::boot, "ACP-Node", 8*1024*1024).start();
+            Context app = getApplicationContext();
+            new Thread(null, () -> boot(app), "ACP-Node", 8*1024*1024).start();
         }
         new Thread(this::awaitReady).start();
     }
 
     private static volatile boolean installed;
-    private void boot(){
+    private static void boot(Context app){
         try {
+            File runtime = new File(app.getFilesDir(), "runtime");
             runtime.mkdirs();
             Files.deleteIfExists(new File(runtime,"ready").toPath());
-            String prefix=runtime.getCanonicalPath()+"/";
-            try(ZipInputStream zip=new ZipInputStream(getAssets().open("runtime.zip"))){
-                byte[] buf=new byte[65536];
-                ZipEntry entry;
-                while((entry=zip.getNextEntry())!=null){
-                    if(entry.isDirectory())continue;
-                    File target=new File(runtime,entry.getName());
-                    if(!target.getCanonicalPath().startsWith(prefix))throw new IOException("资源路径无效");
-                    target.getParentFile().mkdirs();
-                    try(FileOutputStream out=new FileOutputStream(target)){
-                        int n;while((n=zip.read(buf))!=-1)out.write(buf,0,n);
-                    }
-                }
+            // Keep profile/ separate. A partial install never gets a completion marker.
+            File marker = new File(runtime, ".installed");
+            String version = Long.toString(app.getPackageManager().getPackageInfo(app.getPackageName(), 0).lastUpdateTime);
+            if (!marker.isFile() || !version.equals(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8))
+                    || !new File(runtime, "gateway/mobile.mjs").isFile() || !new File(runtime, "dist/index.html").isFile()) {
+                Files.deleteIfExists(marker.toPath());
+                unpack(app, runtime);
+                Files.write(marker.toPath(), version.getBytes(StandardCharsets.UTF_8));
             }
             System.loadLibrary("c++_shared");
             System.loadLibrary("node");
@@ -155,15 +220,37 @@ public final class MainActivity extends Activity {
         }catch(Throwable e){error=e.toString();}
     }
 
+    private static void unpack(Context app, File runtime) throws IOException {
+        String prefix=runtime.getCanonicalPath()+"/";
+        try(ZipInputStream zip=new ZipInputStream(app.getAssets().open("runtime.zip"))){
+            byte[] buf=new byte[65536];
+            ZipEntry entry;
+            while((entry=zip.getNextEntry())!=null){
+                if(entry.isDirectory())continue;
+                File target=new File(runtime,entry.getName());
+                if(!target.getCanonicalPath().startsWith(prefix))throw new IOException("资源路径无效");
+                target.getParentFile().mkdirs();
+                try(FileOutputStream out=new FileOutputStream(target)){
+                    int n;while((n=zip.read(buf))!=-1)out.write(buf,0,n);
+                }
+            }
+        }
+    }
+
     private void awaitReady(){
         try{
             File f=new File(runtime,"ready");
             for(int i=0;i<600;i++){
+                if(stopped)return;
                 if(error!=null)throw new IOException(error);
                 if(installed&&f.exists()){
                     String result=new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8);
                     if(!result.matches("http://127[.]0[.]0[.]1:[0-9]+/[a-f0-9]{48}/"))throw new IOException(result);
-                    runOnUiThread(()->{if(!isDestroyed())view.loadUrl(result);});
+                    runOnUiThread(() -> {
+                        if (stopped || view == null) return;
+                        loading.postDelayed(pageTimeout, 20000);
+                        view.loadUrl(result);
+                    });
                     return;
                 }
                 Thread.sleep(100);
@@ -172,9 +259,25 @@ public final class MainActivity extends Activity {
         }catch(Exception e){runOnUiThread(()->loading.setText("ACP Remote\n"+e.getMessage()));}
     }
 
-    @Override public void onBackPressed(){
-        view.evaluateJavascript("(function(){const el=document.querySelector('[role=dialog] button[aria-label*=关闭],.modal-close,.app-shell.show-left .sidebar-collapse-btn,.app-shell.show-right .preview-collapse-btn'); if(el){el.click();return true}return false})()",
-          value->{if(!"true".equals(value))moveTaskToBack(true);});
+    @Override public void onBackPressed() { handleBack(); }
+
+    private void handleBack() {
+        if (view == null || loading.getVisibility() == View.VISIBLE) {
+            moveTaskToBack(true);
+            return;
+        }
+        view.evaluateJavascript("window.acpBack?.()", value -> {
+            if (!stopped && !"true".equals(value)) moveTaskToBack(true);
+        });
     }
-    @Override protected void onDestroy(){view.destroy();super.onDestroy();}
+
+    @Override protected void onDestroy(){
+        stopped = true;
+        loading.removeCallbacks(pageTimeout);
+        if (view != null) {
+            root.removeView(view);
+            view.destroy();
+        }
+        super.onDestroy();
+    }
 }

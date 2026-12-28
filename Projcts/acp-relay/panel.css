@@ -1,0 +1,4 @@
+body{margin:24px;background:#f3f5f9;color:#172841;font:15px/1.55 sans-serif}
+input:not([type=checkbox]),button{display:block;font:inherit;width:100%;box-sizing:border-box;padding:10px;margin:5px 0 12px;border:1px solid #d6deeb;border-radius:10px}
+button{margin-top:18px;background:#185c94;color:white;cursor:pointer}
+#secret{font-family:monospace}p{color:#415970;font-size:14px}#nodes{white-space:pre-wrap}

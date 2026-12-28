@@ -20,6 +20,8 @@ export type FullscreenSidebar = SidebarFocus | null;
 
 export type SidebarLayoutInput = {
   viewportWidth: number;
+  /** Android keeps touch navigation in landscape and split screen. */
+  mobile?: boolean;
   /** The user's own preference: is the left sidebar open? */
   leftOpen: boolean;
   /** The user's own preference: is the right preview sidebar open? */
@@ -63,6 +65,7 @@ function clamp(value: number, min: number, max: number): number {
 
 export function computeSidebarLayout({
   viewportWidth,
+  mobile = false,
   leftOpen,
   rightOpen,
   rightWidth,
@@ -71,9 +74,9 @@ export function computeSidebarLayout({
   hasConversation,
 }: SidebarLayoutInput): SidebarLayout {
   const viewport = Math.max(0, Math.floor(Number(viewportWidth) || 0));
-  if (viewport < SIDEBAR_FULLSCREEN_BREAKPOINT) {
+  if (mobile || viewport < SIDEBAR_FULLSCREEN_BREAKPOINT) {
     const active = fullscreenSidebar === "right" && !hasConversation ? null : fullscreenSidebar;
-    const railWidth = Math.min(LEFT_RAIL_WIDTH, viewport);
+    const railWidth = mobile ? 0 : Math.min(LEFT_RAIL_WIDTH, viewport);
     return {
       narrow: true,
       fullscreenSidebar: active,

@@ -30,9 +30,25 @@ const ipcRenderer={
     if(method==='app:pickDirectory')return window.prompt('输入工作区的绝对路径')
     await ready
     const id=++sequence
-    return new Promise(resolve=>{
+    if (channel.readyState !== WebSocket.OPEN) throw Error("本机连接中断")
+    const result = await new Promise(resolve=>{
       waiting.set(id,resolve)
       channel.send(JSON.stringify({method,args,id}))
     })
+    if (method === "app:openExternal" && result?.ok) window.acpBars?.openLink?.(args[0])
+    return result
   }
+}
+
+// Route Android back through the same topmost layer as Escape. The IME
+// consumes its own back event before the Activity receives one.
+window.acpBack = () => {
+  const overlay = document.querySelector(".modal-overlay, .dropdown-menu, .conn-menu")
+  const panel = document.querySelector(".show-left, .show-right")
+  const suggestions = !overlay && !panel && document.querySelector(".composer-suggestions")
+  const search = !overlay && document.querySelector(".show-left .sidebar-search-input")
+  if (!overlay && !panel && !suggestions) return false
+  const target = search || (suggestions && document.querySelector(".composer textarea")) || document.activeElement || document
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  return true
 }

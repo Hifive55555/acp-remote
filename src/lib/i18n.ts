@@ -1,3 +1,4 @@
+import { readPreference, savePreference } from "./preferences.ts";
 import { useSyncExternalStore } from "react";
 import {
   DEFAULT_LOCALE,
@@ -42,7 +43,7 @@ function detectSystemLanguages(): string[] {
 function readLanguagePreference(): LanguagePreference {
   if (typeof window !== "undefined") {
     try {
-      return matchLocale(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)) ?? "system";
+      return matchLocale(readPreference(LANGUAGE_STORAGE_KEY)) ?? "system";
     } catch {
       // Storage can be unavailable in browser previews.
     }
@@ -79,7 +80,7 @@ export function setLanguagePreference(next: LanguagePreference): void {
   const previous = languagePreference;
   languagePreference = next;
   try {
-    if (typeof window !== "undefined") window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+    if (typeof window !== "undefined") savePreference(LANGUAGE_STORAGE_KEY, next);
   } catch {
     // Switching languages still works when storage is unavailable.
   }

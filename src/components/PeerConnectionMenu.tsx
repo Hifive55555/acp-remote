@@ -270,7 +270,7 @@ export function PeerConnectionMenu({
             </div>
           ))
         )}
-        {out.online ? (
+        {out.online && (api.platform !== "android" || out.shareMode === "continue") ? (
           <button
             type="button"
             role="menuitem"

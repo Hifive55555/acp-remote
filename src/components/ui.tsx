@@ -37,7 +37,8 @@ export function Modal({
 
     if (!dialog.contains(document.activeElement)) {
       const preferred =
-        dialog.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled])") ??
+        (window.acpRemote?.platform === "android" ? null :
+          dialog.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled])")) ??
         getFocusable()[0] ??
         dialog;
       preferred.focus({ preventScroll: true });

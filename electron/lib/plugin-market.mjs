@@ -177,6 +177,7 @@ function normalizeEntry(item, indexUrl) {
     name: cleanString(item.name, 160) || id,
     version,
     description: cleanString(item.description, 2000),
+    usage: cleanString(item.usage, 2000),
     apiVersion,
     main: cleanString(item.main, 300) || "index.mjs",
     engines,
@@ -239,6 +240,9 @@ export function normalizeMarketIndex(raw, indexUrl) {
     version: !Array.isArray(raw) && Number.isInteger(raw.version) ? raw.version : 1,
     updatedAt: !Array.isArray(raw) ? cleanString(raw.updatedAt, 80) || null : null,
     plugins,
+    revoked: Array.isArray(raw.revoked) ? raw.revoked.filter(row =>
+      typeof row?.id === "string" && typeof row.version === "string" &&
+      typeof row.sha256 === "string" && /^[a-f0-9]{64}$/i.test(row.sha256)) : [],
     warnings,
   };
 }

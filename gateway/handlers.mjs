@@ -8,6 +8,8 @@ import { getLocale, setLocale, t } from "../electron/lib/i18n.mjs";
 import { matchLocale } from "../electron/lib/locale.mjs";
 import { listSystemFonts } from "../electron/lib/system-fonts.mjs";
 import {
+  validateContinuePayload,
+  validateSetPinnedPayload,
   validateCreateConversation,
   validateCreateSharedConversationPayload,
   validateConfirmPairPayload,
@@ -160,6 +162,17 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
     "conversation:setOption": handle((payload) => {
       const { conversationId, configId, value } = validateSetOptionPayload(payload);
       return controller.setOption(conversationId, configId, value);
+    }),
+    "conversation:markRead": handle((conversationId) =>
+      controller.markConversationRead(validateId(conversationId, t("conversation ID"))),
+    ),
+    "conversation:setPinned": handle((payload) => {
+      const { conversationId, pinned } = validateSetPinnedPayload(payload);
+      return controller.setConversationPinned(conversationId, pinned);
+    }),
+    "conversation:continue": handle((payload) => {
+      const { conversationId, text } = validateContinuePayload(payload);
+      return controller.continueConversation(conversationId, text);
     }),
     "conversation:delete": handle((conversationId) =>
       controller.deleteConversation(validateId(conversationId, t("conversation ID"))),

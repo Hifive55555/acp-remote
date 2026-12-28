@@ -164,6 +164,7 @@ test(
     opened: [],
     onHeaders: null,
     windowOptions: null,
+    applicationMenu: undefined,
     controller: null,
     loadedFile: false,
   };
@@ -199,6 +200,10 @@ test(
     };
     export const safeStorage = {
       isEncryptionAvailable() { return false; },
+    };
+    export const Menu = {
+      setApplicationMenu(menu) { state.applicationMenu = menu; },
+      buildFromTemplate(template) { return template; },
     };
     export const dialog = {
       showOpenDialog: async (_, options) => {
@@ -308,6 +313,7 @@ test(
     320,
     "the window minimum width matches the full-width sidebar layout",
   );
+  assert.equal(state.applicationMenu, null, "production clears Electron's default menu accelerators");
   assert.equal(typeof state.onHeaders, "function", "CSP response hook is installed");
   let cspResponse = null;
   state.onHeaders(

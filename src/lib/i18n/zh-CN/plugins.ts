@@ -1,6 +1,22 @@
 // Translations for this UI area. Keys are the English source strings.
 const messages: Record<string, string> = {
   // PluginSettingsPage
+  "Discover plugins": "发现",
+  "Installed extensions": "已安装",
+  "Available updates": "更新",
+  "Developer tools": "开发者",
+  "Plugin details": "插件详情",
+  "No updates available.": "暂无可用更新。",
+  "Use Studio on the market website to generate a starter, copy a CLI recipe or prepare an Agent task.": "可在市场网站的创作台生成模板、复制命令或准备 Agent 开发任务。",
+  "Start with a theme": "个性空间",
+  "Work smarter": "效率工具",
+  "Connect a harness": "接入 Harness",
+  "Open settings to get started": "打开设置开始使用",
+  "See installed plugins": "在已安装中查看",
+  "Review the source before enabling. Permissions listed here do not limit OS access.": "启用前请核对来源。声明的权限无法限制插件对操作系统的访问。",
+  "Check the CLI on the target Host before creating a conversation.": "新建会话前请检查目标 Host 上的 CLI。",
+  "See the installed plugin for settings and registered views.": "安装后到已安装列表查看设置和已注册的功能入口。",
+  "No plugins installed. Browse Discover to get started.": "尚未安装插件，请前往发现页选择。",
   Running: "运行中",
   Disabled: "已停用",
   Loading: "加载中",

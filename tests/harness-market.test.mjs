@@ -252,14 +252,14 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.3.0",
+    version: "0.4.0",
     harness: {
       id: "dsh",
       kind: "dsh",
       name: "DeepSeek Harness",
-      description: "DeepSeek Harness 官方 ACP 适配（dsh --profile acp）",
-      command: "dsh",
-      args: ["--profile", "acp"],
+      description: "DeepSeek Harness 官方 ACP 适配（增强桥，基于 dsh --profile acp）",
+      adapter: { entry: "adapter.mjs" },
+      args: [],
       versionArgs: ["--version"],
       supportsOnlyA: true,
       onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
@@ -544,7 +544,7 @@ test("all 16 official harness plugins install from the built market and appear a
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-market-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.2" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.8" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -590,7 +590,23 @@ test("all 16 official harness plugins install from the built market and appear a
     assert.equal(item.pluginId, expected.id);
     assert.equal(item.pluginVersion, expected.version);
     assert.deepEqual(item.harness, expected.harness, `${expected.id} descriptor`);
-    assert.deepEqual(item.files, [], `${expected.id} ships no adapter files`);
+    if (expected.id === "official.harness-dsh") {
+      assert.deepEqual(
+        item.files.map((entry) => entry.path).sort(),
+        ["adapter.mjs", "auth.mjs", "bridge.mjs", "dsh-loader.mjs", "version.mjs"],
+        "official.harness-dsh ships the bundled ACP bridge adapter files",
+      );
+      assert.ok(
+        item.files.some(
+          (entry) =>
+            entry.path === "bridge.mjs" &&
+            entry.content.includes("deepseekharness-acp-interactive"),
+        ),
+        "the bridge source is part of the synced adapter files",
+      );
+    } else {
+      assert.deepEqual(item.files, [], `${expected.id} ships no adapter files`);
+    }
   }
 
   const afterInstall = await controller.listPluginMarket();
@@ -633,20 +649,20 @@ test("all 16 official harness plugins install from the built market and appear a
     assert.equal(found.kind, harness.kind, harness.id);
     assert.equal(found.name, harness.name, harness.id);
     assert.equal(found.supportsOnlyA, Boolean(harness.supportsOnlyA), harness.id);
-    assert.deepEqual(found.args, harness.args, harness.id);
     assert.equal(found.onlyA, undefined, `${harness.id}: public snapshot hides the onlyA strategy`);
     assert.equal(found.env, undefined, `${harness.id}: public snapshot hides harness env`);
     if (harness.id === "dsh") {
-      // DSH keeps real command detection.
+      // The DSH adapter always runs under Host Node; dsh --version is probed
+      // from the installed @deepseek-ai/dsh package.
+      assert.equal(found.available, true, "the bundled DSH adapter is available");
       if (realDshPath) {
-        assert.equal(found.available, true, "real dsh command is found on PATH");
-        assert.equal(found.command, realDshPath);
-        assert.equal(typeof found.version, "string", "real dsh --version is probed");
+        assert.equal(typeof found.version, "string", "installed dsh CLI is probed");
         assert.ok(found.version.length > 0);
-      } else if (!found.available) {
-        assert.match(found.error || "", /未找到命令 dsh/);
+      } else {
+        assert.equal(found.version, null, "missing dsh CLI leaves the adapter version unset");
       }
     } else {
+      assert.deepEqual(found.args, harness.args, harness.id);
       assert.equal(found.available, true, `${harness.id}: stub on PATH is discovered`);
       assert.equal(found.command, resolveOnPath(harness.command, isolatedPath), harness.id);
       assert.equal(found.version, STUB_VERSIONS[harness.command], harness.id);
@@ -720,7 +736,7 @@ test("official harness stubs use PATH discovery and start with their declared ar
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.2" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.8" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -739,9 +755,14 @@ test("official harness stubs use PATH discovery and start with their declared ar
   assert.deepEqual([...byId.keys()].sort(), EXPECTED_HARNESS_IDS);
   for (const expected of OFFICIAL_HARNESS_PLUGINS) {
     const harnessId = expected.harness.id;
-    const command = expected.harness.command;
     const harness = byId.get(harnessId);
     assert.ok(harness, `${harnessId} is listed on the local Host`);
+    if (harnessId === "dsh") {
+      assert.equal(harness.available, true, "the DSH adapter runs under Host Node even without dsh");
+      assert.equal(harness.version, null, "missing dsh CLI is reported by the adapter --version probe");
+      continue;
+    }
+    const command = expected.harness.command;
     assert.equal(harness.available, false, `${harnessId} is unavailable when ${command} is not on PATH`);
     assert.match(harness.error || "", new RegExp(`未找到命令 ${command}`), harnessId);
   }
@@ -763,6 +784,39 @@ test("official harness stubs use PATH discovery and start with their declared ar
   assert.ok(
     JSON.stringify(geminiSettings.view).includes("@google/gemini-cli"),
     "the settings page includes the plugin's npm package",
+  );
+
+  // The adapter-based DSH harness keeps its setup page: dsh is missing from
+  // this PATH, so the page explains the missing dependency and offers the
+  // one-click npm install while omitting the command-path field.
+  const dshSettings = await controller.renderPluginSettings(
+    "official.harness-dsh",
+    HARNESS_SETTINGS_ID,
+    {},
+  );
+  assert.equal(dshSettings.ok, true, dshSettings.error);
+  assert.ok(
+    dshSettings.view.actions.some(
+      (action) => action.id === "install" || String(action.id).startsWith("install:"),
+    ),
+    "missing dsh CLI shows a one-click install action for the adapter harness",
+  );
+  assert.ok(
+    JSON.stringify(dshSettings.view).includes("@deepseek-ai/dsh"),
+    "the DSH settings page includes @deepseek-ai/dsh",
+  );
+  const dshInstallList = dshSettings.view.sections.find((section) => section.type === "list");
+  assert.ok(dshInstallList, "the DSH settings page renders the install list");
+  const dshForm = dshSettings.view.sections.find((section) => section.type === "form");
+  assert.equal(
+    dshForm.fields.some((field) => field.name === "command"),
+    false,
+    "adapter harnesses do not offer a command path override",
+  );
+  assert.ok(
+    dshForm.fields.some((field) => field.name === "args") &&
+      dshForm.fields.some((field) => field.name === "env"),
+    "adapter harnesses still allow extra arguments and environment overrides",
   );
 
   // 2) Reconnect with only the stub directory on PATH: all 15 stub harnesses
@@ -789,8 +843,8 @@ test("official harness stubs use PATH discovery and start with their declared ar
     assert.deepEqual(harness.args, expected.harness.args, harnessId);
   }
   const unavailableDsh = byId.get("dsh");
-  assert.equal(unavailableDsh.available, false);
-  assert.match(unavailableDsh.error || "", /未找到命令 dsh/);
+  assert.equal(unavailableDsh.available, true, "the DSH adapter is always runnable under Host Node");
+  assert.equal(unavailableDsh.version, null, "dsh CLI is still missing from PATH");
 
   // 3) Run each stub harness through a session: the startup argv observed by
   // the stub must be exactly the harness's declared args.
@@ -838,7 +892,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-dsh-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.2" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.8" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -873,17 +927,16 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   assert.equal(listedDsh.kind, "dsh");
   assert.equal(listedDsh.name, "DeepSeek Harness");
   assert.equal(listedDsh.supportsOnlyA, true);
-  assert.deepEqual(listedDsh.args, ["--profile", "acp"]);
   assert.equal(listedDsh.onlyA, undefined, "public snapshot hides the onlyA strategy");
 
-  if (!listedDsh.available) {
-    // dsh is a real external command; environments without it assert the
-    // reported cause instead of faking a session.
-    assert.match(listedDsh.error || "", /未找到命令 dsh/);
-    t.diagnostic("dsh is not available on PATH; skipping only-A session assertions");
+  if (!listedDsh.version) {
+    // The adapter is always runnable under Host Node; without the dsh CLI its
+    // version probe is null, so the session assertions need a real dsh.
+    assert.equal(typeof listedDsh.command, "string", "the Host launches the adapter with its own Node");
+    t.diagnostic("dsh CLI is not installed on PATH; skipping only-A session assertions");
     return;
   }
-  assert.equal(typeof listedDsh.version, "string", "real dsh --version is probed");
+  assert.equal(typeof listedDsh.version, "string", "installed dsh CLI is probed by the adapter");
 
   // The Host registry keeps placeholders; expansion happens at session.create.
   const registryPath = join(connectionHarnessRoot(sshd.home), "plugin-harnesses.json");
@@ -921,23 +974,34 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   assert.match(patchText, /- id: tool-bash/);
   assert.match(patchText, /- id: tool-fs/);
   const modelPatchPath = join(sshd.home, ".acp-remote", "patches", "dsh-acp-model.yml");
-  assert.ok(existsSync(modelPatchPath), "the Host writes the DSH ACP default-model overlay");
-  assert.match(readFileSync(modelPatchPath, "utf8"), /ctx\.get\('agentDefaultModel'\)/);
+  assert.equal(
+    existsSync(modelPatchPath),
+    false,
+    "the adapter harness owns its bridge/model overlay and does not need the Host model patch",
+  );
+  assert.ok(
+    conv.configOptions.some((option) => option.id === "permission"),
+    "the enhanced bridge advertises the permission config option",
+  );
 
-  // Inspect the real dsh process argv where the OS exposes it: the Host must
-  // have expanded $HOME and appended both the plugin-declared only-A overlay
-  // and the Host-owned DSH ACP model overlay.
+  // Inspect the real dsh process argv where the OS exposes it: the adapter must
+  // have expanded $HOME and forwarded the plugin-declared only-A overlay
+  // after its own bridge overlay.
   const matches = findProcessArgvContaining(patchPath);
   if (matches) {
     assert.ok(
       matches.length >= 1,
       "the real dsh process is running with the expanded only-A patch path",
     );
-    for (const match of matches) {
+    const dshMatches = matches.filter(
+      (match) => match.argv.includes("--profile") && match.argv.includes("acp"),
+    );
+    assert.ok(dshMatches.length >= 1, "dsh was started with its declared --profile acp arguments");
+    for (const match of dshMatches) {
       assert.equal(
         match.argv.filter((arg) => arg === "--patch").length,
         2,
-        `pid ${match.pid}: both --patch overlays are passed`,
+        `pid ${match.pid}: bridge + only-A --patch overlays are passed`,
       );
       assert.equal(
         match.argv.filter((arg) => arg === patchPath).length,
@@ -946,8 +1010,12 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
       );
       assert.equal(
         match.argv.filter((arg) => arg === modelPatchPath).length,
-        1,
-        `pid ${match.pid}: the DSH ACP model patch path is passed once`,
+        0,
+        `pid ${match.pid}: no Host model patch is injected for the adapter harness`,
+      );
+      assert.ok(
+        match.argv.some((arg) => arg.endsWith("bridge.yml")),
+        `pid ${match.pid}: the bridge overlay patch is passed`,
       );
       assert.equal(
         match.argv.some((arg) => arg.includes("$HOME") || arg.includes("${HOME}")),
@@ -955,10 +1023,6 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
         `pid ${match.pid}: all $HOME placeholders are expanded before dsh starts`,
       );
     }
-    const dshProcess = matches.find(
-      (match) => match.argv.includes("--profile") && match.argv.includes("acp"),
-    );
-    assert.ok(dshProcess, "dsh was started with its declared --profile acp arguments");
   } else {
     t.diagnostic(`process argv inspection is not supported on ${process.platform}`);
   }
@@ -992,10 +1056,12 @@ test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-bet
   assert.equal(listed.ok, true, listed.error);
   const marketById = new Map(listed.plugins.map((entry) => [entry.id, entry]));
   for (const expected of OFFICIAL_HARNESS_PLUGINS) {
+    const minimum = expected.id === "official.harness-dsh" ? "0.1.0-beta.8" : "0.1.0-beta.2";
+    const escapedMinimum = minimum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const entry = marketById.get(expected.id);
     assert.ok(entry, `market index includes ${expected.id}`);
     assert.equal(entry.compatible, false, `${expected.id} must reject 0.1.0-beta.1`);
-    assert.match(entry.incompatibleReason || "", />=\s*0\.1\.0-beta\.2/, expected.id);
+    assert.match(entry.incompatibleReason || "", new RegExp(`>=\\s*${escapedMinimum}`), expected.id);
     assert.match(entry.incompatibleReason || "", /0\.1\.0-beta\.1/, expected.id);
     assert.equal(entry.installed, false, expected.id);
 
@@ -1003,7 +1069,7 @@ test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-bet
     assert.equal(installed.ok, false, `${expected.id} must not install on 0.1.0-beta.1`);
     assert.match(
       installed.error || "",
-      /需要 ACP Remote >=0\.1\.0-beta\.2|0\.1\.0-beta\.1/,
+      new RegExp(`需要 ACP Remote >=${escapedMinimum}|0\\.1\\.0-beta\\.1`),
       expected.id,
     );
     assert.equal(
