@@ -9,16 +9,19 @@ import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  watch as watchDirectory,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   HARNESS_ENV_NAME_RE,
@@ -1103,6 +1106,18 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
   };
 }
 
+function assertLocalFile(dir, file) {
+  if (!isInside(dir, realpathSync(file)) || !lstatSync(file).isFile()) {
+    throw new Error(t("main must be inside the plugin directory"));
+  }
+}
+
+function stopWatching(session) {
+  clearTimeout(session.timer);
+  session.watcher?.close();
+  session.watcher = null;
+}
+
 export class PluginManager {
   constructor({
     stateDir,
@@ -1125,6 +1140,8 @@ export class PluginManager {
     this.marketUrl = marketUrl || DEFAULT_PLUGIN_MARKET_URL;
     this.fetchImpl = typeof fetchImpl === "function" ? fetchImpl : null;
     this.marketBusy = new Set();
+    this.development = new Map();
+    this.pluginLogs = new Map();
     this.statePath = join(stateDir, "plugins.json");
     this.log = typeof log === "function" ? log : (level, pluginId, message) => {
       if (level === "error") console.error(`[plugin${pluginId ? ` ${pluginId}` : ""}] ${message}`);
@@ -1204,10 +1221,24 @@ export class PluginManager {
 
   emitLog(pluginId, level, message) {
     try {
+      if (pluginId && this.plugins.some((plugin) => plugin.id === pluginId)) {
+        const logs = this.pluginLogs.get(pluginId) || [];
+        logs.push({
+          at: new Date().toISOString(),
+          level: String(level).slice(0, 20),
+          message: String(message ?? "").slice(0, 4096),
+        });
+        if (logs.length > 100) logs.shift();
+        this.pluginLogs.set(pluginId, logs);
+      }
       this.log(level, pluginId || null, String(message ?? ""));
     } catch {
       /* ignore logger failures */
     }
+  }
+
+  getPluginLogs(pluginId) {
+    return { ok: true, logs: (this.pluginLogs.get(pluginId) || []).map((row) => ({ ...row })) };
   }
 
   readState() {
@@ -1247,6 +1278,7 @@ export class PluginManager {
 
   pluginEnabled(plugin) {
     if (!plugin.valid) return false;
+    if (plugin.development) return this.development.get(plugin.id)?.enabled === true;
     if (Object.prototype.hasOwnProperty.call(this.enabled, plugin.id)) {
       return this.enabled[plugin.id] === true;
     }
@@ -1261,34 +1293,49 @@ export class PluginManager {
       roots.push({ dir: resolve(this.officialPluginsDir), source: "official" });
     }
     roots.push({ dir: resolve(this.userPluginsDir), source: "user" });
+    for (const session of this.development.values()) {
+      roots.push({ dir: dirname(session.path), source: "user", session });
+    }
     for (const root of roots) {
       let entries = [];
       try {
-        entries = readdirSync(root.dir, { withFileTypes: true });
+        entries = root.session
+          ? [{ name: basename(root.session.path) }]
+          : readdirSync(root.dir, { withFileTypes: true });
       } catch {
         continue;
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        if (!root.session && !entry.isDirectory()) continue;
         const pluginDir = resolve(root.dir, entry.name);
         const manifestPath = join(pluginDir, "plugin.json");
-        if (!existsSync(manifestPath)) continue;
+        if (!root.session && !existsSync(manifestPath)) continue;
         const errors = [];
         let raw = null;
         try {
+          if (root.session) assertLocalFile(pluginDir, manifestPath);
           raw = JSON.parse(readFileSync(manifestPath, "utf8"));
         } catch (error) {
           errors.push(t("Unable to parse plugin.json: {error}", { error: error.message }));
         }
         let validated = { errors: [], warnings: [], manifest: null };
-        if (raw !== null) {
+        if (!errors.length) {
           validated = validatePluginManifest(raw, { dir: pluginDir, appVersion: this.appVersion });
           errors.push(...validated.errors);
         }
         const manifest = validated.manifest || {};
-        const id =
-          typeof manifest.id === "string" && manifest.id ? manifest.id : `${root.source}:${entry.name}`;
+        // Keep a broken checkout detachable, and never let an edit change its
+        // identity or move it into another plugin's storage/secret namespace.
+        const id = root.session?.id || manifest.id || `${root.source}:${entry.name}`;
+        if (root.session && !errors.length) {
+          if (manifest.id !== id) errors.push(t("Expected plugin ID {id}. Reopen the folder to change it.", { id }));
+          try {
+            assertLocalFile(pluginDir, manifest.mainPath);
+          } catch (error) {
+            errors.push(error.message);
+          }
+        }
         if (seen.has(id)) {
           errors.push(
             t("Duplicate plugin id: {id} is already used by an earlier plugin", { id }),
@@ -1311,6 +1358,7 @@ export class PluginManager {
             (raw && typeof raw.description === "string" && raw.description) ||
             "",
           source: root.source,
+          development: Boolean(root.session),
           dir: pluginDir,
           apiVersion:
             manifest.apiVersion ??
@@ -1343,6 +1391,7 @@ export class PluginManager {
 
   list() {
     return this.plugins.map((plugin) => {
+      const session = plugin.development && this.development.get(plugin.id);
       const hasCommandHarness = (plugin.harnesses || []).some(
         (harness) => harness && !harness.adapter,
       );
@@ -1362,6 +1411,14 @@ export class PluginManager {
         version: plugin.version,
         description: plugin.description,
         source: plugin.source,
+        ...(session ? {
+          development: {
+            path: session.path,
+            watch: Boolean(session.watcher),
+            error: session.error,
+            revision: this.generation,
+          },
+        } : {}),
         dir: plugin.dir,
         apiVersion: plugin.apiVersion,
         permissions: [...(plugin.permissions || [])],
@@ -1474,8 +1531,12 @@ export class PluginManager {
     const plugin = this.plugins.find((item) => item.id === pluginId);
     if (!plugin) return { ok: false, error: t("Plugin does not exist") };
     if (!plugin.valid) return { ok: false, error: t("Plugin configuration is invalid and cannot be enabled") };
-    this.enabled[plugin.id] = enabled === true;
-    this.saveState();
+    if (plugin.development) {
+      this.development.get(plugin.id).enabled = enabled === true;
+    } else {
+      this.enabled[plugin.id] = enabled === true;
+      this.saveState();
+    }
     return this.restart();
   }
 
@@ -2000,6 +2061,187 @@ export class PluginManager {
     return this.fetchImpl ? { fetchImpl: this.fetchImpl } : {};
   }
 
+  async importLocalPlugin(input, { watch = false, confirm } = {}) {
+    let staging;
+    try {
+      if (typeof confirm !== "function") throw new Error(t("Plugin installation requires confirmation"));
+      const path = realpathSync(input);
+      const stat = statSync(path);
+      const folder = stat.isDirectory();
+      let dir = path;
+      if (!folder) {
+        if (!stat.isFile() || stat.size > 20 * 1024 * 1024) throw new Error(t("Plugin package is too large"));
+        mkdirSync(this.userPluginsDir, { recursive: true });
+        staging = mkdtempSync(join(this.userPluginsDir, ".import-"));
+        dir = extractPluginPackage(path, join(staging, "extract"));
+      } else if (isInside(this.userPluginsDir, path) || isInside(path, this.userPluginsDir)) {
+        throw new Error(t("Choose a development folder outside the installed plugins directory"));
+      }
+      const file = join(dir, "plugin.json");
+      assertLocalFile(dir, file);
+      const raw = readFileSync(file, "utf8");
+      const { manifest, errors } = validatePluginManifest(JSON.parse(raw), { dir, appVersion: this.appVersion });
+      if (errors.length) throw new Error(errors.join("; "));
+      assertLocalFile(dir, manifest.mainPath);
+      const { id, name, version } = manifest;
+      const target = join(this.userPluginsDir, id);
+      const checkAvailable = () => {
+        if (this.disposed) throw new Error(t("Plugin host has stopped"));
+        if (this.marketBusy.has(id) || this.plugins.some((p) => p.id === id || p.dir === dir) ||
+            this.development.has(id) || lstatSync(target, { throwIfNoEntry: false })) {
+          throw new Error(t("Duplicate plugin id: {id} is already used by an earlier plugin", { id }));
+        }
+      };
+      checkAvailable();
+      const accepted = await confirm({
+        id, name, version, path, kind: folder ? "folder" : "archive", watch: folder && watch === true,
+      });
+      if (accepted !== true) return { ok: false, cancelled: true };
+      checkAvailable();
+      if (readFileSync(file, "utf8") !== raw) throw new Error(t("Plugin manifest changed. Please try again."));
+      if (folder) {
+        mkdirSync(this.stateDir, { recursive: true });
+        this.development.set(id, { id, path, enabled: true, watcher: null, error: null });
+      } else {
+        renameSync(dir, target);
+        this.enabled[id] = true;
+        this.saveState();
+      }
+      this.scan();
+      if (folder && watch === true) await this.setPluginWatch(id, true);
+      const result = await this.restart();
+      return { ...result, pluginId: id };
+    } catch (error) {
+      return { ok: false, error: error.message };
+    } finally {
+      if (staging) rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  async setPluginWatch(pluginId, enabled) {
+    const session = this.development.get(pluginId);
+    if (!session) return { ok: false, error: t("Plugin does not exist") };
+    stopWatching(session);
+    session.error = null;
+    const fail = (error) => {
+      stopWatching(session);
+      session.error = error.message;
+      this.emitLog(pluginId, "error", error.message);
+      this.emitChange();
+    };
+    if (enabled === true) {
+      try {
+        const watcher = watchDirectory(session.path, { recursive: true, persistent: false }, (_, filename) => {
+          if (session.watcher !== watcher || /(^|[/\\])(node_modules|\.git)([/\\]|$)/.test(filename)) return;
+          clearTimeout(session.timer);
+          session.timer = setTimeout(async () => {
+            if (session.watcher !== watcher || this.disposed) return;
+            try {
+              const result = await this.reload();
+              if (session.watcher !== watcher) return;
+              const error = this.plugins.find((plugin) => plugin.id === pluginId)?.error || result.error;
+              this.emitLog(pluginId, error ? "error" : "info", error || t("Plugin reloaded"));
+            } catch (error) {
+              if (session.watcher === watcher) fail(error);
+            }
+          }, 300);
+        });
+        session.watcher = watcher;
+        watcher.on("error", (error) => {
+          if (session.watcher === watcher) fail(error);
+        });
+      } catch (error) {
+        fail(error);
+        return { ok: false, error: error.message };
+      }
+    }
+    this.emitChange();
+    return { ok: true, pluginId };
+  }
+
+  async detachLocalPlugin(pluginId) {
+    const session = this.development.get(pluginId);
+    if (!session) return { ok: false, error: t("Plugin does not exist") };
+    stopWatching(session);
+    this.development.delete(pluginId);
+    this.pluginLogs.delete(pluginId);
+    return { ...await this.reload(), pluginId };
+  }
+
+  async removePlugin(pluginId, { confirm } = {}) {
+    if (typeof pluginId !== "string" || !pluginId) {
+      return { ok: false, error: t("Missing plugin id") };
+    }
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) return { ok: false, error: t("Plugin does not exist") };
+    if (plugin.development) {
+      return {
+        ok: false,
+        error: t("Development folders cannot be removed; stop debugging instead"),
+      };
+    }
+    if (!isInside(this.userPluginsDir, plugin.dir)) {
+      return {
+        ok: false,
+        error: t("Only plugins installed from the plugin market or a package can be removed"),
+      };
+    }
+    if (this.marketBusy.has(pluginId)) {
+      return { ok: false, error: t("This plugin is already being installed or updated") };
+    }
+    if (typeof confirm !== "function") {
+      return { ok: false, error: t("Removing a plugin requires confirmation") };
+    }
+    const accepted = await confirm({
+      id: plugin.id,
+      name: plugin.name,
+      version: plugin.version,
+      dir: plugin.dir,
+    });
+    if (accepted !== true) return { ok: false, cancelled: true };
+    // The confirmation dialog is asynchronous; make sure the plugin is still
+    // the same installed plugin before deleting anything.
+    const current = this.plugins.find((item) => item.id === pluginId);
+    if (!current || current.development) {
+      return { ok: false, error: t("Plugin does not exist") };
+    }
+    if (this.marketBusy.has(pluginId)) {
+      return { ok: false, error: t("This plugin is already being installed or updated") };
+    }
+    const target = resolve(current.dir);
+    if (!isInside(this.userPluginsDir, target)) {
+      return {
+        ok: false,
+        error: t("Only plugins installed from the plugin market or a package can be removed"),
+      };
+    }
+    // Stop the extension host before touching files so the plugin cannot run
+    // while its directory is being removed.
+    this.stopChild();
+    try {
+      rmSync(target, { recursive: true, force: true });
+    } catch (error) {
+      await this.restart();
+      return {
+        ok: false,
+        error: t("Failed to remove plugin: {error}", {
+          error: error?.message ? String(error.message) : String(error),
+        }),
+      };
+    }
+    delete this.enabled[pluginId];
+    this.saveState();
+    this.pluginLogs.delete(pluginId);
+    this.scan();
+    const result = await this.restart();
+    return { ...result, removed: Boolean(result?.ok), pluginId };
+  }
+
+  isOfficialMarketPlugin(id) {
+    // A custom catalog can claim any namespace or publisher.
+    return this.marketUrl === DEFAULT_PLUGIN_MARKET_URL && id.startsWith("official.");
+  }
+
   async listPluginMarket() {
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
@@ -2034,7 +2276,7 @@ export class PluginManager {
           permissions: [...entry.permissions],
           category: entry.category,
           tags: [...entry.tags],
-          detection: entry.detection || null,
+          detection: this.isOfficialMarketPlugin(entry.id) ? entry.detection : null,
           publisher: entry.publisher,
           homepage: entry.homepage,
           license: entry.license,
@@ -2061,7 +2303,7 @@ export class PluginManager {
     }
   }
 
-  async installMarketPlugin(pluginId, { enable = true } = {}) {
+  async installMarketPlugin(pluginId, { enable = true, confirm } = {}) {
     if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (this.marketBusy.has(pluginId)) {
       return { ok: false, error: t("This plugin is already being installed or updated") };
@@ -2094,6 +2336,9 @@ export class PluginManager {
         };
       }
       const existing = this.plugins.find((item) => item.id === pluginId) || null;
+      if (existing?.development) {
+        return { ok: false, error: t("Detach the development folder before installing from the market") };
+      }
       if (existing) {
         const installedParsed = parseSemver(existing.version);
         const entryParsed = parseSemver(entry.version);
@@ -2117,6 +2362,19 @@ export class PluginManager {
             };
           }
         }
+      }
+      // Confirm the same index snapshot used by downloadPluginPackage, including
+      // its digest. Background callers have no confirmation callback.
+      if (!this.isOfficialMarketPlugin(entry.id)) {
+        if (!confirm) return { ok: false, error: t("Plugin installation requires confirmation") };
+        const accepted = await confirm({
+          id: entry.id,
+          version: entry.version,
+          publisher: entry.publisher?.id,
+          origin: new URL(this.marketUrl).origin,
+          installedVersion: existing?.version,
+        });
+        if (accepted !== true) return { ok: false, cancelled: true };
       }
       mkdirSync(this.userPluginsDir, { recursive: true });
       stagingDir = join(
@@ -2171,6 +2429,9 @@ export class PluginManager {
         );
       }
       let targetDir = join(this.userPluginsDir, entry.id);
+      if (!existing && lstatSync(targetDir, { throwIfNoEntry: false })) {
+        throw new Error(t("A plugin with the same name already exists in another directory: {dir}", { dir: targetDir }));
+      }
       if (existing) {
         if (!isInside(this.userPluginsDir, existing.dir)) {
           throw new Error(
@@ -2232,7 +2493,7 @@ export class PluginManager {
     }
   }
 
-  async updateMarketPlugin(pluginId) {
+  async updateMarketPlugin(pluginId, { confirm } = {}) {
     const existing = this.plugins.find((item) => item.id === pluginId);
     if (!existing) return { ok: false, error: t("Plugin is not installed yet") };
     try {
@@ -2247,7 +2508,7 @@ export class PluginManager {
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
     }
-    return this.installMarketPlugin(pluginId);
+    return this.installMarketPlugin(pluginId, { confirm });
   }
 
   emitEvent(name, payload) {
@@ -2733,6 +2994,9 @@ export class PluginManager {
 
   dispose() {
     this.disposed = true;
+    for (const session of this.development.values()) stopWatching(session);
+    this.development.clear();
+    this.pluginLogs.clear();
     this.clearRestartTimer();
     this.stopChild();
     this.pendingEvents = [];

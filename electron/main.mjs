@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from "electron";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
@@ -148,7 +148,13 @@ function createWindow() {
     const contents = mainWindow.webContents;
     contents.setZoomLevel(zoomLevelForAction(contents.getZoomLevel(), action));
   });
-  mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.show();
+    if (pendingPreview) {
+      void previewFromArgs(pendingPreview);
+      pendingPreview = null;
+    }
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
@@ -161,6 +167,70 @@ function createWindow() {
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+}
+
+async function confirmMarketPlugin({ id, version, publisher, origin, installedVersion }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const publisherId = /^[a-z0-9][a-z0-9_-]{0,119}$/i.test(publisher || "")
+    ? publisher
+    : t("Unknown publisher");
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    message: installedVersion
+      ? t("Update {id} from {current} to {version}?", { id, current: installedVersion, version })
+      : t("Install and enable {id} {version}?", { id, version }),
+    detail: [
+      t("Publisher ID (reported by market): {publisher}", { publisher: publisherId }),
+      t("Market: {origin}", { origin }),
+      "",
+      t("Plugins run unsandboxed Node.js code with your account permissions. They can read files and execute commands. Harnesses can also run commands on connected SSH hosts. Continue only if you trust this publisher and market."),
+    ].join("\n"),
+    buttons: [t("Cancel"), t("Trust this version")],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
+}
+
+async function confirmLocalPlugin({ id, version, path, kind, watch }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const folder = kind === "folder";
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    message: folder
+      ? t("Run {id} {version} from a local folder?", { id, version })
+      : t("Install and enable {id} {version}?", { id, version }),
+    detail: [
+      t("Local plugins run without a sandbox. They can read files, execute commands and run harnesses on SSH hosts. Only continue if you trust the code."),
+      watch
+        ? t("Until detached or the app exits, saved changes in this folder will run automatically without further confirmation.")
+        : t("The package will remain installed after the app exits."),
+      "",
+      path,
+    ].join("\n"),
+    buttons: [t("Cancel"), folder ? t("Trust and watch folder") : t("Trust this version")],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
+}
+
+async function confirmRemovePlugin({ id, version, dir }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    message: t("Remove {id} {version}?", { id, version }),
+    detail: [
+      t("This stops the plugin and deletes its files from disk."),
+      t("Saved settings, secrets, and plugin data are kept so a later install can reuse them."),
+      "",
+      dir,
+    ].join("\n"),
+    buttons: [t("Cancel"), t("Remove")],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
 }
 
 function registerIpc() {
@@ -282,6 +352,31 @@ function registerIpc() {
     return controller.setPluginEnabled(pluginId, enabled);
   });
   handle("plugin:reload", () => controller.reloadPlugins());
+  handle("plugin:importLocal", async (kind) => {
+    if (kind !== "folder" && kind !== "archive") throw new Error(t("Invalid argument: {label}", { label: "kind" }));
+    const folder = kind === "folder";
+    const selection = await dialog.showOpenDialog(mainWindow, folder
+      ? { title: t("Choose a plugin folder"), properties: ["openDirectory"] }
+      : {
+          title: t("Choose a plugin package"),
+          properties: ["openFile"],
+          filters: [{ name: "Plugin (.tar.gz)", extensions: ["gz"] }],
+        });
+    if (selection.canceled || !selection.filePaths[0]) return { ok: false, cancelled: true };
+    return controller.importLocalPlugin(selection.filePaths[0], {
+      watch: folder,
+      confirm: (plugin) => plugin.kind === kind && confirmLocalPlugin(plugin),
+    });
+  });
+  handle("plugin:setWatch", (payload) => {
+    const { pluginId, enabled } = validatePluginTogglePayload(payload);
+    return controller.setPluginWatch(pluginId, enabled);
+  });
+  handle("plugin:detachLocal", (payload) => controller.detachLocalPlugin(validatePluginMarketPayload(payload)));
+  handle("plugin:remove", (payload) =>
+    controller.removePlugin(validatePluginMarketPayload(payload), { confirm: confirmRemovePlugin }),
+  );
+  handle("plugin:logs", (payload) => controller.getPluginLogs(validatePluginMarketPayload(payload)));
   handle("plugin:panel", (payload) => {
     const { pluginId, panelId, input } = validatePluginViewPayload(payload, "panel");
     return controller.renderPluginPanel(pluginId, panelId, input);
@@ -326,10 +421,10 @@ function registerIpc() {
   });
   handle("plugin:marketList", () => controller.listPluginMarket());
   handle("plugin:marketInstall", (payload) =>
-    controller.installPluginFromMarket(validatePluginMarketPayload(payload)),
+    controller.installPluginFromMarket(validatePluginMarketPayload(payload), { confirm: confirmMarketPlugin }),
   );
   handle("plugin:marketUpdate", (payload) =>
-    controller.updatePluginFromMarket(validatePluginMarketPayload(payload)),
+    controller.updatePluginFromMarket(validatePluginMarketPayload(payload), { confirm: confirmMarketPlugin }),
   );
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: t("Update service unavailable") });
@@ -372,6 +467,14 @@ function registerIpc() {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: t("Choose a local workspace"),
       properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+  handle("app:pickFile", async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t("Choose a local file"),
+      properties: ["openFile"],
     });
     return result.canceled ? null : result.filePaths[0] || null;
   });
@@ -433,16 +536,40 @@ async function loadAutoUpdater() {
   }
 }
 
+let pendingPreview = process.argv;
+let promptingPreview = false;
+async function previewFromArgs(argv) {
+  const prefix = "--preview-plugin=";
+  const path = argv?.find(arg => arg.startsWith(prefix))?.slice(prefix.length);
+  if (!path || !isAbsolute(path) || promptingPreview) return;
+  promptingPreview = true;
+  try {
+    if (!statSync(path).isDirectory()) throw new Error(t("Choose a plugin folder"));
+    const result = await controller.importLocalPlugin(path, {
+      watch: true,
+      confirm: plugin => plugin.kind === "folder" && confirmLocalPlugin(plugin),
+    });
+    if (result.cancelled) return;
+    if (!result.ok) throw new Error(result.error);
+    mainWindow?.webContents.send("plugin:preview", result.pluginId);
+  } catch (error) {
+    dialog.showErrorBox(t("Choose a plugin folder"), error.message);
+  } finally {
+    promptingPreview = false;
+  }
+}
+
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!hasSingleInstanceLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+    void previewFromArgs(argv);
   });
 
   app.whenReady().then(async () => {

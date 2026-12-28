@@ -518,6 +518,26 @@ function makeContext(state) {
         return error ? Promise.reject(new Error(error)) : callCore(id, "storage.delete", { key });
       },
     }),
+    models: Object.freeze({
+      complete: (input) => {
+        const source =
+          input && typeof input === "object" && !Array.isArray(input) ? input : {};
+        if (typeof source.conversationId !== "string" || !source.conversationId.trim()) {
+          return Promise.reject(new Error(t("Missing conversation ID")));
+        }
+        if (typeof source.prompt !== "string") {
+          return Promise.reject(new Error(t("Message content must be a string")));
+        }
+        if (source.model !== undefined && typeof source.model !== "string") {
+          return Promise.reject(new Error(t("Model must be a string")));
+        }
+        return callCore(id, "models.complete", {
+          conversationId: source.conversationId,
+          prompt: source.prompt,
+          ...(typeof source.model === "string" ? { model: source.model } : {}),
+        });
+      },
+    }),
     harnesses: Object.freeze({
       register: (contribution) => registerHarness(state, contribution),
     }),
@@ -632,6 +652,12 @@ async function handleInit(msg) {
 
 async function handleRequest(msg) {
   const id = msg.id;
+  // Requests share the event queue. Let the preview CLI wait for asynchronous
+  // handlers even when a plugin contributes no renderable settings.
+  if (msg.method === "events.flush") {
+    send({ op: "response", id, ok: true, result: true });
+    return;
+  }
   const payload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
   try {
     const pluginId = typeof payload.pluginId === "string" ? payload.pluginId : "";

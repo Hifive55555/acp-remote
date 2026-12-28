@@ -39,6 +39,7 @@ export type AcpRemoteBridge = {
     options?: ConversationMessagesOptions,
   ): Promise<ConversationMessagesResult>;
   pickDirectory(): Promise<string | null>;
+  pickFile(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<ActionResult>;
@@ -70,6 +71,13 @@ export type AcpRemoteBridge = {
   revealWorkspaceFile(conversationId: string, path: string): Promise<ActionResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
   reloadPlugins(): Promise<ActionResult>;
+  importLocalPlugin(kind: "folder" | "archive"): Promise<ActionResult & { pluginId?: string; cancelled?: boolean }>;
+  setPluginWatch(pluginId: string, enabled: boolean): Promise<ActionResult>;
+  detachLocalPlugin(pluginId: string): Promise<ActionResult>;
+  removePlugin(pluginId: string): Promise<ActionResult & { removed?: boolean; cancelled?: boolean }>;
+  getPluginLogs(pluginId: string): Promise<ActionResult & {
+    logs?: { at: string; level: string; message: string }[];
+  }>;
   renderPluginPanel(
     pluginId: string,
     panelId: string,
@@ -146,10 +154,10 @@ export type AcpRemoteBridge = {
   >;
   installPluginFromMarket(
     pluginId: string,
-  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string }>;
+  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
   updatePluginFromMarket(
     pluginId: string,
-  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string }>;
+  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
   // Peer / LAN collaboration -------------------------------------------------
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
@@ -176,6 +184,7 @@ export type AcpRemoteBridge = {
     harnessId?: string;
     title?: string;
   }): Promise<ActionResult & { conversationId?: string }>;
+  onPluginPreview?(callback: (id: string) => void): () => void;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
   onUpdateState(callback: (state: UpdateState) => void): () => void;
   /** Incremental message updates for the renderer's per-conversation cache. */
@@ -764,6 +773,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pickDirectory: async () => "/home/user/Projects/acp-remote",
+    pickFile: async () => "/home/user/Projects/acp-remote/README.md",
     openExternal: async () => ({ ok: true }),
     getUpdateState: async () => ({ ...updateState }),
     checkForUpdates: async () => {
@@ -959,6 +969,11 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
+    importLocalPlugin: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
+    setPluginWatch: async () => ({ ok: false }),
+    detachLocalPlugin: async () => ({ ok: false }),
+    removePlugin: async () => ({ ok: false, error: t("Demo mode: plugin removal is unavailable") }),
+    getPluginLogs: async () => ({ ok: true, logs: [] }),
     renderPluginPanel: async (_pluginId, panelId) => {
       if (panelId === "api-keys") {
         const keysView: PluginPanelView = {

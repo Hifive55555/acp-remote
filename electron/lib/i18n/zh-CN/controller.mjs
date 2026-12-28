@@ -183,6 +183,16 @@ export default {
   "Message content must be a string": "消息内容必须是字符串",
   "Message content is too long": "消息内容过长",
   "Message content contains invalid characters": "消息内容包含无效字符",
+  "Model prompt cannot exceed {max} characters": "模型提示词不能超过 {max} 个字符",
+  "Model ID cannot exceed {max} characters": "模型 ID 不能超过 {max} 个字符",
+  "The model returned no text": "模型没有返回任何文本",
+  "The model call timed out": "模型调用超时",
+  "The model call was cancelled": "模型调用已取消",
+  "The selected Harness does not expose a model option": "所选 Harness 没有提供模型选项",
+  'The selected Harness does not support model "{model}"; using its default model':
+    "所选 Harness 不支持模型「{model}」，已改用其默认模型",
+  "The conversation has no Harness": "会话没有关联的 Harness",
+  "Model prompt must not be empty": "模型提示词不能为空",
   "No saved servers": "没有已保存的服务器",
   "Connection failed": "连接失败",
 

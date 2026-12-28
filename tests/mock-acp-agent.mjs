@@ -197,6 +197,7 @@ export function parseMockArgs(argv = []) {
     agentName: MOCK_AGENT_NAME,
     agentVersion: MOCK_AGENT_VERSION,
     echoPrompt: false,
+    replyText: null,
     failFirstPrompt: false,
     help: false,
     version: false,
@@ -243,6 +244,10 @@ export function parseMockArgs(argv = []) {
         break;
       case "--echo-prompt":
         opts.echoPrompt = true;
+        break;
+      case "--reply-text":
+        opts.replyText = need(i, arg);
+        i++;
         break;
       case "--fail-first-prompt":
         opts.failFirstPrompt = true;
@@ -309,6 +314,7 @@ export class MockAcpAgent {
       agentName: MOCK_AGENT_NAME,
       agentVersion: MOCK_AGENT_VERSION,
       echoPrompt: false,
+      replyText: null,
       failFirstPrompt: false,
       ...options,
     };
@@ -564,6 +570,31 @@ export class MockAcpAgent {
         sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [] },
       });
       return;
+    }
+
+    // Fixed reply mode: substitute {model} with the session's current model
+    // option value and end the turn without a tool call. Used to exercise
+    // plugin model calls and model overrides.
+    if (this.options.replyText !== null && this.options.replyText !== undefined) {
+      const modelOption = (session.configOptions ?? []).find((option) => option.id === "model");
+      const reply = String(this.options.replyText).replaceAll(
+        "{model}",
+        String(modelOption?.currentValue ?? ""),
+      );
+      const promptText = (Array.isArray(params.prompt) ? params.prompt : [])
+        .map((part) => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : ""))
+        .join("");
+      if (isCancelled()) return finishCancelled();
+      this.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
+      });
+      if (delay > 0) await sleep(delay);
+      if (isCancelled()) return finishCancelled();
+      session.promptCount += 1;
+      session.history.push({ role: "user", text: promptText });
+      session.history.push({ role: "assistant", text: reply });
+      return this.sendResponse(id, { stopReason: "end_turn" });
     }
 
     // Echo mode: emit the complete received prompt as a single deterministic

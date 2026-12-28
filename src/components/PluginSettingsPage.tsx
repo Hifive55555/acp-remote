@@ -3,15 +3,18 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Download,
+  FolderOpen,
+  PackageOpen,
   Puzzle,
   RefreshCw,
   Search,
   Settings,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
+import type { ActionResult, AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
 import { t, useLocale, type Locale } from "../lib/i18n";
 import {
   availablePluginUpdates,
@@ -51,6 +54,42 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function PluginLogs({ api, pluginId }: { api: AcpRemoteBridge; pluginId: string }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let stopped = false;
+    let timer: number;
+    const refresh = async () => {
+      try {
+        const result = await api.getPluginLogs(pluginId);
+        if (stopped) return;
+        setText(result.ok
+          ? result.logs?.slice().reverse().map(row =>
+              `${new Date(row.at).toLocaleTimeString()} [${row.level}] ${row.message}`
+            ).join("\n") || ""
+          : result.error || t("Operation failed"));
+      } catch (error) {
+        if (!stopped) setText(errorMessage(error));
+      }
+      if (!stopped) timer = window.setTimeout(refresh, 1500);
+    };
+    void refresh();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, open, pluginId]);
+
+  return (
+    <details className="plugin-logs" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>{t("Plugin logs")}</summary>
+      <pre>{text || t("No logs yet.")}</pre>
+    </details>
+  );
+}
+
 export function PluginSettingsPage({
   snapshot,
   api,
@@ -81,13 +120,16 @@ export function PluginSettingsPage({
   const [marketTag, setMarketTag] = useState<string | null>(null);
   const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
 
-  const toggle = async (plugin: PluginInfo) => {
+  const runLocalAction = async (
+    id: string,
+    action: () => Promise<ActionResult & { cancelled?: boolean }>,
+  ) => {
     if (busyId) return;
-    setBusyId(plugin.id);
+    setBusyId(id);
     setError(null);
     try {
-      const result = await api.setPluginEnabled(plugin.id, !plugin.enabled);
-      if (!result.ok) setError(result.error || t("Operation failed"));
+      const result = await action();
+      if (!result.ok && !result.cancelled) setError(result.error || t("Operation failed"));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -149,6 +191,7 @@ export function PluginSettingsPage({
       const result = entry.installed
         ? await api.updatePluginFromMarket(entry.id)
         : await api.installPluginFromMarket(entry.id);
+      if (result.cancelled) return;
       if (!result.ok) {
         setMarketError(result.error || t("Operation failed"));
       } else {
@@ -267,7 +310,7 @@ export function PluginSettingsPage({
               </div>
             ) : null}
             <PluginPanelView
-              key={`${selectedPlugin.id}:${activeSetting.id}`}
+              key={`${selectedPlugin.id}:${activeSetting.id}:${selectedPlugin.development?.revision ?? 0}`}
               kind="settings"
               pluginId={selectedPlugin.id}
               panelId={activeSetting.id}
@@ -318,8 +361,17 @@ export function PluginSettingsPage({
           )}
         </div>
         <div className="field-hint">{t("Enable plugins only from sources you trust.")}</div>
-        <div style={{ marginTop: 10 }}>
-          <button type="button" className="btn sm" onClick={() => void reload()} disabled={reloading}>
+        <div className="field-hint">{t("Open a folder to reload on save until you quit, or install a .tar.gz package permanently.")}</div>
+        <div className="plugin-local-actions">
+          <button type="button" className="btn sm" disabled={!!busyId || reloading}
+            onClick={() => void runLocalAction(":folder", () => api.importLocalPlugin("folder"))}>
+            <FolderOpen size={12} />{t("Open plugin folder")}
+          </button>
+          <button type="button" className="btn sm" disabled={!!busyId || reloading}
+            onClick={() => void runLocalAction(":archive", () => api.importLocalPlugin("archive"))}>
+            <PackageOpen size={12} />{t("Install package")}
+          </button>
+          <button type="button" className="btn sm" onClick={() => void reload()} disabled={reloading || !!busyId}>
             {reloading ? <Spinner size={12} /> : <RefreshCw size={12} />}
             {t("Reload plugins")}
           </button>
@@ -341,7 +393,8 @@ export function PluginSettingsPage({
         ) : (
           <div className="plugin-grid">
             {plugins.map((plugin) => {
-              const update = updates.get(plugin.id);
+              const dev = plugin.development;
+              const update = dev ? undefined : updates.get(plugin.id);
               const updating = marketBusyId === plugin.id;
               return (
               <div className={`plugin-card ${plugin.status}`} key={plugin.id}>
@@ -353,7 +406,7 @@ export function PluginSettingsPage({
                     <div className="plugin-title">
                       <span>{plugin.name}</span>
                       <span className="plugin-version">v{plugin.version}</span>
-                      <span className="plugin-source">{sourceLabel(plugin.source)}</span>
+                      <span className="plugin-source">{dev ? t("Development") : sourceLabel(plugin.source)}</span>
                       {update ? (
                         <span className="plugin-update-badge">{t("Update available")}</span>
                       ) : null}
@@ -424,6 +477,23 @@ export function PluginSettingsPage({
                     ) : null}
                   </div>
                 </div>
+                {dev && (
+                  <div>
+                    <div className="plugin-desc" style={{ overflowWrap: "anywhere" }}>{dev.path}</div>
+                    {dev.error && <div className="plugin-error" role="alert">{dev.error}</div>}
+                    <div className="plugin-local-actions">
+                      <button type="button" className="btn sm" disabled={!!busyId || reloading}
+                        onClick={() => void runLocalAction(plugin.id, () => api.setPluginWatch(plugin.id, !dev.watch))}>
+                        {dev.watch ? t("Pause auto-reload") : t("Resume auto-reload")}
+                      </button>
+                      <button type="button" className="btn sm ghost" disabled={!!busyId || reloading}
+                        onClick={() => void runLocalAction(plugin.id, () => api.detachLocalPlugin(plugin.id))}>
+                        {t("Detach folder")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <PluginLogs api={api} pluginId={plugin.id} />
                 <div className="plugin-actions">
                   <span className={`plugin-status ${plugin.status}`}>
                     {t(STATUS_LABELS[plugin.status])}
@@ -453,13 +523,26 @@ export function PluginSettingsPage({
                   <button
                     type="button"
                     className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
-                    disabled={!plugin.valid || busyId === plugin.id}
-                    onClick={() => void toggle(plugin)}
+                    disabled={!plugin.valid || !!busyId || reloading}
+                    onClick={() => void runLocalAction(plugin.id, () => api.setPluginEnabled(plugin.id, !plugin.enabled))}
                     aria-pressed={plugin.enabled}
                   >
                     {busyId === plugin.id ? <Spinner size={12} /> : null}
                     {plugin.enabled ? t("Disable") : t("Enable")}
                   </button>
+                  {!dev && plugin.source === "user" ? (
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={!!busyId || reloading || marketBusyId !== null}
+                      onClick={() =>
+                        void runLocalAction(plugin.id, () => api.removePlugin(plugin.id))
+                      }
+                    >
+                      <Trash2 size={12} />
+                      {t("Remove")}
+                    </button>
+                  ) : null}
                 </div>
               </div>
               );

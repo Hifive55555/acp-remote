@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   getConversationMessages: (conversationId, options) =>
     ipcRenderer.invoke("conversation:getMessages", conversationId, options),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
+  pickFile: () => ipcRenderer.invoke("app:pickFile"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   getUpdateState: () => ipcRenderer.invoke("app:updateState"),
   checkForUpdates: () => ipcRenderer.invoke("app:updateCheck"),
@@ -47,6 +48,11 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPluginEnabled: (pluginId, enabled) =>
     ipcRenderer.invoke("plugin:setEnabled", { pluginId, enabled }),
   reloadPlugins: () => ipcRenderer.invoke("plugin:reload"),
+  importLocalPlugin: (kind) => ipcRenderer.invoke("plugin:importLocal", kind),
+  setPluginWatch: (pluginId, enabled) => ipcRenderer.invoke("plugin:setWatch", { pluginId, enabled }),
+  detachLocalPlugin: (pluginId) => ipcRenderer.invoke("plugin:detachLocal", { pluginId }),
+  removePlugin: (pluginId) => ipcRenderer.invoke("plugin:remove", { pluginId }),
+  getPluginLogs: (pluginId) => ipcRenderer.invoke("plugin:logs", { pluginId }),
   renderPluginPanel: (pluginId, panelId, input) =>
     ipcRenderer.invoke("plugin:panel", { pluginId, panelId, input }),
   pluginPanelAction: (pluginId, panelId, action, input) =>
@@ -87,6 +93,11 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPeerApprove: (peerId, approve) => ipcRenderer.invoke("peer:setApprove", { peerId, approve }),
   setPeerSettings: (patch) => ipcRenderer.invoke("peer:setSettings", patch),
   createSharedConversation: (input) => ipcRenderer.invoke("peer:createConversation", input),
+  onPluginPreview: (callback) => {
+    const listener = (_event, id) => callback(id);
+    ipcRenderer.on("plugin:preview", listener);
+    return () => ipcRenderer.removeListener("plugin:preview", listener);
+  },
   onState: (callback) => {
     const listener = (_event, snapshot) => callback(snapshot);
     ipcRenderer.on("state", listener);

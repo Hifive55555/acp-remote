@@ -513,7 +513,7 @@ function findProcessArgvContaining(needle) {
 
 async function installAllHarnessPlugins(controller, t) {
   for (const pluginId of HARNESS_PLUGIN_IDS) {
-    const installed = await controller.installPluginFromMarket(pluginId);
+    const installed = await controller.installPluginFromMarket(pluginId, { confirm: () => true });
     assert.equal(installed.ok, true, `${pluginId}: ${installed.error}`);
     assert.equal(installed.installed, true, pluginId);
     assert.equal(installed.version, EXPECTED_BY_ID.get(pluginId).version, pluginId);
@@ -843,7 +843,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
 
-  const installed = await controller.installPluginFromMarket("official.harness-dsh");
+  const installed = await controller.installPluginFromMarket("official.harness-dsh", { confirm: () => true });
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.version, DSH_PLUGIN.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.harness-dsh");
@@ -990,7 +990,7 @@ test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-bet
     assert.match(entry.incompatibleReason || "", /0\.1\.0-beta\.1/, expected.id);
     assert.equal(entry.installed, false, expected.id);
 
-    const installed = await controller.installPluginFromMarket(expected.id);
+    const installed = await controller.installPluginFromMarket(expected.id, { confirm: () => true });
     assert.equal(installed.ok, false, `${expected.id} must not install on 0.1.0-beta.1`);
     assert.match(
       installed.error || "",

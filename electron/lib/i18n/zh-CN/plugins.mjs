@@ -1,5 +1,14 @@
 // Translations for this backend area. Keys are the English source strings.
 export default {
+  "Run {id} {version} from a local folder?": "从本地目录运行 {id} {version}？",
+  "Local plugins run without a sandbox. They can read files, execute commands and run harnesses on SSH hosts. Only continue if you trust the code.":
+    "本地插件没有沙箱隔离，可以读取文件、执行命令，也可以在 SSH 主机上运行 Harness。请仅在信任代码时继续。",
+  "Until detached or the app exits, saved changes in this folder will run automatically without further confirmation.":
+    "在停止调试或退出应用前，保存到此目录的代码改动会自动执行，无需再次确认。",
+  "The package will remain installed after the app exits.": "退出应用后仍会保留已安装的插件。",
+  "Trust and watch folder": "信任目录并自动重载",
+  "Choose a plugin folder": "选择包含 plugin.json 的插件目录",
+  "Choose a plugin package": "选择插件包",
   // Harness adapter path / string array / env / secrets validation
   "{label} must be a non-empty string": "{label} 必须是非空字符串",
   "{label} cannot exceed {max} characters (currently {current})":
@@ -224,6 +233,33 @@ export default {
   "Plugin host process error: {error}": "插件宿主进程错误：{error}",
 
   // Plugin market compatibility / install / update
+  "Expected plugin ID {id}. Reopen the folder to change it.": "插件 ID 应为 {id}。如需更改，请重新打开开发目录。",
+  "Choose a development folder outside the installed plugins directory": "请选择与已安装插件目录互不包含的开发目录。",
+  "Plugin manifest changed. Please try again.": "插件清单已变更，请重试。",
+  "Plugin reloaded": "插件已重新加载",
+  "Detach the development folder before installing from the market": "请先断开开发目录，再从市场安装。",
+  "Development folders cannot be removed; stop debugging instead":
+    "开发目录不能移除，请改用“停止调试”。",
+  "Only plugins installed from the plugin market or a package can be removed":
+    "只能移除从插件市场或插件包安装的插件。",
+  "Removing a plugin requires confirmation": "移除插件需要用户确认",
+  "Failed to remove plugin: {error}": "移除插件失败：{error}",
+  "Remove {id} {version}?": "移除 {id} {version}？",
+  "This stops the plugin and deletes its files from disk.":
+    "这会停止插件并删除磁盘上的插件文件。",
+  "Saved settings, secrets, and plugin data are kept so a later install can reuse them.":
+    "已保存的设置、密钥和插件数据会保留，之后重新安装时可以继续使用。",
+  Remove: "移除",
+  "Plugin installation requires confirmation": "安装插件需要用户确认",
+  "Unknown publisher": "未知发布者",
+  "Update {id} from {current} to {version}?": "将 {id} 从 {current} 更新到 {version}？",
+  "Install and enable {id} {version}?": "安装并启用 {id} {version}？",
+  "Publisher ID (reported by market): {publisher}": "发布者 ID（由市场提供）：{publisher}",
+  "Market: {origin}": "市场来源：{origin}",
+  "Plugins run unsandboxed Node.js code with your account permissions. They can read files and execute commands. Harnesses can also run commands on connected SSH hosts. Continue only if you trust this publisher and market.":
+    "插件会以你的账户权限运行未经沙箱隔离的 Node.js 代码，可以读取文件、执行命令。Harness 插件还可以在已连接的 SSH 主机上执行命令。请仅在信任该发布者和市场时继续。",
+  "Cancel": "取消",
+  "Trust this version": "信任此版本",
   "Requires plugin API version {required}, currently supports {supported}":
     "需要插件 API 版本 {required}，当前支持 {supported}",
   "Requires ACP Remote {required}, currently {version}":

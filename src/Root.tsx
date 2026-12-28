@@ -34,6 +34,13 @@ function BootScreen() {
 export default function Root() {
   const tutorialRun = useTutorialRun();
   const [openServersOnMount, setOpenServersOnMount] = useState(false);
+  const [preview, setPreview] = useState<{id: string} | null>(null);
+  useEffect(() => window.acpRemote?.onPluginPreview?.(id => {
+    closeTutorial();
+    setGateReady(true);
+    setOpenServersOnMount(false);
+    setPreview({id});
+  }), []);
   const [gateReady, setGateReady] = useState(
     () => isTutorialSeen() || !window.acpRemote,
   );
@@ -41,7 +48,10 @@ export default function Root() {
   useEffect(() => {
     // An exit destination is one-shot. Clear the previous request before a
     // replay so returning from that replay does not reopen settings.
-    if (tutorialRun) setOpenServersOnMount(false);
+    if (tutorialRun) {
+      setOpenServersOnMount(false);
+      setPreview(null);
+    }
   }, [tutorialRun]);
 
   useEffect(() => {
@@ -82,5 +92,5 @@ export default function Root() {
   }
 
   if (!gateReady) return <BootScreen />;
-  return <App openServersOnMount={openServersOnMount} />;
+  return <App openServersOnMount={openServersOnMount} preview={preview} />;
 }

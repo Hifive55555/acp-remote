@@ -21,6 +21,7 @@ export default {
   "Conversation title must be a string": "会话标题必须是字符串",
   "Missing conversation ID": "缺少会话 ID",
   "Message content must be a string": "消息内容必须是字符串",
+  "Model must be a string": "模型必须是字符串",
   "ctx.{kind}.register requires a {label} object": "ctx.{kind}.register 需要一个{label}对象",
   "ctx.newConversations.registerForm requires a plain object":
     "ctx.newConversations.registerForm 需要一个普通对象",

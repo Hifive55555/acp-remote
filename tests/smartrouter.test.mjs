@@ -368,7 +368,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -622,7 +622,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -950,7 +950,7 @@ test("SmartRouter supports multiple saved servers with one active connection and
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -1056,7 +1056,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
     pluginMarketUrl: marketUrl,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
   });
   controller.load();
   await controller.pluginManager.waitReady();
@@ -1069,7 +1069,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(entry.installed, false);
   assert.equal(entry.compatible, true);
 
-  const installed = await controller.installPluginFromMarket("official.smartrouter");
+  const installed = await controller.installPluginFromMarket("official.smartrouter", { confirm: () => true });
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.version, entry.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
@@ -1079,10 +1079,10 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 
-  // SmartRouter 0.7.x uses the form-mode New Conversation API introduced in
-  // ACP Remote 0.1.0-beta.5, so older cores must treat the market entry as
-  // incompatible and refuse to install it.
-  for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4"]) {
+  // SmartRouter 0.7.x uses the form-mode New Conversation API and the inline
+  // list directory-picker action added in ACP Remote 0.1.0-beta.7, so older
+  // cores must treat the market entry as incompatible and refuse to install it.
+  for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4", "0.1.0-beta.6"]) {
     const oldStateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-old-market-state-"));
     const oldController = new Controller({
       statePath: join(oldStateDir, "state.json"),
@@ -1100,12 +1100,12 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.ok(oldEntry, "market index includes official.smartrouter");
     assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.7.0`);
     assert.ok(
-      String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.5"),
+      String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.7"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
     assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.7.0`);
-    assert.ok(String(rejected.error).includes(">=0.1.0-beta.5"));
+    assert.ok(String(rejected.error).includes(">=0.1.0-beta.7"));
   }
 });
 
@@ -1178,7 +1178,7 @@ test("SmartRouter archives a conversation deleted while a sync is in flight", { 
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();

@@ -102,7 +102,7 @@ async function startController(t, home, statePrefix = "extra") {
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -562,24 +562,28 @@ test("SmartRouter new-session form and projects settings create projects and bin
   );
 
   // Projects settings page lists bindings and binds/rebinds folders.
-  const projectsPage = await controller.renderPluginSettings("official.smartrouter", "projects", {
-    project: "p-alpha",
-  });
+  const projectsPage = await controller.renderPluginSettings("official.smartrouter", "projects", {});
   assert.equal(projectsPage.ok, true, projectsPage.error);
   assert.equal(projectsPage.view.title, "项目");
-  assert.equal(projectsPage.view.controls?.[0]?.id, "project");
-  assert.equal(projectsPage.view.controls?.[0]?.value, "p-alpha");
+  assert.equal(projectsPage.view.controls, undefined);
   const pageList = projectsPage.view.sections.find((section) => section.type === "list");
   const listedAlpha = pageList.items.find((item) => item.id === "p-alpha");
-  assert.ok(listedAlpha.subtitle.includes("/srv/projects/alpha"));
+  const listedBeta = pageList.items.find((item) => item.id === "p-beta");
+  assert.equal(listedAlpha.subtitle, undefined, "the server-side project path is not repeated");
   assert.ok(listedAlpha.meta.includes(gatewayFolder));
-  const setFolderForm = projectsPage.view.sections.find(
-    (section) => section.type === "form" && section.id === "set-folder",
+  assert.deepEqual(listedAlpha.action, {
+    id: "set-folder",
+    label: "更换",
+    values: { projectId: "p-alpha" },
+    pickDirectory: "folder",
+  });
+  assert.equal(listedBeta.meta, "未绑定");
+  assert.equal(listedBeta.action.label, "选择");
+  assert.equal(
+    projectsPage.view.sections.some((section) => section.type === "form"),
+    false,
+    "the separate bind form is gone; the project row opens the folder picker",
   );
-  assert.ok(setFolderForm);
-  assert.deepEqual(setFolderForm.fields.map((field) => field.name), ["folder"]);
-  assert.equal(setFolderForm.fields[0].required, true);
-  assert.equal(setFolderForm.fields[0].type, "directory", "folder binding uses the system directory picker");
   assert.equal(
     projectsPage.view.sections.some(
       (section) =>
@@ -591,8 +595,11 @@ test("SmartRouter new-session form and projects settings create projects and bin
     false,
     "SmartRouter settings no longer expose a global remote-control switch",
   );
-  assert.ok(setFolderForm.hint.includes("alpha"), "form hint names the selected project");
-  assert.ok(setFolderForm.hint.includes(gatewayFolder), "form hint shows the current binding");
+  assert.equal(
+    JSON.stringify(pageList).includes("/srv/projects/alpha"),
+    false,
+    "the settings page shows only the local workspace, not the SmartRouter server path",
+  );
 
   // Local POSIX folder binding writes linux-folders.json and refreshes workspaces.
   const putBefore = gateway.requests.filter(
@@ -601,8 +608,8 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const boundLinux = await controller.pluginSettingsAction(
     "official.smartrouter",
     "projects",
-    { type: "submit", id: "set-folder", values: { folder: workspaceC } },
-    { project: "p-alpha" },
+    { type: "submit", id: "set-folder", values: { projectId: "p-alpha", folder: workspaceC } },
+    {},
   );
   assert.equal(boundLinux.ok, true, boundLinux.error);
   assert.equal(boundLinux.binding, "linux");

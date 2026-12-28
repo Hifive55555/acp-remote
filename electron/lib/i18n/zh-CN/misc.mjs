@@ -9,6 +9,7 @@ export default {
     "无法识别服务器上的 Node.js 版本{version}：需要 Node.js >= {minimum}。请确认服务器的 node 可正常运行，或把 Node.js 加入 PATH。",
   "Checking for updates, please wait.": "正在检查更新，请稍候。",
   "Choose a local workspace": "选择本地工作区",
+  "Choose a local file": "选择本地文件",
   "Current version {current}. Download the update now? You will be prompted to restart the app after the download finishes.":
     "当前版本 {current}。是否现在下载更新？下载完成后会提示重启应用。",
   "Development mode: only packaged apps check for updates.":

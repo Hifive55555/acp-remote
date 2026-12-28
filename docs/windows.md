@@ -364,7 +364,7 @@ pnpm test
 
 ## 九、相关文档与已知限制
 
-- [README](../README.md)：总体功能、使用步骤、服务器 B 要求。
+- [项目首页](../README.md) · [连接步骤与服务器 B 要求](remote.md)
 - [客户端 ↔ Host 协议（Protocol v2）](protocol.md)：stdio 换行 JSON、消息类型、`hello` 与能力字段、全部方法、兼容规则；用白话解释协议。
 - [局域网对等协同（Peer Collaboration）](peer-collaboration.md)：附近电脑、对称双工配对与发现、两方向视图与共享会话、`peerProtocol: 1`、权限与安全模型、限制与路线。
 - [Windows 支持计划（含实施状态）](windows-support-plan.md)：分阶段计划、每阶段验收、本分支已做/未做清单。

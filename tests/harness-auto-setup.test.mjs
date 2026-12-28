@@ -307,9 +307,13 @@ test("Harness auto-setup: detects a local CLI, installs its plugin and ACP adapt
     statePath: join(stateDir, "state.json"),
     hostScriptPath,
     pluginHostScriptPath,
-    pluginMarketUrl: marketUrl,
     appVersion: "0.1.0",
   });
+  // Route the default catalog's requests to the fixture without trusting
+  // custom markets that happen to publish an official.* ID.
+  controller.pluginManager.fetchImpl = (url, options) =>
+    fetch(new URL(new URL(url).pathname, marketUrl), options);
+  assert.equal(controller.pluginManager.isOfficialMarketPlugin("third.party"), false);
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());

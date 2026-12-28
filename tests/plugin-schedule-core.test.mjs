@@ -19,6 +19,7 @@ import { PluginStorage } from "../electron/lib/plugin-storage.mjs";
 import {
   PLUGIN_CONVERSATION_CORE_CALL_TIMEOUT_MS,
   PLUGIN_CORE_CALL_TIMEOUT_MS,
+  PLUGIN_MODEL_CORE_CALL_TIMEOUT_MS,
   PLUGIN_STORAGE_MAX_BYTES,
   isJsonValue,
   pluginCoreCallTimeout,
@@ -26,7 +27,9 @@ import {
 import {
   firstMissingRequiredPluginPanelField,
   initialPluginPanelValues,
+  normalizePluginFormField,
   normalizePluginPanelFields,
+  pluginPanelListActionValues,
 } from "../src/lib/plugin-panel.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -420,8 +423,10 @@ test("plugin host: ctx.storage round-trips through core calls, rejects bad input
 test("plugin core-call timeouts: conversations.create/send get 180s, other methods keep 30s", () => {
   assert.equal(PLUGIN_CORE_CALL_TIMEOUT_MS, 30_000);
   assert.equal(PLUGIN_CONVERSATION_CORE_CALL_TIMEOUT_MS, 180_000);
+  assert.equal(PLUGIN_MODEL_CORE_CALL_TIMEOUT_MS, 300_000);
   assert.equal(pluginCoreCallTimeout("conversations.create"), 180_000);
   assert.equal(pluginCoreCallTimeout("conversations.send"), 180_000);
+  assert.equal(pluginCoreCallTimeout("models.complete"), 300_000);
   for (const method of [
     "conversations.rename",
     "conversations.list",
@@ -710,7 +715,7 @@ test("plugin conversation API: create copies template settings, send runs a turn
   assert.match(badPrompt.error || "", /消息内容|message content/i);
 });
 
-test("plugin panel select fields: options and action values stay strings, required selects are enforced", () => {
+test("plugin panel form fields: rich options, radio, directory and required values", () => {
   const fields = normalizePluginPanelFields([
     {
       name: "template",
@@ -723,30 +728,128 @@ test("plugin panel select fields: options and action values stay strings, requir
       options: [
         { value: "c1", label: "会话 1" },
         { value: 2, label: "invalid numeric value" },
-        { value: "c2", label: "会话 2", description: "ignored extra field" },
+        {
+          value: "c2",
+          label: "会话 2",
+          description: "第二段会话",
+          meta: "claude",
+          hint: "只读会话",
+          disabled: true,
+          unexpected: "ignored field",
+        },
         null,
       ],
     },
     { name: "legacy", label: "旧字段", type: "mystery" },
     { name: "notes", label: "备注", type: "textarea", rows: 4 },
     { name: "secret", label: "密钥", type: "password", required: true },
+    {
+      name: "mode",
+      label: "模式",
+      type: "radio",
+      value: "fast",
+      options: [
+        { value: "fast", label: "快速", description: "优先响应" },
+        { value: "slow", label: "仔细", meta: "more tokens" },
+      ],
+    },
+    {
+      name: "folder",
+      label: "本机目录",
+      type: "directory",
+      value: "/tmp/project",
+      required: true,
+    },
+    {
+      name: "count",
+      label: "数量",
+      type: "number",
+      value: 3,
+      min: 0,
+      max: 10,
+      step: 0.5,
+    },
+    {
+      name: "enabled",
+      label: "启用",
+      type: "checkbox",
+      value: false,
+      required: true,
+    },
+    {
+      name: "day",
+      label: "日期",
+      type: "date",
+      value: "2026-12-28",
+      min: "2026-01-01",
+      max: "2027-01-01",
+    },
+    { name: "at", label: "时间", type: "time", value: "08:30" },
+    { name: "when", label: "日期时间", type: "datetime", value: "2026-12-28T08:30" },
+    { name: "config", label: "配置文件", type: "file", value: "/tmp/app.json" },
     { name: "", label: "ignored without a name" },
   ]);
-  assert.deepEqual(fields.map((field) => field.type), ["select", "text", "textarea", "password"]);
+  assert.deepEqual(
+    fields.map((field) => field.type),
+    [
+      "select",
+      "text",
+      "textarea",
+      "password",
+      "radio",
+      "directory",
+      "number",
+      "checkbox",
+      "date",
+      "time",
+      "datetime",
+      "file",
+    ],
+  );
   assert.deepEqual(fields[0].options, [
     { value: "c1", label: "会话 1" },
-    { value: "c2", label: "会话 2" },
+    {
+      value: "c2",
+      label: "会话 2",
+      description: "第二段会话",
+      meta: "claude",
+      hint: "只读会话",
+      disabled: true,
+    },
   ]);
   assert.equal(fields[0].placeholder, "请选择会话");
   assert.equal(fields[0].hint, "选择要复制的会话");
   assert.equal(fields[1].label, "旧字段");
   assert.equal(fields[2].rows, 4);
+  assert.deepEqual(fields[4].options, [
+    { value: "fast", label: "快速", description: "优先响应" },
+    { value: "slow", label: "仔细", meta: "more tokens" },
+  ]);
 
   const values = initialPluginPanelValues(fields);
-  assert.deepEqual(values, { template: "c1", legacy: "", notes: "", secret: "" });
+  assert.deepEqual(values, {
+    template: "c1",
+    legacy: "",
+    notes: "",
+    secret: "",
+    mode: "fast",
+    folder: "/tmp/project",
+    count: "3",
+    enabled: "false",
+    day: "2026-12-28",
+    at: "08:30",
+    when: "2026-12-28T08:30",
+    config: "/tmp/app.json",
+  });
   assert.equal(typeof values.template, "string");
   assert.equal(firstMissingRequiredPluginPanelField(fields, values), "secret");
-  const filled = { ...values, secret: "s3cret" };
+  const withoutSecret = { ...values, secret: "s3cret" };
+  assert.equal(
+    firstMissingRequiredPluginPanelField(fields, withoutSecret),
+    "enabled",
+    "an unchecked required checkbox is missing",
+  );
+  const filled = { ...withoutSecret, enabled: "true" };
   assert.equal(firstMissingRequiredPluginPanelField(fields, filled), null);
   assert.equal(
     firstMissingRequiredPluginPanelField(fields, { ...filled, secret: "" }),
@@ -759,6 +862,10 @@ test("plugin panel select fields: options and action values stay strings, requir
   assert.equal(
     firstMissingRequiredPluginPanelField(fields, { ...filled, template: "   " }),
     "template",
+  );
+  assert.equal(
+    firstMissingRequiredPluginPanelField(fields, { ...filled, folder: "" }),
+    "folder",
   );
   // Choosing a select option produces the option's string value, which is what
   // ends up in action.values for the plugin.
@@ -774,5 +881,80 @@ test("plugin panel select fields: options and action values stay strings, requir
   assert.equal(
     normalizePluginPanelFields([{ name: "k", label: "K", type: "select", value: 3 }])[0].value,
     undefined,
+  );
+  assert.equal(fields[6].min, 0);
+  assert.equal(fields[6].max, 10);
+  assert.equal(fields[6].step, 0.5);
+});
+
+test("plugin form fields: strict conversation normalization keeps new field controls", () => {
+  const checkbox = normalizePluginFormField(
+    {
+      name: "enabled",
+      label: "启用",
+      type: "checkbox",
+      value: true,
+      required: true,
+      reloadOnChange: true,
+    },
+    { fallbackType: null, requireLabel: true, preserveReloadOnChange: true },
+  );
+  assert.equal(checkbox?.type, "checkbox");
+  assert.equal(checkbox?.value, "true");
+  assert.equal(checkbox?.required, true);
+  assert.equal(checkbox?.reloadOnChange, true);
+
+  const number = normalizePluginFormField({
+    name: "limit",
+    label: "数量",
+    type: "number",
+    value: 2.5,
+    min: "0",
+    step: 0.5,
+  });
+  assert.equal(number?.value, "2.5");
+  assert.equal(number?.min, "0");
+  assert.equal(number?.step, 0.5);
+
+  assert.equal(
+    normalizePluginFormField(
+      { name: "missing-label", type: "text" },
+      { fallbackType: null, requireLabel: true },
+    ),
+    null,
+  );
+  assert.equal(
+    normalizePluginFormField(
+      { name: "future", label: "未来字段", type: "future-control" },
+      { fallbackType: null },
+    ),
+    null,
+    "conversation forms reject controls the host cannot render",
+  );
+  assert.equal(
+    normalizePluginFormField({ name: "future", label: "未来字段", type: "future-control" })?.type,
+    "text",
+    "panel forms keep their fallback for forward compatibility",
+  );
+});
+
+test("plugin panel list actions: a mounted directory picker supplies the selected folder", () => {
+  const picked = pluginPanelListActionValues(
+    { values: { projectId: "p-alpha" }, pickDirectory: "folder" },
+    "/home/user/project",
+  );
+  assert.deepEqual(picked, { projectId: "p-alpha", folder: "/home/user/project" });
+  assert.equal(
+    pluginPanelListActionValues(
+      { values: { projectId: "p-alpha" }, pickDirectory: "folder" },
+      null,
+    ),
+    null,
+    "cancelling the folder picker skips the action",
+  );
+  assert.deepEqual(
+    pluginPanelListActionValues({ values: { projectId: "p-alpha" } }, null),
+    { projectId: "p-alpha" },
+    "actions without a picker keep their declared values",
   );
 });

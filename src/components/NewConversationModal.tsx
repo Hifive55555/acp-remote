@@ -650,6 +650,7 @@ export function NewConversationModal({
           onChange={pluginForm.changeValue}
           onReload={pluginForm.reload}
           onPickDirectory={onPickDirectory}
+          onPickFile={() => api.pickFile()}
         />
       ) : pluginSource ? (
         <PluginPanelView

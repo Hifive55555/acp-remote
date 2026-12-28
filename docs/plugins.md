@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线
 
-> 本文对应 ACP Remote `0.1.0-beta.6` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）；首次连接本机 Host 时增加 Harness 自动检测、官方插件自动安装与缺失 ACP 适配器自动安装。
+> 本文对应 ACP Remote `0.1.0-beta.7` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、列表条目的行内目录选择动作、统一字段的插件设置表单、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）；首次连接本机 Host 时增加 Harness 自动检测、官方插件自动安装与缺失 ACP 适配器自动安装。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 
@@ -81,6 +81,9 @@
 ```
 
 - 插件目录：`<stateDir>/plugins/<插件目录>/plugin.json`（`stateDir` 是应用数据目录，测试时可用 `ACP_REMOTE_STATE_DIR` 隔离）。应用本体不携带插件；插件从插件市场安装到该目录，或由开发者手工放入后重新加载。
+- 本地开发时，在「设置 → 插件 → 打开插件目录」选择安装目录以外的项目。也可以用桌面程序的 `--preview-plugin=/绝对路径` 参数请求预览，包括应用已经运行时。确认信任后会打开设置页并监听源文件，保存约 300 毫秒后重启共享插件宿主，其他启用的插件也会重载。可暂停监听、查看最近 100 条内存日志或停止调试。退出应用后目录授权失效，源码不会被删除。开发期间按 ID 存储的数据仍会保留。
+- 在「安装插件包」中选择工具包生成的 tar.gz 可持久安装。安装前先停止同 ID 的目录调试。已安装的同名插件不会被覆盖。
+- 从市场或插件包安装的插件可以在「设置 → 插件」的卡片上「移除」：先确认，再停止扩展宿主并删除 `<stateDir>/plugins/<插件目录>`，同时移除启用状态、触发 Harness 重新同步。开发目录只能「停止调试」，不会删除源目录。移除时保留该插件按 ID 存储的数据和密钥，之后重新安装可以继续使用。
 - 清单校验规则：
   - `id` 必填，只允许字母、数字、`.`、`_`、`-`、`@` 等安全字符，不能包含路径分隔符；
   - `apiVersion` 必须是当前宿主支持的整数（目前为 `1`），不兼容时拒绝加载并给出明确错误；
@@ -121,6 +124,7 @@ export default async function activate(ctx) {
 | `ctx.conversations.remove(id)` | 显式动作：移除本插件自动创建的关联会话（例如删除外部会话后清掉被并发同步重新创建的镜像）。用户创建/固定工作区的会话和正在运行的会话不能由插件移除 |
 | `ctx.conversations.create({ templateConversationId, title? })` | 按现有会话的 Host、Harness、工作区与文件/环境设置创建一个新会话，走正常创建校验并启动 Harness；返回 `{ ok, conversationId?, error? }`，用于定时任务等自动化场景 |
 | `ctx.conversations.send(conversationId, text)` | 通过正常的发送流程向已有会话发送一条用户指令；等待会话启动完成并受理提示后返回 `{ ok, turnId?, error? }`，不等待整个回合结束（回合结果仍通过插件事件观察） |
+| `ctx.models.complete({ conversationId, prompt, model? })` | 让会话所用 Harness 跑一次临时模型调用并返回文本（不向原会话追加消息）；默认使用会话当前模型（新会话即工作区默认 Harness 的默认模型），`model` 可覆盖为 Harness 接受的模型。返回 `{ ok, text?, warning?, error?, model? }`；见 §4.16 |
 | `ctx.panels.register({ id, title, description?, render(input), action(action, input) })` | 注册一个插件面板；`render` 返回声明式视图模型，`action` 处理表单提交 |
 | `ctx.newConversations.register({ id, title, description?, render(input), action(action, input) })` | 注册一个“新对话”来源；核心的统一“新对话”弹窗会在“创建方式”中列出它，并内嵌渲染与面板相同的声明式视图模型。来源动作返回 `conversationId` 时客户端打开对应会话。适合需要一个完整自定义面板的旧式来源；SmartRouter 0.5.0 已迁移到表单模式 |
 | `ctx.newConversations.registerForm({ id, title, description?, renderForm(input), action(action, input) })` | 注册一个**表单型**“新对话”来源。核心与 Host 会话共用同一张表单、字段校验和底部唯一主操作，`renderForm(input)` 返回 `{ description?, notices?, fields?, submit? }`，当前表单值在 `input.values` 中；`reloadOnChange` 字段变化时会重新请求表单。提交动作返回 `{ ok: true, conversationId }` 时客户端打开对应会话。旧 `register` 的 panel 模式继续保留，用于兼容未迁移来源 |
@@ -187,12 +191,12 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 宿主进程会接管 `process.stdout.write`，把插件里的 `console.log` 也变成 `log` 消息，避免污染协议通道；插件抛错或激活失败只影响自己（激活阶段），事件处理器异常由宿主捕获并记录。宿主异常退出时，主进程会有限次自动重启；短时间内连续崩溃会停止并标记失败。事件在宿主启动/重启期间会短暂排队（有上限），启动完成后补发。
 
-- 表单型“新对话”来源（`registerForm`）：与面板共用扩展宿主请求，但返回专用表单模型 `{ description?, notices?, fields?, submit? }`。`fields` 支持 `text`、`password`、`select`、`radio`、`directory`（调用本机目录选择器，值为本机路径），选项可带 `description`、`meta`、`hint` 与 `disabled`；`reloadOnChange: true` 的字段变化后，渲染层把最新的 `{ values }` 交给 `renderForm` 并重新计算字段和选项。表单值由渲染层持有，插件保持无状态；`submit.id` 指向唯一主操作，`action({ type: "submit", id, values }, { values })` 返回 `conversationId` 后客户端打开会话。插件不直接接触 DOM 或 React；需要通用表单词汇之外控件的来源，应继续使用旧的 panel 模式或把配置放进设置页。`ready` 返回的 `panels` 元数据中，该贡献带 `newConversation: true` 与 `form: true`。
+- 表单型“新对话”来源（`registerForm`）：与面板共用扩展宿主请求，但返回专用表单模型 `{ description?, notices?, fields?, submit? }`。`fields` 支持 `text`、`password`、`textarea`、`number`、`checkbox`、`select`、`radio`、`date`、`time`、`datetime`、`directory`、`file`。`select`/`radio` 的选项可带 `description`、`meta`、`hint` 与 `disabled`；`number`/日期时间字段可带 `min`、`max`、`step`；`directory`/`file` 分别调用本机目录/文件选择器。`reloadOnChange: true` 的字段变化后，渲染层把最新的 `{ values }` 交给 `renderForm` 并重新计算字段和选项。表单值由渲染层持有，插件保持无状态；所有提交值为字符串（`checkbox` 为 `"true"`/`"false"`，数字和日期时间保持输入框的字符串形式），`submit.id` 指向唯一主操作，`action({ type: "submit", id, values }, { values })` 返回 `conversationId` 后客户端打开会话。插件不直接接触 DOM 或 React；需要通用表单词汇之外控件的来源，应继续使用旧的 panel 模式或把配置放进设置页。`ready` 返回的 `panels` 元数据中，该贡献带 `newConversation: true` 与 `form: true`。
 - 面板、侧栏与密钥相关协议：
 - 宿主 → 主进程：`ready` 的每个插件结果附带 `panels`、`sidebar`、`settings`、`connections` 元数据（`[{ id, title, description }]`）以及 `harnesses`（该插件注册的 Harness 贡献数组）；`call` 新增 `secrets.get` / `secrets.set` / `secrets.delete`；`response` 返回面板/侧栏/设置/连接栏请求结果。
 - 主进程 → 宿主：`request`：`{ id, method: "panel.render" | "panel.action" | "sidebar.render" | "sidebar.action" | "settings.render" | "settings.action" | "connections.render" | "connections.action", payload: { pluginId, panelId? / sidebarId? / settingsId? / connectionId?, input?, action? } }`。
-- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, accent?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`gauges`、`donut`、`table`、`notice`、`form`、`list`（可带点击动作的条目）九种，`actions` 是面板顶部的操作按钮；其中 `openPanel` 可直接在同一弹窗中切到当前插件的另一个面板（例如从额度详情进入 API 密钥管理）。宿主负责渲染，插件不直接接触 DOM 或 React。面板动作与面板内表单提交返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话（设置页没有会话跳转上下文，保持原样）。
-- 面板内的 `form` 字段支持 `text`、`password`、`textarea` 与 `select`；`select` 使用 `options: [{ value, label }]`，提交值始终是字符串，必填字段在提交前由客户端校验（见 §4.15 的定时任务表单）。
+- 面板 `render` 返回的声明式视图模型结构：`{ title?, description?, accent?, controls?, actions?, sections }`。`sections` 支持 `metrics`、`rows`、`bars`、`gauges`、`donut`、`table`、`notice`、`form`、`list`（可带点击动作的条目）九种，`actions` 是面板顶部的操作按钮；其中 `openPanel` 可直接在同一弹窗中切到当前插件的另一个面板（例如从额度详情进入 API 密钥管理）。`list` 条目可带 `action: { id, label?, values?, pickDirectory? }`：有 `label` 时渲染为行内按钮（否则整行可点击）；`pickDirectory` 指定一个值字段名时，客户端先打开系统目录选择器，把选中路径写入该字段再调用插件动作，取消选择则不调用。宿主负责渲染，插件不直接接触 DOM 或 React。面板动作与面板内表单提交返回 `{ ok: true, conversationId }` 时，客户端会选中对应会话（设置页没有会话跳转上下文，保持原样）。
+- 面板与设置页的 `form` 字段与表单型新对话来源使用同一套完整字段词汇：`text`、`password`、`textarea`、`number`、`checkbox`、`select`、`radio`、`date`、`time`、`datetime`、`directory`、`file`。`select`/`radio` 使用 `options: [{ value, label, description?, meta?, hint?, disabled? }]`；`number`/日期时间字段使用原生输入并支持 `min`、`max`、`step`（`datetime` 渲染为本地日期时间选择器）；`directory`/`file` 由本机目录/文件选择器选择并显示当前路径，可清除，值为本机绝对路径；`checkbox` 使用 `"true"`/`"false"`，必填时要求勾选。提交值始终是字符串，日期时间值分别为 `YYYY-MM-DD`、`HH:mm` 与 `YYYY-MM-DDTHH:mm`，必填字段在提交前由客户端校验（见 §4.15 的定时任务表单）。两种表单共用同一个表单字段组件，避免同类字段在设置页和新对话页能力不一致。
 - 可视化分区：`gauges` 的每个条目是 `{ label, ratio, caption?, tone? }`，以圆环和中央百分比展示 0..1 的比例（常用于剩余额度）；`donut` 是 `{ items: [{ label, value, display?, tone? }], center? }`，按 `value` 计算并绘制占比环图与图例。`tone` 可选 `neutral | ok | warn | danger | info | violet`，缺省时使用中性色或调色板；无效比例会显示为 `—`。
 - 设置页 `render` 返回与面板相同的声明式视图模型，由「设置 → 插件 → 点击插件的设置」打开；插件配置表单应放在设置页中，面板只放展示内容。
 - 侧栏 `render` 返回：`{ title?, subtitle?, accent?, metrics?, gauges?, bars?, notice?, action?, actions?, headerActions? }`，其中 `gauges` 使用与面板相同的 `{ label, ratio, caption?, tone? }` 结构并以紧凑圆环展示；`action`/`actions` 在卡片底部渲染为按钮，可选 `openPanel` 指向插件的面板 id（宿主打开详情弹窗），或 `openSettings: true` 直接打开该插件在 ACP 设置中的设置页；`headerActions` 渲染在标题栏右侧、刷新图标左侧，支持 `icon: "info"`（信息）与 `icon: "settings"`（齿轮），同样支持 `openPanel`/`openSettings`；`accent` 是插件主题色，用于侧栏卡片标题与连接栏。
@@ -201,17 +205,17 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - 回合结束自动刷新：渲染层监听会话运行状态，当某会话从 `running`/`starting` 转为非运行状态（回合完成/失败/取消）时，自动重新请求一次侧栏插件卡片视图；流式输出期间不逐 token 刷新。这样插件在 `turn.completed`/`turn.failed`/`turn.cancelled`/`message.completed` 后同步的历史、用量或额度能反映到卡片上，不依赖用户手动刷新或轮询。该刷新不会改变插件事件分发或视图模型的约定，旧内核没有这项增量时插件仍可用（只是需要手动刷新）。
 - 连接栏 `render` 返回：`{ accent?, items: [{ id, label, sublabel?, status?, active?, icon?, accent? }] }`，渲染在左侧服务器连接栏中；点击条目发送 `action({ type: "select", id })`，由插件切换当前连接。
 - 桌宠 `render` 返回：`{ title?, emoji?, image?, speech?, accent?, actions?: [{ id, label }], hidden? }`。`image` 只接受 `data:image/(png|jpeg|webp|gif|svg+xml);base64,...` 且限制 512 KiB；渲染层将其挂在应用窗口右下角，支持拖动、记住位置、多宠物错开、约 10 秒轮询；点击宠物触发 `action({ type: "pet", id: "pet" }, {})`，动作按钮触发 `action({ type: "action", id }, {})`。详情见 §4.14。
-- 插件发起的核心调用（`call`）新增 `storage.get/set/delete`、`conversations.create`、`conversations.send`；`conversations.create/send` 在宿主侧使用 180 秒超时，其它调用维持 30 秒。扩展宿主还会把面板/侧栏/连接栏/设置动作请求的等待时间放宽，避免插件在动作中串行建会话并发送时被超时截断。
+- 插件发起的核心调用（`call`）新增 `storage.get/set/delete`、`conversations.create`、`conversations.send` 与 `models.complete`；`conversations.create/send` 在宿主侧使用 180 秒超时，`models.complete` 使用 300 秒超时（要先启动临时 Harness 会话再等待模型回复），其它调用维持 30 秒。扩展宿主还会把面板/侧栏/连接栏/设置动作请求的等待时间放宽，避免插件在动作中串行建会话并发送时被超时截断。
 
 ### 4.5 设置页
 
-「设置 → 插件」是插件的**设置与管理**页，不放插件的展示页：列出已安装插件的名称、版本、来源、状态、错误信息、启用/停用与重新加载按钮。下方提供「插件市场」区域，从 `extension.hi55555.cn` 拉取索引，按分类、标签和搜索词筛选并安装/更新插件；安装与更新按钮使用不同样式区分。插件自己的展示页通过左侧栏插件位或弹窗呈现。
+「设置 → 插件」是插件的**设置与管理**页，不放插件的展示页：列出已安装插件的名称、版本、来源、状态、错误信息、启用/停用与重新加载按钮；从市场或插件包安装的插件还提供「移除」，开发目录提供「停止调试」。下方提供「插件市场」区域，从 `extension.hi55555.cn` 拉取索引，按分类、标签和搜索词筛选并安装/更新插件；安装与更新按钮使用不同样式区分。插件自己的展示页通过左侧栏插件位或弹窗呈现。
 
 ### 4.6 插件市场上维护的示例插件：`official.session-title`
 
-规则：收到用户消息的 `message.completed` 后，如果会话 `titleSource` 为 `default`，取消息第一行、压缩空白、截断到 40 个字符，调用核心的 `conversations.rename`。不调用模型，不联网；失败时记录日志但不影响会话。
+`official.session-title` 0.2.0 在收到用户消息的 `message.completed` 后，如果会话 `titleSource` 为 `default`，通过 `ctx.models.complete` 让会话所在工作区的 Harness 总结第一条消息并生成标题，再调用核心的 `conversations.rename`。默认使用会话当前模型（新会话即工作区默认 Harness 的默认模型）；插件设置页可以指定已有会话暴露的其他模型，或填写自定义模型 ID。模型调用失败或设置失配时退回本地规则（取消息第一行、压缩空白、截断到 40 个字符），失败只记日志，不影响会话；不会覆盖用户手动设置的标题。
 
-这同时回答了之前关于"自动命名是否需要调用模型"的问题：**这个最小示例不需要模型**，只是本地规则截断；如果将来要"用模型总结标题"，需要一个受控的模型调用能力（见 §7 与 §10），插件自己不应持有 API Key 或直接访问供应商。
+这回答了之前关于“自动命名是否需要调用模型”的问题：插件现在使用模型总结标题，但模型能力由核心提供（见 §4.16），插件自己仍不持有 API Key，也不直接访问供应商。
 
 ### 4.7 插件面板、左侧栏插件位与密钥存储
 
@@ -368,15 +372,15 @@ export default async function activate(ctx) {
 
 ### 4.10 插件市场上的 SmartRouter 插件：`official.smartrouter`
 
-该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 与会话来源接入 ACP Remote。SmartRouter 0.7.0 要求 ACP Remote `>=0.1.0-beta.5`（表单型“新对话”来源 `ctx.newConversations.registerForm`、统一表单壳与底部主操作依赖该版本；`creatable` Harness 元数据与侧栏 `settings` 图标自 `0.1.0-beta.4` 起可用；旧内核会在插件市场中看到它不兼容并被拒绝安装）：
+该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 与会话来源接入 ACP Remote。SmartRouter 0.7.0 要求 ACP Remote `>=0.1.0-beta.7`（表单型“新对话”来源 `ctx.newConversations.registerForm`、统一表单壳与底部主操作依赖 0.1.0-beta.5；「项目」设置页的行内系统目录选择动作依赖 0.1.0-beta.7；旧内核会在插件市场中看到它不兼容并被拒绝安装）：
 
 - 在「设置 → 插件 → SmartRouter → 设置」中添加/校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；额度面板只展示额度，不包含 Key 表单；项目、会话、可用对话类型与额度自动拉取；
 - 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的香蕉黄图标，点击切换当前连接；工作区随当前连接切换。设置页列出已保存的连接并支持移除连接（删除 Key、从连接列表移除、active 回退、注销该连接 Harness、清理删除标记）；已有会话在重新添加同一 Key 前不可继续；
 - 侧栏卡片、标题栏与面板跟随选中会话：侧栏 `render` 与 `action` 都读取 `input.context.selectedHarness`——选中 SmartRouter 会话时，卡片额度、标题栏「额度详情」、额度面板与「项目」设置页都针对该会话所属连接；没有选中 SmartRouter 会话时跟随连接栏当前连接。「额度详情」与「配置」都移到标题栏小图标（`headerActions`，`info` 与 `settings`），卡片底部不再显示“新建会话”或“配置”按钮；
 - 每个连接通过 `ctx.harnesses.register` 贡献独立 Harness（`kind: smartrouter-<id>`，带 `pluginConnectionId: <连接 id>` 与 `creatable: false`），适配器文件与密钥映射由核心随 `harness.sync` 同步到 Host；该 Harness 不出现在通用「新对话」的 Harness 选择器里，只用于已有会话恢复与发送。适配器只从环境变量 `ACP_SMARTROUTER_TICKET` 读取 Key；
 - 插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（工作区取 SmartRouter 项目绑定的本机文件夹：网关 `project.localFolder` 或 Linux 客户端 `linux-folders.json`；未绑定时回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`，同一连接下不同项目可对应不同工作区），导入历史、标题、模型/思考强度/权限模式选项；0.3.5 起的历史转换会把 `TodoWrite` 转成任务计划、`text.compact`/`isCompactSummary` 转成压缩提示/摘要、用户消息里的附件在文本末尾追加「📎 名称」；
-- 新建会话与项目绑定：统一「新对话」弹窗的“创建方式”里提供 SmartRouter 表单来源（`ctx.newConversations.registerForm`，id `new-session`）。它与 Host 使用同一张表单和底部主操作：多连接时先切换连接（单连接直接显示当前连接），再选择对话类型（Claude/Codex/Antigravity，未就绪项标出原因）和项目；项目为单选卡片，选择「新建项目」后在同一表单中填写项目名称，并通过本机目录选择器选择可选本机文件夹，点底部按钮提交并返回 `conversationId`，客户端打开新会话。项目不再支持点击即创建。通用 Harness 来源里不会出现 SmartRouter；「设置 → 插件 → SmartRouter → 项目」查看项目与绑定并绑定/改绑本机文件夹——Windows/UNC 绝对路径走网关 `PUT /v1/projects/:id/folder`，本机 POSIX 绝对目录校验后写入 SmartRouter Client 的 `linux-folders.json`；绑定/创建后立即同步该连接；
-- 在 Linux 上，插件设置中不再提供全局远程控制开关，而是给每个 SmartRouter 会话提供「隔离运行」选项（`isolation_mode`，默认 `isolated`，可选 `full-access`）。由于上游当前只支持 Key 级、单目录的放行，插件先做兼容聚合：同一连接下任一会话选择「完全放行（整个 Key）」就启动该 Key 的全局本机 SSH 通道；全部关闭后停止；选项、当前归属会话和工作区会持久化，适配器重启或插件重载后恢复。多个会话同时放行时当前使用最近启用放行会话的工作区，真正的每会话/工作区隔离需要上游支持（已向上游提交 issue #1）。「项目」设置页和新建项目表单的本机文件夹绑定均使用系统目录选择器，不再要求手输路径。详见 [会话级隔离运行](smartrouter.md#会话级隔离运行070)。
+- 新建会话与项目绑定：统一「新对话」弹窗的“创建方式”里提供 SmartRouter 表单来源（`ctx.newConversations.registerForm`，id `new-session`）。它与 Host 使用同一张表单和底部主操作：多连接时先切换连接（单连接直接显示当前连接），再选择对话类型（Claude/Codex/Antigravity，未就绪项标出原因）和项目；项目为单选卡片，选择「新建项目」后在同一表单中填写项目名称，并通过本机目录选择器选择可选本机文件夹，点底部按钮提交并返回 `conversationId`，客户端打开新会话。项目不再支持点击即创建。通用 Harness 来源里不会出现 SmartRouter；「设置 → 插件 → SmartRouter → 项目」以紧凑列表逐行显示项目和当前工作区，点击行内「更换」/「选择」用系统目录选择器绑定/改绑——Windows/UNC 绝对路径走网关 `PUT /v1/projects/:id/folder`，本机 POSIX 绝对目录校验后写入 SmartRouter Client 的 `linux-folders.json`；绑定/创建后立即同步该连接；
+- 在 Linux 上，插件设置中不再提供全局远程控制开关，而是给每个 SmartRouter 会话提供「隔离运行」选项（`isolation_mode`，默认 `isolated`，可选 `full-access`）。由于上游当前只支持 Key 级、单目录的放行，插件先做兼容聚合：同一连接下任一会话选择「完全放行（整个 Key）」就启动该 Key 的全局本机 SSH 通道；全部关闭后停止；选项、当前归属会话和工作区会持久化，适配器重启或插件重载后恢复。多个会话同时放行时当前使用最近启用放行会话的工作区，真正的每会话/工作区隔离需要上游支持（已向上游提交 issue #1）。「项目」设置页以紧凑列表显示项目与当前工作区，点击行内「更换」/「选择」通过系统目录选择器绑定/改绑；新建项目表单也使用系统目录选择器，均不再要求手输路径。详见 [会话级隔离运行](smartrouter.md#会话级隔离运行070)。
 - 旧版本或既有会话：此前从 ACP Remote「新对话」直接用 SmartRouter Harness 创建的会话仍会在同步时按原生会话 ID 收编进对应 SmartRouter 连接作用域，保留用户选择的 Host、工作区与标题，并清理旧的重复 `Untitled Session` 镜像（不会归档 SmartRouter 会话）。0.4.0 起不再通过通用 Harness 创建新的 SmartRouter 会话；
 - 在 ACP Remote 删除关联会话时，插件通过 `conversation.deleted` 事件归档对应的 SmartRouter 会话，并在插件密钥里记录本地删除标记（网关暂时不可达时保留标记并在后续同步重试），因此刷新侧栏或下次同步不会把已删除会话重新导入；若同一原生会话还有另一个未删除的 ACP Remote 会话，则只隐藏/清理被删的那条，不归档网关会话；
 - 事件回写：`conversation.renamed` → 网关 `PUT /v1/sessions/:id` 回写标题（失败只记日志）；订阅 `turn.completed`/`turn.failed`/`turn.cancelled`/`message.completed`，对属于本插件的会话按连接防抖后强制同步历史，定时器由 `ctx.effect` 清理；外部新消息与额度随回合结束、侧栏刷新与连接切换更新；
@@ -385,7 +389,7 @@ export default async function activate(ctx) {
 - 左侧栏卡片只展示所选连接的额度，额度面板只展示额度；标题栏齿轮（`headerActions` 的 `settings` 图标，`openSettings: true`）打开设置页，SmartRouter 表单来源（`new-session`）在统一「新对话」中与 Host 共用表单和底部主操作，选择连接/对话类型/项目并新建会话；会话的模型、思考强度、权限模式选项会随 `chat.send` 发送；`/compact` 由适配器在 `session/new`/`session/resume`/`session/load` 的结果中返回；
 - 主题色为香蕉黄（连接栏图标、侧栏卡片与面板 `accent`）。
 
-关联会话不会立即启动 Harness，首次发送消息或切换会话选项时才按需恢复 SmartRouter 原生会话。限制（同一时间只连接一个 SmartRouter 网关、自动镜像/新建关联会话仅本机 Host、旧版本在其他 Host 手动新建的会话可被收编、外部新消息按刷新/轮询/回合结束同步、已归档会话无法查看/恢复、ACP 模式与 A 侧 bridge MCP 不适用、协议版本依赖、`supportsOnlyA: false`、`creatable: false`、`engines` 为 `>=0.1.0-beta.5` 等）、已接入与仍不支持的接口清单、验收步骤见 [smartrouter.md](smartrouter.md)。
+关联会话不会立即启动 Harness，首次发送消息或切换会话选项时才按需恢复 SmartRouter 原生会话。限制（同一时间只连接一个 SmartRouter 网关、自动镜像/新建关联会话仅本机 Host、旧版本在其他 Host 手动新建的会话可被收编、外部新消息按刷新/轮询/回合结束同步、已归档会话无法查看/恢复、ACP 模式与 A 侧 bridge MCP 不适用、协议版本依赖、`supportsOnlyA: false`、`creatable: false`、`engines` 为 `>=0.1.0-beta.7` 等）、已接入与仍不支持的接口清单、验收步骤见 [smartrouter.md](smartrouter.md)。
 
 ### 4.11 官方 Harness 插件
 
@@ -541,6 +545,14 @@ export default function activate(ctx) {
 - 已知限制：ACP Remote 关闭期间不执行；目标 Host 未连接或目标会话正在运行时本次发送失败并记录，不排队；一次性任务失败后结束、不自动重试；cron 仅标准 5 段，不支持 `@daily` 宏、`?`、`L/W/#`。`ctx.storage` 单插件总量上限 1 MiB。
 - 官方 `official.schedule`（0.1.0，要求 `>=0.1.0-beta.6`）实现以上能力；其插件测试覆盖 cron 计算、一次性/周期补跑、三种目标模式、失败续跑、暂停/恢复/编辑/删除、存储容错与面板/侧栏流程；核心侧 `tests/plugin-schedule-core.test.mjs` 覆盖存储隔离/限制/损坏文件、`create/send` 参数与状态隔离、超时映射及表单 `select`。
 
+### 4.16 模型调用插件 API：`ctx.models.complete`
+
+核心为需要模型能力的插件提供受控调用：`ctx.models.complete({ conversationId, prompt, model? })`。它以 `conversationId` 所在会话的 Harness、Host 与工作区环境为准，在一次性的临时工作目录启动该 Harness 的临时 ACP 会话并发送 `prompt`，收集助手文本后关闭临时会话；临时会话不会加入会话列表、不会向原对话追加消息，也不启用 A 侧工具桥接，模型若请求权限或提问会被拒绝/取消。
+
+- 默认模型：未传 `model` 时优先使用原会话 `configOptions` 中的当前模型；新会话的该值就是工作区默认 Harness 的默认模型。`model` 可传 Harness 暴露的模型选项值或名称，设置失败时继续使用默认模型并通过返回值的 `warning` 说明。
+- 返回值：`{ ok: true, text, model?, warning?, harnessId, harnessKind }`；输入无效、Harness 不可用、会话不可见、超时或模型未返回文本时返回 `{ ok: false, error }`。提示词上限 120000 字符、模型 ID 上限 1000 字符、返回文本上限 100000 字符；单次等待模型回复最多 120 秒，插件宿主的核心调用上限为 300 秒。
+- 边界：这是基于 Harness 的模型调用，不是统一的供应商/凭据服务；核心不保存供应商 Key，模型、提供方凭据与计费仍由 Harness 及 Host 的环境配置决定。临时调用目前没有单独的并发上限、费用统计或按插件授权，进入统一供应商阶段前仍需补上成本控制（§10）。
+
 ## 5. 插件类型与内核边界
 
 | 类型 | 例子 | 形态 | 阶段 |
@@ -654,7 +666,7 @@ export default function activate(ctx) {
 
 - 连接提供者和工作区提供者的具体接口形态。
 - 主题已支持按浅色/深色自动选择主题包内的变体；后续可支持为浅色/深色分别固定不同主题包、VS Code 式的细粒度颜色覆盖，以及字体/圆角等非颜色 token。
-- 模型调用服务（供自动标题等插件使用）的权限和成本控制。
+- 模型调用服务已有基础能力（`ctx.models.complete`，见 §4.16）；按插件授权、并发上限、费用统计与成本控制仍未实现。
 - 插件市场发布者、身份/签名、权限分级、更新与回滚策略（基础索引/下载/更新已实现，见 §11）。
 - 插件日志的持久化与界面展示。
 - 插件 Harness 的选择性 Host 授权、适配器签名/审核，以及非 Host Node 运行时的适配器支持。
@@ -666,6 +678,7 @@ export default function activate(ctx) {
 ### 11.1 当前实现
 
 - **地址**：默认索引 `https://extension.hi55555.cn/index.json`，可通过环境变量 `ACP_REMOTE_PLUGIN_MARKET_URL` 覆盖（测试/本地开发用）。
+- **第三方安装确认**：启动桌面端前将 `ACP_REMOTE_PLUGIN_MARKET_URL` 指向开发市场的 `/v2/index.json` 即可试用。只有默认索引的 `official.*` 条目允许自动检测和安装。其他条目（包括自定义索引的所有条目）在每次安装或更新前都会弹出系统对话框，展示插件 ID、版本、市场来源和市场声明的发布者 ID。取消后不会下载或启用插件。插件能以用户身份执行 Node.js 代码，Harness 还可能在已连接的 SSH 主机上执行命令。请使用本次更新后的客户端测试，旧客户端缺少这一步确认。
 - **索引格式**（v1）：
 
 ```json
@@ -696,13 +709,14 @@ export default function activate(ctx) {
 ```
 
 - **下载与安装**：主进程拉取索引 → 在设置页/管理接口展示 → 用户点「安装」→ 下载相对地址解析后的 tar.gz → 校验 **SHA-256 和大小** → 安全解压（拒绝绝对路径、`..`、符号链接等）→ 校验包内 `plugin.json` 的 `id`、`version`、`apiVersion`、`engines` → 原子替换到 `<stateDir>/plugins/<id>/`（失败恢复旧版本）→ 重新扫描并重启扩展宿主。
+- **移除**：从市场或插件包安装的插件可由主进程确认后停止扩展宿主、删除安装目录、清除启用状态、移除内存日志，并重新扫描/重启宿主与全量同步 Harness；按插件 ID 保存的设置、密钥和 `ctx.storage` 数据保留，便于之后重新安装。开发目录只能停止调试，源目录不会被删除。
 - **更新**：比较已安装版本与索引版本，较旧时显示「更新」并用同一流程原地更新，保留原来的启用状态；新安装的插件默认启用。更新失败保留旧版本。
 - **分类与标签**：`plugin.json` 与索引条目可带 `category`（单个主分类，固定为 `harness` / `integrations` / `appearance` / `productivity` / `other`）和 `tags`（最多 6 个、每项 1–24 字符的自由检索标签）。市场构建脚本严格校验，客户端对旧索引或无效字段宽容降级；两者只用于分类筛选、标签筛选和搜索，不参与权限、安装或安全判断。设置页市场区显示分类计数与卡片标签，并与搜索词按 AND 组合；已安装插件列表不参与市场筛选。
 - **更新提醒**：应用启动后后台检查一次插件市场，若有已安装且兼容的插件可更新，会弹出 toast 提醒，并在左侧栏设置按钮、设置页「插件」分页和已安装插件列表中显示可更新标记；在设置页刷新市场或完成安装/更新后同步刷新提醒状态。
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
 - **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
-- `official.smartrouter` 0.7.0 要求 ACP Remote `>=0.1.0-beta.5`；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。16 个官方 Harness 插件（`official.harness-dsh` 0.3.0，其余 15 个 0.2.0，详见 §4.11）要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
+- `official.smartrouter` 0.7.0 与 `official.session-title` 0.2.0 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页模型选择）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。16 个官方 Harness 插件（`official.harness-dsh` 0.3.0，其余 15 个 0.2.0，详见 §4.11）要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 
@@ -710,6 +724,65 @@ export default function activate(ctx) {
 
 - 发布者认证、签名校验、审核流程、权限强制与恶意插件防护；
 - 插件图标、详情页、README/更新日志展示；
-- 多版本目录与回滚 UI（目前索引每个插件只提供一个最新版本）；
+- 多版本目录与回滚 UI 的实现（目前索引每个插件只提供一个最新版本；设计见 §11.3）；
 - 定时自动检查与一键全部更新（当前启动后检查一次，可在设置页手动刷新后逐个更新）；
 - 第三方任意 UI 页面的沙箱方案。
+
+### 11.3 安装指定历史版本（设计）
+
+目标：用户可以从已发布的版本中明确选择一个历史版本并切换（包括回滚），同时让旧客户端、旧市场和现有安装流程继续可用。建议在现有索引条目上增加**可选**的多版本信息，而不是另立一套市场协议。
+
+**索引格式**
+
+保持顶层条目仍然是该插件的最新版本，旧客户端继续只读取顶层字段。在每个条目上增加 `versions`，按版本从新到旧排列，其中必须包含顶层最新版本：
+
+```json
+{
+  "id": "official.smartrouter",
+  "version": "0.7.0",
+  "download": { "url": "packages/official.smartrouter-0.7.0.tar.gz", "sha256": "…", "size": 12345 },
+  "versions": [
+    {
+      "version": "0.7.0",
+      "apiVersion": 1,
+      "engines": { "acpRemote": ">=0.1.0-beta.7" },
+      "permissions": [],
+      "publishedAt": "2026-12-27T00:00:00.000Z",
+      "changelog": "…",
+      "download": { "url": "packages/official.smartrouter-0.7.0.tar.gz", "sha256": "…", "size": 12345 },
+      "revoked": false
+    },
+    {
+      "version": "0.6.0",
+      "apiVersion": 1,
+      "engines": { "acpRemote": ">=0.1.0-beta.5" },
+      "permissions": [],
+      "download": { "url": "packages/official.smartrouter-0.6.0.tar.gz", "sha256": "…", "size": 12000 },
+      "revoked": false
+    }
+  ]
+}
+```
+
+- 每个版本都要带自己的 `apiVersion`、`engines`、`permissions`、`download`（SHA-256 与大小）和撤销标记；兼容性、权限展示与校验必须针对**目标版本**计算，不能复用最新版本的字段。`name`、`description`、`publisher` 等展示字段可以继承主条目，也可以按版本覆盖。
+- 没有 `versions` 的索引保持原有行为：只有最新版本，界面不显示版本切换。无法识别的版本项忽略并给出警告，不因为一个坏版本丢掉整个插件。
+- 客户端不依赖 `version` 字段排序，而是按语义版本比较排序，并显式检查目标版本是否存在于列表中。索引增长后可再增加 `versionsUrl`，把每插件的版本清单拆成按需获取的静态文件；届时保留当前格式作为内嵌回退。
+
+**服务端来源**
+
+- 测试/第三方注册表（`acp-remote-extensions/registry`）已经在 SQLite 中保存每个插件的已发布版本和包文件。`v2/index.json` 的生成需要从“只取最高版本”改为同时输出 `versions`：只列出 `published`（或标记撤销的）版本，`rejected` 不公开；撤销版本保留版本号和原因，只禁止安装。
+- 官方静态市场目前只保留 `public/index.json` 的最新条目，但部署时会保留历史 tar.gz。构建脚本应维护一份追加式发布记录（从现有 `public/index.json` 和已存在的包合并，而不是只根据当前源码重写），并保证同一插件、同一版本的版本号和 SHA-256 不被原地改写。删除或撤销某个版本时必须同步更新版本清单。
+- 发布前要校验下载 URL 指向的包确实对应这个版本的 `plugin.json`；同版本重新打包应被拒绝或保持字节完全一致。否则版本列表会指向与声明不符的内容。
+
+**客户端安装流程**
+
+- 市场列表结果增加每个插件的版本快照（版本、兼容性、是否已安装、是否撤销、发布时间/变更说明）；设置页在卡片上提供「版本」入口，列出可选版本。当前版本不可点击，撤销版本禁用并显示原因，不兼容版本显示具体原因。
+- 安装接口接受显式版本：`installPluginFromMarket(pluginId, { version })`。未指定时保持现有语义，只安装/更新到最新版本；显式指定时必须允许降级，不能再被“已安装更高版本”的检查拒绝，但仍要拒绝未知版本、已撤销版本、`apiVersion`/`engines` 不兼容的版本、非官方来源确认被取消的安装。
+- 下载、解压、包内 `plugin.json` 的 `id`/`version` 校验、SHA-256/大小校验、原子替换、启用状态保留和 Harness 全量同步沿用现有安装流程，只把目标条目从最新版本换成所选版本。自动安装只能选最新版本，不能自动降级。
+- 确认对话框展示“当前版本 → 目标版本”，第三方插件仍展示发布者 ID 和市场来源。降级要明确标注，并提示旧版本可能无法读取新版本写入的插件数据；默认仍然保留密钥与 `ctx.storage` 数据，不静默删除。插件作者后续可以在清单中声明数据版本和迁移规则，但不作为本期前置条件。
+- 当前插件不是从市场安装（本地目录、手工放置）或市场没有历史版本时，不显示版本切换；已安装版本不在市场清单中时仍显示当前版本，允许用户选择市场中的某个版本。
+
+**界面与测试**
+
+- 「更新到 vX」继续只表示更新到最新版本；「切换版本」是独立操作，两者不要合并成含义模糊的安装按钮。更新提示只针对最新版本，降级不自动提示。
+- 需要回归测试：带 `versions` 的索引归一化与坏版本降级；安装接口指定旧版本、降级、目标版本不兼容/被撤销/包版本不一致时拒绝；确认回调收到目标版本与当前版本；安装后启用状态和数据保留；旧索引、旧客户端忽略 `versions`；注册表生成与静态市场构建输出完整且顺序稳定的版本列表。

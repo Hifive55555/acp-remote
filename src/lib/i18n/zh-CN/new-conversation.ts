@@ -60,8 +60,10 @@ const messages: Record<string, string> = {
   "Change": "更换",
   "Clear": "清除",
   "No local folder selected": "尚未选择本机文件夹",
+  "No local file selected": "尚未选择本机文件",
   "No workspace directory selected yet": "还没有选择工作区目录",
   "Choose Directory": "选择目录",
+  "Choose File": "选择文件",
   "Harness runs directly in this directory; there is only one copy of the files — no copying, mounting, or syncing.":
     "Harness 直接在这个目录里运行，文件只有一份，不复制、不挂载、不同步。",
   "Files stay on Computer A; no syncing is needed.": "文件直接留在电脑 A 上，不需要同步。",

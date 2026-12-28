@@ -125,7 +125,9 @@ function initialTheme(): "light" | "dark" {
 
 export default function App({
   openServersOnMount = false,
+  preview,
 }: {
+  preview?: {id: string} | null;
   /** One-shot entry from onboarding: show the real server settings as soon as the app is ready. */
   openServersOnMount?: boolean;
 }) {
@@ -157,6 +159,7 @@ export default function App({
       api={api}
       demo={!window.acpRemote}
       openServersOnMount={openServersOnMount}
+      preview={preview}
     />
   );
 }
@@ -164,9 +167,11 @@ export default function App({
 function AppContent({
   api,
   demo,
+  preview,
   openServersOnMount = false,
 }: {
   api: AcpRemoteBridge;
+  preview?: {id: string} | null;
   demo: boolean;
   openServersOnMount?: boolean;
 }) {
@@ -1021,6 +1026,9 @@ function AppContent({
     },
     [],
   );
+  useEffect(() => {
+    if (preview) openSettings("plugins", preview.id);
+  }, [preview, openSettings]);
 
   if (!loaded) {
     return (

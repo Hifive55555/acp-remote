@@ -25,6 +25,16 @@ const messages: Record<string, string> = {
   "Plugins are trusted local code that runs in a separate extension host process. Make sure the source is trustworthy before enabling one; disabling a plugin immediately unregisters its event listeners and cleanup hooks.":
     "插件是可信的本地代码，运行在独立的扩展宿主进程中。启用前请确认来源可信；禁用插件会立即卸载它注册的事件监听和清理钩子。",
   "Reload plugins": "重新加载插件",
+  "Open a folder to reload on save until you quit, or install a .tar.gz package permanently.":
+    "打开插件目录后，保存改动会自动重载，退出应用后停止。安装 .tar.gz 插件包则会在重启后保留。",
+  "Open plugin folder": "打开插件目录",
+  "Install package": "安装插件包",
+  "Development": "开发中",
+  "Pause auto-reload": "暂停自动重载",
+  "Resume auto-reload": "恢复自动重载",
+  "Detach folder": "停止调试",
+  "Plugin logs": "插件日志",
+  "No logs yet.": "暂无日志。",
   "Installed plugins": "已安装的插件",
   "Enable plugins only from sources you trust.": "请只启用来自可信来源的插件。",
   "No plugins installed yet. You can install them from the plugin market below.":
@@ -38,6 +48,8 @@ const messages: Record<string, string> = {
   Settings: "设置",
   Disable: "停用",
   Enable: "启用",
+  Remove: "移除",
+  "Demo mode: plugin removal is unavailable": "演示模式：无法移除插件",
   "Plugin market": "插件市场",
   "Download and update plugins from the extension source.": "从扩展源下载和更新插件。",
   "Source:": "扩展源：",

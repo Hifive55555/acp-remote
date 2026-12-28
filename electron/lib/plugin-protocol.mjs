@@ -127,6 +127,8 @@ export function isJsonValue(value, depth = 0, seen = new Set()) {
 
 export const PLUGIN_CORE_CALL_TIMEOUT_MS = 30_000;
 export const PLUGIN_CONVERSATION_CORE_CALL_TIMEOUT_MS = 180_000;
+// A model completion may start a Harness session, then wait for one reply.
+export const PLUGIN_MODEL_CORE_CALL_TIMEOUT_MS = 300_000;
 export const PLUGIN_LONG_CORE_CALL_METHODS = Object.freeze([
   "conversations.create",
   "conversations.send",
@@ -134,6 +136,7 @@ export const PLUGIN_LONG_CORE_CALL_METHODS = Object.freeze([
 
 /** Timeout used by the extension host for one plugin → core call. */
 export function pluginCoreCallTimeout(method) {
+  if (method === "models.complete") return PLUGIN_MODEL_CORE_CALL_TIMEOUT_MS;
   return PLUGIN_LONG_CORE_CALL_METHODS.includes(method)
     ? PLUGIN_CONVERSATION_CORE_CALL_TIMEOUT_MS
     : PLUGIN_CORE_CALL_TIMEOUT_MS;

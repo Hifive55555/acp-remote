@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -389,6 +389,88 @@ test("invalid theme contributions fail activation with a clear error", async () 
   manager.dispose();
 });
 
+test("development folders reload in the host, preserve identity, and detach without writing to source", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "acp-dev-"));
+  const manager = new PluginManager({ stateDir: join(root, "state"), hostScriptPath });
+  t.after(() => {
+    manager.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  manager.load();
+  await manager.waitReady();
+  const id = "dev.hello";
+  const manifest = { id, version: "1.0.0", apiVersion: 1 };
+  const code = (label) => `export default function activate(ctx) {
+    ctx.logger.info("${label}");
+    ctx.sidebar.register({ id: "demo", title: "${label}", render: () => ({ title: "${label}" }) });
+  }`;
+  const path = writePlugin(root, "checkout", manifest, code("first"));
+  assert.equal((await manager.importLocalPlugin(path)).ok, false);
+  assert.equal((await manager.importLocalPlugin(path, { confirm: () => false })).cancelled, true);
+  assert.equal(manager.list().length, 0);
+  const result = await manager.importLocalPlugin(path, {
+    watch: true,
+    confirm: (info) => info.kind === "folder" && info.id === id && info.watch,
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(manager.list()[0].development.watch, true);
+  assert.equal(manager.list()[0].sidebar[0].title, "first");
+  assert.equal((await manager.importLocalPlugin(path, { confirm: () => true })).ok, false);
+  const removeDevelopment = await manager.removePlugin(id, { confirm: () => true });
+  assert.equal(removeDevelopment.ok, false);
+  assert.ok(existsSync(path), "removing a development folder must never delete its source");
+  assert.equal(manager.list().some((plugin) => plugin.id === id), true);
+  const currentTitle = () => manager.list()[0].sidebar[0]?.title;
+  writeFileSync(join(path, "index.mjs"), code("next"));
+  await waitFor(() => currentTitle() === "next", { timeoutMs: 5000 });
+  assert.ok(manager.getPluginLogs(id).logs.some((log) => log.message.includes("next")));
+  writePlugin(root, "checkout", { ...manifest, id: "other.id" }, code("wrong"));
+  await waitFor(() => manager.list()[0].status === "invalid", { timeoutMs: 5000 });
+  assert.equal(manager.list()[0].id, id);
+  writePlugin(root, "checkout", manifest, code("fixed"));
+  await waitFor(() => currentTitle() === "fixed", { timeoutMs: 5000 });
+  await manager.setPluginWatch(id, false);
+  writeFileSync(join(path, "index.mjs"), code("stopped"));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(currentTitle(), "fixed");
+  await manager.setEnabled(id, false);
+  await manager.detachLocalPlugin(id);
+  assert.deepEqual(manager.list(), []);
+  assert.equal(readFileSync(join(path, "index.mjs"), "utf8"), code("stopped"));
+  assert.equal(existsSync(manager.statePath), false);
+});
+
+test("local archives require trust, reject unsafe paths, persist and never replace an installation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "acp-archive-"));
+  const manager = new PluginManager({ stateDir: root, hostScriptPath });
+  t.after(() => {
+    manager.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  manager.load();
+  await manager.waitReady();
+  const id = "dev.archive";
+  const file = join(root, "local.tar.gz");
+  const files = {
+    "plugin.json": JSON.stringify({ id, version: "1.0.0", apiVersion: 1, main: "index.mjs" }),
+    "index.mjs": "export default function activate() {}",
+  };
+  const options = { confirm: (info) => info.kind === "archive" && info.id === id };
+  writeFileSync(file, tarGz({ ...files, "../escape": "rejected" }));
+  assert.equal((await manager.importLocalPlugin(file, options)).ok, false);
+  writeFileSync(file, tarGz(files));
+  assert.equal((await manager.importLocalPlugin(file, { confirm: () => false })).cancelled, true);
+  assert.equal(manager.list().length, 0);
+  const result = await manager.importLocalPlugin(file, options);
+  assert.equal(result.ok, true, result.error);
+  assert.equal((await manager.importLocalPlugin(file, options)).ok, false);
+  await manager.reload();
+  assert.equal(manager.list()[0].status, "active");
+  assert.equal(manager.list()[0].development, undefined);
+  assert.equal((await manager.detachLocalPlugin(id)).ok, false);
+  assert.equal(existsSync(file), true);
+});
+
 test("plugin market installs, enables, and updates a plugin from a catalog", async (t) => {
   const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-market-"));
   const manifest = {
@@ -405,7 +487,9 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
     manifest,
     "export default function activate(ctx) { ctx.sidebar.register({ id: 's', title: 'S', render: () => ({ title: 'v1' }) }); }\n",
   );
-  writeMarketIndex(marketDir, [v1Entry]);
+  writeMarketIndex(marketDir, [{
+    ...v1Entry, detection: { commands: ["testcli"], autoInstall: true },
+  }]);
   const server = await startMarketServer(marketDir);
   t.after(() => server.close());
 
@@ -424,8 +508,33 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   assert.equal(initialMarket.plugins.length, 1);
   assert.equal(initialMarket.plugins[0].installed, false);
   assert.equal(initialMarket.plugins[0].compatible, true);
+  assert.equal(initialMarket.plugins[0].detection, null);
+  assert.equal(manager.isOfficialMarketPlugin("official.spoofed"), false);
 
-  const installed = await manager.installMarketPlugin("test.market-plugin");
+  const blocked = await manager.installMarketPlugin(manifest.id);
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.error);
+  const cancelled = await manager.installMarketPlugin(manifest.id, { confirm: () => false });
+  assert.deepEqual(cancelled, { ok: false, cancelled: true });
+  for (const mismatch of [{ id: "test.different" }, { version: "0.1.1" }]) {
+    const invalid = { ...v1Entry, ...mismatch };
+    writeMarketIndex(marketDir, [invalid]);
+    const rejected = await manager.installMarketPlugin(invalid.id, { confirm: () => true });
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error, /不一致|does not match/);
+  }
+  writeMarketIndex(marketDir, [v1Entry]);
+  assert.equal(manager.list().some((item) => item.id === manifest.id), false);
+  const approvals = [];
+  const confirm = (info) => {
+    approvals.push(info);
+    return true;
+  };
+  const installed = await manager.installMarketPlugin(manifest.id, { confirm });
+  assert.deepEqual(approvals, [{
+    id: manifest.id, publisher: "test", origin: new URL(server.url).origin,
+    version: "0.1.0", installedVersion: undefined,
+  }]);
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.installed, true);
   assert.equal(installed.version, "0.1.0");
@@ -452,7 +561,12 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   assert.equal(listed.plugins[0].installedVersion, "0.1.0");
   assert.equal(listed.plugins[0].version, "0.2.0");
 
-  const updated = await manager.updateMarketPlugin("test.market-plugin");
+  assert.equal((await manager.updateMarketPlugin(manifest.id)).ok, false);
+  assert.equal(manager.list().find((item) => item.id === manifest.id).version, "0.1.0");
+  const updated = await manager.updateMarketPlugin(manifest.id, { confirm });
+  assert.equal(approvals.length, 2);
+  assert.equal(approvals[1].installedVersion, "0.1.0");
+  assert.equal(approvals[1].version, "0.2.0");
   assert.equal(updated.ok, true, updated.error);
   assert.equal(updated.updated, true);
   assert.equal(updated.version, "0.2.0");
@@ -467,6 +581,77 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   assert.equal(latest.ok, true, latest.error);
   assert.equal(latest.updated, false);
   manager.dispose();
+});
+
+test("removing an installed plugin deletes its files but keeps plugin data", async (t) => {
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-remove-market-"));
+  const manifest = {
+    id: "test.remove-plugin",
+    name: "Remove Plugin",
+    version: "1.0.0",
+    description: "removal test",
+    apiVersion: 1,
+    engines: { acpRemote: ">=0.1.0-beta.1" },
+  };
+  const entry = writeMarketPackage(marketDir, manifest, "export default function activate() {}\n");
+  writeMarketIndex(marketDir, [entry]);
+  const server = await startMarketServer(marketDir);
+  t.after(() => server.close());
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-remove-state-"));
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0-beta.1",
+    marketUrl: server.url,
+  });
+  t.after(() => {
+    manager.dispose();
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+  manager.load();
+  await manager.waitReady();
+
+  const installed = await manager.installMarketPlugin(manifest.id, { confirm: () => true });
+  assert.equal(installed.ok, true, installed.error);
+  const pluginDir = join(manager.userPluginsDir, manifest.id);
+  assert.ok(existsSync(pluginDir));
+  manager.setStorage(manifest.id, "prefs", { theme: "dark" });
+  manager.setSecret(manifest.id, "token", "kept-secret");
+
+  const missingConfirm = await manager.removePlugin(manifest.id);
+  assert.equal(missingConfirm.ok, false);
+  const cancelled = await manager.removePlugin(manifest.id, { confirm: () => false });
+  assert.deepEqual(cancelled, { ok: false, cancelled: true });
+  assert.ok(existsSync(pluginDir), "cancelling removal must keep the installed files");
+
+  const confirmations = [];
+  const removed = await manager.removePlugin(manifest.id, {
+    confirm: (info) => {
+      confirmations.push(info);
+      return true;
+    },
+  });
+  assert.equal(removed.ok, true, removed.error);
+  assert.equal(removed.removed, true);
+  assert.equal(removed.pluginId, manifest.id);
+  assert.deepEqual(confirmations, [{
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    dir: pluginDir,
+  }]);
+  assert.equal(existsSync(pluginDir), false);
+  assert.equal(manager.list().some((plugin) => plugin.id === manifest.id), false);
+  const persisted = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8"));
+  assert.equal(Object.hasOwn(persisted.enabled, manifest.id), false);
+  assert.deepEqual(manager.getStorage(manifest.id, "prefs"), { theme: "dark" });
+  assert.equal(manager.getSecret(manifest.id, "token"), "kept-secret");
+
+  await manager.reload();
+  assert.equal(manager.list().some((plugin) => plugin.id === manifest.id), false);
+  const again = await manager.removePlugin(manifest.id, { confirm: () => true });
+  assert.equal(again.ok, false);
 });
 
 test("session-title plugin renames default conversations but never user-renamed ones", { timeout: 120000 }, async (t) => {
@@ -546,6 +731,178 @@ test("session-title plugin renames default conversations but never user-renamed 
   const blocked = await controller.renameConversationByPlugin("test.session-title", created.id, "插件标题");
   assert.equal(blocked.ok, false);
   assert.equal(controller.findConversation(created.id).title, "我的标题");
+});
+
+test("plugin model calls use a temporary Harness session and support a model override", { timeout: 120000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-model-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  const { writeMockHarnessPlugin } = await import("./helpers.mjs");
+  const officialPluginsDir = writeMockHarnessPlugin({
+    scenario: "basic",
+    extraArgs: ["--reply-text", "模型标题:{model}"],
+  });
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-model-controller-"));
+  writePlugin(
+    join(stateDir, "plugins"),
+    "model-title",
+    {
+      id: "test.model-title",
+      name: "Test Model Title",
+      version: "0.1.0",
+      apiVersion: 1,
+    },
+    `
+      export default function activate(ctx) {
+        ctx.on("message.completed", async (event) => {
+          if (!event?.message || event.message.role !== "user") return;
+          if (event.conversation?.titleSource !== "default") return;
+          const result = await ctx.models.complete({
+            conversationId: event.conversation.id,
+            prompt: "给这条消息生成标题",
+          });
+          await ctx.storage.set("last", { result });
+          if (result?.ok) await ctx.conversations.rename(event.conversation.id, result.text);
+        });
+      }
+    `,
+  );
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    officialPluginsDir,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  const enabled = await controller.setPluginEnabled("test.model-title", true);
+  assert.equal(enabled.ok, true, enabled.error);
+
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-model-ws-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: workspace,
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const sent = await controller.sendPrompt(created.id, "请帮我检查标题生成");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(() => {
+    const conv = controller.findConversation(created.id);
+    return conv && conv.status === "idle" && conv.title === "模型标题:mock-model" ? conv : null;
+  });
+  const titled = controller.findConversation(created.id);
+  assert.equal(titled.titleSource, "plugin:test.model-title");
+  assert.equal(controller.state.conversations.length, 1, "the temporary model session is not a conversation");
+  assert.equal(titled.messages.length, 2, "the model call does not append messages to the conversation");
+  const last = await controller.pluginManager.getStorage("test.model-title", "last");
+  assert.equal(last.result.ok, true);
+  assert.equal(last.result.model.value, "mock-model");
+  assert.equal(last.result.warning, undefined);
+
+  const overridden = await controller.handlePluginCall("test.model-title", "models.complete", {
+    conversationId: created.id,
+    prompt: "给这条消息生成标题",
+    model: "mock-model-pro",
+  });
+  assert.equal(overridden.ok, true, overridden.error);
+  assert.equal(overridden.text, "模型标题:mock-model-pro");
+  assert.equal(overridden.model.value, "mock-model-pro");
+  assert.equal(overridden.model.name, "Mock Model Pro");
+  assert.equal(controller.state.conversations.length, 1);
+});
+
+test("official session-title plugin generates model titles and exposes model settings", { timeout: 120000 }, async (t) => {
+  const pluginSource = join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-session-title");
+  if (!existsSync(join(pluginSource, "plugin.json"))) {
+    return t.skip("acp-remote-extensions session-title plugin checkout not found");
+  }
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-official-title-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  const { writeMockHarnessPlugin } = await import("./helpers.mjs");
+  const officialPluginsDir = writeMockHarnessPlugin({
+    scenario: "basic",
+    extraArgs: ["--reply-text", "模型标题:{model}"],
+  });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-official-title-controller-"));
+  const pluginDir = join(stateDir, "plugins", "official.session-title");
+  mkdirSync(pluginDir, { recursive: true });
+  cpSync(join(pluginSource, "plugin.json"), join(pluginDir, "plugin.json"));
+  cpSync(join(pluginSource, "index.mjs"), join(pluginDir, "index.mjs"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    officialPluginsDir,
+    appVersion: "0.1.0-beta.7",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  const enabled = await controller.setPluginEnabled("official.session-title", true);
+  assert.equal(enabled.ok, true, enabled.error);
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-official-title-ws-"));
+  const first = await controller.createConversation({ harnessId: "mock", localWorkspace: workspace });
+  assert.equal(first.ok, true, first.error);
+  const sent = await controller.sendPrompt(first.id, "请帮我检查标题生成");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(() => {
+    const conv = controller.findConversation(first.id);
+    return conv && conv.status === "idle" && conv.title === "模型标题:mock-model" ? conv : null;
+  });
+  assert.equal(controller.findConversation(first.id).titleSource, "plugin:official.session-title");
+
+  const rendered = await controller.renderPluginSettings("official.session-title", "model", {});
+  assert.equal(rendered.ok, true, rendered.error);
+  const form = rendered.view.sections.find((section) => section.type === "form");
+  assert.ok(form, "the plugin exposes a model settings form");
+  const select = form.fields.find((field) => field.name === "model");
+  assert.ok(select.options.some((option) => option.value === "" && option.label.includes("工作区默认 Harness")));
+  assert.ok(select.options.some((option) => option.value === "mock-model"));
+
+  const saved = await controller.pluginSettingsAction(
+    "official.session-title",
+    "model",
+    {
+      type: "submit",
+      id: "save-model",
+      values: { model: "__custom__", customModel: "mock-model-pro" },
+    },
+    {},
+  );
+  assert.equal(saved.ok, true, saved.error);
+  const second = await controller.createConversation({ harnessId: "mock", localWorkspace: workspace });
+  assert.equal(second.ok, true, second.error);
+  const sentSecond = await controller.sendPrompt(second.id, "第二条会话");
+  assert.equal(sentSecond.ok, true, sentSecond.error);
+  await waitFor(() => {
+    const conv = controller.findConversation(second.id);
+    return conv && conv.status === "idle" && conv.title === "模型标题:mock-model-pro" ? conv : null;
+  });
 });
 
 test("plugin manager exposes desktop pets and forwards render/action", async () => {

@@ -201,7 +201,14 @@ test(
       isEncryptionAvailable() { return false; },
     };
     export const dialog = {
-      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      showOpenDialog: async (_, options) => {
+        state.picker = options;
+        return { canceled: !state.selection, filePaths: state.selection ? [state.selection] : [] };
+      },
+      showMessageBox: async (_, options) => {
+        state.confirm = options;
+        return { response: state.approvePlugin ? 1 : 0 };
+      },
     };
     export class BrowserWindow {
       constructor(options) {
@@ -389,9 +396,61 @@ test(
   assert.equal(badUrl.ok, false);
   assert.equal(state.opened.length, 0, "non-http URLs never reach shell.openExternal");
 
+  // The plugin form file field uses the same renderer bridge as the directory
+  // field but asks the main process for one local file.
+  state.selection = "/tmp/plugin-form-file.json";
+  assert.equal(await invoke("app:pickFile"), "/tmp/plugin-form-file.json");
+  assert.deepEqual(state.picker.properties, ["openFile"]);
+  delete state.selection;
+  delete state.picker;
+  assert.equal(await invoke("app:pickFile"), null);
+  delete state.picker;
+
   // Plugin IPC is registered and validated; the renderer snapshot still
   // carries the plugin list alongside the message-free conversation metadata.
   assert.ok(Array.isArray(snapshot.plugins), "renderer snapshot includes the plugin list");
+  // Only the native picker supplies paths. Canceling either dialog leaves the plugin unloaded.
+  assert.equal((await invoke("plugin:importLocal", { path: state.userData })).ok, false);
+  assert.equal(state.picker, undefined);
+  assert.equal((await invoke("plugin:importLocal", "archive")).cancelled, true);
+  assert.deepEqual(state.picker.properties, ["openFile"]);
+  const devDir = mkdtempSync(join(tmpdir(), "acp-import-plugin-"));
+  const pluginId = "alice.local";
+  writeFileSync(join(devDir, "plugin.json"), JSON.stringify({
+    id: pluginId, name: "Local", main: "index.mjs", version: "1.0.0", apiVersion: 1,
+  }));
+  writeFileSync(join(devDir, "index.mjs"), "export function activate() {}");
+  state.selection = devDir;
+  const rejected = await invoke("plugin:importLocal", "folder");
+  delete state.selection;
+  assert.equal(rejected.cancelled, true, rejected.error);
+  assert.deepEqual(state.picker.properties, ["openDirectory"]);
+  assert.equal(state.confirm.defaultId, 0);
+  assert.equal(state.confirm.cancelId, 0);
+  assert.ok(state.confirm.detail.includes(devDir));
+  assert.equal((await invoke("app:state")).plugins.some(p => p.id === pluginId), false);
+  assert.equal((await invoke("plugin:setWatch", { pluginId, enabled: "yes" })).ok, false);
+  assert.equal((await invoke("plugin:detachLocal", {})).ok, false);
+  assert.deepEqual((await invoke("plugin:logs", { pluginId })).logs, []);
+  state.selection = devDir;
+  state.approvePlugin = true;
+  const accepted = await invoke("plugin:importLocal", "folder");
+  delete state.selection;
+  delete state.approvePlugin;
+  assert.equal(accepted.ok, true, accepted.error);
+  const localPlugin = async () => (await invoke("app:state")).plugins.find(p => p.id === pluginId);
+  assert.equal((await localPlugin()).development.watch, true);
+  assert.equal((await invoke("plugin:setWatch", { pluginId, enabled: false })).ok, true);
+  assert.equal((await localPlugin()).development.watch, false);
+  assert.equal((await invoke("plugin:detachLocal", { pluginId })).ok, true);
+  assert.equal(await localPlugin(), undefined);
+  const [secondInstance] = state.appListeners.get("second-instance");
+  state.approvePlugin = true;
+  secondInstance({}, ["acp-remote", "--preview-plugin=" + devDir]);
+  await waitFor(() => state.sent.some(([channel, id]) => channel === "plugin:preview" && id === pluginId));
+  delete state.approvePlugin;
+  assert.equal((await localPlugin()).development.watch, true);
+  assert.equal((await invoke("plugin:detachLocal", { pluginId })).ok, true);
   for (const channel of ["plugin:setEnabled", "plugin:reload", "plugin:pet", "plugin:petAction"]) {
     assert.ok(state.handlers.has(channel), `plugin channel ${channel} has a main handler`);
   }

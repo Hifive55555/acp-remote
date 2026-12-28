@@ -85,6 +85,38 @@ const HARNESS_AUTO_INSTALL_RETRY_MS = 24 * 60 * 60 * 1000;
 const PLUGIN_CREATE_TITLE_MAX_CHARS = 500;
 const PLUGIN_PROMPT_MAX_CHARS = 2_000_000;
 const CONVERSATION_ID_MAX_CHARS = 512;
+// Limits for plugin model calls (ctx.models.complete). The plugin supplies the
+// prompt; the core starts a temporary Harness session and returns its text.
+const PLUGIN_MODEL_PROMPT_MAX_CHARS = 120_000;
+const PLUGIN_MODEL_ID_MAX_CHARS = 1_000;
+const PLUGIN_MODEL_RESPONSE_MAX_CHARS = 100_000;
+const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
+
+/** Find the model choice option exposed by an ACP Harness. */
+function modelConfigOption(configOptions) {
+  const list = Array.isArray(configOptions) ? configOptions : [];
+  return (
+    list.find(
+      (option) =>
+        option &&
+        typeof option === "object" &&
+        (option.id === "model" ||
+          /(^|[._-])model($|[._-])/i.test(String(option.id || "")) ||
+          /^(model|模型)$/i.test(String(option.name || ""))),
+    ) || null
+  );
+}
+
+function configOptionChoices(option) {
+  if (!option || typeof option !== "object") return [];
+  if (Array.isArray(option.choices)) return option.choices;
+  if (Array.isArray(option.options)) return option.options;
+  return [];
+}
+
+function modelSessionKey(profileId, hostSessionId) {
+  return `${profileId || ""}\u0000${hostSessionId || ""}`;
+}
 
 /** Match the renderer IPC rule: reject control characters (allows \t \n \r when multiline). */
 function hasForbiddenControlChars(value, { multiline = false } = {}) {
@@ -1165,6 +1197,8 @@ export class Controller extends EventEmitter {
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
+    /** profileId+hostSessionId -> temporary Harness session for plugin model calls. */
+    this.modelSessions = new Map();
     this.deletingConversations = new WeakSet();
     /** profileId -> monotonic counter invalidating in-flight connectProfile calls. */
     this.connectGenerations = new Map();
@@ -3521,6 +3555,15 @@ export class Controller extends EventEmitter {
 
   onHostNotification(profileId, msg) {
     const params = msg.params || {};
+    if (typeof params.sessionId === "string" && params.sessionId) {
+      const modelCall = this.modelSessions.get(
+        modelSessionKey(profileId, params.sessionId),
+      );
+      if (modelCall) {
+        this.handleModelSessionNotification(modelCall, msg, params);
+        return;
+      }
+    }
     if (msg.method === "session.event") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) this.applyUpdate(conv, params.turnId, params.update);
@@ -3640,6 +3683,59 @@ export class Controller extends EventEmitter {
       if (rt?.hostSessionId === hostSessionId) return conv;
     }
     return null;
+  }
+
+  /**
+   * Notifications from a temporary model session never reach conversations or
+   * the renderer: collect assistant text, decline tool approvals/questions,
+   * and ignore the rest.
+   */
+  handleModelSessionNotification(call, msg, params) {
+    if (msg.method === "session.event") {
+      if (params.update?.sessionUpdate === "agent_message_chunk") {
+        const text = params.update.content?.text;
+        if (typeof text === "string" && text) {
+          call.text += text;
+          if (call.text.length > PLUGIN_MODEL_RESPONSE_MAX_CHARS) {
+            call.text = call.text.slice(0, PLUGIN_MODEL_RESPONSE_MAX_CHARS);
+          }
+        }
+      }
+      return;
+    }
+    if (msg.method === "session.permission") {
+      const reject = Array.isArray(params.options)
+        ? params.options.find(
+            (option) => typeof option?.kind === "string" && /reject|deny/i.test(option.kind),
+          )
+        : null;
+      void call.agent
+        .request(
+          "session.permissionReply",
+          {
+            sessionId: params.sessionId,
+            requestId: params.requestId,
+            optionId: reject?.optionId || null,
+          },
+          15_000,
+        )
+        .catch(() => {});
+      return;
+    }
+    if (msg.method === "session.question") {
+      void call.agent
+        .request(
+          "session.questionReply",
+          {
+            sessionId: params.sessionId,
+            requestId: params.requestId,
+            action: "decline",
+          },
+          15_000,
+        )
+        .catch(() => {});
+      return;
+    }
   }
 
   /**
@@ -4112,6 +4208,9 @@ export class Controller extends EventEmitter {
       const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
       return this.removePluginConversation(pluginId, conversationId);
     }
+    if (method === "models.complete") {
+      return this.completeWithConversationHarness(input);
+    }
     if (method === "secrets.get") {
       return this.pluginManager.getSecret(pluginId, input.key);
     }
@@ -4231,6 +4330,189 @@ export class Controller extends EventEmitter {
       return { ok: false, error: t("Message content contains invalid characters") };
     }
     return this.sendPrompt(conversationId, text);
+  }
+
+  /**
+   * Plugin core call: ask the conversation's Harness for one model completion.
+   * A disposable Harness session is started in a temporary working directory,
+   * so the completion does not add messages to the conversation, expose the
+   * user's workspace to title generation, or use any provider credentials that
+   * the core would have to store itself. The conversation's Harness supplies
+   * its configured default model; `params.model` overrides the model when the
+   * Harness exposes a model config option and accepts that value.
+   */
+  async completeWithConversationHarness(params) {
+    const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+    const conversationId =
+      typeof input.conversationId === "string" ? input.conversationId.trim() : "";
+    if (!conversationId) return { ok: false, error: t("Missing conversation ID") };
+    if (
+      conversationId.length > CONVERSATION_ID_MAX_CHARS ||
+      hasForbiddenControlChars(conversationId)
+    ) {
+      return { ok: false, error: t("Invalid conversation ID") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const prompt = typeof input.prompt === "string" ? input.prompt : "";
+    if (!prompt.trim()) return { ok: false, error: t("Model prompt must not be empty") };
+    if (prompt.length > PLUGIN_MODEL_PROMPT_MAX_CHARS) {
+      return {
+        ok: false,
+        error: t("Model prompt cannot exceed {max} characters", {
+          max: PLUGIN_MODEL_PROMPT_MAX_CHARS,
+        }),
+      };
+    }
+    const explicitModel = typeof input.model === "string" ? input.model.trim() : "";
+    if (explicitModel.length > PLUGIN_MODEL_ID_MAX_CHARS) {
+      return {
+        ok: false,
+        error: t("Model ID cannot exceed {max} characters", { max: PLUGIN_MODEL_ID_MAX_CHARS }),
+      };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (this.isSharedConversation(conv)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    if (typeof conv.harnessId !== "string" || !conv.harnessId) {
+      return { ok: false, error: t("The conversation has no Harness") };
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: t("Host is not connected; reconnect to the server first") };
+    }
+    const harness = (rt.info?.harnesses || []).find(
+      (item) => item && item.id === conv.harnessId,
+    );
+    if (!harness) {
+      return { ok: false, error: t("The selected Harness instance does not exist") };
+    }
+    if (!harness.available) {
+      return {
+        ok: false,
+        error: t("Harness unavailable: {reason}", {
+          reason: harness.error || harness.name,
+        }),
+      };
+    }
+    const agent = rt.agent;
+    let sessionEnv = {};
+    try {
+      sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+    // A small scratch directory keeps title generation away from the user's
+    // project files; Host creates it recursively when it does not exist.
+    const home = typeof rt.info?.home === "string" ? rt.info.home.trim() : "";
+    const cwd = home ? join(home, ".acp-remote", "title-session") : conv.workspaceRemote || conv.workspaceLocal;
+    if (typeof cwd !== "string" || !cwd) {
+      return { ok: false, error: t("Please select a workspace directory") };
+    }
+    let session;
+    try {
+      session = await agent.request(
+        "session.create",
+        sessionCreateParams(conv, { cwd, clientBridge: false }, sessionEnv),
+        SESSION_CREATE_TIMEOUT_MS,
+      );
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+    const hostSessionId = session.sessionId;
+    const key = modelSessionKey(conv.profileId, hostSessionId);
+    const call = { profileId: conv.profileId, agent, text: "" };
+    this.modelSessions.set(key, call);
+    let warning = null;
+    try {
+      let configOptions = Array.isArray(session.configOptions) ? session.configOptions : [];
+      // Default to the conversation's current model (for a new conversation
+      // that is the workspace Harness's default model). An explicit plugin
+      // setting overrides it when the Harness accepts that value.
+      const conversationModel = modelConfigOption(conv.configOptions);
+      const wantedModel =
+        explicitModel ||
+        (typeof conversationModel?.currentValue === "string"
+          ? conversationModel.currentValue
+          : "");
+      const modelOption = modelConfigOption(configOptions);
+      if (modelOption) {
+        const current =
+          typeof modelOption.currentValue === "string" ? modelOption.currentValue : "";
+        if (wantedModel && wantedModel !== current) {
+          const match = configOptionChoices(modelOption).find(
+            (choice) =>
+              choice &&
+              (choice.value === wantedModel || choice.name === wantedModel),
+          );
+          try {
+            const result = await agent.request(
+              "session.setOption",
+              {
+                sessionId: hostSessionId,
+                configId: modelOption.id,
+                value: match ? match.value : wantedModel,
+              },
+              30_000,
+            );
+            if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
+          } catch {
+            // Unknown model values are a configuration mismatch, not a reason
+            // to lose the title: continue with the Harness default.
+            if (explicitModel) {
+              warning = t(
+                'The selected Harness does not support model "{model}"; using its default model',
+                { model: explicitModel },
+              );
+            }
+          }
+        }
+      } else if (explicitModel) {
+        warning = t("The selected Harness does not expose a model option");
+      }
+      const actualOption = modelConfigOption(configOptions);
+      const actualValue =
+        typeof actualOption?.currentValue === "string" ? actualOption.currentValue : "";
+      const actualChoice = configOptionChoices(actualOption).find(
+        (choice) => choice && choice.value === actualValue,
+      );
+      await agent.request(
+        "session.prompt",
+        { sessionId: hostSessionId, text: prompt, turnId: randomUUID() },
+        PLUGIN_MODEL_TIMEOUT_MS,
+      );
+      const text = call.text.trim();
+      if (!text) return { ok: false, error: t("The model returned no text") };
+      return {
+        ok: true,
+        text: text.slice(0, PLUGIN_MODEL_RESPONSE_MAX_CHARS),
+        ...(warning ? { warning } : {}),
+        harnessId: conv.harnessId,
+        harnessKind: conv.harnessKind || null,
+        model: actualOption
+          ? {
+              id: actualOption.id,
+              value: actualValue,
+              ...(actualChoice?.name ? { name: actualChoice.name } : {}),
+            }
+          : null,
+      };
+    } catch (error) {
+      const message = errorMessage(error);
+      if (/timed out/i.test(message)) {
+        return { ok: false, error: t("The model call timed out") };
+      }
+      return { ok: false, error: message };
+    } finally {
+      this.modelSessions.delete(key);
+      await agent.request("session.close", { sessionId: hostSessionId }, 10_000).catch(() => {});
+    }
   }
 
   /**
@@ -4619,6 +4901,37 @@ export class Controller extends EventEmitter {
     await this.syncPluginHarnesses();
     this.emitState();
     return result;
+  }
+
+  async importLocalPlugin(path, options) {
+    const result = await this.pluginManager.importLocalPlugin(path, options);
+    if (result.cancelled) return result;
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return result;
+  }
+
+  async setPluginWatch(pluginId, enabled) {
+    return this.pluginManager.setPluginWatch(pluginId, enabled);
+  }
+
+  async detachLocalPlugin(pluginId) {
+    const result = await this.pluginManager.detachLocalPlugin(pluginId);
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return result;
+  }
+
+  async removePlugin(pluginId, options) {
+    const result = await this.pluginManager.removePlugin(pluginId, options);
+    if (result.cancelled) return result;
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return result;
+  }
+
+  getPluginLogs(pluginId) {
+    return this.pluginManager.getPluginLogs(pluginId);
   }
 
   async renderPluginPanel(pluginId, panelId, input) {
@@ -5100,15 +5413,17 @@ export class Controller extends EventEmitter {
     return this.pluginManager.listPluginMarket();
   }
 
-  async installPluginFromMarket(pluginId) {
-    const result = await this.pluginManager.installMarketPlugin(pluginId);
+  async installPluginFromMarket(pluginId, options) {
+    const result = await this.pluginManager.installMarketPlugin(pluginId, options);
+    if (result.cancelled) return result;
     await this.syncPluginHarnesses();
     this.emitState();
     return result;
   }
 
-  async updatePluginFromMarket(pluginId) {
-    const result = await this.pluginManager.updateMarketPlugin(pluginId);
+  async updatePluginFromMarket(pluginId, options) {
+    const result = await this.pluginManager.updateMarketPlugin(pluginId, options);
+    if (result.cancelled) return result;
     await this.syncPluginHarnesses();
     this.emitState();
     return result;

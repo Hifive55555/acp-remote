@@ -467,6 +467,7 @@ export type PluginThemePack = {
 };
 
 export type PluginInfo = {
+  development?: { path: string; watch: boolean; error?: string | null; revision?: number };
   id: string;
   name: string;
   version: string;
@@ -642,23 +643,49 @@ export type PluginMarketEntry = {
   incompatibleReason: string | null;
 };
 
-export type PluginPanelFieldOption = {
+export type PluginFormFieldOption = {
   value: string;
   label: string;
+  description?: string;
+  meta?: string;
+  hint?: string;
+  disabled?: boolean;
 };
 
-export type PluginPanelField = {
+export type PluginFormFieldType =
+  | "text"
+  | "password"
+  | "textarea"
+  | "number"
+  | "checkbox"
+  | "select"
+  | "radio"
+  | "date"
+  | "time"
+  | "datetime"
+  | "directory"
+  | "file";
+
+/** Shared field vocabulary for plugin panels and form-mode conversation sources. */
+export type PluginFormField = {
   name: string;
   label: string;
-  type?: "text" | "password" | "textarea" | "select";
+  type?: PluginFormFieldType;
   placeholder?: string;
   value?: string;
   required?: boolean;
   hint?: string;
   rows?: number;
-  /** Choices for `type: "select"`; values are plain strings. */
-  options?: PluginPanelFieldOption[];
+  /** Input constraints for number/date/time fields. */
+  min?: string | number;
+  max?: string | number;
+  step?: string | number;
+  /** Choices for `select` and `radio`; values are plain strings. */
+  options?: PluginFormFieldOption[];
 };
+
+export type PluginPanelFieldOption = PluginFormFieldOption;
+export type PluginPanelField = PluginFormField;
 
 export type PluginPanelControl = {
   id: string;
@@ -702,7 +729,17 @@ export type PluginPanelSection =
         title: string;
         subtitle?: string;
         meta?: string;
-        action?: { id: string; label?: string; values?: Record<string, string> };
+        action?: {
+          id: string;
+          label?: string;
+          values?: Record<string, string>;
+          /**
+           * Open the system directory picker before invoking the action and
+           * store the selected path under this value key. Cancelling the
+           * picker skips the action.
+           */
+          pickDirectory?: string;
+        };
       }[];
     };
 
@@ -723,26 +760,12 @@ export type PluginPanelView = {
   sections?: PluginPanelSection[];
 };
 
-export type PluginConversationFormOption = {
-  value: string;
-  label: string;
-  description?: string;
-  meta?: string;
-  hint?: string;
-  disabled?: boolean;
-};
+export type PluginConversationFormOption = PluginFormFieldOption;
 
-export type PluginConversationFormField = {
-  type: "text" | "password" | "select" | "radio" | "directory";
-  name: string;
-  label: string;
-  value?: string;
-  placeholder?: string;
-  required?: boolean;
-  hint?: string;
+export type PluginConversationFormField = PluginFormField & {
+  type: PluginFormFieldType;
   /** Re-ask the plugin for the form whenever this field changes. */
   reloadOnChange?: boolean;
-  options?: PluginConversationFormOption[];
 };
 
 export type PluginConversationFormNotice = {
