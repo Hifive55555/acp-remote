@@ -2098,8 +2098,6 @@ textarea {
 }
 .error-detail-toggle:hover {
   color: var(--foreground);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .error-code-chip {
   margin-left: 4px;
@@ -5623,44 +5621,27 @@ body.preview-tree-resizing {
   display: flex;
 }
 
-/* Clickable text affordance ------------------------------------------------- */
-/* Text-style controls get an underline on hover/focus so they read as links. */
+/* Link affordance ----------------------------------------------------------- */
+/* Only real links (and file-opening controls) use underlines. */
 .inline-link {
   color: var(--link);
-  text-decoration: none;
+  text-decoration: underline;
   text-underline-offset: 2px;
 }
 .inline-link:hover,
 .inline-link:focus-visible,
-.chat-item:hover .chat-item-title-text,
-.chat-item-main:focus-visible .chat-item-title-text,
-.ws-group-toggle:hover .ws-group-name,
-.ws-group-toggle:focus-visible .ws-group-name,
-.ws-group-more:hover,
-.ws-group-more:focus-visible,
-.sidebar-label-clear:hover,
-.sidebar-label-clear:focus-visible,
-.sidebar-plugin-toggle:hover .sidebar-plugin-title,
-.sidebar-plugin-toggle:focus-visible .sidebar-plugin-title,
-.preview-tab:hover .preview-tab-name,
-.preview-tab:focus-within .preview-tab-name,
-.preview-tree-row:hover .preview-tree-name,
-.preview-tree-row:focus-visible .preview-tree-name,
-.message-attachment-chip:hover .message-attachment-name,
-.message-attachment-chip:focus-visible .message-attachment-name,
-.plugin-list-item.clickable:hover:not(:disabled) .plugin-list-title,
-.plugin-list-item.clickable:focus-visible .plugin-list-title,
-button.disclosure-head:hover .disclosure-title,
-button.disclosure-head:focus-visible .disclosure-title,
-.error-detail-toggle:focus-visible {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
 .markdown a:hover,
 .markdown a:focus-visible,
 .link-btn:hover,
 .link-btn:focus-visible {
   text-decoration-thickness: 2px;
+}
+.preview-tree-row:hover .preview-tree-name,
+.preview-tree-row:focus-visible .preview-tree-name,
+.message-attachment-chip:hover .message-attachment-name,
+.message-attachment-chip:focus-visible .message-attachment-name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .preview-audio-scroll {
   flex: 1;
