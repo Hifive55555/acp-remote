@@ -257,3 +257,26 @@ for (const [kind, groupConversations] of Object.entries(sidebarGroupings)) {
     }
   });
 }
+
+test("shared sidebar: search across peer and workspace names, without merging devices", () => {
+  const items = ["Laptop", "Desktop"].map((peerName) => conversation("peer:" + peerName + ":123", {
+    title: "Review changes",
+    shared: {
+      peerId: peerName,
+      peerName,
+      workspaceId: "project",
+      workspaceName: "ACP Remote",
+      workspacePath: "/work/repository",
+      online: peerName === "Desktop",
+      readOnly: peerName !== "Desktop",
+      mode: "continue",
+    },
+  }));
+  const matches = filterConversationsByQuery(items, "laptop Acp review repository");
+  assert.deepEqual(matches, [items[0]]);
+  const groups = groupSharedConversations(filterConversationsByQuery(items, "ACP"));
+  assert.equal(groups.length, 2);
+  assert.equal(groups.find(g => g.peerName === "Laptop").online, false);
+  assert.equal(groups.find(g => g.peerName === "Desktop").readOnly, false);
+  assert.deepEqual(filterConversationsByQuery(items, "unknown device"), []);
+});

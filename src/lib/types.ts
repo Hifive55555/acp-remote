@@ -394,6 +394,15 @@ export type PeerSettings = {
   name: string;
 };
 
+export type NetworkProxyMode = "system" | "manual" | "direct";
+
+export type NetworkProxySettings = {
+  mode: NetworkProxyMode;
+  url: string;
+};
+
+export const DEFAULT_NETWORK_PROXY: NetworkProxySettings = { mode: "system", url: "" };
+
 export const EMPTY_PEER_SETTINGS: PeerSettings = {
   enabled: false,
   discoverable: false,
@@ -416,6 +425,7 @@ export type AppSnapshot = {
   sharedConversations: SharedConversation[];
   pendingPeerPairings: PendingPeerPairing[];
   peerSettings: PeerSettings;
+  networkProxy: NetworkProxySettings;
   plugins?: PluginInfo[];
 };
 
@@ -865,5 +875,6 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   sharedConversations: [],
   pendingPeerPairings: [],
   peerSettings: EMPTY_PEER_SETTINGS,
+  networkProxy: DEFAULT_NETWORK_PROXY,
   plugins: [],
 };

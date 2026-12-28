@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   // System display languages in preference order, used to pick the UI locale.
   systemLanguages: ipcRenderer.sendSync("app:systemLanguages"),
   getState: () => ipcRenderer.invoke("app:state"),
+  setNetworkProxy: (settings) => ipcRenderer.invoke("app:setNetworkProxy", settings),
   getDrafts: () => ipcRenderer.invoke("drafts:get"),
   saveDraft: (conversationId, shared, text) =>
     ipcRenderer.invoke("drafts:set", { conversationId, shared, text }),
@@ -80,6 +81,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   listPluginMarket: () => ipcRenderer.invoke("plugin:marketList"),
   installPluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketInstall", { pluginId }),
   updatePluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketUpdate", { pluginId }),
+  peerGateway: (...args) => ipcRenderer.invoke("peer:gateway", ...args),
   scanPeers: () => ipcRenderer.invoke("peer:scan"),
   beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
   confirmPeerPair: (input) => ipcRenderer.invoke("peer:confirmPair", input),

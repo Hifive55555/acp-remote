@@ -1,4 +1,4 @@
-import { Info, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
+import { Globe, Info, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
@@ -14,16 +14,25 @@ import { Dropdown } from "./Dropdown";
 import { FontPicker } from "./FontPicker";
 import { FONT_SIZE_OPTIONS } from "../lib/appearance";
 import { PeerSettingsPage } from "./PeerSettingsPage";
+import { NetworkSettingsPage } from "./NetworkSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
 import { startTutorial } from "../features/tutorial/store";
 
-export type SettingsTab = "appearance" | "language" | "servers" | "peers" | "plugins" | "about";
+export type SettingsTab =
+  | "appearance"
+  | "language"
+  | "network"
+  | "servers"
+  | "peers"
+  | "plugins"
+  | "about";
 
 const SETTINGS_TITLES: Record<SettingsTab, string> = {
   appearance: "Appearance",
   language: "Language",
+  network: "Network",
   servers: "Server",
   peers: "Nearby computer sharing",
   plugins: "Plugins",
@@ -136,6 +145,15 @@ export function AppSettingsModal({
           >
             <Languages size={14} />
             {t(SETTINGS_TITLES.language)}
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === "network" ? "active" : ""}`}
+            aria-current={tab === "network" ? "page" : undefined}
+            onClick={() => onTabChange("network")}
+          >
+            <Globe size={14} />
+            {t(SETTINGS_TITLES.network)}
           </button>
           <button
             type="button"
@@ -285,6 +303,9 @@ export function AppSettingsModal({
                   {t("Choose the language for ACP Remote menus and settings. Conversations keep their original language.")}
                 </div>
               </div>
+            ) : null}
+            {tab === "network" ? (
+              <NetworkSettingsPage snapshot={snapshot} api={api} />
             ) : null}
             {tab === "servers" ? (
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />

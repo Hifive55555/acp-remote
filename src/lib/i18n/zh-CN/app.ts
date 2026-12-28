@@ -36,6 +36,28 @@ const messages: Record<string, string> = {
   // AppSettingsModal.tsx
   Appearance: "外观",
   Language: "语言",
+  Network: "网络",
+  "Proxy mode": "代理模式",
+  "Manual proxy": "手动代理",
+  "Direct (no proxy)": "直连（不使用代理）",
+  "Proxy URL": "代理地址",
+  "Enter a proxy URL": "请输入代理地址",
+  "Only http:// and https:// proxy URLs are supported": "仅支持 http:// 和 https:// 代理地址",
+  "Invalid proxy mode": "无效的代理模式",
+  "proxy settings": "代理设置",
+  "Follow the HTTP(S) proxy from ACP Remote's launch environment; connect directly when none is set.":
+    "跟随 ACP Remote 启动环境中的 HTTP(S) 代理；未设置时直连。",
+  "Enter an http:// or https:// proxy URL. The host's NO_PROXY list is preserved.":
+    "输入 http:// 或 https:// 代理地址；宿主环境中的 NO_PROXY 列表会保留。",
+  "Connect directly without a proxy.": "不使用代理，直接连接。",
+  "These settings apply to the plugin host and the local Host on this computer. Remote Hosts use their own network and proxy settings.":
+    "这些设置作用于本机的插件宿主和本机 Host。远端 Host 使用其自身的网络和代理设置。",
+  "Save proxy settings": "保存代理设置",
+  "Saving…": "保存中…",
+  "Changes take effect after ACP Remote restarts.": "更改在重启 ACP Remote 后生效。",
+  "Proxy settings saved. Restart ACP Remote to apply them.":
+    "代理设置已保存。重启 ACP Remote 后生效。",
+  "Failed to save proxy settings": "保存代理设置失败",
   "Interface language": "界面语言",
   "Follow system": "跟随系统",
   "Choose the language for ACP Remote menus and settings. Conversations keep their original language.":

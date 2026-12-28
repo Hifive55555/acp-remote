@@ -1,3 +1,4 @@
+import {gateway, disconnectGateway} from "../gateway/native.mjs";
 // Peer collaboration end-to-end tests: two real Controllers in one process,
 // each with its own local Host + mock Harness, talking over loopback TCP/UDP
 // through the real peer gateway/client. Isolated HOME and state dirs per test.
@@ -162,8 +163,9 @@ async function pairAndConnect({ a, c, discoveryPort, tcpPort, name = "C电脑" }
 async function pairDuplex({ a, b, aPort, bPort, aName = "A电脑", bName = "B电脑" }) {
   await enableListening(a, { port: aPort, name: aName, shareMode: "continue", discoverable: false });
   await enableListening(b, { port: bPort, name: bName, shareMode: "continue", discoverable: false });
+  if(a.peerStore.gateway) await waitFor(()=>[a,b].every(d=>d.peerStore.gateway.nodes.some(n=>n.id===(d===a?b:a).peerStore.identity.peerId&&n.enabled)));
 
-  const begin = await a.beginPeerPair({ address: "127.0.0.1", port: bPort });
+  const begin = await a.beginPeerPair({ address: a.peerStore.gateway ? b.peerStore.identity.peerId + ".acp.invalid" : "127.0.0.1", port: bPort });
   assert.equal(begin.ok, true, begin.error);
   assert.ok(begin.pairingId, "beginPeerPair returns a pairingId");
   const pending = await waitFor(() => {
@@ -697,6 +699,11 @@ test("peer: duplex pairing auto-connects both directions and mirrors each side's
   assert.ok(aMessageCount >= 2 && bMessageCount >= 2);
 
   const [aPort, bPort] = await distinctFreePorts();
+  if (process.env.ACP_TEST_GATEWAY) {
+    t.after(() => disconnectGateway());
+    for(const device of [a,b]) await gateway(device,{address:process.env.ACP_TEST_GATEWAY});
+    await waitFor(()=>[a,b].every(d=>d.peerStore.gateway.nodes.length));
+  }
   const { aPeer, bPeer } = await pairDuplex({ a, b, aPort, bPort });
   // Without any connectPeer call, both directions are online on both sides.
   assert.equal(aPeer.outgoing.online, true, "A→B connected by confirmPeerPair");

@@ -38,6 +38,11 @@ import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
 import { PluginManager } from "./plugins.mjs";
 import {
+  DEFAULT_NETWORK_PROXY,
+  applyNetworkProxyEnv,
+  normalizeNetworkProxy,
+} from "./proxy-env.mjs";
+import {
   autoInstallAttemptKey,
   findLocalCommands,
   planHarnessAutoInstall,
@@ -112,6 +117,49 @@ function configOptionChoices(option) {
   if (Array.isArray(option.choices)) return option.choices;
   if (Array.isArray(option.options)) return option.options;
   return [];
+}
+
+/** Resolve a user-facing model id/name to one of the Harness's choices. */
+function findModelChoice(option, wanted) {
+  const choices = configOptionChoices(option);
+  const text = String(wanted || "").trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  let match = choices.find(
+    (choice) => choice && (choice.value === text || choice.name === text),
+  );
+  if (match) return match;
+  match = choices.find(
+    (choice) =>
+      choice &&
+      typeof choice.name === "string" &&
+      choice.name.trim().toLowerCase() === lower,
+  );
+  if (match) return match;
+  return (
+    choices.find((choice) => {
+      if (!choice) return false;
+      if (typeof choice.name === "string") {
+        const tail = choice.name.split("·").pop().trim();
+        if (tail.toLowerCase() === lower) return true;
+      }
+      if (typeof choice.value === "string") {
+        try {
+          const parsed = JSON.parse(choice.value);
+          if (
+            Array.isArray(parsed) &&
+            typeof parsed[parsed.length - 1] === "string" &&
+            parsed[parsed.length - 1].toLowerCase() === lower
+          ) {
+            return true;
+          }
+        } catch {
+          /* not a JSON-encoded compound value */
+        }
+      }
+      return false;
+    }) || null
+  );
 }
 
 function modelSessionKey(profileId, hostSessionId) {
@@ -1194,6 +1242,8 @@ export class Controller extends EventEmitter {
       harnessSettings: {},
       /** key -> ISO timestamp of the last automatic npm install attempt. */
       harnessAutoInstall: {},
+      /** Network proxy for the plugin host and the local Host/adapters. */
+      networkProxy: { ...DEFAULT_NETWORK_PROXY },
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
@@ -1240,6 +1290,7 @@ export class Controller extends EventEmitter {
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
           harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
+          networkProxy: normalizeNetworkProxy(parsed.networkProxy),
         };
       }
     } catch (error) {
@@ -1251,6 +1302,7 @@ export class Controller extends EventEmitter {
         conversations: [],
         harnessSettings: {},
         harnessAutoInstall: {},
+        networkProxy: { ...DEFAULT_NETWORK_PROXY },
       };
       this.lastLoadError = errorMessage(error);
     }
@@ -1329,9 +1381,22 @@ export class Controller extends EventEmitter {
     }
     this.loaded = true;
     this.afterPeerLoad();
+    // Child Node processes inherit this environment. "system" keeps the
+    // launch environment; manual/direct overrides are applied before the
+    // extension host and any Host processes start.
+    applyNetworkProxyEnv(this.state.networkProxy, process.env);
     this.pluginManager.load();
     this.flush();
     this.emitState();
+  }
+
+  /** Persist the proxy setting; child processes pick it up after a restart. */
+  setNetworkProxy(input) {
+    const previous = this.state.networkProxy || DEFAULT_NETWORK_PROXY;
+    this.state.networkProxy = normalizeNetworkProxy(input, previous);
+    this.flush();
+    this.emitState();
+    return { ok: true, networkProxy: { ...this.state.networkProxy } };
   }
 
   conversationLogPath(id) {
@@ -1744,6 +1809,7 @@ export class Controller extends EventEmitter {
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
       plugins: this.pluginManager.list(),
+      networkProxy: { ...this.state.networkProxy },
       ...this.peerSnapshotFields(),
     };
   }
@@ -1769,6 +1835,7 @@ export class Controller extends EventEmitter {
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
       plugins: this.pluginManager.list(),
+      networkProxy: { ...this.state.networkProxy },
       ...peerFields,
       sharedConversations: (peerFields.sharedConversations || []).map((conv) =>
         this.rendererConversation(conv, { shared: true }),
@@ -4448,11 +4515,7 @@ export class Controller extends EventEmitter {
         const current =
           typeof modelOption.currentValue === "string" ? modelOption.currentValue : "";
         if (wantedModel && wantedModel !== current) {
-          const match = configOptionChoices(modelOption).find(
-            (choice) =>
-              choice &&
-              (choice.value === wantedModel || choice.name === wantedModel),
-          );
+          const match = findModelChoice(modelOption, wantedModel);
           try {
             const result = await agent.request(
               "session.setOption",

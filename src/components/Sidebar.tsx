@@ -33,6 +33,7 @@ import {
   WORKSPACE_SESSION_PAGE_SIZE,
   filterConversationsByQuery,
   groupConversationsByWorkspace,
+  groupSharedConversations,
   harnessTone,
   statusLabel,
   workspaceSessionWatermark,
@@ -280,6 +281,7 @@ type ConversationRowProps = {
   title: string;
   status: Conversation["status"];
   active: boolean;
+  shared: boolean;
   harnessName: string;
   harnessKind: string;
   /** Compact metadata line (messages, context usage, last activity). */
@@ -295,6 +297,7 @@ const ConversationRow = memo(
     title,
     status,
     active,
+    shared,
     harnessName,
     harnessKind,
     infoText,
@@ -337,30 +340,34 @@ const ConversationRow = memo(
             ) : null}
           </span>
         </button>
-        <button
-          type="button"
-          className="chat-action chat-rename"
-          data-tooltip={t("Rename conversation")}
-          aria-label={t("Rename conversation")}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.renameConversation(id);
-          }}
-        >
-          <Pencil size={12} />
-        </button>
-        <button
-          type="button"
-          className="chat-action chat-delete"
-          data-tooltip={t("Delete conversation")}
-          aria-label={t("Delete conversation")}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.deleteConversation(id);
-          }}
-        >
-          <Trash2 size={12} />
-        </button>
+        {!shared && (
+          <>
+            <button
+              type="button"
+              className="chat-action chat-rename"
+              data-tooltip={t("Rename conversation")}
+              aria-label={t("Rename conversation")}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.renameConversation(id);
+              }}
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              type="button"
+              className="chat-action chat-delete"
+              data-tooltip={t("Delete conversation")}
+              aria-label={t("Delete conversation")}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.deleteConversation(id);
+              }}
+            >
+              <Trash2 size={12} />
+            </button>
+          </>
+        )}
       </div>
     );
   },
@@ -369,6 +376,7 @@ const ConversationRow = memo(
     previous.title === next.title &&
     previous.status === next.status &&
     previous.active === next.active &&
+    previous.shared === next.shared &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
     previous.infoText === next.infoText &&
@@ -611,6 +619,12 @@ export function Sidebar({
     () => groupConversationsByWorkspace(filteredConversations, profiles),
     [filteredConversations, profiles, locale],
   );
+  const sharedGroups = useMemo(
+    () => pluginScope ? [] : groupSharedConversations(filterConversationsByQuery(sharedConversations, searchQuery)),
+    [pluginScope, sharedConversations, searchQuery, locale],
+  );
+  const groups = [...localGroups, ...sharedGroups];
+  const sharedOnly = localGroups.length === 0 && sharedGroups.length > 0;
 
   return (
     <aside
@@ -835,7 +849,7 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : t("My workspaces")}</span>
+          <span>{pluginScope ? pluginScope.label : sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
           {pluginScope ? (
             <button
               type="button"
@@ -891,7 +905,7 @@ export function Sidebar({
         ) : null}
 
         <div className="chat-list">
-          {localGroups.length === 0 ? (
+          {groups.length === 0 ? (
             searching ? (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
                 <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
@@ -907,24 +921,30 @@ export function Sidebar({
               </div>
             )
           ) : (
-            localGroups.map((group) => {
-              const key = `local:${group.key}`;
+            groups.map((group, index) => {
+              const shared = "peerId" in group;
+              const name = shared ? group.workspaceName : group.name;
+              const key = shared ? `peer:${group.key}` : `local:${group.key}`;
+              const pageKey = shared ? key : group.key;
               const isCollapsed = !searching && Boolean(groupCollapsed[key]);
               const baseline = workspaceSessionWatermark(group.conversations, selectedId);
               const watermark = searching
                 ? group.conversations.length
-                : Math.max(baseline, sessionWatermarks[group.key] ?? 0);
+                : Math.max(baseline, sessionWatermarks[pageKey] ?? 0);
               const visibleConversations = group.conversations.slice(0, watermark);
               const hiddenCount = group.conversations.length - visibleConversations.length;
               const canCollapse = !searching && group.conversations.length > baseline;
-              const targetOnline = group.profileId
+              const targetOnline = shared ? group.online : group.profileId
                 ? connections.some(
                     (item) => item.profileId === group.profileId && item.status === "online",
                   )
                 : onlineCount > 0;
               const addDisabled = !targetOnline || busy;
               return (
-                <div key={group.key} className="ws-group">
+                <div key={key} className={shared && !group.online ? "ws-group offline" : "ws-group"}>
+                  {shared && index === localGroups.length && index > 0 && (
+                    <div className="sidebar-label shared-label">{t("Shared workspaces")}</div>
+                  )}
                   <div className="ws-group-head" data-tooltip={group.workspacePath}>
                     <button
                       type="button"
@@ -933,31 +953,38 @@ export function Sidebar({
                       aria-expanded={!isCollapsed}
                     >
                       {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                      <span className="ws-group-name">{group.name}</span>
-                      <span className="ws-group-meta">{group.machine}</span>
+                      <span className="ws-group-name">{name}</span>
+                      {shared && <Monitor size={12} aria-hidden="true" />}
+                      <span className="ws-group-meta">{shared ? group.peerName : group.machine}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="ws-group-add"
-                      data-tooltip={
-                        targetOnline
-                          ? t("New conversation in “{name}”", { name: group.name })
-                          : t("Cannot start a new conversation: {machine} is not connected", {
-                              machine: group.machine,
-                            })
-                      }
-                      aria-label={t("New conversation in “{name}”", { name: group.name })}
-                      disabled={addDisabled}
-                      onClick={() =>
-                        actions.newConversation({
-                          profileId: group.profileId,
-                          workspacePath: group.workspacePath,
-                          filesSide: group.filesSide,
-                        })
-                      }
-                    >
-                      <Plus size={13} />
-                    </button>
+                    {shared ? (
+                      <span className={`ws-badge ${!group.online ? "offline" : group.readOnly ? "readonly" : "continue"}`}>
+                        {!group.online ? t("Offline") : group.readOnly ? t("Read-only") : t("Continue")}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ws-group-add"
+                        data-tooltip={
+                          targetOnline
+                            ? t("New conversation in “{name}”", { name: group.name })
+                            : t("Cannot start a new conversation: {machine} is not connected", {
+                                machine: group.machine,
+                              })
+                        }
+                        aria-label={t("New conversation in “{name}”", { name: group.name })}
+                        disabled={addDisabled}
+                        onClick={() =>
+                          actions.newConversation({
+                            profileId: group.profileId,
+                            workspacePath: group.workspacePath,
+                            filesSide: group.filesSide,
+                          })
+                        }
+                      >
+                        <Plus size={13} />
+                      </button>
+                    )}
                   </div>
                   {isCollapsed
                     ? null
@@ -970,6 +997,7 @@ export function Sidebar({
                             title={conv.title}
                             status={conv.status}
                             active={conv.id === selectedId}
+                            shared={shared}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             infoText={info.summary}
@@ -987,14 +1015,14 @@ export function Sidebar({
                         if (hiddenCount === 0) {
                           setSessionWatermarks((prev) => {
                             const next = { ...prev };
-                            delete next[group.key];
+                            delete next[pageKey];
                             return next;
                           });
                           return;
                         }
                         setSessionWatermarks((prev) => ({
                           ...prev,
-                          [group.key]:
+                          [pageKey]:
                             hiddenCount <= WORKSPACE_SESSION_PAGE_SIZE
                               ? Number.POSITIVE_INFINITY
                               : watermark + WORKSPACE_SESSION_PAGE_SIZE,

@@ -1,0 +1,74 @@
+import { Menu, PanelRight, Plus } from "lucide-react";
+import { t } from "../lib/i18n";
+
+export function MobileTopBar({
+  onShare,
+  title,
+  hasConversation,
+  canNewConversation,
+  sidebarOpen,
+  previewAvailable,
+  previewOpen,
+  onOpenSidebar,
+  onNewConversation,
+  onTogglePreview,
+}: {
+  onShare: () => void;
+  title: string;
+  hasConversation: boolean;
+  canNewConversation: boolean;
+  sidebarOpen: boolean;
+  previewAvailable: boolean;
+  previewOpen: boolean;
+  onOpenSidebar: () => void;
+  onNewConversation: () => void;
+  onTogglePreview: () => void;
+}) {
+  return (
+    <header className="mobile-top-bar">
+      <button
+        type="button"
+        className="icon-btn mobile-menu-btn"
+        onClick={onOpenSidebar}
+        aria-label={t("Open conversations")}
+        aria-expanded={sidebarOpen}
+        title={t("Open conversations")}
+      >
+        <Menu size={21} />
+      </button>
+      <div className="mobile-top-title" title={title}>
+        {title}
+      </div>
+      <div className="mobile-top-actions">
+        <button type="button" className="icon-btn" style={{width:"auto",padding:"0 8px"}} onClick={onShare}>共享</button>
+        {hasConversation ? (
+          <button
+            type="button"
+            className="icon-btn mobile-preview-btn"
+            onClick={onTogglePreview}
+            disabled={!previewAvailable}
+            aria-label={t("Open file preview")}
+            aria-expanded={previewOpen}
+            title={
+              previewAvailable
+                ? t("Open file preview")
+                : t("Window is too narrow to open the file preview")
+            }
+          >
+            <PanelRight size={19} />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="icon-btn mobile-new-btn"
+          onClick={onNewConversation}
+          disabled={!canNewConversation}
+          aria-label={t("New conversation")}
+          title={t("New conversation")}
+        >
+          <Plus size={21} />
+        </button>
+      </div>
+    </header>
+  );
+}

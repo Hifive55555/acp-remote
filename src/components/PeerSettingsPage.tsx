@@ -1,3 +1,4 @@
+import {GatewaySettings} from "./GatewaySettings";
 import {
   AlertTriangle,
   Check,
@@ -237,6 +238,10 @@ export function PeerSettingsPage({
     outgoing && !pendingOutgoing.some((pairing) => pairing.pairingId === outgoing.pairingId) ? outgoing : null;
   const pairingBusy = busyKey === "scan";
   const savingSettings = busyKey === "settings";
+  const activePairingId = pendingIncoming[0]?.pairingId ?? pendingOutgoing[0]?.pairingId ?? localOutgoing?.pairingId;
+  useEffect(() => {
+    if (activePairingId) document.querySelector(".peer-pairing-card")?.scrollIntoView({ block: "center" });
+  }, [activePairingId]);
 
   return (
     <>
@@ -253,6 +258,7 @@ export function PeerSettingsPage({
         </div>
       ) : null}
 
+      <GatewaySettings api={api} snapshot={snapshot} pair={beginPair} connect={connectPeer}/>
       {/* 共享设置 ----------------------------------------------------------- */}
       <div className="field">
         <div className="field-label">{t("Sharing settings (this computer)")}</div>

@@ -65,6 +65,7 @@ import {
   extractPluginPackage,
   fetchMarketIndex,
 } from "./plugin-market.mjs";
+import { withNodeEnvProxy } from "./proxy-env.mjs";
 
 export {
   HARNESS_ENV_NAME_RE,
@@ -2728,7 +2729,7 @@ export class PluginManager {
     try {
       child = spawn(process.execPath, [this.hostScriptPath], {
         cwd: this.stateDir,
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        env: withNodeEnvProxy({ ...process.env, ELECTRON_RUN_AS_NODE: "1" }),
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
