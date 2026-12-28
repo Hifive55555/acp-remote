@@ -122,6 +122,7 @@ export default {
   "Shared conversations do not support attachments yet": "共享会话暂不支持附件",
   "Message cannot be empty": "消息不能为空",
   "Conversation is being deleted": "会话正在删除",
+  Continue: "继续",
   "The current turn is still running": "当前回合仍在运行",
   "The current conversation is starting; please wait": "当前会话正在启动，请稍候",
   "Startup cancelled": "已取消启动",

@@ -68,6 +68,8 @@ export type AcpRemoteBridge = {
   /** Clear the green unread dot after the conversation is viewed. */
   markConversationRead(conversationId: string): Promise<ActionResult>;
   setConversationPinned(conversationId: string, pinned: boolean): Promise<ActionResult>;
+  /** Reconnect/resume an interrupted conversation and continue it. */
+  continueConversation(conversationId: string, text?: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
@@ -882,6 +884,27 @@ export function createDemoBridge(): AcpRemoteBridge {
         ),
         sharedConversations: snapshot.sharedConversations.map((conv) =>
           conv.id === conversationId ? { ...conv, pinned } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    continueConversation: async (conversationId, text) => {
+      const conv =
+        snapshot.conversations.find((item) => item.id === conversationId) ||
+        snapshot.sharedConversations.find((item) => item.id === conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((item) =>
+          item.id === conversationId
+            ? { ...item, status: "idle", statusText: null, error: null, interrupted: false }
+            : item,
+        ),
+        sharedConversations: snapshot.sharedConversations.map((item) =>
+          item.id === conversationId
+            ? { ...item, status: "idle", statusText: null, error: null, interrupted: false }
+            : item,
         ),
       };
       emit();

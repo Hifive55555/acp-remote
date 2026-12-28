@@ -1223,6 +1223,7 @@ function AppContent({
               connections={snapshot.connections}
               api={api}
               onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
+              onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>

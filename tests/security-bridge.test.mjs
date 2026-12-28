@@ -36,6 +36,7 @@ import {
   validateProfile,
   validatePromptPayload,
   validateRenamePayload,
+  validateContinuePayload,
   validateSetOptionPayload,
   validateSetPinnedPayload,
   validateSwitchHostPayload,
@@ -411,6 +412,11 @@ test("IPC validators accept well-formed payloads and reject bad shapes", () => {
   });
   assert.throws(() => validateSetOptionPayload({ conversationId: "c", configId: "model", value: {} }), /选项值/);
   assert.deepEqual(validateRenamePayload({ conversationId: "c", title: "" }), { conversationId: "c", title: "" });
+  assert.deepEqual(validateContinuePayload({ conversationId: "c", text: "继续" }), {
+    conversationId: "c",
+    text: "继续",
+  });
+  assert.deepEqual(validateContinuePayload({ conversationId: "c" }), { conversationId: "c", text: "" });
   assert.deepEqual(validateSetPinnedPayload({ conversationId: "c", pinned: true }), {
     conversationId: "c",
     pinned: true,

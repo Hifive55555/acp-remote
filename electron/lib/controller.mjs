@@ -1470,7 +1470,12 @@ export class Controller extends EventEmitter {
       }
       conv.filesSide = normalizeFilesSide(conv.filesSide);
       conv.envAllow = normalizeEnvAllow(conv.envAllow);
-      if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
+      if (["running", "starting", "syncing", "syncing-back"].includes(conv.status)) {
+        if (conv.status === "running") conv.interrupted = true;
+        conv.status = "disconnected";
+        conv.statusText = null;
+        conv.cancelling = false;
+      } else if (conv.status === "disconnected") {
         conv.status = "disconnected";
         conv.statusText = null;
         conv.cancelling = false;
@@ -2670,6 +2675,7 @@ export class Controller extends EventEmitter {
     for (const conv of this.state.conversations) {
       if (conv.profileId !== profileId) continue;
       const state = this.runtime.get(conv.id);
+      const wasRunning = conv.status === "running";
       if (state) {
         this.runtime.delete(conv.id);
         if (conv.status !== "error") conv.status = "disconnected";
@@ -2678,7 +2684,8 @@ export class Controller extends EventEmitter {
       conv.cancelling = false;
       conv.pendingPermission = null;
       clearPendingQuestions(conv);
-      if (conv.status === "running") {
+      if (wasRunning) {
+        conv.interrupted = true;
         conv.status = "disconnected";
         conv.statusText = null;
       }
@@ -2967,6 +2974,7 @@ export class Controller extends EventEmitter {
       configOptions: [],
       unread: false,
       pinned: false,
+      interrupted: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -3198,6 +3206,46 @@ export class Controller extends EventEmitter {
     return this.startConversationSession(conv);
   }
 
+  /**
+   * One-click recovery for an interrupted conversation: reconnect its Host if
+   * needed, resume the native session, and continue the interrupted turn with
+   * either the supplied text or a short continuation prompt.
+   */
+  async continueConversation(conversationId, text = "") {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    const existing = this.runtime.get(conv.id);
+    if (existing?.running) return { ok: false, error: t("The current turn is still running") };
+    if (existing?.starting || conv.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      if (rt?.status === "connecting") {
+        return { ok: false, error: t("This server is already connecting") };
+      }
+      const profile = this.state.profiles.find((item) => item.id === conv.profileId);
+      if (!profile) return { ok: false, error: t("Not connected to a server") };
+      const connected = await this.connectProfile(profile);
+      if (!connected.ok) return connected;
+    }
+    const blocked = this.conversationBlockedReason(conv);
+    if (blocked) return { ok: false, error: blocked };
+    const customText = typeof text === "string" ? text.trim() : "";
+    const shouldPrompt = Boolean(customText) || Boolean(conv.interrupted);
+    if (!shouldPrompt) return this.startConversationSession(conv);
+    return this.startConversationSession(conv, {
+      text: customText || t("Continue"),
+      attachments: [],
+    });
+  }
+
   async sendPrompt(conversationId, text, attachments = []) {
     if (isPeerConversationId(conversationId)) {
       if (attachments.length) {
@@ -3317,6 +3365,7 @@ export class Controller extends EventEmitter {
       clearConversationError(conv);
       conv.cancelling = false;
       conv.unread = false;
+      conv.interrupted = false;
       conv.status = "running";
       conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
@@ -3443,6 +3492,7 @@ export class Controller extends EventEmitter {
       });
     }
     conv.status = promptError ? "error" : "idle";
+    conv.interrupted = Boolean(promptError);
     if (!promptError && !cancelled) conv.unread = true;
     conv.statusText = null;
     conv.updatedAt = nowIso();
@@ -3750,6 +3800,7 @@ export class Controller extends EventEmitter {
               this.locale,
             );
           }
+          conv.interrupted = true;
           conv.status = "error";
         } else if (conv.status === "idle" || conv.status === "starting") {
           conv.status = "disconnected";
@@ -4809,6 +4860,7 @@ export class Controller extends EventEmitter {
           configOptions: [],
           unread: false,
           pinned: false,
+          interrupted: false,
           usage: null,
           currentModeId: null,
           pendingPermission: null,
