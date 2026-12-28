@@ -2,7 +2,7 @@
 
 ## 本机模式
 
-默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。首次连接本机 Host 时，应用会自动扫描本机已安装的 Harness、安装对应官方插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](plugins.md) §4.11），并自动安装缺失的 npm CLI/ACP 适配器；也可以手动打开该插件的「Harness 设置」安装或定位适配器（Host 0.6.0 起支持一键安装到 `~/.acp-remote/harness-tools/`），或手动安装后填写完整命令路径、追加参数/环境变量。插件贡献的 Harness 无需手动部署适配器，由客户端在 `hello` 后同步到本机 Host 的 `~/.acp-remote/plugin-harnesses/`，用应用自带的 Node 运行。如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
+默认服务是本机（**localhost**）：客户端自己作为自己的服务，不需要 SSH 配置，也不需要在别的机器上启动任何东西。应用会在本机启动 `host/host.mjs`（使用应用自带的 Node 运行时），工作区和 Harness 的运行环境是同一台电脑，所以没有“文件 A/B”“仅 A/仅 B”的选项——新建对话时只需选 Harness 和本地工作区目录。首次连接本机 Host 时，应用会自动扫描本机已安装的 Harness、安装对应官方插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](plugins.md) §4.11），并自动安装缺失的 npm CLI/ACP 适配器；也可以手动打开该插件的「Harness 设置」安装或定位适配器（Host 0.6.0 起支持一键安装到 `~/.acp-remote/harness-tools/`），或手动安装后填写完整命令路径、追加参数/环境变量。插件贡献的 Harness 无需手动部署适配器，由客户端在 `hello` 后同步到本机 Host 的 `~/.acp-remote/harness-connections/host-<随机串>/plugin-harnesses/`，用应用自带的 Node 运行。如果本机没有 `~/.acp-remote/env`，Harness 会继承应用启动时的环境变量。
 
 ## 添加 SSH 服务器
 
@@ -38,7 +38,7 @@
   - Auggie CLI：`auggie --acp` ← 插件 `official.harness-auggie`
   - Mistral Vibe：`vibe-acp` ← 插件 `official.harness-mistral-vibe`
   - Factory Droid：`droid exec --output-format acp-daemon` ← 插件 `official.harness-factory-droid`
-  - 适配器型插件 Harness：无需在服务器上单独安装，适配器文件由客户端在 `hello` 后通过 `harness.sync` 部署到服务器的 `~/.acp-remote/plugin-harnesses/<pluginId>/`，由服务器上的 Node 运行（Host 不会执行 `npm install`）；命令型插件 Harness（如上述 16 个官方 Harness 插件）仍需服务器上能运行其 `command`。
+  - 适配器型插件 Harness：无需在服务器上单独安装，适配器文件由客户端在 `hello` 后通过 `harness.sync` 部署到服务器的 `~/.acp-remote/harness-connections/host-<随机串>/plugin-harnesses/<pluginId>/`，由服务器上的 Node 运行（Host 不会执行 `npm install`）；命令型插件 Harness（如上述 16 个官方 Harness 插件）仍需服务器上能运行其 `command`。
 - **DSH 的 API 密钥**：Harness 进程继承远程 SSH 会话的环境。如果 `dsh` 在你的服务器上需要 `DEEPSEEK_API_KEY`，把它放到服务器的 `~/.acp-remote/env`（每行 `KEY=VALUE`，支持 `#` 注释和引号），例如：
 
   ```sh

@@ -18,7 +18,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -940,13 +942,32 @@ function normalizeHarnessEnv(raw) {
 
 // ---------------------------------------------------------------------------
 // Harness adapter plugins: active plugins contribute harnesses that the
-// Controller syncs to every Host through harness.sync. Adapter files are
-// deployed under ~/.acp-remote/plugin-harnesses/<pluginId>/ and a small
-// registry (no file contents, no secret values) records the active set.
+// Controller syncs to every Host through harness.sync. One stdio process
+// serves one connection. Legacy clients use the shared on-disk registry.
 // ---------------------------------------------------------------------------
 
-const pluginHarnessRootDir = () => join(homedir(), ".acp-remote", "plugin-harnesses");
-const pluginHarnessRegistryFile = () => join(homedir(), ".acp-remote", "plugin-harnesses.json");
+let harnessPathInitialized = false;
+let connectionHarnessRoot = null;
+let connectionDeployment = null;
+const harnessDeploymentRoot = () => connectionHarnessRoot ?? join(homedir(), ".acp-remote");
+const pluginHarnessRootDir = () => join(harnessDeploymentRoot(), "plugin-harnesses");
+const pluginHarnessRegistryFile = () => join(harnessDeploymentRoot(), "plugin-harnesses.json");
+
+function initializeHarnessPath(isolate) {
+  // Wait for hello before reading even the managed PATH from a shared registry.
+  // Legacy callers may skip hello and send another request first.
+  if (isolate && !connectionHarnessRoot) {
+    const parent = join(homedir(), ".acp-remote", "harness-connections");
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    connectionHarnessRoot = mkdtempSync(join(parent, "host-"));
+    harnessDiscoveryCache = null;
+    toolProbeCache.clear();
+  } else if (harnessPathInitialized) {
+    return;
+  }
+  refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
+  harnessPathInitialized = true;
+}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -1012,6 +1033,8 @@ function normalizePluginSecretMapping(raw) {
 }
 
 function readPluginHarnessRegistry() {
+  // Never import another connection's commands, env or secret mappings.
+  if (connectionHarnessRoot) return { entries: connectionDeployment?.entries ?? [], warnings: [] };
   const file = pluginHarnessRegistryFile();
   if (!existsSync(file)) return { entries: [], warnings: [] };
   try {
@@ -1225,6 +1248,12 @@ function cloneHarnessResult(result) {
  * harness.list, i.e. the client's "refresh harnesses" action) re-probes.
  */
 export function discoverHarnesses({ fresh = false } = {}) {
+  // Check before the cache hit: a cached adapter path can already be gone.
+  if (connectionDeployment && !deploymentIntact(connectionDeployment)) {
+    deployPluginHarnesses(connectionDeployment.entries);
+    log("restored connection harness deployment from last successful sync");
+    fresh = true;
+  }
   const now = Date.now();
   if (!fresh && harnessDiscoveryCache && now - harnessDiscoveryCache.at < DISCOVERY_TTL_MS) {
     return cloneHarnessResult(harnessDiscoveryCache.result);
@@ -1562,6 +1591,18 @@ function validatePluginHarnessSync(params) {
   return entries;
 }
 
+function deploymentIntact({ files }) {
+  try {
+    for (const [path, expected] of files) {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.size !== expected.length || !readFileSync(path).equals(expected)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Replace the deployed plugin harness tree and registry with the desired set.
  * Files are staged first, then the old directory and registry are moved aside
@@ -1569,9 +1610,10 @@ function validatePluginHarnessSync(params) {
  * only descriptors (secret mapping names, no values and no file contents).
  */
 function deployPluginHarnesses(entries) {
-  const root = join(homedir(), ".acp-remote");
+  const root = harnessDeploymentRoot();
   const baseDir = pluginHarnessRootDir();
   const registryFile = pluginHarnessRegistryFile();
+  const files = new Map();
   const registryText =
     entries.length === 0
       ? null
@@ -1598,7 +1640,7 @@ function deployPluginHarnesses(entries) {
   let registryBackedUp = false;
   let registryInstalled = false;
   try {
-    mkdirSync(root, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: 0o700 });
     mkdirSync(stageDir, { recursive: true });
     stageCreated = true;
     for (const entry of entries) {
@@ -1606,6 +1648,7 @@ function deployPluginHarnesses(entries) {
         const target = pluginHarnessTreePath(stageDir, entry.pluginId, file.path);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, file.content, { mode: 0o600 });
+        files.set(pluginHarnessFilePath(entry.pluginId, file.path), file.content);
         try {
           chmodSync(target, 0o600);
         } catch {
@@ -1615,6 +1658,7 @@ function deployPluginHarnesses(entries) {
     }
     if (registryText !== null) {
       writeFileSync(registryTemp, registryText, { mode: 0o600 });
+      files.set(registryFile, Buffer.from(registryText));
       try {
         chmodSync(registryTemp, 0o600);
       } catch {
@@ -1685,6 +1729,9 @@ function deployPluginHarnesses(entries) {
     }
     throw acpError("EINTERNAL", t("Failed to deploy plugin harnesses: {error}", { error: error?.message || error }));
   }
+  // Publish only after the swap succeeds. An empty sync revokes the old
+  // snapshot too, so recovery can never resurrect a disabled plugin.
+  if (connectionHarnessRoot) connectionDeployment = entries.length ? { entries, files } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -3777,6 +3824,7 @@ function fail(message, id) {
 async function handleRequest(msg) {
   const { id, method, params = {} } = msg;
   try {
+    initializeHarnessPath(method === "hello" && params?.harnessScope === "connection");
     switch (method) {
       case "hello": {
         const platform = process.platform;
@@ -4279,6 +4327,13 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
 
 /** Best-effort synchronous fallback for an unexpected process exit. */
 function emergencyCleanup() {
+  if (connectionHarnessRoot) {
+    try {
+      rmSync(connectionHarnessRoot, { recursive: true, force: true });
+    } catch (error) {
+      log("failed to remove connection harness directory", error.message);
+    }
+  }
   for (const session of sessions.values()) {
     try {
       if (process.platform !== "win32" && session.proc?.pid && session.detached) {
@@ -4319,9 +4374,6 @@ function handleIncomingLine(rawLine) {
 }
 
 function main() {
-  // Managed npm-installed Harness CLIs must be on PATH before discovery and
-  // before AcpSession children inherit process.env.
-  refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
   outboxBackpressureHandler = (paused) => {
     try {
       if (paused) process.stdin.pause();

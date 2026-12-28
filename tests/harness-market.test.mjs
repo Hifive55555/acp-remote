@@ -28,7 +28,7 @@ import { Controller } from "../electron/lib/controller.mjs";
 import { closeSshControlMaster } from "../electron/lib/ssh.mjs";
 import { resolveCommandOnPath } from "../host/host.mjs";
 import { HARNESS_SETTINGS_ID } from "../electron/lib/plugin-protocol.mjs";
-import { findSshd, startSshd } from "./helpers.mjs";
+import { connectionHarnessRoot, findSshd, startSshd } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -675,7 +675,7 @@ test("all 16 official harness plugins install from the built market and appear a
   );
 
   // The Host registry is the only Harness registry; no harnesses.json is used.
-  const registryPath = join(home, ".acp-remote", "plugin-harnesses.json");
+  const registryPath = join(connectionHarnessRoot(home), "plugin-harnesses.json");
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   assert.equal(registry.version, 1);
   assert.equal(registry.harnesses.length, 16);
@@ -886,7 +886,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   assert.equal(typeof listedDsh.version, "string", "real dsh --version is probed");
 
   // The Host registry keeps placeholders; expansion happens at session.create.
-  const registryPath = join(sshd.home, ".acp-remote", "plugin-harnesses.json");
+  const registryPath = join(connectionHarnessRoot(sshd.home), "plugin-harnesses.json");
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   assert.equal(registry.harnesses.length, 1);
   assert.equal(registry.harnesses[0].pluginId, "official.harness-dsh");

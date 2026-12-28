@@ -494,7 +494,7 @@ export class HostAgent extends EventEmitter {
   }
 
   async hello() {
-    return this.request("hello", { clientCapabilities: clientCapabilities() }, 30000);
+    return this.request("hello", { clientCapabilities: clientCapabilities(), harnessScope: "connection" }, 30000);
   }
 
   stop() {

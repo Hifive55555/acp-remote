@@ -2,7 +2,7 @@
 // Only used by tests. Never touches the user's SSH config or real home.
 
 import { spawn, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,14 @@ export const MOCK_HARNESS_PLUGIN_ID = "official.mock-harness";
 export const MOCK_HARNESS_PLUGIN_VERSION = "0.0.1";
 export const MOCK_HARNESS_NAME = "Mock ACP Agent";
 const MOCK_AGENT_VERSION_ARGS = [MOCK_AGENT_PATH, "--version"];
+
+/** For fixtures with a single live desktop connection to this HOME. */
+export function connectionHarnessRoot(home) {
+  const dir = join(home, ".acp-remote", "harness-connections");
+  const roots = readdirSync(dir).filter(name => name.startsWith("host-"));
+  if (roots.length !== 1) throw new Error(`Expected one Host deployment in ${dir}, got ${roots.length}`);
+  return join(dir, roots[0]);
+}
 
 export function findSshd() {
   // The loopback sshd harness is POSIX-only (bash, ssh-keygen, sftp subsystem).
