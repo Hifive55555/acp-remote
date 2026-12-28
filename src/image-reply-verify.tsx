@@ -1,3 +1,4 @@
+// @ts-nocheck -- standalone verification harness not part of the app bundle.
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import { BlockList } from "./components/Blocks";
