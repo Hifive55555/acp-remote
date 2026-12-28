@@ -121,7 +121,7 @@ SmartRouter 2.5.0 的网关目前只有 Key 级、单目录的放行能力，无
 
 ## 使用
 
-1. 在 ACP Remote 的「设置 → 插件 → 插件市场」安装或更新 **SmartRouter**（0.7.0；需要 ACP Remote `>=0.1.0-beta.7`）。
+1. 待官方插件市场上架 **SmartRouter 0.7.0** 后，在 ACP Remote 的「设置 → 插件 → 插件市场」安装或更新（需要 ACP Remote `>=0.1.0-beta.7`）。如果市场仍显示 0.6.0，下面涉及 0.7.0 的操作暂不可用。
 2. 在「设置 → 插件 → SmartRouter → 设置」或侧栏 SmartRouter 卡片标题栏的齿轮中粘贴 `cf2.` Key 并保存；需要多个 SmartRouter 服务器时继续粘贴另一把 Key。设置页会列出已保存的连接，可切换、移除连接（移除会删除该连接的 Key 与 Harness，已有会话在重新添加同一 Key 前不可继续）。
 3. 左侧服务器连接栏出现 SmartRouter 香蕉黄图标；点击图标切换到对应 SmartRouter 服务器，工作区随连接切换。选中某个 SmartRouter 会话后，侧栏卡片额度、标题栏「额度详情」与「项目」设置页会跟随该会话所属连接；没有选中 SmartRouter 会话时跟随连接栏当前连接。
 4. 会话自动出现在其 SmartRouter 项目绑定的本机工作区下（未绑定时在 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`）；点击会话进入并同步历史。
