@@ -445,7 +445,8 @@ test("local archives require trust, reject unsafe paths, persist and never repla
   const manager = new PluginManager({ stateDir: root, hostScriptPath });
   t.after(() => {
     manager.dispose();
-    rmSync(root, { recursive: true, force: true });
+    // Windows can hold the child process's working directory briefly after kill().
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   manager.load();
   await manager.waitReady();
