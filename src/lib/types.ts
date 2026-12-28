@@ -475,6 +475,10 @@ export type PluginInfo = {
   dir: string;
   apiVersion: number | null;
   permissions: string[];
+  /** Curated discovery category declared by the plugin manifest, if any. */
+  category?: PluginCategory;
+  /** Discovery tags declared by the plugin manifest. */
+  tags?: string[];
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];

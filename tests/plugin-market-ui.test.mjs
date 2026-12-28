@@ -1,13 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  countInstalledPluginCategories,
   countPluginMarketCategories,
+  filterInstalledPlugins,
   filterPluginMarketEntries,
   getPluginCategory,
   getPluginMarketTags,
   organizePluginMarket,
   PLUGIN_CATEGORIES,
   pluginCategoryLabel,
+  resolveInstalledPlugins,
 } from "../src/lib/plugin-market.ts";
 
 function marketEntry(overrides = {}) {
@@ -32,6 +35,25 @@ function marketEntry(overrides = {}) {
     updateAvailable: false,
     compatible: true,
     incompatibleReason: null,
+    ...overrides,
+  };
+}
+
+function installedPlugin(overrides = {}) {
+  return {
+    id: "plugin",
+    name: "Plugin",
+    version: "1.0.0",
+    description: "",
+    source: "user",
+    dir: "/tmp/plugin",
+    apiVersion: 1,
+    permissions: [],
+    enabled: true,
+    panels: [],
+    valid: true,
+    status: "active",
+    error: null,
     ...overrides,
   };
 }
@@ -231,6 +253,108 @@ test("plugin market: category counts use search and tag but ignore the selected 
     all: 1,
     harness: 1,
     integrations: 0,
+    appearance: 0,
+    productivity: 0,
+    other: 0,
+  });
+});
+
+test("installed plugins: manifest metadata and market metadata combine for filtering", () => {
+  const theme = installedPlugin({
+    id: "official.theme-new-year",
+    name: "过年主题色",
+    description: "春节配色",
+    category: "appearance",
+    tags: ["festival", "light"],
+  });
+  const legacyHarness = installedPlugin({
+    id: "official.harness-codex",
+    name: "Codex ACP",
+    description: "OpenAI coding agent",
+  });
+  const router = installedPlugin({
+    id: "official.smartrouter",
+    name: "SmartRouter",
+    description: "Gateway for multiple models",
+    category: "integrations",
+    tags: ["gateway", "multi-model"],
+  });
+  const local = installedPlugin({
+    id: "user.local-helper",
+    name: "Local helper",
+    description: "A local plugin",
+  });
+  const catalog = [
+    marketEntry({
+      id: legacyHarness.id,
+      name: legacyHarness.name,
+      category: "harness",
+      tags: ["codex", "openai"],
+      publisher: { name: "ACP Remote" },
+    }),
+  ];
+  const listings = resolveInstalledPlugins([theme, legacyHarness, router, local], catalog);
+  const byId = new Map(listings.map((listing) => [listing.plugin.id, listing]));
+
+  assert.equal(byId.get(theme.id).category, "appearance");
+  assert.deepEqual(byId.get(theme.id).tags, ["festival", "light"]);
+  assert.equal(byId.get(legacyHarness.id).category, "harness");
+  assert.deepEqual(byId.get(legacyHarness.id).tags, ["codex", "openai"]);
+  assert.deepEqual(byId.get(legacyHarness.id).market, catalog[0]);
+  assert.equal(byId.get(router.id).category, "integrations");
+  assert.equal(byId.get(local.id).category, "other");
+  assert.deepEqual(byId.get(local.id).tags, []);
+
+  const ids = (filter) =>
+    filterInstalledPlugins(listings, { locale: "en", ...filter }).map(
+      (listing) => listing.plugin.id,
+    );
+  assert.deepEqual(ids({ category: "harness" }), [legacyHarness.id]);
+  assert.deepEqual(ids({ tag: "gateway" }), [router.id]);
+  assert.deepEqual(ids({ query: "OPENAI" }), [legacyHarness.id]);
+  assert.deepEqual(ids({ query: "quanta" }), []);
+  assert.deepEqual(ids({ query: "acp remote" }), [legacyHarness.id]);
+  assert.deepEqual(ids({ query: "主题外观", locale: "zh-CN" }), [theme.id]);
+  assert.deepEqual(ids({ query: "gateway", category: "appearance" }), []);
+  assert.deepEqual(
+    ids({ query: "gateway", category: "integrations", tag: "gateway" }),
+    [router.id],
+  );
+});
+
+test("installed plugins: category counts use search and tag but ignore the selected category", () => {
+  const listings = resolveInstalledPlugins(
+    [
+      installedPlugin({ id: "codex", name: "Codex ACP", category: "harness", tags: ["openai"] }),
+      installedPlugin({ id: "router", name: "SmartRouter", category: "integrations", tags: ["gateway"] }),
+      installedPlugin({ id: "theme", name: "Theme", category: "appearance" }),
+      installedPlugin({ id: "legacy", name: "Legacy", description: "codex helper" }),
+    ],
+    [],
+  );
+  const counts = (filter) =>
+    countInstalledPluginCategories(listings, { locale: "en", ...filter });
+
+  assert.deepEqual(counts(), {
+    all: 4,
+    harness: 1,
+    integrations: 1,
+    appearance: 1,
+    productivity: 0,
+    other: 1,
+  });
+  assert.deepEqual(counts({ query: "codex" }), {
+    all: 2,
+    harness: 1,
+    integrations: 0,
+    appearance: 0,
+    productivity: 0,
+    other: 1,
+  });
+  assert.deepEqual(counts({ tag: "gateway", category: "harness" }), {
+    all: 1,
+    harness: 0,
+    integrations: 1,
     appearance: 0,
     productivity: 0,
     other: 0,

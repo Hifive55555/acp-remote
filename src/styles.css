@@ -3630,6 +3630,7 @@ summary:focus-visible {
 /* Plugins settings page ------------------------------------------------ */
 .plugin-settings-section {
   gap: 6px;
+  scroll-margin-top: 12px;
 }
 .plugin-section-head {
   display: flex;
@@ -3667,6 +3668,11 @@ summary:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--card);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.plugin-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
 }
 .plugin-main {
   display: flex;
@@ -4617,6 +4623,18 @@ summary:focus-visible {
 }
 
 /* Plugin market ------------------------------------------------------------ */
+.plugin-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+}
+.plugin-filters .plugin-market-search,
+.plugin-filters .plugin-market-categories,
+.plugin-filters .plugin-market-active-filters {
+  margin-top: 0;
+}
 .plugin-market-head {
   display: flex;
   align-items: flex-start;
@@ -4782,6 +4800,65 @@ summary:focus-visible {
   background: color-mix(in oklab, var(--primary) 10%, transparent);
   color: var(--foreground);
   font-weight: 600;
+}
+
+/* Plugin pagination ------------------------------------------------------- */
+.plugin-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+}
+.plugin-pagination-summary {
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.plugin-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.plugin-pagination-arrow {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.plugin-pagination-page {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.plugin-pagination-page:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.plugin-pagination-page.active {
+  border-color: color-mix(in oklab, var(--primary) 38%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.plugin-pagination-ellipsis {
+  min-width: 18px;
+  color: var(--muted-foreground);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  text-align: center;
 }
 
 /* Preview sidebar (DSH-style right panel) ----------------------------------- */

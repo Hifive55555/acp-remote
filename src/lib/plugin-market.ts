@@ -35,6 +35,25 @@ export type PluginMarketFilter = {
 
 export type PluginMarketCategoryCounts = { all: number } & Record<PluginCategory, number>;
 
+/** Installed plugin plus the discovery metadata used for search and filters. */
+export type InstalledPluginListing = {
+  plugin: PluginInfo;
+  market: PluginMarketEntry | null;
+  category: PluginCategory;
+  tags: string[];
+};
+
+export type InstalledPluginFilter = {
+  /** Free-text search over the plugin and its discovery metadata. */
+  query?: string;
+  /** Single category filter; "all" or missing means no category restriction. */
+  category?: PluginCategoryFilter | null;
+  /** Single tag filter; missing means no tag restriction. */
+  tag?: string | null;
+  /** Locale used for category-label matching; defaults to the active UI locale. */
+  locale?: Locale;
+};
+
 export function isPluginCategory(value: unknown): value is PluginCategory {
   return (
     typeof value === "string" &&
@@ -112,14 +131,82 @@ export function filterPluginMarketEntries(
   return entries.filter((entry) => matchesMarketFilter(entry, filter));
 }
 
+function matchesInstalledQuery(
+  listing: InstalledPluginListing,
+  query: string,
+  locale: Locale,
+): boolean {
+  if (!query) return true;
+  const { plugin, market, category, tags } = listing;
+  const haystack = [
+    plugin.name,
+    plugin.id,
+    plugin.description,
+    market?.publisher?.name ?? "",
+    ...tags,
+    pluginCategoryLabel(category, locale),
+  ]
+    .join("\n")
+    .toLowerCase();
+  return haystack.includes(query);
+}
+
+function matchesInstalledFilter(
+  listing: InstalledPluginListing,
+  filter: InstalledPluginFilter,
+): boolean {
+  const locale = filter.locale ?? getLocale();
+  if (!matchesInstalledQuery(listing, normalizedQuery(filter.query), locale)) return false;
+  if (filter.tag && !listing.tags.includes(filter.tag)) return false;
+  if (
+    filter.category &&
+    filter.category !== "all" &&
+    listing.category !== filter.category
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * Count entries per category after applying search and tag filters. The
- * category filter itself is intentionally ignored so each category button can
- * still show how many matching entries it would contain.
+ * Resolve discovery metadata for installed plugins. The plugin manifest is
+ * authoritative; plugins installed before metadata existed (or a local catalog
+ * fallback) borrow the matching market entry. Unknown plugins stay in "other".
  */
-export function countPluginMarketCategories(
+export function resolveInstalledPlugins(
+  plugins: PluginInfo[],
   entries: PluginMarketEntry[],
-  filter: PluginMarketFilter = {},
+): InstalledPluginListing[] {
+  const marketById = new Map(entries.map((entry) => [entry.id, entry]));
+  return plugins.map((plugin) => {
+    const market = marketById.get(plugin.id) ?? null;
+    const category = plugin.category
+      ? getPluginCategory(plugin)
+      : market
+        ? getPluginCategory(market)
+        : "other";
+    const declaredTags = getPluginMarketTags(plugin);
+    const tags = declaredTags.length
+      ? declaredTags
+      : market
+        ? getPluginMarketTags(market)
+        : [];
+    return { plugin, market, category, tags };
+  });
+}
+
+/** Filter installed plugins by search, category, and tag (AND). */
+export function filterInstalledPlugins(
+  listings: InstalledPluginListing[],
+  filter: InstalledPluginFilter = {},
+): InstalledPluginListing[] {
+  return listings.filter((listing) => matchesInstalledFilter(listing, filter));
+}
+
+function countCategories<T>(
+  entries: T[],
+  matches: (entry: T) => boolean,
+  categoryOf: (entry: T) => PluginCategory,
 ): PluginMarketCategoryCounts {
   const counts: PluginMarketCategoryCounts = {
     all: 0,
@@ -129,17 +216,50 @@ export function countPluginMarketCategories(
     productivity: 0,
     other: 0,
   };
+  for (const entry of entries) {
+    if (!matches(entry)) continue;
+    counts.all += 1;
+    counts[categoryOf(entry)] += 1;
+  }
+  return counts;
+}
+
+/**
+ * Count entries per category after applying search and tag filters. The
+ * category filter itself is intentionally ignored so each category button can
+ * still show how many matching entries it would contain.
+ */
+export function countPluginMarketCategories(
+  entries: PluginMarketEntry[],
+  filter: PluginMarketFilter = {},
+): PluginMarketCategoryCounts {
   const countFilter: PluginMarketFilter = {
     query: filter.query,
     tag: filter.tag,
     locale: filter.locale,
   };
-  for (const entry of entries) {
-    if (!matchesMarketFilter(entry, countFilter)) continue;
-    counts.all += 1;
-    counts[getPluginCategory(entry)] += 1;
-  }
-  return counts;
+  return countCategories(
+    entries,
+    (entry) => matchesMarketFilter(entry, countFilter),
+    getPluginCategory,
+  );
+}
+
+/** Count installed plugins per category using the same query/tag rules. */
+export function countInstalledPluginCategories(
+  listings: InstalledPluginListing[],
+  filter: InstalledPluginFilter = {},
+): PluginMarketCategoryCounts {
+  const countFilter: InstalledPluginFilter = {
+    query: filter.query,
+    tag: filter.tag,
+    locale: filter.locale,
+  };
+  return countCategories(
+    listings,
+    (listing) => matchesInstalledFilter(listing, countFilter),
+    (listing) => listing.category,
+  );
 }
 
 /** Installed, compatible plugins that have a newer version in the market. */
