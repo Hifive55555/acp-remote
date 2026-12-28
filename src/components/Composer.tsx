@@ -1,7 +1,14 @@
-import { Cpu, Paperclip, Send, Square, X } from "lucide-react";
+import { Cpu, Loader2, Paperclip, Play, Send, Square, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import { addAttachments, attachmentIssue, type SelectedFile } from "../lib/composer";
+import {
+  addAttachments,
+  attachmentIssue,
+  loadComposerAttachments,
+  saveComposerAttachments,
+  type SelectedFile,
+} from "../lib/composer";
+import { isImageAttachment } from "../lib/attachments";
 import { t, useLocale } from "../lib/i18n";
 import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
@@ -46,6 +53,8 @@ export const Composer = memo(function Composer({
   draft,
   onDraftChange,
   onSend,
+  onContinue,
+  canContinue,
   onCancel,
   onSetOption,
   connected,
@@ -57,6 +66,8 @@ export const Composer = memo(function Composer({
   draft: string;
   onDraftChange: (value: string) => void;
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<boolean>;
+  onContinue: (text?: string) => Promise<boolean>;
+  canContinue: boolean;
   onCancel: () => void;
   onSetOption: (configId: string, value: string) => void;
   connected: boolean;
@@ -65,9 +76,18 @@ export const Composer = memo(function Composer({
   useLocale();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [files, setFiles] = useState<SelectedFile[]>([]);
+  const conversationId = conversation.id;
+  const shared = "shared" in conversation;
+  const [files, setFiles] = useState<SelectedFile[]>(() =>
+    loadComposerAttachments(conversationId, shared),
+  );
+  const updateFiles = (next: SelectedFile[]) => {
+    setFiles(next);
+    saveComposerAttachments(conversationId, shared, next);
+  };
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [continuing, setContinuing] = useState(false);
   const [error, setError] = useState("");
   const caps = conversation.promptCapabilities;
   const unavailable = "shared" in conversation ? t("Attachments aren't supported in shared conversations")
@@ -78,6 +98,7 @@ export const Composer = memo(function Composer({
   const blocked = !connected || disabled || Boolean(blockedReason);
   const locked = blocked || reading || sending;
   const canSend = !locked && !busy && !running && !fileIssue && Boolean(draft.trim() || files.length);
+  const showContinue = canContinue && files.length === 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
     api, conversation, textarea: textareaRef, draft, onDraftChange,
@@ -96,7 +117,7 @@ export const Composer = memo(function Composer({
     setReading(true);
     setError("");
     try {
-      setFiles(await addAttachments(files, Array.from(incoming), caps));
+      updateFiles(await addAttachments(files, Array.from(incoming), caps));
     } catch (e) {
       setError(e instanceof Error ? e.message : t("Failed to read attachments"));
     } finally {
@@ -112,12 +133,28 @@ export const Composer = memo(function Composer({
       const attachments = files.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
       if (await onSend(draft.trim(), attachments.length ? attachments : undefined)) {
         onDraftChange("");
-        setFiles([]);
+        updateFiles([]);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : t("Failed to send"));
     } finally {
       setSending(false);
+    }
+  };
+
+  const resume = async () => {
+    if (continuing || sending || reading) return;
+    setContinuing(true);
+    setError("");
+    try {
+      if (await onContinue(draft.trim() || undefined)) {
+        if (draft) onDraftChange("");
+        updateFiles([]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("Failed to send"));
+    } finally {
+      setContinuing(false);
     }
   };
 
@@ -137,17 +174,42 @@ export const Composer = memo(function Composer({
           {files.length > 0 && (
             <>
               <div className="composer-files">
-                {files.map(({ name, size }, index) => (
-                  <button type="button" key={index} data-tooltip={t("Remove {name}", { name })} aria-label={t("Remove {name}", { name })}
-                    disabled={reading || sending}
-                    onClick={() => {
-                      setFiles(files.filter((_, i) => i !== index));
-                      setError("");
-                    }}>
-                    <Paperclip size={12} /><span>{name}</span>
-                    <small>{Math.ceil(size / 1024)} KiB</small><X size={12} />
-                  </button>
-                ))}
+                {files.map(({ name, size, mimeType, data }, index) => {
+                  const remove = () => {
+                    updateFiles(files.filter((_, i) => i !== index));
+                    setError("");
+                  };
+                  if (isImageAttachment({ mimeType })) {
+                    return (
+                      <button
+                        type="button"
+                        key={index}
+                        className="composer-file-thumb"
+                        data-tooltip={t("Remove {name}", { name })}
+                        aria-label={t("Remove {name}", { name })}
+                        disabled={reading || sending}
+                        onClick={remove}
+                      >
+                        <img
+                          src={`data:${mimeType};base64,${data}`}
+                          alt={name}
+                          draggable={false}
+                        />
+                        <span className="composer-file-remove" aria-hidden="true">
+                          <X size={11} />
+                        </span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <button type="button" key={index} data-tooltip={t("Remove {name}", { name })} aria-label={t("Remove {name}", { name })}
+                      disabled={reading || sending}
+                      onClick={remove}>
+                      <Paperclip size={12} /><span>{name}</span>
+                      <small>{Math.ceil(size / 1024)} KiB</small><X size={12} />
+                    </button>
+                  );
+                })}
               </div>
               <div className="composer-hint">
                 {t("Attachments will be sent to {target}", { target: conversation.hostName || harnessName })}
@@ -243,6 +305,21 @@ export const Composer = memo(function Composer({
               >
                 <Square size={13} fill="currentColor" />
               </button>
+            ) : showContinue ? (
+              <button
+                type="button"
+                className="composer-send continue"
+                onClick={() => void resume()}
+                disabled={continuing || sending || reading || busy}
+                data-tooltip={t("Continue conversation")}
+                aria-label={t("Continue conversation")}
+              >
+                {continuing ? (
+                  <Loader2 size={14} className="spin" />
+                ) : (
+                  <Play size={14} fill="currentColor" />
+                )}
+              </button>
             ) : (
               <button
                 type="button"
@@ -264,14 +341,17 @@ export const Composer = memo(function Composer({
   previous.api === next.api &&
   previous.disabled === next.disabled &&
   previous.draft === next.draft &&
+  previous.canContinue === next.canContinue &&
   previous.connected === next.connected &&
   previous.blockedReason === next.blockedReason &&
   previous.onDraftChange === next.onDraftChange &&
   previous.onSend === next.onSend &&
+  previous.onContinue === next.onContinue &&
   previous.onCancel === next.onCancel &&
   previous.onSetOption === next.onSetOption &&
   previous.conversation.status === next.conversation.status &&
   previous.conversation.cancelling === next.conversation.cancelling &&
+  previous.conversation.interrupted === next.conversation.interrupted &&
   previous.conversation.harnessLabel === next.conversation.harnessLabel &&
   previous.conversation.harnessKind === next.conversation.harnessKind &&
   previous.conversation.hostSessionActive === next.conversation.hostSessionActive &&

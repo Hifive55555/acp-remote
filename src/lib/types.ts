@@ -144,8 +144,19 @@ export type PlanBlock = {
 
 export type TextBlock = { type: "text"; text: string };
 export type ThoughtBlock = { type: "thought"; text: string };
+/** An image the assistant included in its reply (inline base64). */
+export type ImageBlock = {
+  type: "image";
+  mimeType: string;
+  name?: string;
+  /** Inline base64 for imported histories without a stored attachment. */
+  data?: string;
+  /** Stored attachment id for images received from a Harness reply. */
+  attachmentId?: string;
+  size?: number;
+};
 
-export type Block = TextBlock | ThoughtBlock | ToolBlock | PlanBlock;
+export type Block = TextBlock | ThoughtBlock | ImageBlock | ToolBlock | PlanBlock;
 
 /** Lightweight metadata for a file attached to a sent user message. */
 export type MessageAttachment = {
@@ -272,6 +283,12 @@ export type Conversation = {
   nativeSessionId: string | null;
   agentInfo: { name?: string; version?: string } | null;
   configOptions: ConfigOption[];
+  /** A background turn finished and the user has not viewed this conversation yet. */
+  unread?: boolean;
+  /** Pinned conversations stay at the top of their workspace list. */
+  pinned?: boolean;
+  /** The last turn was interrupted by an error or lost connection and can be continued. */
+  interrupted?: boolean;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;
@@ -394,6 +411,15 @@ export type PeerSettings = {
   name: string;
 };
 
+export type NetworkProxyMode = "system" | "manual" | "direct";
+
+export type NetworkProxySettings = {
+  mode: NetworkProxyMode;
+  url: string;
+};
+
+export const DEFAULT_NETWORK_PROXY: NetworkProxySettings = { mode: "system", url: "" };
+
 export const EMPTY_PEER_SETTINGS: PeerSettings = {
   enabled: false,
   discoverable: false,
@@ -416,6 +442,7 @@ export type AppSnapshot = {
   sharedConversations: SharedConversation[];
   pendingPeerPairings: PendingPeerPairing[];
   peerSettings: PeerSettings;
+  networkProxy: NetworkProxySettings;
   plugins?: PluginInfo[];
 };
 
@@ -476,6 +503,10 @@ export type PluginInfo = {
   dir: string;
   apiVersion: number | null;
   permissions: string[];
+  /** Curated discovery category declared by the plugin manifest, if any. */
+  category?: PluginCategory;
+  /** Discovery tags declared by the plugin manifest. */
+  tags?: string[];
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
@@ -865,5 +896,6 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   sharedConversations: [],
   pendingPeerPairings: [],
   peerSettings: EMPTY_PEER_SETTINGS,
+  networkProxy: DEFAULT_NETWORK_PROXY,
   plugins: [],
 };

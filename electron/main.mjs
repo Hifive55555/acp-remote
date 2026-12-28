@@ -1,3 +1,4 @@
+import {gateway,disconnectGateway} from "../gateway/native.mjs";
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from "electron";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ import {
   isAllowedNavigation,
   isHttpUrl,
 } from "./lib/security-policy.mjs";
-import { resolveLocale } from "./lib/locale.mjs";
+import { matchLocale, resolveLocale } from "./lib/locale.mjs";
 import { setLocale, t } from "./lib/i18n.mjs";
 import {
   validateProfile,
@@ -26,6 +27,8 @@ import {
   validateQuestionPayload,
   validateSetOptionPayload,
   validateRenamePayload,
+  validateSetPinnedPayload,
+  validateContinuePayload,
   validateOpenExternalUrl,
   validatePeerPairPayload,
   validateConfirmPairPayload,
@@ -41,6 +44,7 @@ import {
   validateWorkspaceReadPayload,
   validateMessageAttachmentPayload,
   validateDraftPayload,
+  validateNetworkProxySettings,
 } from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -269,6 +273,17 @@ function registerIpc() {
   };
 
   handle("app:state", () => controller.getRendererSnapshot());
+  handle("app:setLocale", async (locale) => {
+    const next = matchLocale(locale);
+    if (!next) return { ok: false, error: t("Unsupported interface language") };
+    appLocale = next;
+    setLocale(next);
+    process.env.ACP_REMOTE_LOCALE = next;
+    return controller.setLocale(next);
+  });
+  handle("app:setNetworkProxy", (settings) =>
+    controller.setNetworkProxy(validateNetworkProxySettings(settings)),
+  );
   handle("drafts:get", () => {
     if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     return { ok: true, drafts: draftStore.snapshot() };
@@ -339,6 +354,17 @@ function registerIpc() {
   handle("conversation:setOption", (payload) => {
     const { conversationId, configId, value } = validateSetOptionPayload(payload);
     return controller.setOption(conversationId, configId, value);
+  });
+  handle("conversation:markRead", (conversationId) =>
+    controller.markConversationRead(validateId(conversationId, t("conversation ID"))),
+  );
+  handle("conversation:setPinned", (payload) => {
+    const { conversationId, pinned } = validateSetPinnedPayload(payload);
+    return controller.setConversationPinned(conversationId, pinned);
+  });
+  handle("conversation:continue", (payload) => {
+    const { conversationId, text } = validateContinuePayload(payload);
+    return controller.continueConversation(conversationId, text);
   });
   handle("conversation:delete", (conversationId) =>
     controller.deleteConversation(validateId(conversationId, t("conversation ID"))),
@@ -430,6 +456,7 @@ function registerIpc() {
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: t("Update service unavailable") });
   handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: t("Update service unavailable") });
   handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: t("Update service unavailable") });
+  handle("peer:gateway", (options) => gateway(controller,options));
   handle("peer:scan", () => controller.scanPeers());
   handle("peer:beginPair", (input) =>
     controller.beginPeerPair(validatePeerPairPayload(input)),
@@ -595,6 +622,7 @@ if (!hasSingleInstanceLock) {
     // lives in the project's host/ directory.
     controller = new Controller({
       statePath: join(stateDir(), "state.json"),
+      officialPluginsDir: !app.isPackaged && (process.env.ACP_LOOPBACK_PREVIEW === "1" || process.env.ACP_WINDOW_TEST === "1") ? join(projectRoot, ".local", "client-plugins") : undefined,
       hostScriptPath: app.isPackaged
         ? join(process.resourcesPath, "host", "host.mjs")
         : join(projectRoot, "host", "host.mjs"),
@@ -616,6 +644,10 @@ if (!hasSingleInstanceLock) {
       mainWindow.webContents.send("conversation-message", event);
     });
     controller.load();
+    if (process.env.ACP_LOOPBACK_PREVIEW === "1") {
+      const { serve } = await import("../gateway/local.mjs");
+      console.log("Local preview", await serve(controller, stateDir()));
+    }
     Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
     await createUpdaterManager();
     registerIpc();
@@ -627,6 +659,7 @@ if (!hasSingleInstanceLock) {
   });
 
   app.on("before-quit", () => {
+    disconnectGateway();
     try {
       controller?.dispose();
     } catch {

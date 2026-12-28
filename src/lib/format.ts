@@ -200,12 +200,24 @@ function sortWorkspaceGroups<T extends { key: string; conversations: Conversatio
 ): T[] {
   const ranked = Array.from(groups.values(), (group) => {
     group.conversations.sort(
-      (a, b) => conversationActivityAt(b) - conversationActivityAt(a) || compareStableKeys(a.id, b.id),
+      (a, b) =>
+        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+        conversationActivityAt(b) - conversationActivityAt(a) ||
+        compareStableKeys(a.id, b.id),
     );
-    return { group, activityAt: workspaceActivityAt(group.conversations) };
+    return {
+      group,
+      pinned: group.conversations.some((conv) => Boolean(conv.pinned)),
+      activityAt: workspaceActivityAt(group.conversations),
+    };
   });
   return ranked
-    .sort((a, b) => b.activityAt - a.activityAt || compareStableKeys(a.group.key, b.group.key))
+    .sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        b.activityAt - a.activityAt ||
+        compareStableKeys(a.group.key, b.group.key),
+    )
     .map(({ group }) => group);
 }
 
@@ -255,16 +267,20 @@ export function groupConversationsByWorkspace(
  * case-insensitive and every whitespace-separated term must appear in the
  * title, workspace path/name, host, or Harness label.
  */
-export function filterConversationsByQuery(
-  conversations: Conversation[],
+export function filterConversationsByQuery<T extends Conversation & { shared?: SharedConversation["shared"] }>(
+  conversations: T[],
   query: string,
-): Conversation[] {
+): T[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return conversations;
   return conversations.filter((conv) => {
     const workspacePath = conv.local ? conv.workspaceLocal || "" : filesPathOf(conv);
+    const shared = conv.shared;
     const haystack = [
       conv.title,
+      shared?.peerName,
+      shared?.workspaceName,
+      shared?.workspacePath,
       workspacePath,
       baseName(workspacePath),
       conv.hostName,

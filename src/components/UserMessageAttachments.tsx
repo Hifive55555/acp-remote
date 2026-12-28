@@ -17,7 +17,7 @@ const MAX_PREVIEW_CACHE = 40;
 /** Conversation+attachment -> pending preview read, shared by repeated thumbnail mounts. */
 const previewCache = new Map<string, Promise<WorkspaceFilePreview>>();
 
-function loadAttachmentPreview(
+export function loadAttachmentPreview(
   api: AcpRemoteBridge,
   conversationId: string,
   attachmentId: string,

@@ -4,6 +4,7 @@ import Root from "./Root";
 import { TooltipLayer } from "./components/TooltipLayer";
 import { getLocale } from "./lib/i18n";
 import "./styles.css";
+import "./mobile.css";
 
 document.documentElement.lang = getLocale();
 

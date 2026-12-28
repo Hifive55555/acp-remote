@@ -94,7 +94,11 @@ const MessageRow = memo(
     return (
       <div className="msg assistant">
         <div className="msg-body">
-          <BlockList blocks={message.blocks || []} />
+          <BlockList
+            blocks={message.blocks || []}
+            api={api}
+            conversationId={conversationId}
+          />
         </div>
       </div>
     );
@@ -126,7 +130,11 @@ function newestMessageSignature(messages: Message[]): string {
       : 0;
   const toolStatus = lastBlock?.type === "tool" ? lastBlock.status : "";
   const planEntries = lastBlock?.type === "plan" ? lastBlock.entries.length : 0;
-  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}`;
+  const imageLength =
+    lastBlock?.type === "image"
+      ? (lastBlock.attachmentId?.length ?? 0) + (lastBlock.data?.length ?? 0)
+      : 0;
+  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}:${imageLength}`;
 }
 
 function StatusPill({
@@ -201,6 +209,7 @@ export function ConversationView({
   connection,
   connections,
   onSend,
+  onContinue,
   onCancel,
   onReplyPermission,
   onReplyQuestion,
@@ -220,6 +229,7 @@ export function ConversationView({
   connections: Connection[];
   api: AcpRemoteBridge;
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
+  onContinue: (text?: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onReplyQuestion: (
@@ -269,8 +279,8 @@ export function ConversationView({
   // The App passes fresh inline callbacks every snapshot. The composer is
   // memoized, so its handlers must stay referentially stable and read the
   // latest props through this ref instead.
-  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast, onOpenAttachment });
-  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast, onOpenAttachment };
+  const latestCallbacks = useRef({ onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment });
+  latestCallbacks.current = { onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment };
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -294,6 +304,14 @@ export function ConversationView({
   );
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
+  const canContinue =
+    !shared &&
+    !running &&
+    !busy &&
+    (Boolean(conversation.interrupted) ||
+      conversation.status === "disconnected" ||
+      conversation.status === "error" ||
+      !connected);
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
   const sharedReadOnly = Boolean(shared && (shared.readOnly || shared.mode === "read"));
@@ -459,6 +477,15 @@ export function ConversationView({
     const result = await latestCallbacks.current.onSend(text, attachments);
     if (!result.ok) {
       latestCallbacks.current.onToast(result.error || t("Failed to send"), true);
+      return false;
+    }
+    return true;
+  }, []);
+
+  const handleContinue = useCallback(async (text?: string): Promise<boolean> => {
+    const result = await latestCallbacks.current.onContinue(text);
+    if (!result.ok) {
+      latestCallbacks.current.onToast(result.error || t("Failed to continue"), true);
       return false;
     }
     return true;
@@ -797,6 +824,8 @@ export function ConversationView({
           draft={draft}
           onDraftChange={handleDraftChange}
           onSend={handleSend}
+          onContinue={handleContinue}
+          canContinue={canContinue}
           onCancel={handleCancel}
           onSetOption={handleSetOption}
           connected={connected}

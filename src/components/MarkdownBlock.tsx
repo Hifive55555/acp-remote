@@ -4,15 +4,22 @@ import remarkGfm from "remark-gfm";
 
 /** Handler for relative Markdown links; provided by the surrounding view. */
 export const MarkdownFileLinkContext = createContext<((href: string) => void) | null>(null);
+/** Resolves a Markdown link to a workspace-relative file path, when it is one. */
+export const MarkdownFileLinkTargetContext = createContext<
+  ((href: string) => string | null) | null
+>(null);
 
 const PROTOCOL_LINK = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
 
 function MarkdownAnchor({ href, children }: { href?: string; children?: ReactNode }) {
   const openFile = useContext(MarkdownFileLinkContext);
+  const resolveFileTarget = useContext(MarkdownFileLinkTargetContext);
+  const fileTarget = href && resolveFileTarget ? resolveFileTarget(href) : null;
   return (
     <a
       href={href}
+      data-workspace-file={fileTarget ?? undefined}
       onClick={(event) => {
         event.preventDefault();
         if (!href) return;
@@ -75,19 +82,32 @@ export const MarkdownBlock = memo(
   function MarkdownBlock({
     text,
     onOpenFile,
+    resolveFileLink,
   }: {
     text: string;
     onOpenFile?: (href: string) => void;
+    /** Resolve a Markdown link to a workspace-relative file path for link actions. */
+    resolveFileLink?: (href: string) => string | null;
   }) {
-    const content = <div className="markdown">{renderMarkdown(text)}</div>;
-    if (!onOpenFile) return content;
-    return (
-      <MarkdownFileLinkContext.Provider value={onOpenFile}>
-        {content}
-      </MarkdownFileLinkContext.Provider>
-    );
+    let content = <div className="markdown">{renderMarkdown(text)}</div>;
+    if (onOpenFile) {
+      content = (
+        <MarkdownFileLinkContext.Provider value={onOpenFile}>
+          {content}
+        </MarkdownFileLinkContext.Provider>
+      );
+    }
+    if (resolveFileLink) {
+      content = (
+        <MarkdownFileLinkTargetContext.Provider value={resolveFileLink}>
+          {content}
+        </MarkdownFileLinkTargetContext.Provider>
+      );
+    }
+    return content;
   },
   (previous, next) =>
     previous.text === next.text &&
-    previous.onOpenFile === next.onOpenFile,
+    previous.onOpenFile === next.onOpenFile &&
+    previous.resolveFileLink === next.resolveFileLink,
 );

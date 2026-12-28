@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeMarketIndex } from "../electron/lib/plugin-market.mjs";
@@ -125,4 +125,47 @@ test("plugin market metadata: listPluginMarket passes normalized metadata throug
   assert.equal(listed.plugins.length, 1);
   assert.equal(listed.plugins[0].category, "integrations");
   assert.deepEqual(listed.plugins[0].tags, ["gateway", "multi model"]);
+});
+
+test("plugin manager exposes manifest category and tags on installed plugins", () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-installed-metadata-"));
+  const pluginDir = join(stateDir, "plugins", "test.theme");
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(
+    join(pluginDir, "plugin.json"),
+    JSON.stringify({
+      id: "test.theme",
+      name: "Test Theme",
+      version: "1.0.0",
+      description: "A test theme",
+      apiVersion: 1,
+      main: "index.mjs",
+      category: "appearance",
+      tags: ["#Festival", "Dark"],
+    }),
+  );
+  writeFileSync(join(pluginDir, "index.mjs"), "export default function activate() {}\n");
+
+  const localDir = join(stateDir, "plugins", "test.local");
+  mkdirSync(localDir, { recursive: true });
+  writeFileSync(
+    join(localDir, "plugin.json"),
+    JSON.stringify({
+      id: "test.local",
+      name: "Test Local",
+      version: "0.1.0",
+      apiVersion: 1,
+      main: "index.mjs",
+    }),
+  );
+  writeFileSync(join(localDir, "index.mjs"), "export default function activate() {}\n");
+
+  const manager = new PluginManager({ stateDir, appVersion: "0.1.0-beta.6" });
+  manager.scan();
+  const listed = new Map(manager.list().map((plugin) => [plugin.id, plugin]));
+  assert.equal(listed.get("test.theme").category, "appearance");
+  assert.deepEqual(listed.get("test.theme").tags, ["festival", "dark"]);
+  assert.equal(listed.get("test.local").category, undefined);
+  assert.deepEqual(listed.get("test.local").tags, []);
+  manager.dispose();
 });

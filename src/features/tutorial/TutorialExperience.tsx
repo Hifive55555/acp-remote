@@ -35,7 +35,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
   const [index, setIndex] = useState(0);
   const guide = run === "library" ? null : guides[run];
   const step = guide?.steps[index];
-  const selector = step?.selector ?? "[data-guide=library]";
+  const selector = step?.selector ?? "[data-guide=settings]";
   const [target, setTarget] = useState<HTMLElement>();
   const cardRef = useRef<HTMLDivElement>(null);
 

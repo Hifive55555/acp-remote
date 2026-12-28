@@ -4,7 +4,7 @@ import { mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
+import { connectionHarnessRoot, MOCK_HARNESS_PLUGIN_ID, startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
@@ -280,11 +280,13 @@ test("a conversation whose harness disappeared from its server is blocked with a
   });
   assert.equal(created.ok, true, created.error);
 
-  // Removing the Host's synced plugin-Harness registry makes the mock Harness
-  // disappear on its next discovery (there are no built-in Harnesses anymore).
-  unlinkSync(join(sshd.home, ".acp-remote", "plugin-harnesses.json"));
+  // Accidental deletion is repaired, but explicit removal must still block.
+  unlinkSync(join(connectionHarnessRoot(sshd.home), "plugin-harnesses.json"));
   const refreshed = await controller.refreshHarnesses();
   assert.equal(refreshed.ok, true, refreshed.error);
+  assert.ok(controller.getSnapshot().connection.info.harnesses.some(h => h.id === "mock"));
+  const disabled = await controller.setPluginEnabled(MOCK_HARNESS_PLUGIN_ID, false);
+  assert.equal(disabled.ok, true, disabled.error);
 
   const conv = controller.getSnapshot().conversations.find((c) => c.id === created.id);
   assert.match(conv.blockedReason || "", /Harness/);

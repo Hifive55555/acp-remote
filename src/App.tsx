@@ -1,3 +1,4 @@
+import { MobileTopBar } from "./components/MobileTopBar";
 import { offerIntro, useTutorialRun } from "./features/tutorial/store";
 import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,12 +13,16 @@ import type {
   MessageAttachment,
   ServerProfile,
 } from "./lib/types";
-import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
+import { DEFAULT_NETWORK_PROXY, EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
-import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
+import {
+  MarkdownFileLinkContext,
+  MarkdownFileLinkTargetContext,
+} from "./components/MarkdownBlock";
 import { PetOverlay } from "./components/PetOverlay";
+import { LinkContextMenu } from "./components/LinkContextMenu";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
@@ -115,6 +120,7 @@ function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
     discoveredPeers: state.discoveredPeers ?? [],
     pendingPeerPairings: state.pendingPeerPairings ?? [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, ...(state.peerSettings || {}) },
+    networkProxy: { ...DEFAULT_NETWORK_PROXY, ...(state.networkProxy || {}) },
     plugins: state.plugins ?? [],
   };
 }
@@ -125,6 +131,23 @@ function initialTheme(): "light" | "dark" {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+/**
+ * Width of the actual CSS layout viewport. Window.innerWidth can disagree with
+ * the rendered width in Android WebView when the soft keyboard opens, which
+ * used to flip the mobile layout back to the docked desktop layout.
+ */
+function measureViewportWidth(): number {
+  const root = document.getElementById("root");
+  const rootWidth = root?.getBoundingClientRect().width;
+  if (rootWidth && Number.isFinite(rootWidth) && rootWidth > 0) {
+    return Math.round(rootWidth);
+  }
+  const docWidth = document.documentElement?.clientWidth;
+  if (docWidth && Number.isFinite(docWidth) && docWidth > 0) {
+    return Math.round(docWidth);
+  }
+  return Math.round(window.innerWidth);
+}
 const TutorialExperience = lazy(() => import("./features/tutorial/TutorialExperience"));
 
 export default function App({
@@ -173,7 +196,12 @@ function AppContent({
   preview?: {id: string} | null;
   demo: boolean;
 }) {
-  useLocale();
+  const locale = useLocale();
+  // Keep the main process, plugin host, and existing menus on the same
+  // language as the renderer (the preference is stored in localStorage).
+  useEffect(() => {
+    void api.setLocale(locale).catch(() => {});
+  }, [api, locale]);
   const tutorial = useTutorialRun();
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
@@ -232,7 +260,7 @@ function AppContent({
     const saved = Number(localStorage.getItem("acp-remote-preview-width"));
     return Number.isFinite(saved) && saved > 0 ? saved : PREVIEW_DEFAULT_WIDTH;
   });
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [viewportWidth, setViewportWidth] = useState(measureViewportWidth);
   const [fullscreenSidebar, setFullscreenSidebar] = useState<FullscreenSidebar>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const previousFullscreenSidebar = useRef<FullscreenSidebar>(null);
@@ -456,21 +484,23 @@ function AppContent({
 
   useEffect(() => {
     const updateViewport = () => {
-      const width = window.innerWidth;
+      const width = measureViewportWidth();
       setViewportWidth(width);
       if (width >= SIDEBAR_FULLSCREEN_BREAKPOINT) setFullscreenSidebar(null);
     };
     updateViewport();
     window.addEventListener("resize", updateViewport);
     window.visualViewport?.addEventListener("resize", updateViewport);
+    window.addEventListener("orientationchange", updateViewport);
     // Browser zoom (Ctrl+= in Electron) changes the CSS viewport without
     // always emitting a window resize; observing the root catches both.
     const observer =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateViewport);
-    observer?.observe(document.documentElement);
+    observer?.observe(document.getElementById("root") ?? document.documentElement);
     return () => {
       window.removeEventListener("resize", updateViewport);
       window.visualViewport?.removeEventListener("resize", updateViewport);
+      window.removeEventListener("orientationchange", updateViewport);
       observer?.disconnect();
     };
   }, []);
@@ -575,6 +605,11 @@ function AppContent({
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  const selectedUnreadId = selectedMeta?.unread ? selectedMeta.id : null;
+  useEffect(() => {
+    if (!loaded || !selectedUnreadId) return;
+    void api.markConversationRead(selectedUnreadId).catch(() => {});
+  }, [api, loaded, selectedUnreadId]);
   const previewRequested = previewOpen || fullscreenSidebar === "right";
   useEffect(() => {
     if (previewRequested && effectiveSelectedId) setPreviewMountedId(effectiveSelectedId);
@@ -598,6 +633,11 @@ function AppContent({
   )?.shared?.workspacePath;
   const selectedWorkspaceRoot =
     sharedWorkspacePath ?? (selectedMeta ? filesPathOf(selectedMeta) : "");
+  const canRevealWorkspaceFile = Boolean(
+    selectedMeta &&
+      !("shared" in selectedMeta) &&
+      (selectedMeta.local || selectedMeta.filesSide !== "B"),
+  );
   const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
 
   // A file request belongs to the conversation that produced it.
@@ -836,6 +876,14 @@ function AppContent({
     [api, showToast],
   );
 
+  const pinConversation = useCallback(
+    async (id: string, pinned: boolean) => {
+      const result = await api.setConversationPinned(id, pinned);
+      if (!result.ok) showToast(result.error || t("Operation failed"), true);
+    },
+    [api, showToast],
+  );
+
   const reconnect = useCallback((profileId: string) => {
     const profile = snapshot.profiles.find((p) => p.id === profileId);
     if (profile) void connectProfile(profile);
@@ -884,6 +932,21 @@ function AppContent({
     [viewportWidth, leftOpen, previewOpen, effectiveSelectedId, rightWidth, sidebarFocus, fullscreenSidebar],
   );
   const activeSidebar = layout.fullscreenSidebar;
+  useEffect(() => {
+    // Resolve theme tokens (including OKLCH plugin colors) to sRGB for Android.
+    const bars = (window as Window & { acpBars?: { setColor: (rgb: number) => void } }).acpBars;
+    if (!bars) return;
+    const surface = shellRef.current?.querySelector(activeSidebar === "left" ? ".sidebar" : ".main");
+    if (!surface) return;
+    const pixel = document.createElement("canvas");
+    pixel.width = pixel.height = 1;
+    const ctx = pixel.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = getComputedStyle(surface).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = ctx.getImageData(0, 0, 1, 1).data;
+    bars.setColor((red << 16) | (green << 8) | blue);
+  }, [theme, colorThemeSignature, activeSidebar, loaded]);
 
   useEffect(() => {
     if (fullscreenSidebar === "right" && !effectiveSelectedId) setFullscreenSidebar(null);
@@ -902,8 +965,8 @@ function AppContent({
       ? ".sidebar-collapse-btn"
       : activeSidebar === "right"
         ? ".preview-shell"
-        : previous === "left" ? ".sidebar-expand-btn" : ".preview-toggle-btn";
-    (shell?.querySelector<HTMLElement>(selector) ?? shell?.querySelector("main"))?.focus();
+        : previous === "left" ? ".mobile-menu-btn" : ".mobile-preview-btn";
+    (shell?.querySelector<HTMLElement>(selector) ?? shell?.querySelector("main"))?.focus({ preventScroll: true });
   }, [activeSidebar, layout.narrow]);
 
   useEffect(() => {
@@ -968,9 +1031,14 @@ function AppContent({
     setPreviewAttachmentRequest(null);
   }, []);
 
+  const resolveWorkspaceLinkTarget = useCallback(
+    (href: string) => resolveWorkspaceLink("", href, selectedWorkspaceRoot),
+    [selectedWorkspaceRoot],
+  );
+
   const openWorkspaceLink = useCallback(
     (href: string) => {
-      const target = resolveWorkspaceLink("", href, selectedWorkspaceRoot);
+      const target = resolveWorkspaceLinkTarget(href);
       if (!target) {
         showToast(
           t("Cannot open this link: the file must be inside the current workspace."),
@@ -996,7 +1064,26 @@ function AppContent({
         setPreviewOpen(true);
       }
     },
-    [effectiveSelectedId, layout.narrow, layout.rightAvailable, selectedWorkspaceRoot, showToast],
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, resolveWorkspaceLinkTarget, showToast],
+  );
+
+  const revealWorkspaceLink = useCallback(
+    async (targetPath: string) => {
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      try {
+        const result = await api.revealWorkspaceFile(conversationId, targetPath);
+        if (!result.ok) {
+          showToast(result.error || t("Failed to show file in folder"), true);
+        }
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : String(error),
+          true,
+        );
+      }
+    },
+    [api, effectiveSelectedId, showToast],
   );
 
   const openAttachment = useCallback(
@@ -1044,6 +1131,7 @@ function AppContent({
 
   return (
     <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
+      <MarkdownFileLinkTargetContext.Provider value={resolveWorkspaceLinkTarget}>
       <div
         ref={shellRef}
         className={`app-shell${layout.narrow ? " narrow" : ""}${activeSidebar ? ` show-${activeSidebar}` : ""}`}
@@ -1072,6 +1160,7 @@ function AppContent({
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
+        onPin={(id, pinned) => void pinConversation(id, pinned)}
         onReconnect={(profileId) => void reconnect(profileId)}
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
@@ -1092,6 +1181,7 @@ function AppContent({
       />
 
       <main className="main" id="main-content" tabIndex={-1} inert={activeSidebar !== null}>
+        {layout.narrow && <MobileTopBar title={selected?.title || "ACP Remote"} hasConversation={Boolean(selected)} canNewConversation={!busy} sidebarOpen={activeSidebar==="left"} previewAvailable={layout.rightAvailable} previewOpen={layout.rightVisible} onOpenSidebar={toggleLeftSidebar} onNewConversation={()=>openNewConversation(null,null,null)} onTogglePreview={togglePreview} onShare={()=>openSettings("peers")} />}
         {selected ? (
           selectedMessagesLoaded ? (
             <ConversationView
@@ -1101,6 +1191,7 @@ function AppContent({
               connections={snapshot.connections}
               api={api}
               onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
+              onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>
@@ -1269,6 +1360,13 @@ function AppContent({
       ) : null}
       </div>
       <PetOverlay snapshot={snapshot} api={api} />
+      <LinkContextMenu
+        onToast={showToast}
+        onRevealFile={revealWorkspaceLink}
+        revealDisabled={!canRevealWorkspaceFile}
+        revealDisabledReason={t("Files in this workspace are not on this computer.")}
+      />
+      </MarkdownFileLinkTargetContext.Provider>
     </MarkdownFileLinkContext.Provider>
   );
 }

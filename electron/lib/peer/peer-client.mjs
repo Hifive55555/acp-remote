@@ -79,7 +79,7 @@ export class PeerConnection extends EventEmitter {
     if (!peer) throw new PeerError("ENOTRUSTED", t("This computer is not paired yet. Pair first."));
     const identity = this.store.identity;
     await new Promise((resolve, reject) => {
-      const socket = netConnect({ host: this.address, port: this.port });
+      const socket = dial(this.store, this.address, this.port);
       this.socket = socket;
       socket.setEncoding("utf8");
       socket.setNoDelay?.(true);
@@ -432,7 +432,7 @@ export class PeerClient extends EventEmitter {
     const identity = this.store.identity;
     const eph = generateEphemeral();
     const pairingId = randomUUID();
-    const socket = netConnect({ host, port: tcpPort });
+    const socket = dial(this.store, host, tcpPort);
     socket.setEncoding("utf8");
     socket.setNoDelay?.(true);
     socket.setTimeout(Math.max(timeoutMs * 2, PAIR_TIMEOUT_MS));
@@ -732,6 +732,10 @@ export class PeerClient extends EventEmitter {
       return existing;
     }
     const target = dialTarget(peer, fallbackPort);
+    if (this.store.gateway?.nodes.some(n => n.id === peerId && n.enabled)) {
+      target.address = peerId + ".acp.invalid";
+      target.port = 45872;
+    }
     if (!target.address) {
       throw new PeerError(
         "ENOENT",
@@ -859,4 +863,10 @@ function listenForRecord(challengeListen, dialedPort) {
   const listen = normalizeListen(challengeListen);
   if (listen && listen.enabled) return listen;
   return { enabled: true, port: Number(dialedPort) || 0 };
+}
+
+function dial(store, host, port) {
+  if (!host.endsWith(".acp.invalid")) return netConnect({ host, port });
+  if (!store.gateway) throw new PeerError("EOFFLINE", "请先连接共享网关");
+  return store.gateway.dial(host.split(".")[0]);
 }

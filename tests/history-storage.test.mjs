@@ -445,6 +445,37 @@ test("history: tool payloads in updates, events, permissions and logs are bounde
   assert.match(hostUpdate.content[0].text, /已截断/);
   const unchanged = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } };
   assert.equal(sanitizeUpdateForClient(unchanged), unchanged, "non-tool updates are passed through");
+  const imageData = Buffer.from("tiny-reply-image").toString("base64");
+  const imageUpdate = {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "image", mimeType: "image/png", data: imageData },
+  };
+  const hostImage = sanitizeUpdateForClient(imageUpdate);
+  assert.equal(hostImage.content.type, "image");
+  assert.equal(hostImage.content.mimeType, "image/png");
+  assert.equal(hostImage.content.data, imageData);
+  const displayImage = sanitizeDisplayUpdate(imageUpdate);
+  assert.equal(displayImage.content.type, "image");
+  assert.equal(displayImage.content.data, imageData);
+  const resourceImage = sanitizeDisplayUpdate({
+    sessionUpdate: "agent_message_chunk",
+    content: {
+      type: "resource",
+      resource: { uri: "http://example.invalid/image.png", mimeType: "image/png", blob: imageData },
+    },
+  });
+  assert.equal(resourceImage.content.type, "image");
+  assert.equal(resourceImage.content.data, imageData);
+  const invalidHostImage = sanitizeUpdateForClient({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "image", mimeType: "image/svg+xml", data: imageData },
+  });
+  assert.deepEqual(invalidHostImage.content, { type: "text", text: "" });
+  const invalidDisplayImage = sanitizeDisplayUpdate({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "image", mimeType: "image/png", data: "not-base64" },
+  });
+  assert.deepEqual(invalidDisplayImage.content, { type: "text", text: "" });
   assert.ok(
     Buffer.byteLength(JSON.stringify(sanitizeUpdateForClient({ sessionUpdate: "tool_call", rawInput: "u".repeat(50_000) }))) < 20_000,
   );

@@ -45,7 +45,7 @@ pnpm dev
 - 应用状态（`state.json`、`conversations/`）默认在 Electron 的 userData 目录，Windows 上通常是 `%APPDATA%\ACP Remote`；可用环境变量 `ACP_REMOTE_STATE_DIR` 覆盖。
 - Host 自身的配置目录在 `%USERPROFILE%\.acp-remote\`（即 `C:\Users\<用户名>\.acp-remote\`）：
   - `env`：可选，`KEY=VALUE` 每行一个，例如 `DEEPSEEK_API_KEY=sk-...`；支持 `#` 注释和引号；只有进程环境里没有该变量时才生效；Host 启动时读取一次。
-  - `plugin-harnesses/`、`plugin-harnesses.json`：由 `harness.sync` 独占管理，部署插件贡献的 Harness 与适配器文件；不是用户配置入口（Host 不再读取 `harnesses.json`，也没有内置 Harness）。
+  - `harness-connections/host-<随机串>/` 下的 `plugin-harnesses/` 和 `plugin-harnesses.json`：由 `harness.sync` 独占管理，部署插件贡献的 Harness 与适配器文件；不是用户配置入口（Host 不再读取 `harnesses.json`，也没有内置 Harness）。
   - `patches/only-a.yml`、`workspaces/`：由 Host 在用到时自动创建。
 
 ### 2.3 本机模式要装什么

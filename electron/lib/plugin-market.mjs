@@ -14,6 +14,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { t } from "./i18n.mjs";
+import { normalizeLocalizedFields } from "./locale.mjs";
 
 export const DEFAULT_PLUGIN_MARKET_URL = "https://extension.hi55555.cn/index.json";
 
@@ -50,7 +51,7 @@ function normalizePublisher(value) {
   return { id: id || null, name: name || null, url: url || null };
 }
 
-function normalizeCategory(value, id) {
+export function normalizePluginCategory(value, id) {
   if (typeof value !== "string") return { category: "other", warning: null };
   const normalized = value.trim();
   if (!normalized) return { category: "other", warning: null };
@@ -61,7 +62,7 @@ function normalizeCategory(value, id) {
   };
 }
 
-function normalizeTags(value, id) {
+export function normalizePluginTags(value, id) {
   if (!Array.isArray(value)) return { tags: [], warning: null };
   const tags = [];
   const seen = new Set();
@@ -166,8 +167,8 @@ function normalizeEntry(item, indexUrl) {
     ? item.permissions.filter((permission) => typeof permission === "string")
     : [];
   const size = Number(item.download?.size ?? item.size);
-  const category = normalizeCategory(item.category, id);
-  const tags = normalizeTags(item.tags, id);
+  const category = normalizePluginCategory(item.category, id);
+  const tags = normalizePluginTags(item.tags, id);
   const warnings = [];
   if (category.warning) warnings.push(category.warning);
   if (tags.warning) warnings.push(tags.warning);
@@ -192,6 +193,11 @@ function normalizeEntry(item, indexUrl) {
     homepage: cleanString(item.homepage, 500) || null,
     license: cleanString(item.license, 120) || null,
     changelog: cleanString(item.changelog, 10000) || null,
+    locales: normalizeLocalizedFields(item.locales, {
+      name: 160,
+      description: 2000,
+      changelog: 10000,
+    }),
     publishedAt: cleanString(item.publishedAt, 80) || null,
   };
   return { entry, warnings };

@@ -5,6 +5,7 @@
 
 import { spawn } from "node:child_process";
 import { closeSshControlMaster, isLocalProfile, sshExec, sshSpawn } from "./ssh.mjs";
+import { withNodeEnvProxy } from "./proxy-env.mjs";
 
 /** Connection to a remote server over the local OpenSSH client (system ssh). */
 export class OpenSshConnection {
@@ -67,7 +68,7 @@ export class InProcessConnection {
 
   /** Spawn a local command; under Electron run the app binary as Node. */
   spawnLocal(command = this.nodePath, args = [], { env = {} } = {}) {
-    const merged = { ...process.env, ...this.env, ...env };
+    const merged = withNodeEnvProxy({ ...process.env, ...this.env, ...env });
     if (process.versions.electron) merged.ELECTRON_RUN_AS_NODE = "1";
     return spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], env: merged });
   }

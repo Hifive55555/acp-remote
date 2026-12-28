@@ -11,3 +11,9 @@ release/
 *.p12
 .vscode/
 .idea/
+
+/ACP-Remote-test.apk
+/ACP-Remote-test.apk.idsig
+
+/ACP-Remote-Android.apk
+/ACP-Remote-Android.apk.idsig

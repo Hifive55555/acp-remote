@@ -4,6 +4,8 @@
 
 下载页面：<https://api.hi55555.cn/dl/acp-remote/>（由本机服务器镜像 GitHub Releases，见 [deploy/acp-remote-downloads](../deploy/acp-remote-downloads/README.md)）。[GitHub Releases](https://github.com/Hifive55555/acp-remote/releases) 仍保留发布记录与原始构建产物。
 
+Android 预览版也在下载页提供。APK 使用测试签名，支持 Android 8 及以上的 ARM64 和 x86_64 设备。通过共享网关连接电脑会话的步骤见 [跨网络共享](peer-gateway.md)。
+
 - **Windows x64**：`acp-remote-<版本>-win-x64-setup.exe`（NSIS 安装包）。当前没有代码签名，首次运行 SmartScreen 可能提示“未知发布者”，请先核对来源和签名。
 - **Linux x64**：`acp-remote-<版本>-linux-x86_64.AppImage`（`chmod +x` 后直接运行）或 `acp-remote-<版本>-linux-amd64.deb`（`sudo apt install ./acp-remote-<版本>-linux-amd64.deb`）。
 - 下载服务器按通道提供目录：`https://api.hi55555.cn/dl/acp-remote/stable/`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/beta/`（预发布版）。
