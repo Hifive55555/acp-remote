@@ -1,3 +1,4 @@
+import mobile from "./mobile.ts";
 import tutorial from "./tutorial.ts";
 // Chinese (Simplified) catalogue. Keys are the English source strings used by
 // `t(...)`; values are the Chinese copy. Every group lives in its own file so
@@ -23,4 +24,5 @@ export const zhCN: Record<string, string> = {
   ...peers,
   ...lib,
   ...demo,
+  ...mobile,
 };

@@ -1,0 +1,113 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src http: https:; base-uri 'none'; form-action 'none'">
+<title>ACP Link</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:680px;background:#f3f5f9;color:#172841;font:16px/1.6 sans-serif;padding:20px}header{display:flex;align-items:center;justify-content:space-between}b{letter-spacing:2px}h1{font-size:26px;margin:32px 0 14px}small,p{font-size:14px;color:#50647c}label{display:block;font-size:14px;margin-top:18px}button,input,textarea,article{font:inherit;border:0;border-radius:14px;padding:14px;background:white;width:100%;margin:6px 0;color:inherit}input,textarea{border:1px solid #d6deeb}button{color:white;background:#1a609c;font-weight:bold}button:disabled{opacity:.6}header button{width:auto;padding:7px 13px;font-size:14px;background:#dae6f1;color:#1a527e}.row{text-align:left;background:white;color:#1d324c;overflow-wrap:anywhere}article{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px}article.user{background:#dbeafa}article small{display:block;font-weight:bold;margin-bottom:6px}footer{position:sticky;bottom:0;background:#f3f5f9}textarea{resize:vertical}#state{min-height:24px;margin:10px 0} [hidden]{display:none!important}
+</style>
+<header><b>ACP / LINK</b><button id="back" hidden>返回</button></header>
+<p id="state">跨网络会话同步</p>
+<section id="login">
+<h1>连接设备网络</h1>
+<label>中转节点<input id="address" value="121.40.95.125:8787" autocapitalize="none" spellcheck="false"></label>
+<label>网络密钥<input id="secret" type="password" placeholder="电脑生成的 32 位密钥" maxlength="32"></label>
+<label>设备名称<input id="device" value="我的手机" maxlength="32"></label>
+<button id="connect">查找在线设备</button>
+<p>仅与可信设备共享密钥。持有密钥的设备可访问此网络中开放的会话。</p></section>
+<h1 id="title" hidden></h1><main id="list"></main>
+<footer hidden id="editor"><textarea id="draft" rows="2" placeholder="继续会话" maxlength="8000"></textarea><button id="send">发送</button></footer>
+<script>/*LINK*/</script>
+<script>
+const $=id=>document.getElementById(id)
+let link,peer,session,writable=false,pending,version=0,last='',notice=''
+function screen(){
+  $('login').hidden=!!link
+  $('back').hidden=$('title').hidden=!link
+  $('back').textContent=peer?'返回':'断开'
+  $('title').textContent=session?.title||peer?.name||'在线设备'
+  $('editor').hidden=!(session&&writable)
+  $('send').disabled=false
+  $('list').replaceChildren()
+  $('draft').value=''
+  pending=null;last='';notice=''
+}
+function row(text,click){
+  const button=document.createElement('button')
+  button.textContent=text;button.className='row';button.disabled=!click
+  button.onclick=click;$('list').append(button)
+}
+function show(data,history=false){
+  const next=JSON.stringify(data)
+  if(next===last)return
+  const scroll=!last||document.documentElement.scrollHeight-innerHeight-scrollY<110
+  last=next;$('list').replaceChildren()
+  if(history){
+    if(data.truncated)row('仅显示最近的文本记录')
+    for(const m of data.history){
+      const el=document.createElement('article'),label=document.createElement('small')
+      label.textContent=m.role==='user'?'我':'助手'
+      el.className=m.role;el.append(label,m.text||'…');$('list').append(el)
+    }
+    if(scroll)window.scrollTo(0,document.body.scrollHeight)
+  }else if(peer){
+    writable=data.write
+    for(const c of data.sessions)row((c.running?'● ':'')+c.title,()=>{session=c;screen()})
+    if(!data.sessions.length)row('没有共享会话')
+  }else{
+    for(const n of data)row((n.kind==='desktop'?'电脑 · ':'手机 · ')+n.name,n.kind==='desktop'?()=>{peer=n;screen()}:null)
+    if(!data.length)row('等待其他设备加入…')
+  }
+}
+async function request(text){
+  if(!peer||pending)return
+  const item={requestId:link.random(),conversationId:session?.id,text}
+  pending={...item,until:Date.now()+12000}
+  if(text)$('send').disabled=true
+  try{await link.send(peer.from,item)}
+  catch(e){if(pending?.requestId===item.requestId){pending=null;$('send').disabled=false;throw e}}
+}
+async function tick(v){
+  if(v!==version)return
+  try{
+    const {nodes,messages}=await link.poll()
+    if(v!==version)return
+    if(!peer)show(nodes.map(({name,from,kind})=>({name,from,kind})))
+    else{
+      if(!nodes.some(n=>n.from===peer.from))throw Error('电脑已离线，请返回重选')
+      for(const m of messages){
+        const d=m.payload
+        if(!pending||m.from!==peer.from||d.requestId!==pending.requestId)continue
+        pending=null;$('send').disabled=false
+        if(d.error){$('list').replaceChildren();last='';throw Error(d.error)}
+        if(d.sent){$('draft').value='';notice=''}
+        else show(d,!!session)
+      }
+      if(pending&&Date.now()>pending.until){
+        if(pending.text)notice='发送状态未知，请先核对记录'
+        pending=null;$('send').disabled=false
+      }
+      await request()
+    }
+    if(v===version)$('state').textContent=notice||('已连接 · '+(session?(writable?'可发送':'只读'):nodes.length+' 台其他设备'))
+  }catch(e){if(v===version)$('state').textContent=e.message+' · 正在重试'}
+  if(v===version)setTimeout(()=>tick(v),1200)
+}
+$('connect').onclick=async()=>{
+  try{
+    link=await openLink($('address').value.trim(),$('secret').value.trim(),$('device').value.trim()||'Android','phone')
+    $('secret').value='';screen();$('state').textContent='连接中…';tick(++version)
+  }catch(e){$('state').textContent=e.message}
+}
+$('back').onclick=()=>{
+  if(session)session=null
+  else if(peer)peer=null
+  else{link=null;version++;$('state').textContent='已断开'}
+  screen()
+}
+$('send').onclick=async()=>{
+  const text=$('draft').value.trim()
+  if(!text||pending?.text)return
+  pending=null
+  try{await request(text)}catch(e){$('state').textContent=e.message}
+}
+</script></html>

@@ -11,6 +11,6 @@ document.documentElement.lang = getLocale();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <Root />
-    <TooltipLayer />
+    {window.acpRemote?.platform !== "android" && <TooltipLayer />}
   </StrictMode>,
 );

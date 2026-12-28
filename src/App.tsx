@@ -1,3 +1,5 @@
+import { readPreference, savePreference } from "./lib/preferences";
+import { AndroidHome, AndroidNewConversation } from "./components/AndroidHome";
 import { MobileTopBar } from "./components/MobileTopBar";
 import { offerIntro, useTutorialRun } from "./features/tutorial/store";
 import { AlertTriangle, X } from "lucide-react";
@@ -126,7 +128,7 @@ function normalizeSnapshot(state: AppSnapshot): AppSnapshot {
 }
 
 function initialTheme(): "light" | "dark" {
-  const saved = localStorage.getItem("acp-remote-theme");
+  const saved = readPreference("acp-remote-theme");
   if (saved === "light" || saved === "dark") return saved;
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
@@ -196,6 +198,7 @@ function AppContent({
   preview?: {id: string} | null;
   demo: boolean;
 }) {
+  const android = api.platform === "android";
   const locale = useLocale();
   // Keep the main process, plugin host, and existing menus on the same
   // language as the renderer (the preference is stored in localStorage).
@@ -211,15 +214,15 @@ function AppContent({
   const loadingOlderRef = useRef<Record<string, boolean>>({});
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
   const [colorThemeId, setColorThemeId] = useState(
-    () => localStorage.getItem(COLOR_THEME_STORAGE_KEY) ?? "",
+    () => readPreference(COLOR_THEME_STORAGE_KEY) ?? "",
   );
   const [fontFamily, setFontFamily] = useState(() =>
-    normalizeFontFamily(localStorage.getItem(FONT_FAMILY_STORAGE_KEY)),
+    normalizeFontFamily(readPreference(FONT_FAMILY_STORAGE_KEY)),
   );
   const [fontSize, setFontSize] = useState(() =>
-    normalizeFontSize(localStorage.getItem(FONT_SIZE_STORAGE_KEY)),
+    normalizeFontSize(readPreference(FONT_SIZE_STORAGE_KEY) ?? (android ? 14 : null)),
   );
-  const [selectedId, setSelectedId] = useState<string | null>(() => localStorage.getItem("acp-remote-selected"));
+  const [selectedId, setSelectedId] = useState<string | null>(() => readPreference("acp-remote-selected"));
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
@@ -445,7 +448,7 @@ function AppContent({
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
-    localStorage.setItem("acp-remote-theme", theme);
+    savePreference("acp-remote-theme", theme);
   }, [theme]);
 
   useEffect(() => {
@@ -455,15 +458,15 @@ function AppContent({
   }, [colorThemeSignature]);
 
   useEffect(() => {
-    localStorage.setItem(COLOR_THEME_STORAGE_KEY, colorThemeId);
+    savePreference(COLOR_THEME_STORAGE_KEY, colorThemeId);
   }, [colorThemeId]);
 
   useEffect(() => {
     const root = document.documentElement;
     root.style.setProperty("--font-sans", fontFamilyStack(fontFamily));
     root.style.setProperty("--ui-font-scale", String(fontSizeScale(fontSize)));
-    localStorage.setItem(FONT_FAMILY_STORAGE_KEY, fontFamily);
-    localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
+    savePreference(FONT_FAMILY_STORAGE_KEY, fontFamily);
+    savePreference(FONT_SIZE_STORAGE_KEY, String(fontSize));
   }, [fontFamily, fontSize]);
 
   useEffect(() => {
@@ -486,7 +489,7 @@ function AppContent({
     const updateViewport = () => {
       const width = measureViewportWidth();
       setViewportWidth(width);
-      if (width >= SIDEBAR_FULLSCREEN_BREAKPOINT) setFullscreenSidebar(null);
+      if (!android && width >= SIDEBAR_FULLSCREEN_BREAKPOINT) setFullscreenSidebar(null);
     };
     updateViewport();
     window.addEventListener("resize", updateViewport);
@@ -503,7 +506,7 @@ function AppContent({
       window.removeEventListener("orientationchange", updateViewport);
       observer?.disconnect();
     };
-  }, []);
+  }, [android]);
 
   useEffect(() => {
     let alive = true;
@@ -525,7 +528,7 @@ function AppContent({
       const initial = normalizeSnapshot(state);
       setSnapshot(initial);
       setLoaded(true);
-      if (!demo && !preview) offerIntro(initial);
+      if (!android && !demo && !preview) offerIntro(initial);
     });
     return () => {
       alive = false;
@@ -533,23 +536,23 @@ function AppContent({
       offState();
       offMessages();
     };
-  }, [api, applyMessageEvent]);
+  }, [android, api, applyMessageEvent]);
 
   useEffect(() => {
-    if (!loaded || autoOpenedServer.current || demo) return;
+    if (android || !loaded || autoOpenedServer.current || demo) return;
     autoOpenedServer.current = true;
     if (snapshot.profiles.length === 0 && snapshot.connection.status === "offline") {
       setSettingsTab("servers");
       setSettingsOpen(true);
     }
-  }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo]);
+  }, [loaded, snapshot.profiles.length, snapshot.connection.status, demo, android]);
 
   // Check the plugin market once after startup and remind the user when
   // installed plugins have updates. Failures stay silent; the settings page
   // offers a manual refresh with an error message.
   const hasInstalledPlugins = (snapshot.plugins?.length ?? 0) > 0;
   useEffect(() => {
-    if (!loaded || !hasInstalledPlugins) return;
+    if (android || !loaded || !hasInstalledPlugins) return;
     let alive = true;
     const timer = setTimeout(() => {
       void api
@@ -578,7 +581,7 @@ function AppContent({
       alive = false;
       clearTimeout(timer);
     };
-  }, [api, hasInstalledPlugins, loaded, showToast]);
+  }, [api, android, hasInstalledPlugins, loaded, showToast]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -592,7 +595,7 @@ function AppContent({
   const selectConversation = useCallback((id: string) => {
     setSelectedId(id);
     setFullscreenSidebar(null);
-    localStorage.setItem("acp-remote-selected", id);
+    savePreference("acp-remote-selected", id);
   }, []);
 
   const selectedMeta = useMemo(
@@ -628,9 +631,8 @@ function AppContent({
     () => (selectedMeta ? { ...selectedMeta, messages: selectedMessages ?? [] } : null),
     [selectedMeta, selectedMessages],
   );
-  const sharedWorkspacePath = (
-    selectedMeta as { shared?: { workspacePath?: string } } | null
-  )?.shared?.workspacePath;
+  const selectedShare = snapshot.sharedConversations.find(conv => conv.id === effectiveSelectedId)?.shared;
+  const sharedWorkspacePath = selectedShare?.workspacePath;
   const selectedWorkspaceRoot =
     sharedWorkspacePath ?? (selectedMeta ? filesPathOf(selectedMeta) : "");
   const canRevealWorkspaceFile = Boolean(
@@ -837,8 +839,8 @@ function AppContent({
           snapshot.sharedConversations.find((c) => c.id !== id) ??
           null;
         setSelectedId(next?.id ?? null);
-        if (next) localStorage.setItem("acp-remote-selected", next.id);
-        else localStorage.removeItem("acp-remote-selected");
+        if (next) savePreference("acp-remote-selected", next.id);
+        else savePreference("acp-remote-selected", null);
       }
       showToast(t("Conversation deleted"));
     },
@@ -921,6 +923,7 @@ function AppContent({
   const layout = useMemo(
     () =>
       computeSidebarLayout({
+        mobile: android,
         viewportWidth,
         leftOpen,
         rightOpen: previewOpen && Boolean(effectiveSelectedId),
@@ -929,9 +932,12 @@ function AppContent({
         fullscreenSidebar,
         hasConversation: Boolean(effectiveSelectedId),
       }),
-    [viewportWidth, leftOpen, previewOpen, effectiveSelectedId, rightWidth, sidebarFocus, fullscreenSidebar],
+    [android, viewportWidth, leftOpen, previewOpen, effectiveSelectedId, rightWidth, sidebarFocus, fullscreenSidebar],
   );
   const activeSidebar = layout.fullscreenSidebar;
+  useEffect(() => {
+    if (loaded && android) (window as Window & { acpBars?: { ready?: () => void } }).acpBars?.ready?.();
+  }, [loaded, android]);
   useEffect(() => {
     // Resolve theme tokens (including OKLCH plugin colors) to sRGB for Android.
     const bars = (window as Window & { acpBars?: { setColor: (rgb: number) => void } }).acpBars;
@@ -1134,7 +1140,7 @@ function AppContent({
       <MarkdownFileLinkTargetContext.Provider value={resolveWorkspaceLinkTarget}>
       <div
         ref={shellRef}
-        className={`app-shell${layout.narrow ? " narrow" : ""}${activeSidebar ? ` show-${activeSidebar}` : ""}`}
+        className={`app-shell${android ? " android" : ""}${layout.narrow ? " narrow" : ""}${activeSidebar ? ` show-${activeSidebar}` : ""}`}
       >
         <a className="skip-link" href="#main-content" hidden={activeSidebar !== null}>
           {t("Skip to main content")}
@@ -1181,7 +1187,21 @@ function AppContent({
       />
 
       <main className="main" id="main-content" tabIndex={-1} inert={activeSidebar !== null}>
-        {layout.narrow && <MobileTopBar title={selected?.title || "ACP Remote"} hasConversation={Boolean(selected)} canNewConversation={!busy} sidebarOpen={activeSidebar==="left"} previewAvailable={layout.rightAvailable} previewOpen={layout.rightVisible} onOpenSidebar={toggleLeftSidebar} onNewConversation={()=>openNewConversation(null,null,null)} onTogglePreview={togglePreview} onShare={()=>openSettings("peers")} />}
+        {layout.narrow && (
+          <MobileTopBar
+            title={selected?.title || "ACP Remote"}
+            shared={selectedShare}
+            hasConversation={Boolean(selected)}
+            canNewConversation={!busy}
+            sidebarOpen={activeSidebar === "left"}
+            previewAvailable={layout.rightAvailable}
+            previewOpen={layout.rightVisible}
+            onOpenSidebar={toggleLeftSidebar}
+            onNewConversation={() => openNewConversation()}
+            onTogglePreview={togglePreview}
+            onShare={() => openSettings("peers")}
+          />
+        )}
         {selected ? (
           selectedMessagesLoaded ? (
             <ConversationView
@@ -1219,6 +1239,8 @@ function AppContent({
               <Spinner size={20} />
             </div>
           )
+        ) : android ? (
+          <AndroidHome peers={snapshot.peers} onConnect={() => openSettings("peers")} onNew={() => openNewConversation()} />
         ) : (
           <EmptyState
             snapshot={snapshot}
@@ -1310,7 +1332,16 @@ function AppContent({
           />
         </Suspense>
       ) : null}
-      {newConvOpen ? (
+      {newConvOpen && android ? (
+        <AndroidNewConversation
+          peers={snapshot.peers}
+          api={api}
+          current={selectedShare}
+          onSelect={selectConversation}
+          onClose={() => setNewConvOpen(false)}
+          onConnect={() => { setNewConvOpen(false); openSettings("peers"); }}
+        />
+      ) : newConvOpen ? (
         <Suspense fallback={null}>
           <NewConversationModal
             open={newConvOpen}

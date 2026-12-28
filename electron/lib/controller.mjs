@@ -5457,13 +5457,25 @@ export class Controller extends EventEmitter {
     const { profile, profileId, online, harness, hostHarness, override } = target;
     const setup = isPlainObject(harness.setup) ? harness.setup : {};
     const install = Array.isArray(setup.install) ? setup.install : [];
+    const isAdapter = Boolean(harness.adapter);
+    const hasInstallPackages = install.some(
+      (component) => Array.isArray(component.packages) && component.packages.length > 0,
+    );
+    const customCommand =
+      !isAdapter && typeof override?.command === "string" && override.command.trim() !== ""
+        ? override.command
+        : "";
     const hostName = profile?.name || (profile ? profileLabel(profile) : t("Unknown"));
     const hostPlatform = target.rt?.info?.platform || null;
     const installSupported = Boolean(
       online && target.rt?.info?.capabilities?.harnessInstall === true,
     );
-    const ready = Boolean(hostHarness?.available);
-    const commandLine = [harness.command, ...(harness.args || [])].filter(Boolean).join(" ");
+    const ready =
+      Boolean(hostHarness?.available) &&
+      !(isAdapter && hasInstallPackages && !hostHarness?.version);
+    const commandLine = isAdapter
+      ? harness.adapter.entry
+      : [harness.command, ...(harness.args || [])].filter(Boolean).join(" ");
 
     const controls = [];
     if (this.state.profiles.length > 1) {
@@ -5504,18 +5516,23 @@ export class Controller extends EventEmitter {
           "The Host does not list this Harness yet. Run Recheck; if you just enabled or updated the plugin, reconnect the Host.",
         ),
       });
-    } else if (!hostHarness.available) {
+    } else if (!ready) {
       notices.push({
         tone: "warn",
-        text: override?.command
+        text: customCommand
           ? t(
               "Custom command {command} was not found on {host}. Fix it under Launch settings, or reset to the plugin defaults.",
-              { command: override.command, host: hostName },
+              { command: customCommand, host: hostName },
             )
-          : t(
-              "Command {command} was not found on {host}. Install the CLI/ACP adapter below, or enter a custom command path and save.",
-              { command: harness.command || hostHarness.command || "", host: hostName },
-            ),
+          : hostHarness.available
+            ? t(
+                "The Harness CLI or adapter dependencies are not ready on {host}. Install the CLI/ACP adapter below, or check the installation and click Recheck.",
+                { host: hostName },
+              )
+            : t(
+                "Command {command} was not found on {host}. Install the CLI/ACP adapter below, or enter a custom command path and save.",
+                { command: harness.command || hostHarness.command || "", host: hostName },
+              ),
       });
     }
     if (online && target.rt?.harnessSyncError) {
@@ -5578,7 +5595,7 @@ export class Controller extends EventEmitter {
     const actions = [];
     // Installing the plugin's default npm package cannot fix a broken custom
     // command path; offer reset/probe instead of a one-click loop.
-    if (!ready && hostHarness && installSupported && !override?.command) {
+    if (!ready && hostHarness && installSupported && !customCommand) {
       for (const component of install) {
         if (!component.packages?.length) continue;
         actions.push({
@@ -5608,7 +5625,7 @@ export class Controller extends EventEmitter {
     sections.push({ type: "rows", title: t("Harness status"), items: rows });
 
     if (install.length) {
-      const customCommandBroken = Boolean(override?.command);
+      const customCommandBroken = Boolean(customCommand);
       const hasInstallable = install.some((component) => component.packages?.length);
       const listHint =
         hasInstallable && installSupported
@@ -5656,6 +5673,38 @@ export class Controller extends EventEmitter {
       : t(
           "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
         );
+    const launchFields = [];
+    if (!isAdapter) {
+      launchFields.push({
+        name: "command",
+        label: t("Command path"),
+        value: customCommand || "",
+        placeholder: harness.command || "",
+        hint: t(
+          "Resolved on the target Host. Enter a command name or path to an executable file (~ and $HOME are expanded); leave empty for the plugin default.",
+        ),
+      });
+    }
+    launchFields.push(
+      {
+        name: "args",
+        label: t("Extra arguments"),
+        type: "textarea",
+        rows: 2,
+        value: (override?.args || []).join("\n"),
+        placeholder: (harness.args || []).join("\n"),
+        hint: t("One argument per line; appended after the default arguments."),
+      },
+      {
+        name: "env",
+        label: t("Environment variables"),
+        type: "textarea",
+        rows: 3,
+        value: serializeHarnessEnv(override?.env),
+        placeholder: "KEY=value",
+        hint: envHint,
+      },
+    );
     sections.push({
       type: "form",
       id: "save",
@@ -5665,35 +5714,7 @@ export class Controller extends EventEmitter {
         { host: hostName },
       )} ${t("Launch settings are stored in plaintext; do not put API keys or tokens here.")}`,
       submitLabel: t("Save launch settings"),
-      fields: [
-        {
-          name: "command",
-          label: t("Command path"),
-          value: override?.command || "",
-          placeholder: harness.command || "",
-          hint: t(
-            "Resolved on the target Host. Enter a command name or path to an executable file (~ and $HOME are expanded); leave empty for the plugin default.",
-          ),
-        },
-        {
-          name: "args",
-          label: t("Extra arguments"),
-          type: "textarea",
-          rows: 2,
-          value: (override?.args || []).join("\n"),
-          placeholder: (harness.args || []).join("\n"),
-          hint: t("One argument per line; appended after the default arguments."),
-        },
-        {
-          name: "env",
-          label: t("Environment variables"),
-          type: "textarea",
-          rows: 3,
-          value: serializeHarnessEnv(override?.env),
-          placeholder: "KEY=value",
-          hint: envHint,
-        },
-      ],
+      fields: launchFields,
     });
 
     return {

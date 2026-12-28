@@ -1414,13 +1414,13 @@ export class PluginManager {
   list() {
     return this.plugins.map((plugin) => {
       const session = plugin.development && this.development.get(plugin.id);
-      const hasCommandHarness = (plugin.harnesses || []).some(
-        (harness) => harness && !harness.adapter,
+      const hasSetupHarness = (plugin.harnesses || []).some(
+        (harness) => harness && (!harness.adapter || harness.setup),
       );
       const settings = (plugin.settings || [])
         .filter((item) => item.id !== HARNESS_SETTINGS_ID)
         .map((item) => ({ ...item }));
-      if (hasCommandHarness) {
+      if (hasSetupHarness) {
         settings.push({
           id: HARNESS_SETTINGS_ID,
           title: t("Harness setup"),
@@ -1481,9 +1481,11 @@ export class PluginManager {
 
   /**
    * Core-facing Harness details for the built-in setup/settings page. Unlike
-   * `list()` this carries command/args/env and the optional `setup` metadata,
-   * but only for command-type harnesses (adapter harnesses are managed by
-   * their own plugins).
+   * `list()` this carries command/args/env and the optional `setup` metadata.
+   * Command-type harnesses always appear; adapter harnesses appear when they
+   * declare `setup` metadata so their external CLI can still be installed
+   * through the core-rendered page (adapter harnesses without setup remain
+   * managed by their own plugin settings).
    */
   harnessSettingsContext(pluginId) {
     const plugin = this.plugins.find((item) => item.id === pluginId) || null;
@@ -1500,12 +1502,13 @@ export class PluginManager {
       },
       harnesses: active
         ? (plugin.harnesses || [])
-            .filter((harness) => harness && !harness.adapter)
+            .filter((harness) => harness && (!harness.adapter || harness.setup))
             .map((harness) => ({
               id: harness.id,
               kind: harness.kind,
               name: harness.name,
               description: harness.description || "",
+              ...(harness.adapter ? { adapter: { entry: harness.adapter.entry } } : {}),
               command: harness.command,
               args: [...(harness.args || [])],
               versionArgs: [...(harness.versionArgs || [])],

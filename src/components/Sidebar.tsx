@@ -502,6 +502,7 @@ export function Sidebar({
   searchFocusToken: number;
   pluginUpdateCount: number;
 }) {
+  const android = api.platform === "android";
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
   const [pluginScope, setPluginScope] = useState<PluginConnectionScope>(null);
   const [sidebarRefreshToken, setSidebarRefreshToken] = useState(0);
@@ -737,7 +738,7 @@ export function Sidebar({
             className="icon-btn sidebar-rail-new"
             data-tooltip={t("New conversation")}
             aria-label={t("New conversation")}
-            disabled={onlineCount === 0 || busy}
+            disabled={(!android && onlineCount === 0) || busy}
             onClick={() => actions.newConversation()}
           >
             <Plus size={16} />
@@ -838,7 +839,7 @@ export function Sidebar({
             data-guide="new"
             className="new-chat-btn"
             onClick={() => actions.newConversation()}
-            disabled={onlineCount === 0 || busy}
+            disabled={(!android && onlineCount === 0) || busy}
           >
             <Plus size={15} />
             {t("New conversation")}
@@ -847,7 +848,7 @@ export function Sidebar({
 
         <div className="conn-bar" ref={connectionBarRef}>
           <div className="conn-bar-icons">
-            {connections.map((connection) => {
+            {!android && connections.map((connection) => {
               const profileId = connection.profileId;
               if (!profileId) return null;
               return (
@@ -920,18 +921,18 @@ export function Sidebar({
             className="icon-btn conn-settings-btn"
             onClick={() => {
               actions.closeMenu();
-              actions.openSettings("servers");
+              actions.openSettings(android ? "peers" : "servers");
             }}
             disabled={busy}
-            data-tooltip={t("Server settings")}
-            aria-label={t("Server settings")}
+            data-tooltip={t(android ? "Connect a computer" : "Server settings")}
+            aria-label={t(android ? "Connect a computer" : "Server settings")}
           >
             <Settings size={16} />
           </button>
         </div>
 
         <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
+          <span>{pluginScope ? pluginScope.label : android || sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
           {pluginScope ? (
             <button
               type="button"
@@ -998,7 +999,7 @@ export function Sidebar({
                 <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
                 <div>{t("No conversations yet")}</div>
                 <div style={{ marginTop: 2 }}>
-                  {t("Connect to Local or a server, then click “New conversation”")}
+                  {android ? <button className="btn" onClick={actions.openPeerSharing}>{t("Connect a computer")}</button> : t("Connect to Local or a server, then click “New conversation”")}
                 </div>
               </div>
             )

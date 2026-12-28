@@ -77,6 +77,7 @@ export const Composer = memo(function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const conversationId = conversation.id;
+  const android = api.platform === "android";
   const shared = "shared" in conversation;
   const [files, setFiles] = useState<SelectedFile[]>(() =>
     loadComposerAttachments(conversationId, shared),
@@ -158,6 +159,9 @@ export const Composer = memo(function Composer({
     }
   };
 
+  // The transcript already explains how to restore access. Keep the history readable.
+  if (android && shared && (!connected || conversation.shared.readOnly)) return null;
+
   return (
     <div className="composer-wrap">
       <div className="composer-inner">
@@ -231,6 +235,8 @@ export const Composer = memo(function Composer({
           <textarea
             {...suggestions.textareaProps}
             ref={textareaRef}
+            rows={android ? 1 : undefined}
+            enterKeyHint={android ? "enter" : undefined}
             value={draft}
             aria-label={t("Send a message to {harness}", { harness: harnessName })}
             onSelect={(event) => suggestions.track(event.currentTarget)}
@@ -247,13 +253,15 @@ export const Composer = memo(function Composer({
               blockedReason
                 ? blockedReason || t("This conversation can't continue right now")
                 : connected
-                ? t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
+                ? android ? t("Message {harness}…", { harness: harnessName })
+                  : t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
                 : t("Not connected to a server. Connect first")
             }
             disabled={blocked}
             readOnly={sending}
             onKeyDown={(event) => {
               if (sending || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (android && event.key === "Enter" && !event.ctrlKey && !event.metaKey) return;
               if (suggestions.intercept(event)) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
@@ -269,7 +277,7 @@ export const Composer = memo(function Composer({
                   event.target.value = "";
                   textareaRef.current?.focus();
                 }} />
-              <button type="button" className="icon-btn" aria-label={t("Add attachment")}
+              <button type="button" hidden={android && Boolean(unavailable)} className="icon-btn" aria-label={t("Add attachment")}
                 data-tooltip={unavailable ?? t("Add attachments (up to 4, 2 MiB total, 256 KiB total for UTF-8 text)")}
                 disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
                 <Paperclip size={15} />
@@ -324,6 +332,7 @@ export const Composer = memo(function Composer({
               <button
                 type="button"
                 className="composer-send"
+                onMouseDown={android ? (event) => event.preventDefault() : undefined}
                 onClick={() => void submit()}
                 disabled={!canSend}
                 data-tooltip={t("Send")}

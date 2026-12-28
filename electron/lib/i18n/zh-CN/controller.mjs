@@ -48,6 +48,8 @@ export default {
   'Harness "{name}" on the current server is unavailable: {error}, so this conversation cannot continue.':
     "当前服务器上的 Harness「{name}」不可用：{error}，无法继续这个会话。",
   "Command not found": "未找到命令",
+  "The Harness CLI or adapter dependencies are not ready on {host}. Install the CLI/ACP adapter below, or check the installation and click Recheck.":
+    "当前 Host「{host}」上的 Harness CLI 或适配器依赖尚未就绪。请在下方安装 CLI/ACP 适配器，或检查安装后点击“重新检测”。",
   'Harness "{name}" on the current server does not support "Only A environment", so this conversation cannot continue.':
     "当前服务器上的 Harness「{name}」不支持“仅 A 环境”，无法继续这个会话。",
   "Original server": "原服务器",

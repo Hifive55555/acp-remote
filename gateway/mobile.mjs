@@ -13,8 +13,8 @@ try{
   const {serve}=await import('./local.mjs')
   const owner=new Controller({statePath:join(stateDir,'state.json'),locale:'zh-CN',hostScriptPath:join(root,'host/host.mjs')})
   owner.load()
-  if(process.platform==="android"&&owner.peerStore.settings.name===(await import("node:os")).hostname())owner.peerStore.setSettings({name:'Android'})
-  const url=await serve(owner,stateDir)
+  if(owner.peerStore.settings.name===(await import("node:os")).hostname())owner.peerStore.setSettings({name:'Android'})
+  const url=await serve(owner,stateDir,{platform:'android'})
   writeFileSync(ready+'.tmp',url,{mode:0o600})
   renameSync(ready+'.tmp',ready)
 }catch(e){writeFileSync(ready,'ACP Remote 启动失败 '+String(e.stack||e))}
