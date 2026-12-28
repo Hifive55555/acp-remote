@@ -61,6 +61,11 @@ const messages: Record<string, string> = {
   "Image zoom controls": "图片缩放控制",
   "Actual size": "实际大小",
   "Fit to window": "适应窗口",
+  "Unable to load image": "无法加载图片",
+  "Loading image…": "正在加载图片…",
+  "Open image: {name}": "查看图片 {name}",
+  "Image preview": "图片预览",
+  "Close image preview": "关闭图片预览",
 };
 
 export default messages;

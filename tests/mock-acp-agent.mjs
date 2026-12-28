@@ -62,6 +62,7 @@
 //   --agent-name <name>, --agent-version <version>
 //   --echo-prompt           session/prompt emits one agent_message_chunk whose
 //                           text equals the full received prompt, then end_turn
+//   --reply-image           session/prompt also emits one inline image chunk
 //   --fail-first-prompt     the first session/prompt fails with -32000, later
 //                           prompts behave normally (combine with --echo-prompt)
 //   --version, --help
@@ -197,6 +198,7 @@ export function parseMockArgs(argv = []) {
     agentName: MOCK_AGENT_NAME,
     agentVersion: MOCK_AGENT_VERSION,
     echoPrompt: false,
+    replyImage: false,
     failFirstPrompt: false,
     help: false,
     version: false,
@@ -243,6 +245,9 @@ export function parseMockArgs(argv = []) {
         break;
       case "--echo-prompt":
         opts.echoPrompt = true;
+        break;
+      case "--reply-image":
+        opts.replyImage = true;
         break;
       case "--fail-first-prompt":
         opts.failFirstPrompt = true;
@@ -309,6 +314,7 @@ export class MockAcpAgent {
       agentName: MOCK_AGENT_NAME,
       agentVersion: MOCK_AGENT_VERSION,
       echoPrompt: false,
+      replyImage: false,
       failFirstPrompt: false,
       ...options,
     };
@@ -595,6 +601,21 @@ export class MockAcpAgent {
       if (delay > 0) await sleep(delay);
     }
     if (isCancelled()) return finishCancelled();
+    if (this.options.replyImage) {
+      this.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: {
+            type: "image",
+            mimeType: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          },
+        },
+      });
+      if (delay > 0) await sleep(delay);
+      if (isCancelled()) return finishCancelled();
+    }
 
     // 2. Start a tool call.
     this.notify("session/update", {
@@ -963,6 +984,7 @@ Options:
   --exit-code <n>         Exit code for crash/disconnect (default 1).
   --no-config-options     Omit configOptions from session/new and session/options.
   --echo-prompt           session/prompt emits one chunk equal to the full prompt, then ends.
+  --reply-image           session/prompt also emits one inline image chunk.
   --fail-first-prompt     First session/prompt fails with -32000; later prompts work.
   --protocol-version <n>  protocolVersion returned by initialize (default 1).
   --agent-name <name>     agentInfo.name (default ${MOCK_AGENT_NAME}).

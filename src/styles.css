@@ -5476,6 +5476,98 @@ body.preview-tree-resizing {
   user-select: none;
 }
 
+/* Assistant reply images --------------------------------------------------- */
+.reply-image-block {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+.reply-image-button {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--muted);
+  line-height: 0;
+  cursor: zoom-in;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.reply-image-button:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+.reply-image-button img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+}
+.reply-image-button.loading {
+  width: 160px;
+  height: 100px;
+  display: grid;
+  place-items: center;
+  cursor: default;
+  line-height: 1;
+}
+.reply-image-missing {
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.reply-image-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--overlay);
+  backdrop-filter: blur(3px);
+  animation: fade 0.14s ease;
+}
+.reply-image-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, calc(100vw - 48px));
+  height: min(700px, calc(100vh - 48px));
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--background);
+  box-shadow: var(--shadow-lg);
+}
+.reply-image-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.reply-image-panel-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+.reply-image-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
 /* Clickable text affordance ------------------------------------------------- */
 /* Text-style controls get an underline on hover/focus so they read as links. */
 .inline-link {

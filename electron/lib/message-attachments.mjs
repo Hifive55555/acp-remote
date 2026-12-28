@@ -13,7 +13,9 @@ import {
 import { join } from "node:path";
 import { t } from "./i18n.mjs";
 
-export const MAX_STORED_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+// User prompts are still capped at 2 MiB total by IPC/Host validation; the
+// store allows larger assistant reply images (see controller reply limits).
+export const MAX_STORED_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const ATTACHMENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const AUDIO_MIME_TYPES = new Set(["audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4"]);

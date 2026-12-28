@@ -3312,12 +3312,69 @@ function truncateJson(value, limit) {
 const HOST_TOOL_RAW_INPUT_LIMIT = 4000;
 const HOST_TOOL_SUMMARY_LIMIT = 20000;
 const HOST_TOOL_TITLE_LIMIT = 500;
+// Reply images are forwarded as inline base64. Keep them bounded so one
+// image cannot dominate the Host channel or the conversation log.
+const HOST_REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+const HOST_REPLY_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
 
 function truncateHostText(value, limit) {
   if (typeof value !== "string" || value.length <= limit) return value;
   const note = t("\n… (content truncated; original length {length} characters)", { length: value.length });
   if (limit <= note.length) return value.slice(0, Math.max(0, limit));
   return value.slice(0, limit - note.length) + note;
+}
+
+function isValidHostReplyImage(mimeType, data) {
+  if (!HOST_REPLY_IMAGE_MIME_TYPES.has(mimeType)) return false;
+  if (typeof data !== "string" || !data) return false;
+  if (data.length > Math.ceil(HOST_REPLY_IMAGE_MAX_BYTES / 3) * 4) return false;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > HOST_REPLY_IMAGE_MAX_BYTES) return false;
+  return bytes.toString("base64") === data;
+}
+
+/**
+ * Normalize an assistant image content block (ACP `image` or an embedded
+ * image `resource`) and drop invalid or oversized images. Returns undefined
+ * when the content is not an image block.
+ */
+function normalizeHostReplyImage(content) {
+  if (!content || typeof content !== "object") return undefined;
+  let mimeType = "";
+  let data = "";
+  if (content.type === "image") {
+    mimeType = typeof content.mimeType === "string" ? content.mimeType.toLowerCase() : "";
+    data = content.data;
+  } else if (
+    content.type === "resource" &&
+    content.resource &&
+    typeof content.resource === "object" &&
+    typeof content.resource.mimeType === "string" &&
+    content.resource.mimeType.toLowerCase().startsWith("image/")
+  ) {
+    mimeType = content.resource.mimeType.toLowerCase();
+    data = content.resource.blob;
+  } else {
+    return undefined;
+  }
+  if (!isValidHostReplyImage(mimeType, data)) return null;
+  const normalized = { type: "image", mimeType, data };
+  if (typeof content.name === "string" && content.name.trim()) {
+    normalized.name = content.name.trim().slice(0, 200);
+  }
+  return normalized;
+}
+
+function sanitizeHostMessageContent(content) {
+  const normalized = normalizeHostReplyImage(content);
+  if (normalized === undefined) return content;
+  // Invalid images arrive as empty text so the client simply ignores them.
+  return normalized || { type: "text", text: "" };
 }
 
 function stringifyForHost(value) {
@@ -3352,6 +3409,11 @@ function summarizeToolContentForClient(content) {
 /** Bound a harness session/update before forwarding it to the desktop client. */
 export function sanitizeUpdateForClient(update) {
   if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate === "agent_message_chunk") {
+    const content = sanitizeHostMessageContent(update.content);
+    if (content === update.content) return update;
+    return { ...update, content };
+  }
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
     return update;
   }

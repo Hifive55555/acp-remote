@@ -144,8 +144,19 @@ export type PlanBlock = {
 
 export type TextBlock = { type: "text"; text: string };
 export type ThoughtBlock = { type: "thought"; text: string };
+/** An image the assistant included in its reply (inline base64). */
+export type ImageBlock = {
+  type: "image";
+  mimeType: string;
+  name?: string;
+  /** Inline base64 for imported histories without a stored attachment. */
+  data?: string;
+  /** Stored attachment id for images received from a Harness reply. */
+  attachmentId?: string;
+  size?: number;
+};
 
-export type Block = TextBlock | ThoughtBlock | ToolBlock | PlanBlock;
+export type Block = TextBlock | ThoughtBlock | ImageBlock | ToolBlock | PlanBlock;
 
 /** Lightweight metadata for a file attached to a sent user message. */
 export type MessageAttachment = {
