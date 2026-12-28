@@ -58,6 +58,9 @@ const messages: Record<string, string> = {
   "Next page": "下一页",
   "Zoom out": "缩小",
   "Zoom in": "放大",
+  "Image zoom controls": "图片缩放控制",
+  "Actual size": "实际大小",
+  "Fit to window": "适应窗口",
 };
 
 export default messages;

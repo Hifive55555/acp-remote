@@ -321,7 +321,18 @@ export function AppSettingsModal({
                 <div className="field">
                   <div className="field-label">{t("License")}</div>
                   <div className="field-hint">
-                    ACP Remote by Hifive (https://github.com/Hifive55555)
+                    ACP Remote by Hifive (
+                    <a
+                      className="inline-link"
+                      href="https://github.com/Hifive55555"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        void api.openExternal("https://github.com/Hifive55555");
+                      }}
+                    >
+                      https://github.com/Hifive55555
+                    </a>
+                    )
                   </div>
                   <div className="field-hint">
                     {t("Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.")}

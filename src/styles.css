@@ -2091,6 +2091,8 @@ textarea {
 }
 .error-detail-toggle:hover {
   color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .error-code-chip {
   margin-left: 4px;
@@ -5364,26 +5366,115 @@ body.preview-tree-resizing {
   height: auto;
   border-radius: 8px;
 }
-.preview-image-scroll {
+.preview-image-view {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
+  flex-direction: column;
+}
+.preview-image-toolbar {
+  flex: none;
+  display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.preview-image-zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.preview-image-toolbar .icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.preview-image-toolbar .icon-btn.active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.preview-image-zoom-label {
+  min-width: 46px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.preview-image-zoom-label:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.preview-image-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  align-items: safe center;
+  justify-items: safe center;
   overflow: auto;
   padding: 16px;
   background: var(--muted);
 }
 .preview-image {
-  max-width: 100%;
-  max-height: 100%;
+  display: block;
   width: auto;
   height: auto;
   object-fit: contain;
   border-radius: 6px;
   background: var(--card);
   box-shadow: var(--shadow-sm);
+  user-select: none;
+}
+
+/* Clickable text affordance ------------------------------------------------- */
+/* Text-style controls get an underline on hover/focus so they read as links. */
+.inline-link {
+  color: var(--link);
+  text-decoration: none;
+  text-underline-offset: 2px;
+}
+.inline-link:hover,
+.inline-link:focus-visible,
+.chat-item:hover .chat-item-title-text,
+.chat-item-main:focus-visible .chat-item-title-text,
+.ws-group-toggle:hover .ws-group-name,
+.ws-group-toggle:focus-visible .ws-group-name,
+.ws-group-more:hover,
+.ws-group-more:focus-visible,
+.sidebar-label-clear:hover,
+.sidebar-label-clear:focus-visible,
+.sidebar-plugin-toggle:hover .sidebar-plugin-title,
+.sidebar-plugin-toggle:focus-visible .sidebar-plugin-title,
+.preview-tab:hover .preview-tab-name,
+.preview-tab:focus-within .preview-tab-name,
+.preview-tree-row:hover .preview-tree-name,
+.preview-tree-row:focus-visible .preview-tree-name,
+.message-attachment-chip:hover .message-attachment-name,
+.message-attachment-chip:focus-visible .message-attachment-name,
+.plugin-list-item.clickable:hover:not(:disabled) .plugin-list-title,
+.plugin-list-item.clickable:focus-visible .plugin-list-title,
+button.disclosure-head:hover .disclosure-title,
+button.disclosure-head:focus-visible .disclosure-title,
+.error-detail-toggle:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown a:hover,
+.markdown a:focus-visible,
+.link-btn:hover,
+.link-btn:focus-visible {
+  text-decoration-thickness: 2px;
 }
 .preview-audio-scroll {
   flex: 1;

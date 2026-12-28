@@ -44,6 +44,7 @@ import {
   resolveWorkspaceLink,
 } from "../lib/preview";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { ImagePreview } from "./ImagePreview";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
 import { t } from "../lib/i18n";
@@ -988,14 +989,11 @@ export function PreviewSidebar({
                   <PdfPreview base64={file.base64} />
                 </Suspense>
               ) : file?.kind === "image" ? (
-                <div className="preview-image-scroll">
-                  <img
-                    className="preview-image"
-                    src={`data:${file.mimeType};base64,${file.base64}`}
-                    alt={file.name}
-                    draggable={false}
-                  />
-                </div>
+                <ImagePreview
+                  name={file.name}
+                  mimeType={file.mimeType}
+                  base64={file.base64}
+                />
               ) : file?.kind === "audio" ? (
                 <div className="preview-audio-scroll">
                   <audio
