@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("conversation:markRead", conversationId),
   setConversationPinned: (conversationId, pinned) =>
     ipcRenderer.invoke("conversation:setPinned", { conversationId, pinned }),
+  continueConversation: (conversationId, text) =>
+    ipcRenderer.invoke("conversation:continue", { conversationId, text }),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
   renameConversation: (conversationId, title) =>
     ipcRenderer.invoke("conversation:rename", { conversationId, title }),
