@@ -138,7 +138,7 @@ export const Composer = memo(function Composer({
             <>
               <div className="composer-files">
                 {files.map(({ name, size }, index) => (
-                  <button type="button" key={index} title={t("Remove {name}", { name })} aria-label={t("Remove {name}", { name })}
+                  <button type="button" key={index} data-tooltip={t("Remove {name}", { name })} aria-label={t("Remove {name}", { name })}
                     disabled={reading || sending}
                     onClick={() => {
                       setFiles(files.filter((_, i) => i !== index));
@@ -208,7 +208,7 @@ export const Composer = memo(function Composer({
                   textareaRef.current?.focus();
                 }} />
               <button type="button" className="icon-btn" aria-label={t("Add attachment")}
-                title={unavailable ?? t("Add attachments (up to 4, 2 MiB total, 256 KiB total for UTF-8 text)")}
+                data-tooltip={unavailable ?? t("Add attachments (up to 4, 2 MiB total, 256 KiB total for UTF-8 text)")}
                 disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
                 <Paperclip size={15} />
               </button>
@@ -237,7 +237,7 @@ export const Composer = memo(function Composer({
                 type="button"
                 className="composer-send stop"
                 onClick={onCancel}
-                title={t("Stop generating")}
+                data-tooltip={t("Stop generating")}
                 aria-label={t("Stop generating")}
                 disabled={conversation.cancelling}
               >
@@ -249,7 +249,7 @@ export const Composer = memo(function Composer({
                 className="composer-send"
                 onClick={() => void submit()}
                 disabled={!canSend}
-                title={t("Send")}
+                data-tooltip={t("Send")}
                 aria-label={t("Send message")}
               >
                 <Send size={14} />

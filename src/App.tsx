@@ -29,6 +29,7 @@ import {
   type SidebarFocus,
 } from "./lib/layout";
 import { resolveWorkspaceLink } from "./lib/preview";
+import { filesPathOf } from "./lib/format";
 import { configureDraftPersistence, hydrateDrafts, removeDraft } from "./lib/drafts";
 import {
   FONT_FAMILY_STORAGE_KEY,
@@ -48,8 +49,8 @@ import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
-/** Messages fetched per history page (older pages are loaded on demand). */
-const HISTORY_PAGE_SIZE = 200;
+/** Recent messages fetched initially and per older-history page. */
+const HISTORY_PAGE_SIZE = 50;
 
 type MessageCache = {
   messages: Record<string, Message[]>;
@@ -594,6 +595,11 @@ function AppContent({
     () => (selectedMeta ? { ...selectedMeta, messages: selectedMessages ?? [] } : null),
     [selectedMeta, selectedMessages],
   );
+  const sharedWorkspacePath = (
+    selectedMeta as { shared?: { workspacePath?: string } } | null
+  )?.shared?.workspacePath;
+  const selectedWorkspaceRoot =
+    sharedWorkspacePath ?? (selectedMeta ? filesPathOf(selectedMeta) : "");
   const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
 
   // A file request belongs to the conversation that produced it.
@@ -966,10 +972,10 @@ function AppContent({
 
   const openWorkspaceLink = useCallback(
     (href: string) => {
-      const target = resolveWorkspaceLink("", href);
+      const target = resolveWorkspaceLink("", href, selectedWorkspaceRoot);
       if (!target) {
         showToast(
-          t("Cannot open this link: only relative paths to files inside the workspace are supported."),
+          t("Cannot open this link: the file must be inside the current workspace."),
           true,
         );
         return;
@@ -992,7 +998,7 @@ function AppContent({
         setPreviewOpen(true);
       }
     },
-    [effectiveSelectedId, layout.narrow, layout.rightAvailable, showToast],
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, selectedWorkspaceRoot, showToast],
   );
 
   const openAttachment = useCallback(

@@ -234,7 +234,7 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
       className="harness-card"
       disabled={!harness.available}
       onClick={onPick}
-      title={
+      data-tooltip={
         harness.available
           ? t("Start a new conversation with {name}", { name: harness.name })
           : harness.error || t("Unavailable")

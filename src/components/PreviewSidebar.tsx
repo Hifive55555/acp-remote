@@ -181,7 +181,7 @@ function TabContextMenu({
         role="menuitem"
         className="dropdown-option"
         disabled={!canReveal}
-        title={
+        data-tooltip={
           canReveal ? undefined : t("Files in this workspace are not on this computer.")
         }
         onClick={onReveal}
@@ -745,7 +745,7 @@ export function PreviewSidebar({
             style={{ paddingLeft: 10 + depth * 14 }}
             aria-expanded={isDirectory ? isOpen : undefined}
             aria-current={selectedTreePath === entry.path ? "true" : undefined}
-            title={entry.path}
+            data-tooltip={entry.path}
             onClick={() => {
               if (isDirectory) toggleDirectory(entry);
               else void openFile(entry.path);
@@ -792,19 +792,19 @@ export function PreviewSidebar({
           {activeTab ? (
             <>
               <div className="preview-topbar-title">
-                <span className="preview-topbar-name" title={currentPath}>
+                <span className="preview-topbar-name" data-tooltip={currentPath}>
                   {file?.name || fileNameOf(currentPath)}
                 </span>
                 {file ? <span className="preview-kind-badge">{fileKindLabel(file)}</span> : null}
               </div>
-              <div className="preview-topbar-sub" title={currentPath}>
+              <div className="preview-topbar-sub" data-tooltip={currentPath}>
                 {metadata || currentPath}
               </div>
             </>
           ) : (
             <>
               <div className="preview-topbar-title">{t("File Preview")}</div>
-              <div className="preview-topbar-sub" title={workspacePath}>
+              <div className="preview-topbar-sub" data-tooltip={workspacePath}>
                 <span className="preview-source-badge">{workspaceSource}</span>
                 <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
               </div>
@@ -840,7 +840,7 @@ export function PreviewSidebar({
             <button
               type="button"
               className="icon-btn"
-              title={copied ? t("Copied") : t("Copy contents")}
+              data-tooltip={copied ? t("Copied") : t("Copy contents")}
               aria-label={copied ? t("Copied") : t("Copy contents")}
               onClick={() => void copyFileText(file.text)}
             >
@@ -850,7 +850,7 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn"
-            title={t("Refresh file list and open files")}
+            data-tooltip={t("Refresh file list and open files")}
             aria-label={t("Refresh file list and open files")}
             onClick={refresh}
             disabled={rootLoading}
@@ -860,7 +860,7 @@ export function PreviewSidebar({
           <button
             type="button"
             className={`icon-btn preview-tree-toggle ${treeOpen ? "active" : ""}`}
-            title={treeOpen ? t("Hide file list") : t("Show file list")}
+            data-tooltip={treeOpen ? t("Hide file list") : t("Show file list")}
             aria-label={treeOpen ? t("Hide file list") : t("Show file list")}
             aria-expanded={treeOpen}
             onClick={() => setTreeOpen((open) => !open)}
@@ -870,7 +870,7 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn preview-collapse-btn"
-            title={t("Collapse preview")}
+            data-tooltip={t("Collapse preview")}
             aria-label={t("Collapse preview")}
             onClick={onClose}
           >
@@ -907,7 +907,7 @@ export function PreviewSidebar({
                   className="preview-tab-main"
                   aria-selected={active}
                   aria-busy={tab.loading || undefined}
-                  title={title}
+                  data-tooltip={title}
                   onClick={() => activateTab(tab.key)}
                 >
                   <span className="preview-tab-name">{name}</span>
@@ -915,7 +915,7 @@ export function PreviewSidebar({
                 <button
                   type="button"
                   className="preview-tab-close"
-                  title={t("Close tab")}
+                  data-tooltip={t("Close tab")}
                   aria-label={t("Close {name}", { name })}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -1018,7 +1018,7 @@ export function PreviewSidebar({
                     <MarkdownBlock
                       text={file.text}
                       onOpenFile={(href) => {
-                        const target = resolveWorkspaceLink(file.path, href);
+                        const target = resolveWorkspaceLink(file.path, href, workspacePath);
                         if (target) void openFile(target);
                       }}
                     />

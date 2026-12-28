@@ -365,7 +365,7 @@ export function PeerSettingsPage({
                 value={peerSettings.port}
                 readOnly
                 disabled
-                title={t("The listening port is determined by the controller (default 45872)")}
+                data-tooltip={t("The listening port is determined by the controller (default 45872)")}
               />
             </div>
           </div>
@@ -428,7 +428,7 @@ export function PeerSettingsPage({
                   <button
                     className="btn sm"
                     disabled={busyKey !== null || (item.paired && (!pairedPeer || alreadyConnected))}
-                    title={
+                    data-tooltip={
                       item.paired
                         ? alreadyConnected
                           ? t("Connected (this computer can access the peer)")
@@ -609,7 +609,7 @@ export function PeerSettingsPage({
                     <button
                       className="btn sm"
                       disabled={busyKey !== null}
-                      title={t("Cancel this pairing")}
+                      data-tooltip={t("Cancel this pairing")}
                       onClick={() => void cancelOutgoing(pairing.pairingId)}
                     >
                       {busyKey === `reject:${pairing.pairingId}` ? <Spinner size={12} /> : <X size={12} />}

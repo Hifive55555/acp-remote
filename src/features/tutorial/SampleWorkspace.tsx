@@ -549,7 +549,7 @@ function PreviewPane({
           className="tut-icon-button"
           onClick={() => dispatch({ type: "closePreview" })}
           aria-label={copy["mock.header.closePreview"]}
-          title={copy["mock.header.closePreview"]}
+          data-tooltip={copy["mock.header.closePreview"]}
         >
           <X size={15} />
         </button>

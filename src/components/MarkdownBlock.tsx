@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 export const MarkdownFileLinkContext = createContext<((href: string) => void) | null>(null);
 
 const PROTOCOL_LINK = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
 
 function MarkdownAnchor({ href, children }: { href?: string; children?: ReactNode }) {
   const openFile = useContext(MarkdownFileLinkContext);
@@ -20,7 +21,7 @@ function MarkdownAnchor({ href, children }: { href?: string; children?: ReactNod
           return;
         }
         if (href.startsWith("#")) return;
-        if (PROTOCOL_LINK.test(href)) return;
+        if (PROTOCOL_LINK.test(href) && !WINDOWS_ABSOLUTE_PATH.test(href)) return;
         openFile?.(href);
       }}
     >

@@ -183,7 +183,7 @@ export function FontPicker({
         aria-selected={selected}
         data-font-option="true"
         className={`dropdown-option ${selected ? "selected" : ""}`}
-        title={option.label}
+        data-tooltip={option.label}
         onClick={() => choose(option.value)}
       >
         <span className="dropdown-option-label">{option.label}</span>
@@ -202,7 +202,7 @@ export function FontPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={t("Interface font")}
-        title={fontFamilyLabel(value)}
+        data-tooltip={fontFamilyLabel(value)}
         onClick={() => {
           setQuery("");
           setOpen((current) => !current);
