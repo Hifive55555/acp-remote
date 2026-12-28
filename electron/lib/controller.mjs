@@ -38,6 +38,7 @@ import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
 import { matchLocale } from "./locale.mjs";
 import { PluginManager } from "./plugins.mjs";
+import { NetworkService } from "./node-network/service.mjs";
 import {
   DEFAULT_NETWORK_PROXY,
   applyNetworkProxyEnv,
@@ -1464,6 +1465,12 @@ export class Controller extends EventEmitter {
     this.messageEventTimer = null;
     this.loaded = false;
     this.initPeer();
+    this.network = new NetworkService({
+      identity: this.peerStore.identity,
+      stateDir: this.stateDir,
+      logger: (message, ...rest) => this.peerLog?.(message, ...rest),
+    });
+    this.network.attachPluginManager(this.pluginManager, { setCoreCall: false });
   }
 
   // -------------------------------------------------------------------------
@@ -4568,6 +4575,12 @@ export class Controller extends EventEmitter {
    */
   async handlePluginCall(pluginId, method, params) {
     const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+    if (
+      (typeof method === "string" && method.startsWith("network.")) ||
+      (typeof method === "string" && method.startsWith("trust."))
+    ) {
+      return this.network.handlePluginCall(pluginId, method, input);
+    }
     if (method === "conversations.rename") {
       const conversationId = typeof input.conversationId === "string" ? input.conversationId : "";
       const title = typeof input.title === "string" ? input.title : "";
@@ -6035,6 +6048,11 @@ export class Controller extends EventEmitter {
 
   dispose() {
     this.disposePeer();
+    try {
+      this.network?.close();
+    } catch {
+      /* ignore */
+    }
     try {
       this.pluginManager.dispose();
     } catch {

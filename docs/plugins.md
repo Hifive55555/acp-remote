@@ -3,6 +3,8 @@
 > 本文对应 ACP Remote `0.1.0-beta.7` 的 Phase 1 实现。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`。本版还支持表单型新对话来源、列表条目的行内目录选择动作、统一字段的插件设置表单、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）；首次连接本机 Host 时增加 Harness 自动检测、官方插件自动安装与缺失 ACP 适配器自动安装。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
+>
+> 可插拔节点网络（传输/信任 Grant/能力调度）的原型扩展 API 见[可插拔节点网络（原型）](pluggable-network.md)。
 
 ## 1. 已确定的方向
 

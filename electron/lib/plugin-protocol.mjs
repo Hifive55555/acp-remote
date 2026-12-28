@@ -61,6 +61,8 @@ export const PLUGIN_EVENTS = Object.freeze([
   "turn.failed",
   "turn.cancelled",
   "message.completed",
+  "network.nodes.changed",
+  "network.session.changed",
 ]);
 
 export const PLUGIN_EVENT_SET = new Set(PLUGIN_EVENTS);

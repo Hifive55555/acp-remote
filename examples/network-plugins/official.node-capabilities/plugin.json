@@ -1,0 +1,10 @@
+{
+  "id": "official.node-capabilities",
+  "name": "Prototype edge node capabilities",
+  "version": "0.1.0",
+  "description": "Prototype capability provider plugin contributing storage, execution, compute and terminal capabilities for an edge node.",
+  "apiVersion": 1,
+  "engines": { "acpRemote": ">=0.1.0-beta.8" },
+  "main": "index.mjs",
+  "permissions": ["network.capabilities"]
+}
