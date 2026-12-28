@@ -4,7 +4,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MOCK_AGENT_PATH = fileURLToPath(new URL("./mock-acp-agent.mjs", import.meta.url));
@@ -86,7 +86,7 @@ export async function startSshd({ home } = {}) {
       `StrictModes no`,
       `PermitRootLogin no`,
       `LogLevel ERROR`,
-      `SetEnv HOME=${isolatedHome}`,
+      `SetEnv HOME=${isolatedHome} "PATH=${[dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter)}"`,
       `Subsystem sftp internal-sftp`,
       `AllowTcpForwarding yes`,
       `GatewayPorts no`,
