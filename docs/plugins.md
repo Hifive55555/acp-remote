@@ -548,7 +548,7 @@ export default function activate(ctx) {
 
 ### 4.16 模型调用插件 API：`ctx.models.complete`
 
-核心为需要模型能力的插件提供受控调用：`ctx.models.complete({ conversationId, prompt, model? })`。它以 `conversationId` 所在会话的 Harness、Host 与工作区环境为准，在一次性的临时工作目录启动该 Harness 的临时 ACP 会话并发送 `prompt`，收集助手文本后关闭临时会话；临时会话不会加入会话列表、不会向原对话追加消息，也不启用 A 侧工具桥接，模型若请求权限或提问会被拒绝/取消。
+核心为需要模型能力的插件提供受控调用。调用 `ctx.models.complete({ conversationId, prompt, model? })` 时，核心在原会话的 Host 上用同一 Harness 启动一次性 ACP 会话，发送 `prompt`，收集助手文本后关闭会话。工作目录优先使用 Host 用户目录下的 `.acp-remote/title-session`，Host 未报告用户目录时沿用原会话工作目录。临时会话不会加入会话列表，也不会向原对话追加消息。A 侧工具桥接不启用，权限请求会被拒绝，提问会被取消。
 
 - 默认模型：未传 `model` 时优先使用原会话 `configOptions` 中的当前模型；新会话的该值就是工作区默认 Harness 的默认模型。`model` 可传 Harness 暴露的模型选项值或名称，设置失败时继续使用默认模型并通过返回值的 `warning` 说明。
 - 返回值：`{ ok: true, text, model?, warning?, harnessId, harnessKind }`；输入无效、Harness 不可用、会话不可见、超时或模型未返回文本时返回 `{ ok: false, error }`。提示词上限 120000 字符、模型 ID 上限 1000 字符、返回文本上限 100000 字符；单次等待模型回复最多 120 秒，插件宿主的核心调用上限为 300 秒。
