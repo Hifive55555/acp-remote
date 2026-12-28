@@ -58,7 +58,8 @@ import {
 } from "./theme-protocol.mjs";
 import { SecretStore } from "./plugin-secrets.mjs";
 import { PluginStorage } from "./plugin-storage.mjs";
-import { t } from "./i18n.mjs";
+import { getLocale, t } from "./i18n.mjs";
+import { localizedField, matchLocale, normalizeLocalizedFields } from "./locale.mjs";
 import {
   DEFAULT_PLUGIN_MARKET_URL,
   downloadPluginPackage,
@@ -80,6 +81,7 @@ export {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
+const PLUGIN_LOCALE_LIMITS = { name: 160, description: 2000, changelog: 10000 };
 const MAX_PENDING_EVENTS = 200;
 const HOST_READY_TIMEOUT_MS = 15000;
 const HOST_REQUEST_TIMEOUT_MS = 60000;
@@ -1032,6 +1034,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
   const version =
     typeof manifest.version === "string" && manifest.version.trim() ? manifest.version.trim() : "0.0.0";
   const description = typeof manifest.description === "string" ? manifest.description : "";
+  const locales = normalizeLocalizedFields(manifest.locales, PLUGIN_LOCALE_LIMITS);
   const apiVersion = manifest.apiVersion;
   if (!Number.isInteger(apiVersion)) errors.push(t("apiVersion must be an integer"));
   else if (apiVersion !== PLUGIN_API_VERSION) {
@@ -1107,6 +1110,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       name,
       version,
       description,
+      locales,
       apiVersion,
       engines,
       main,
@@ -1142,9 +1146,11 @@ export class PluginManager {
     fetchImpl,
     log,
     onChange,
+    locale,
   } = {}) {
     if (!stateDir) throw new Error(t("PluginManager requires stateDir"));
     this.stateDir = stateDir;
+    this.locale = matchLocale(locale) || getLocale();
     this.userPluginsDir = userPluginsDir || join(stateDir, "plugins");
     this.officialPluginsDir = officialPluginsDir || null;
     this.hostScriptPath = hostScriptPath || join(__dirname, "plugin-host.mjs");
@@ -1369,6 +1375,7 @@ export class PluginManager {
             manifest.description ||
             (raw && typeof raw.description === "string" && raw.description) ||
             "",
+          locales: manifest.locales || null,
           source: root.source,
           development: Boolean(root.session),
           dir: pluginDir,
@@ -1421,9 +1428,9 @@ export class PluginManager {
       }
       return {
         id: plugin.id,
-        name: plugin.name,
+        name: localizedField(plugin.locales, "name", this.locale, plugin.name),
         version: plugin.version,
-        description: plugin.description,
+        description: localizedField(plugin.locales, "description", this.locale, plugin.description),
         source: plugin.source,
         ...(session ? {
           development: {
@@ -1484,9 +1491,9 @@ export class PluginManager {
     return {
       plugin: {
         id: plugin.id,
-        name: plugin.name,
+        name: localizedField(plugin.locales, "name", this.locale, plugin.name),
         version: plugin.version,
-        description: plugin.description,
+        description: localizedField(plugin.locales, "description", this.locale, plugin.description),
         status: plugin.status,
         error: plugin.error || null,
       },
@@ -1531,6 +1538,20 @@ export class PluginManager {
     this.readState();
     this.scan();
     return this.restart();
+  }
+
+  /**
+   * Switch the interface locale used for plugin metadata and for the plugin
+   * extension host. Plugins are re-activated because their display strings
+   * are produced during activation and rendering.
+   */
+  async setLocale(locale) {
+    const next = matchLocale(locale) || getLocale();
+    if (next === this.locale) return { ok: true, locale: next };
+    this.locale = next;
+    const result = await this.restart();
+    this.emitChange();
+    return { ...result, locale: next };
   }
 
   restart() {
@@ -2285,9 +2306,9 @@ export class PluginManager {
         }
         return {
           id: entry.id,
-          name: entry.name,
+          name: localizedField(entry.locales, "name", this.locale, entry.name),
           version: entry.version,
-          description: entry.description,
+          description: localizedField(entry.locales, "description", this.locale, entry.description),
           apiVersion: entry.apiVersion,
           permissions: [...entry.permissions],
           category: entry.category,
@@ -2296,7 +2317,7 @@ export class PluginManager {
           publisher: entry.publisher,
           homepage: entry.homepage,
           license: entry.license,
-          changelog: entry.changelog,
+          changelog: localizedField(entry.locales, "changelog", this.locale, entry.changelog),
           publishedAt: entry.publishedAt,
           installed: Boolean(installed),
           installedVersion: installed?.version || null,
@@ -2744,7 +2765,11 @@ export class PluginManager {
     try {
       child = spawn(process.execPath, [this.hostScriptPath], {
         cwd: this.stateDir,
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        env: {
+          ...process.env,
+          ACP_REMOTE_LOCALE: this.locale,
+          ELECTRON_RUN_AS_NODE: "1",
+        },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -2840,9 +2865,10 @@ export class PluginManager {
       op: "init",
       apiVersion: PLUGIN_API_VERSION,
       appVersion: this.appVersion,
+      locale: this.locale,
       plugins: active.map((plugin) => ({
         id: plugin.id,
-        name: plugin.name,
+        name: localizedField(plugin.locales, "name", this.locale, plugin.name),
         version: plugin.version,
         dir: plugin.dir,
         main: plugin.mainPath,

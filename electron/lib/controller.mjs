@@ -36,6 +36,7 @@ import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
+import { matchLocale } from "./locale.mjs";
 import { PluginManager } from "./plugins.mjs";
 import {
   autoInstallAttemptKey,
@@ -1273,6 +1274,7 @@ export class Controller extends EventEmitter {
       marketUrl: pluginMarketUrl || undefined,
       appVersion: appVersion || undefined,
       secretCodec: pluginSecretCodec || null,
+      locale: this.locale,
       onChange: () => this.emitState(),
     });
     this.pluginManager.setCoreCall((pluginId, method, params) =>
@@ -5080,6 +5082,16 @@ export class Controller extends EventEmitter {
 
   getPluginLogs(pluginId) {
     return this.pluginManager.getPluginLogs(pluginId);
+  }
+
+  async setLocale(locale) {
+    const next = matchLocale(locale);
+    if (!next) return { ok: false, error: t("Unsupported interface language") };
+    this.locale = next;
+    const result = await this.pluginManager.setLocale(next);
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return { ...result, locale: next };
   }
 
   async renderPluginPanel(pluginId, panelId, input) {

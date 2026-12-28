@@ -13,7 +13,7 @@ import {
   isAllowedNavigation,
   isHttpUrl,
 } from "./lib/security-policy.mjs";
-import { resolveLocale } from "./lib/locale.mjs";
+import { matchLocale, resolveLocale } from "./lib/locale.mjs";
 import { setLocale, t } from "./lib/i18n.mjs";
 import {
   validateProfile,
@@ -269,6 +269,14 @@ function registerIpc() {
   };
 
   handle("app:state", () => controller.getRendererSnapshot());
+  handle("app:setLocale", async (locale) => {
+    const next = matchLocale(locale);
+    if (!next) return { ok: false, error: t("Unsupported interface language") };
+    appLocale = next;
+    setLocale(next);
+    process.env.ACP_REMOTE_LOCALE = next;
+    return controller.setLocale(next);
+  });
   handle("drafts:get", () => {
     if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     return { ok: true, drafts: draftStore.snapshot() };

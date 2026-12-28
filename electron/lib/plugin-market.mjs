@@ -14,6 +14,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { t } from "./i18n.mjs";
+import { normalizeLocalizedFields } from "./locale.mjs";
 
 export const DEFAULT_PLUGIN_MARKET_URL = "https://extension.hi55555.cn/index.json";
 
@@ -192,6 +193,11 @@ function normalizeEntry(item, indexUrl) {
     homepage: cleanString(item.homepage, 500) || null,
     license: cleanString(item.license, 120) || null,
     changelog: cleanString(item.changelog, 10000) || null,
+    locales: normalizeLocalizedFields(item.locales, {
+      name: 160,
+      description: 2000,
+      changelog: 10000,
+    }),
     publishedAt: cleanString(item.publishedAt, 80) || null,
   };
   return { entry, warnings };

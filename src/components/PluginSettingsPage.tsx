@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { ActionResult, AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
-import { t, useLocale, type Locale } from "../lib/i18n";
+import { getLocale, t, useLocale, type Locale } from "../lib/i18n";
 import {
   availablePluginUpdates,
   countInstalledPluginCategories,
@@ -111,6 +111,7 @@ export function PluginSettingsPage({
 }) {
   const locale = useLocale();
   const plugins = snapshot.plugins ?? [];
+  const locale = useLocale();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -188,9 +189,10 @@ export function PluginSettingsPage({
 
   useEffect(() => {
     void refreshMarket();
-    // Load the catalog once when the settings page mounts.
+    // Load the catalog when the page mounts and refetch localized metadata
+    // when the interface language changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     setSelectedSettingId(null);

@@ -31,6 +31,8 @@ export type AcpRemoteBridge = {
   /** System display languages in preference order (from Electron). */
   systemLanguages?: string[];
   getState(): Promise<AppSnapshot>;
+  /** Tell the main process which interface language is active. */
+  setLocale(locale: string): Promise<ActionResult & { locale?: string }>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
   getSystemFonts(): Promise<SystemFontsResult>;
@@ -722,6 +724,7 @@ export function createDemoBridge(): AcpRemoteBridge {
   return {
     platform: "linux",
     getState: async () => snapshot,
+    setLocale: async (locale) => ({ ok: true, locale }),
     getDrafts: async () => {
       try {
         const raw = localStorage.getItem("acp-remote-drafts");

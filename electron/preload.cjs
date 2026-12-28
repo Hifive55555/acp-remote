@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   // System display languages in preference order, used to pick the UI locale.
   systemLanguages: ipcRenderer.sendSync("app:systemLanguages"),
   getState: () => ipcRenderer.invoke("app:state"),
+  setLocale: (locale) => ipcRenderer.invoke("app:setLocale", locale),
   getDrafts: () => ipcRenderer.invoke("drafts:get"),
   saveDraft: (conversationId, shared, text) =>
     ipcRenderer.invoke("drafts:set", { conversationId, shared, text }),
