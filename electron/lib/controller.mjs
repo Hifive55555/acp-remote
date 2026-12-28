@@ -674,6 +674,83 @@ function mergePluginConfigOptions(existing, incoming) {
   });
 }
 
+function cloneConfigOptions(options) {
+  if (!Array.isArray(options)) return [];
+  return options
+    .filter((option) => option && typeof option === "object" && typeof option.id === "string" && option.id)
+    .map((option) => ({
+      ...option,
+      choices: Array.isArray(option.choices)
+        ? option.choices
+            .filter((choice) => choice && typeof choice === "object" && typeof choice.value === "string")
+            .map((choice) => ({ ...choice }))
+        : [],
+    }));
+}
+
+function configValueAllowed(option, value) {
+  if (value === null || value === undefined) return false;
+  if (!Array.isArray(option.choices) || option.choices.length === 0) return true;
+  return option.choices.some((choice) => choice.value === value);
+}
+
+/**
+ * Re-apply locally saved config selections after a native session is resumed
+ * or recreated. Adapters may return fresh defaults on resume (or omit config
+ * options entirely), so validate each saved choice against the live options
+ * and push it back through session.setOption. Unsupported/stale choices are
+ * dropped and the Harness default remains.
+ */
+async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput) {
+  const saved = cloneConfigOptions(savedInput);
+  const fresh = cloneConfigOptions(freshInput);
+  if (!saved.length) return fresh;
+  const hasFresh = fresh.length > 0;
+  let current = hasFresh ? fresh : saved;
+  const savedById = new Map(saved.map((option) => [option.id, option]));
+  const order = [];
+  const seen = new Set();
+  // Apply the model first: reasoning-effort choices usually depend on it.
+  const modelId = modelConfigOption(current)?.id ?? modelConfigOption(saved)?.id ?? null;
+  if (modelId && savedById.has(modelId)) {
+    order.push(savedById.get(modelId));
+    seen.add(modelId);
+  }
+  for (const option of saved) {
+    if (seen.has(option.id)) continue;
+    order.push(option);
+    seen.add(option.id);
+  }
+  for (const previous of order) {
+    const value = previous.currentValue;
+    if (value === null || value === undefined) continue;
+    const target = current.find((option) => option.id === previous.id);
+    if (!target) continue;
+    if (hasFresh && !configValueAllowed(target, value)) continue;
+    // An adapter that omitted options on resume did not report its current
+    // state, so push every saved value; otherwise only changed values.
+    if (hasFresh && target.currentValue === value) continue;
+    try {
+      const result = await agent.request(
+        "session.setOption",
+        { sessionId, configId: previous.id, value },
+        30000,
+      );
+      const updated = cloneConfigOptions(result?.configOptions);
+      if (updated.length) {
+        current = updated;
+      } else {
+        current = current.map((option) =>
+          option.id === previous.id ? { ...option, currentValue: value } : option,
+        );
+      }
+    } catch {
+      // A stale or unsupported saved choice must not block resuming the chat.
+    }
+  }
+  return current;
+}
+
 /** Normalize a Host `session.question` payload into the stored pending shape. */
 function normalizePendingQuestion(params) {
   if (!params || typeof params !== "object" || typeof params.requestId !== "string" || !params.requestId) return null;
@@ -3228,6 +3305,7 @@ export class Controller extends EventEmitter {
     try {
       const sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
       if (usesWorkspaceMount(conv)) await this.ensureWorkspaceMount(rt, conv);
+      const savedConfigOptions = cloneConfigOptions(conv.configOptions);
       let result;
       let resumed = false;
       const interrupted = startupError();
@@ -3277,7 +3355,17 @@ export class Controller extends EventEmitter {
         harnessKind: conv.harnessKind || storedEntry?.harnessKind || null,
       });
       if (Array.isArray(result.configOptions)) {
-        conv.configOptions = result.configOptions;
+        conv.configOptions = await restoreConversationConfigOptions(
+          agent,
+          result.sessionId,
+          savedConfigOptions,
+          result.configOptions,
+        );
+        const restoreAborted = startupError();
+        if (restoreAborted) {
+          await agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
+          throw new Error(restoreAborted);
+        }
       }
       conv.agentInfo = result.agentInfo || null;
       conv.status = "idle";
@@ -3637,7 +3725,7 @@ export class Controller extends EventEmitter {
     if (update.sessionUpdate === "config_option_update") {
       if (Array.isArray(update.configOptions)) conv.configOptions = update.configOptions;
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId: turnId || null, update });
       return;
@@ -4075,6 +4163,8 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      conv.updatedAt = nowIso();
+      this.flush();
       this.emitState();
       return { ok: true };
     } catch (error) {
