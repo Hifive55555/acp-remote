@@ -3608,6 +3608,18 @@ summary:focus-visible {
   outline-offset: -2px;
 }
 
+/* Containers focused programmatically for focus management (main content,
+   fullscreen sidebars, dialogs) are not interactive controls; never draw the
+   browser's default focus ring around them. */
+.main:focus,
+.main:focus-visible,
+.preview-shell:focus,
+.preview-shell:focus-visible,
+.modal:focus,
+.modal:focus-visible {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
