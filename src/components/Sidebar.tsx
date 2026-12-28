@@ -282,6 +282,7 @@ type ConversationRowProps = {
   title: string;
   status: Conversation["status"];
   active: boolean;
+  unread: boolean;
   shared: boolean;
   harnessName: string;
   harnessKind: string;
@@ -298,6 +299,7 @@ const ConversationRow = memo(
     title,
     status,
     active,
+    unread,
     shared,
     harnessName,
     harnessKind,
@@ -328,6 +330,13 @@ const ConversationRow = memo(
                   role="img"
                   aria-label={statusLabel(status)}
                   data-tooltip={statusLabel(status)}
+                />
+              ) : unread && !active ? (
+                <span
+                  className="mini-dot idle"
+                  role="img"
+                  aria-label={t("New reply")}
+                  data-tooltip={t("New reply")}
                 />
               ) : null}
               <span className="chat-item-title-text" data-tooltip={title}>
@@ -377,6 +386,7 @@ const ConversationRow = memo(
     previous.title === next.title &&
     previous.status === next.status &&
     previous.active === next.active &&
+    previous.unread === next.unread &&
     previous.shared === next.shared &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
@@ -1015,6 +1025,7 @@ export function Sidebar({
                             title={conv.title}
                             status={conv.status}
                             active={conv.id === selectedId}
+                            unread={Boolean(conv.unread)}
                             shared={shared}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}

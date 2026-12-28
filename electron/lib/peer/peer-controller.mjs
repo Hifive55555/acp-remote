@@ -305,7 +305,8 @@ const peerMethods = {
     // predates messageCount).
     const meta = {};
     for (const key of Object.keys(conv)) {
-      if (key === "messages") continue;
+      // Unread attention is per viewer; the guest tracks its own green dot.
+      if (key === "messages" || key === "unread") continue;
       meta[key] = conv[key];
     }
     return {
@@ -1576,10 +1577,12 @@ const peerMethods = {
         }
         return;
       }
+      const previousStatus = conv.status;
       let messagesReplaced = false;
       if (result?.conversation) {
         Object.assign(conv, result.conversation, { id, messages: conv.messages });
       }
+      if (previousStatus === "running" && conv.status === "idle") conv.unread = true;
       conv.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
         conv.messages = result.messages;
@@ -1873,6 +1876,7 @@ const peerMethods = {
     this.emitConversationMessages(conversationId, [userMessage, assistant]);
     conv.error = null;
     conv.cancelling = false;
+    conv.unread = false;
     conv.status = "running";
     conv.statusText = t("Running…");
     conv.updatedAt = nowIso();
@@ -1929,6 +1933,9 @@ const peerMethods = {
         this.emitConversationMessage(conversationId, failed);
       } else {
         conv.status = "idle";
+      }
+      if (!result?.error && result?.stopReason !== "cancelled" && result?.stopReason !== "canceled") {
+        conv.unread = true;
       }
       conv.statusText = null;
       conv.updatedAt = nowIso();

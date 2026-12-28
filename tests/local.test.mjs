@@ -450,3 +450,27 @@ test("composer IPC accepts attachment-only messages and rejects unsafe or oversi
     { mimeType: "application/octet-stream" }, { data: Buffer.alloc(262145, "a").toString("base64") },
   ]) assert.throws(() => validate({ ...item, ...override }), /附件/);
 });
+
+test("conversation unread: completed turns show a green dot until viewed", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  assert.equal(Boolean(conv.unread), false);
+  const renderer = () => controller.getRendererSnapshot().conversations.find((item) => item.id === id);
+
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  assert.equal(conv.unread, true, "a finished turn marks the conversation as unread");
+  assert.equal(renderer().unread, true);
+
+  const read = await controller.markConversationRead(id);
+  assert.ok(read.ok, read.error);
+  assert.equal(conv.unread, false);
+  assert.equal(renderer().unread, false);
+  const disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).unread, false);
+});

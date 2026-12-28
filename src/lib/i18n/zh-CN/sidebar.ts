@@ -21,6 +21,7 @@ const messages: Record<string, string> = {
   "Connecting over SSH and starting Host…": "正在通过 SSH 连接并启动 Host…",
   "Rename conversation": "重命名会话",
   "Delete conversation": "删除对话",
+  "New reply": "有新回复",
   "Sidebar collapsed": "左侧栏已收起",
   Sidebar: "左侧栏",
   "Window is too narrow to expand the sidebar": "窗口宽度不足，无法展开左侧栏",

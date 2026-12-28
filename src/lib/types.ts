@@ -283,6 +283,8 @@ export type Conversation = {
   nativeSessionId: string | null;
   agentInfo: { name?: string; version?: string } | null;
   configOptions: ConfigOption[];
+  /** A background turn finished and the user has not viewed this conversation yet. */
+  unread?: boolean;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;

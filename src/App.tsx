@@ -605,6 +605,11 @@ function AppContent({
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  const selectedUnreadId = selectedMeta?.unread ? selectedMeta.id : null;
+  useEffect(() => {
+    if (!loaded || !selectedUnreadId) return;
+    void api.markConversationRead(selectedUnreadId).catch(() => {});
+  }, [api, loaded, selectedUnreadId]);
   const previewRequested = previewOpen || fullscreenSidebar === "right";
   useEffect(() => {
     if (previewRequested && effectiveSelectedId) setPreviewMountedId(effectiveSelectedId);

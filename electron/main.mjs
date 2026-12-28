@@ -353,6 +353,9 @@ function registerIpc() {
     const { conversationId, configId, value } = validateSetOptionPayload(payload);
     return controller.setOption(conversationId, configId, value);
   });
+  handle("conversation:markRead", (conversationId) =>
+    controller.markConversationRead(validateId(conversationId, t("conversation ID"))),
+  );
   handle("conversation:delete", (conversationId) =>
     controller.deleteConversation(validateId(conversationId, t("conversation ID"))),
   );

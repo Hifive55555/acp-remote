@@ -3180,6 +3180,7 @@ export class Controller extends EventEmitter {
       nativeSessions: {},
       agentInfo: null,
       configOptions: [],
+      unread: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -3530,6 +3531,7 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       clearConversationError(conv);
       conv.cancelling = false;
+      conv.unread = false;
       conv.status = "running";
       conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
@@ -3655,6 +3657,7 @@ export class Controller extends EventEmitter {
       });
     }
     conv.status = promptError ? "error" : "idle";
+    if (!promptError && !cancelled) conv.unread = true;
     conv.statusText = null;
     conv.updatedAt = nowIso();
     this.persistLatestAssistant(conv);
@@ -4170,6 +4173,27 @@ export class Controller extends EventEmitter {
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
+  }
+
+  async markConversationRead(conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      if (conv.unread) {
+        conv.unread = false;
+        this.emitState();
+      }
+      return { ok: true };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (conv.unread) {
+      conv.unread = false;
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+    }
+    return { ok: true };
   }
 
   async deleteConversation(conversationId) {
@@ -4967,6 +4991,7 @@ export class Controller extends EventEmitter {
           },
           agentInfo: null,
           configOptions: [],
+          unread: false,
           usage: null,
           currentModeId: null,
           pendingPermission: null,
