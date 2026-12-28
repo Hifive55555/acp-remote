@@ -661,6 +661,7 @@ export type PluginSidebarView = {
 };
 
 export type PluginMarketEntry = {
+  usage?: string;
   id: string;
   name: string;
   version: string;

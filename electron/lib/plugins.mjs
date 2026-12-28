@@ -2380,6 +2380,11 @@ export class PluginManager {
   async listPluginMarket() {
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      for (const item of index.revoked) {
+        if (this.plugins.some(p => p.id === item.id && p.version === item.version)) {
+          index.warnings.push(t("Market revoked {id} v{version}. Check the installed copy and disable it.", item));
+        }
+      }
       const plugins = index.plugins.map((entry) => {
         const installed = this.plugins.find((item) => item.id === entry.id) || null;
         const installedParsed = installed ? parseSemver(installed.version) : null;
@@ -2389,7 +2394,10 @@ export class PluginManager {
         );
         let compatible = true;
         let incompatibleReason = null;
-        if (entry.apiVersion !== PLUGIN_API_VERSION) {
+        if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
+          compatible = false;
+          incompatibleReason = t("This version was withdrawn.");
+        } else if (entry.apiVersion !== PLUGIN_API_VERSION) {
           compatible = false;
           incompatibleReason = t(
             "Requires plugin API version {required}, currently supports {supported}",
@@ -2413,6 +2421,7 @@ export class PluginManager {
           tags: [...entry.tags],
           detection: this.isOfficialMarketPlugin(entry.id) ? entry.detection : null,
           publisher: entry.publisher,
+          usage: entry.usage,
           homepage: entry.homepage,
           license: entry.license,
           changelog: localizedField(entry.locales, "changelog", this.locale, entry.changelog),
@@ -2449,6 +2458,9 @@ export class PluginManager {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
       if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
+      if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
+        return { ok: false, error: t("This version was withdrawn.") };
+      }
       if (entry.apiVersion !== PLUGIN_API_VERSION) {
         return {
           ok: false,
@@ -2592,7 +2604,8 @@ export class PluginManager {
           try {
             renameSync(backupDir, targetDir);
           } catch {
-            /* keep the original error */
+            stagingDir = null;
+            throw new Error(t("Restore failed. Backup at {path}: {error}", { path: backupDir, error: error.message }));
           }
         }
         throw new Error(
@@ -2606,7 +2619,33 @@ export class PluginManager {
         this.saveState();
       }
       this.scan();
-      await this.restart();
+      const started = await this.restart();
+      const current = this.plugins.find(p => p.id === entry.id);
+      if (!current || !current.valid || (current.enabled && (!started.ok || current.status !== "active"))) {
+        const reason = current?.error || started.error || t("Activation failed");
+        if (backupDir) {
+          // Keep the previous package even if a file lock prevents restoration.
+          const recovery = backupDir;
+          const failed = join(stagingDir, "failed");
+          stagingDir = null;
+          try {
+            renameSync(targetDir, failed);
+            renameSync(recovery, targetDir);
+          } catch (error) {
+            throw new Error(t("Restore failed. Backup at {path}: {error}", { path: recovery, error: error.message }));
+          }
+          stagingDir = dirname(recovery);
+          // A withdrawn build must not automatically run again.
+          if (index.revoked.some(r => r.id === existing?.id && r.version === existing.version)) {
+            this.enabled[entry.id] = false;
+            this.saveState();
+          }
+          this.scan();
+          await this.restart();
+          return { ok: false, error: t("Previous package restored. Update failed: {error}", { error: reason }) };
+        }
+        return { ok: false, installed: true, error: t("Installed but failed to activate: {error}", { error: reason }) };
+      }
       return {
         ok: true,
         installed: true,
@@ -2635,6 +2674,9 @@ export class PluginManager {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
       if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
+      if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
+        return { ok: false, error: t("This version was withdrawn.") };
+      }
       const installedParsed = parseSemver(existing.version);
       const entryParsed = parseSemver(entry.version);
       if (installedParsed && entryParsed && compareSemver(installedParsed, entryParsed) >= 0) {
