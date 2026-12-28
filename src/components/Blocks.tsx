@@ -95,7 +95,7 @@ function Disclosure({
   const [open, setOpen] = useState(false);
   const Head = hasBody ? "button" : "div";
   return (
-    <div className="disclosure">
+    <div className={`disclosure${open ? " open" : ""}`}>
       <Head
         // A disclosure with nothing to reveal must not be an interactive button.
         {...(hasBody ? { type: "button" as const } : {})}

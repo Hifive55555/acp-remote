@@ -1828,6 +1828,18 @@ textarea {
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-align: left;
 }
+/* Keep an expanded disclosure's title bar reachable while scrolling through
+   long tool output, so collapsing never requires scrolling back to the top. */
+.msg-body > .disclosure.open > .disclosure-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 6px 4px;
+  margin: 0 -4px;
+  border-radius: 6px;
+  background: var(--background);
+  box-shadow: 0 1px 0 var(--border);
+}
 .disclosure-icon {
   width: 16px;
   height: 16px;
