@@ -1,6 +1,4 @@
-import { startTutorial } from "../features/tutorial/store";
 import {
-  BookOpen,
   AlertTriangle,
   ChevronDown,
   ChevronRight,
@@ -679,7 +677,6 @@ export function Sidebar({
           </button>
         </div>
         <div className="sidebar-rail-bottom">
-          <GuideButton compact />
           <button
             type="button"
             data-guide="settings"
@@ -1061,7 +1058,6 @@ export function Sidebar({
         />
 
         <div className="sidebar-foot">
-          <GuideButton />
           <button
             type="button"
             data-guide="settings"
@@ -1095,17 +1091,5 @@ export function Sidebar({
         </div>
       </div>
     </aside>
-  );
-}
-
-function GuideButton({ compact = false }: { compact?: boolean }) {
-  return (
-    <button type="button" data-guide="library"
-      className={compact ? "icon-btn" : "sidebar-settings-btn"}
-      aria-label={t("Guides")} data-tooltip={t("Guides")}
-      onClick={() => startTutorial()}>
-      <BookOpen size={compact ? 16 : 14} />
-      {!compact && t("Guides")}
-    </button>
   );
 }
