@@ -56,6 +56,39 @@ export function placeFloatingMenu({
   };
 }
 
+export type ContextMenuPlacementInput = {
+  x: number;
+  y: number;
+  menuWidth: number;
+  menuHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  /** Minimum gap kept between the menu and each viewport edge. */
+  margin?: number;
+};
+
+/** Place a context menu at the pointer, flipping it inside the viewport. */
+export function placeContextMenu({
+  x,
+  y,
+  menuWidth,
+  menuHeight,
+  viewportWidth,
+  viewportHeight,
+  margin = 8,
+}: ContextMenuPlacementInput): FloatingMenuPlacement {
+  const width = Math.max(0, menuWidth);
+  const height = Math.max(0, menuHeight);
+  const maxLeft = Math.max(margin, viewportWidth - width - margin);
+  const maxTop = Math.max(margin, viewportHeight - height - margin);
+  const preferredLeft = x + width > viewportWidth - margin ? x - width : x;
+  const preferredTop = y + height > viewportHeight - margin ? y - height : y;
+  return {
+    left: clamp(preferredLeft, margin, maxLeft),
+    top: clamp(preferredTop, margin, maxTop),
+  };
+}
+
 export type TooltipPlacementInput = {
   anchor: { left: number; right: number; top: number; bottom: number };
   tooltipWidth: number;

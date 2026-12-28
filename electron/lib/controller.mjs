@@ -150,6 +150,15 @@ export const TOOL_SUMMARY_LIMIT = 20000;
 export const TOOL_TITLE_LIMIT = 500;
 export const THOUGHT_BLOCK_LIMIT = 200_000;
 export const TEXT_BLOCK_LIMIT = 1_000_000;
+export const REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const REPLY_IMAGE_MAX_COUNT = 16;
+export const REPLY_IMAGE_MIME_TYPES = Object.freeze([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+const REPLY_IMAGE_MIME_SET = new Set(REPLY_IMAGE_MIME_TYPES);
 /** Maximum messages returned by one paginated history request. */
 export const MAX_HISTORY_PAGE_SIZE = 1000;
 
@@ -493,6 +502,29 @@ function normalizeImportedMessages(input) {
       if (block.type === "text" || block.type === "thought") {
         if (typeof block.text !== "string" || !block.text) continue;
         blocks.push({ type: block.type, text: block.text });
+      } else if (block.type === "image") {
+        if (blocks.filter((item) => item.type === "image").length >= REPLY_IMAGE_MAX_COUNT) continue;
+        const image = normalizeReplyImageContent(block);
+        if (image) {
+          blocks.push(image);
+          continue;
+        }
+        // Attachment-backed image blocks (written by this controller) keep
+        // only metadata in the log; inline bytes are not repeated there.
+        if (
+          typeof block.attachmentId === "string" &&
+          block.attachmentId &&
+          typeof block.mimeType === "string" &&
+          block.mimeType.startsWith("image/")
+        ) {
+          blocks.push({
+            type: "image",
+            attachmentId: block.attachmentId,
+            mimeType: block.mimeType,
+            name: typeof block.name === "string" ? block.name.slice(0, 200) : undefined,
+            size: Number.isFinite(block.size) ? block.size : undefined,
+          });
+        }
       } else if (block.type === "tool") {
         const toolCallId =
           typeof block.toolCallId === "string" && block.toolCallId ? block.toolCallId : nextId();
@@ -1035,12 +1067,99 @@ function safeJsonStringify(value) {
 }
 
 /**
+ * Validate and normalize an assistant reply image block (ACP `image` or an
+ * embedded image `resource`). Returns null for unsupported or oversized data.
+ */
+export function normalizeReplyImageContent(content) {
+  if (!content || typeof content !== "object") return null;
+  let mimeType = "";
+  let data = "";
+  if (content.type === "image") {
+    mimeType = typeof content.mimeType === "string" ? content.mimeType.toLowerCase() : "";
+    data = content.data;
+  } else if (
+    content.type === "resource" &&
+    content.resource &&
+    typeof content.resource === "object" &&
+    typeof content.resource.mimeType === "string" &&
+    content.resource.mimeType.toLowerCase().startsWith("image/")
+  ) {
+    mimeType = content.resource.mimeType.toLowerCase();
+    data = content.resource.blob;
+  } else {
+    return null;
+  }
+  if (!REPLY_IMAGE_MIME_SET.has(mimeType)) return null;
+  if (typeof data !== "string" || !data) return null;
+  if (data.length > Math.ceil(REPLY_IMAGE_MAX_BYTES / 3) * 4) return null;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > REPLY_IMAGE_MAX_BYTES) return null;
+  if (bytes.toString("base64") !== data) return null;
+  const normalized = { type: "image", mimeType, data };
+  if (typeof content.name === "string" && content.name.trim()) {
+    normalized.name = content.name.trim().slice(0, 200);
+  }
+  return normalized;
+}
+
+const REPLY_IMAGE_EXTENSIONS = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/**
+ * Store an assistant reply image as a conversation attachment and return the
+ * lightweight metadata block persisted in the message log. The renderer reads
+ * the bytes through the existing message-attachment API.
+ */
+function saveReplyImageBlock(attachmentsDir, conversationId, image, index) {
+  const rawName = typeof image.name === "string" ? image.name.trim() : "";
+  const fallback = `image-${index}.${REPLY_IMAGE_EXTENSIONS[image.mimeType] || "img"}`;
+  const name =
+    (rawName ? rawName.replace(/[\\/\x00-\x1f\x7f]/g, "_").slice(0, 200) : "") || fallback;
+  try {
+    const [saved] = saveMessageAttachments(attachmentsDir, conversationId, [
+      { name, mimeType: image.mimeType, data: image.data },
+    ]);
+    if (!saved) return null;
+    return {
+      type: "image",
+      attachmentId: saved.id,
+      name: saved.name,
+      mimeType: saved.mimeType,
+      size: saved.size,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeReplyMessageContent(content) {
+  if (!content || typeof content !== "object") return content;
+  const isImage =
+    content.type === "image" ||
+    (content.type === "resource" &&
+      typeof content.resource?.mimeType === "string" &&
+      content.resource.mimeType.toLowerCase().startsWith("image/"));
+  if (!isImage) return content;
+  const normalized = normalizeReplyImageContent(content);
+  return normalized || { type: "text", text: "" };
+}
+
+/**
  * Bound tool-call payloads in a display update before they are stored in a
  * message, broadcast to peers, or sent to the renderer. The harness/model
  * never receives this copy, so prompt context is unaffected.
  */
 export function sanitizeDisplayUpdate(update) {
   if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate === "agent_message_chunk") {
+    const content = sanitizeReplyMessageContent(update.content);
+    if (content === update.content) return update;
+    return { ...update, content };
+  }
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
     return update;
   }
@@ -3475,6 +3594,19 @@ export class Controller extends EventEmitter {
 
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
+        const image = normalizeReplyImageContent(update.content);
+        if (image) {
+          if (blocks.filter((item) => item.type === "image").length >= REPLY_IMAGE_MAX_COUNT) return;
+          const saved = saveReplyImageBlock(
+            this.attachmentsDir,
+            conv.id,
+            image,
+            blocks.filter((item) => item.type === "image").length + 1,
+          );
+          if (!saved) return;
+          blocks.push(saved);
+          break;
+        }
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
         if (last()?.type === "text") appendBoundedText(last(), "text", text, TEXT_BLOCK_LIMIT);
@@ -4119,9 +4251,23 @@ export class Controller extends EventEmitter {
     let metadata = null;
     for (const message of conv.messages) {
       const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
-      const match = attachments.find((item) => item && item.id === attachmentId);
+      const match =
+        attachments.find((item) => item && item.id === attachmentId) ||
+        (Array.isArray(message?.blocks)
+          ? message.blocks.find(
+              (block) => block?.type === "image" && block.attachmentId === attachmentId,
+            )
+          : null);
       if (match) {
-        metadata = match;
+        metadata =
+          match.type === "image"
+            ? {
+                id: match.attachmentId,
+                name: match.name || "image",
+                mimeType: match.mimeType,
+                size: match.size,
+              }
+            : match;
         break;
       }
     }

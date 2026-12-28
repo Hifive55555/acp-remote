@@ -18,7 +18,7 @@ async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   throw new Error("waitFor timed out");
 }
 
-async function localController(t, scenario) {
+async function localController(t, scenario, options = {}) {
   // The local host uses ~ (HOME) for harness config and env; isolate it.
   const home = mkdtempSync(join(tmpdir(), "acp-remote-local-home-"));
   const previousHome = process.env.HOME;
@@ -31,7 +31,7 @@ async function localController(t, scenario) {
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
   });
-  const officialPluginsDir = writeMockHarnessPlugin({ scenario });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario, ...options });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-local-"));
   const controller = new Controller({
@@ -91,6 +91,61 @@ test("localhost: the client runs its own host, workspace and env are the same ma
     false,
     "localhost never creates workspace copies on a server",
   );
+});
+
+test("assistant replies can include images", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--reply-image"],
+  });
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: home,
+    title: "image reply",
+  });
+  assert.equal(created.ok, true, created.error);
+  const events = [];
+  controller.on("conversation-message", (event) => {
+    if (event.conversationId === created.id) events.push(event);
+  });
+  const sent = await controller.sendPrompt(created.id, "show me an image");
+  assert.equal(sent.ok, true, sent.error);
+  const expectedData =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  await waitFor(() => {
+    const conv = controller.findConversation(created.id);
+    return (
+      conv &&
+      conv.status === "idle" &&
+      conv.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          (message.blocks || []).some((block) => block.type === "image"),
+      )
+    );
+  });
+
+  const conv = controller.findConversation(created.id);
+  const assistant = conv.messages.find((message) => message.role === "assistant");
+  const image = assistant.blocks.find((block) => block.type === "image");
+  assert.ok(image, "the assistant message keeps the image block");
+  assert.equal(image.mimeType, "image/png");
+  assert.ok(image.attachmentId, "the image is stored as an attachment");
+  assert.equal("data" in image, false, "the log keeps metadata instead of base64 bytes");
+  const log = readFileSync(controller.conversationLogPath(created.id), "utf8");
+  assert.ok(log.includes(image.attachmentId), "the persisted log keeps the image reference");
+  assert.ok(!log.includes(expectedData), "base64 image bytes are not persisted in the log");
+  assert.ok(
+    events.every((event) => !JSON.stringify(event).includes(expectedData)),
+    "streaming message events do not carry base64 image bytes",
+  );
+
+  const preview = await controller.readMessageAttachment(created.id, image.attachmentId);
+  assert.equal(preview.ok, true, preview.error);
+  assert.equal(preview.file.kind, "image");
+  assert.equal(preview.file.mimeType, "image/png");
+  assert.equal(preview.file.base64, expectedData);
 });
 
 test("composer: commands, history and attachments cross the real local Host boundary", { timeout: 120000 }, async (t) => {

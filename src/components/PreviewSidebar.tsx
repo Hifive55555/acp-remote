@@ -44,9 +44,11 @@ import {
   resolveWorkspaceLink,
 } from "../lib/preview";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { ImagePreview } from "./ImagePreview";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
 import { t } from "../lib/i18n";
+import { copyTextToClipboard } from "../lib/clipboard";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -191,27 +193,6 @@ function TabContextMenu({
     </div>,
     document.body,
   );
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const area = document.createElement("textarea");
-      area.value = text;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      const copied = document.execCommand("copy");
-      area.remove();
-      return copied;
-    } catch {
-      return false;
-    }
-  }
 }
 
 export function PreviewSidebar({
@@ -682,7 +663,7 @@ export function PreviewSidebar({
   };
 
   const copyFileText = async (text: string) => {
-    const ok = await copyToClipboard(text);
+    const ok = await copyTextToClipboard(text);
     if (!ok) return;
     setCopied(true);
     if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -956,7 +937,11 @@ export function PreviewSidebar({
       ) : null}
 
       <div className="preview-content-row" ref={contentRowRef}>
-        <div className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}>
+        <div
+          className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}
+          // Clicking the preview dismisses the floating file list.
+          onClick={treeOpen ? () => setTreeOpen(false) : undefined}
+        >
           {activeTab ? (
             <div className="preview-file-view" key={activeTab.key}>
               {activeTab.loading ? (
@@ -988,14 +973,11 @@ export function PreviewSidebar({
                   <PdfPreview base64={file.base64} />
                 </Suspense>
               ) : file?.kind === "image" ? (
-                <div className="preview-image-scroll">
-                  <img
-                    className="preview-image"
-                    src={`data:${file.mimeType};base64,${file.base64}`}
-                    alt={file.name}
-                    draggable={false}
-                  />
-                </div>
+                <ImagePreview
+                  name={file.name}
+                  mimeType={file.mimeType}
+                  base64={file.base64}
+                />
               ) : file?.kind === "audio" ? (
                 <div className="preview-audio-scroll">
                   <audio
@@ -1021,6 +1003,9 @@ export function PreviewSidebar({
                         const target = resolveWorkspaceLink(file.path, href, workspacePath);
                         if (target) void openFile(target);
                       }}
+                      resolveFileLink={(href) =>
+                        resolveWorkspaceLink(file.path, href, workspacePath)
+                      }
                     />
                   </div>
                 ) : (

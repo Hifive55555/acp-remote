@@ -64,6 +64,8 @@ import {
   downloadPluginPackage,
   extractPluginPackage,
   fetchMarketIndex,
+  normalizePluginCategory,
+  normalizePluginTags,
 } from "./plugin-market.mjs";
 
 export {
@@ -1089,6 +1091,14 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       permissions = [...manifest.permissions];
     }
   }
+  let category;
+  if (manifest.category !== undefined) {
+    const normalized = normalizePluginCategory(manifest.category, id);
+    category = normalized.category;
+    if (normalized.warning) warnings.push(normalized.warning);
+  }
+  const normalizedTags = normalizePluginTags(manifest.tags, id);
+  if (normalizedTags.warning) warnings.push(normalizedTags.warning);
   return {
     errors,
     warnings,
@@ -1102,6 +1112,8 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       main,
       mainPath,
       permissions,
+      category,
+      tags: normalizedTags.tags,
     },
   };
 }
@@ -1365,6 +1377,8 @@ export class PluginManager {
             (raw && Number.isInteger(raw.apiVersion) ? raw.apiVersion : null),
           mainPath: manifest.mainPath || null,
           permissions: manifest.permissions || [],
+          category: manifest.category || null,
+          tags: manifest.tags || [],
           valid,
           errors,
           warnings: validated.warnings || [],
@@ -1422,6 +1436,8 @@ export class PluginManager {
         dir: plugin.dir,
         apiVersion: plugin.apiVersion,
         permissions: [...(plugin.permissions || [])],
+        ...(plugin.category ? { category: plugin.category } : {}),
+        tags: [...(plugin.tags || [])],
         enabled: plugin.enabled,
         panels: (plugin.panels || []).map((panel) => ({ ...panel })),
         sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),

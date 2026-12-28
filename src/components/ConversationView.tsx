@@ -94,7 +94,11 @@ const MessageRow = memo(
     return (
       <div className="msg assistant">
         <div className="msg-body">
-          <BlockList blocks={message.blocks || []} />
+          <BlockList
+            blocks={message.blocks || []}
+            api={api}
+            conversationId={conversationId}
+          />
         </div>
       </div>
     );
@@ -126,7 +130,11 @@ function newestMessageSignature(messages: Message[]): string {
       : 0;
   const toolStatus = lastBlock?.type === "tool" ? lastBlock.status : "";
   const planEntries = lastBlock?.type === "plan" ? lastBlock.entries.length : 0;
-  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}`;
+  const imageLength =
+    lastBlock?.type === "image"
+      ? (lastBlock.attachmentId?.length ?? 0) + (lastBlock.data?.length ?? 0)
+      : 0;
+  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}:${imageLength}`;
 }
 
 function StatusPill({

@@ -32,6 +32,13 @@ const messages: Record<string, string> = {
   "The window is too narrow to open the file preview.": "窗口宽度不足，无法打开文件预览",
   "Skip to main content": "跳到主要内容",
   "Close notification": "关闭通知",
+  "Link actions": "链接操作",
+  "Open containing folder": "打开对应文件夹",
+  "Copy link address": "复制链接地址",
+  "Copy link text": "复制链接文字",
+  "Copied link address": "已复制链接地址",
+  "Copied link text": "已复制链接文字",
+  "Failed to copy": "复制失败",
 
   // AppSettingsModal.tsx
   Appearance: "外观",
