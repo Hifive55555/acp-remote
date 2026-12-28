@@ -6082,3 +6082,8 @@ body.preview-tree-resizing {
     animation: none;
   }
 }
+
+.plugin-studio-nav { margin: 0 0 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border) }
+.plugin-discovery > .plugin-card:only-child { grid-column: 1 / -1; height: auto }
+.plugin-discovery .plugin-logs p { white-space: pre-wrap; overflow-wrap: anywhere }
+.plugin-studio-nav ~ .plugin-notice { margin: 10px 0 14px }

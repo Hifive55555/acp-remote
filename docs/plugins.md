@@ -794,3 +794,14 @@ export default function activate(ctx) {
 
 - 「更新到 vX」继续只表示更新到最新版本；「切换版本」是独立操作，两者不要合并成含义模糊的安装按钮。更新提示只针对最新版本，降级不自动提示。
 - 需要回归测试：带 `versions` 的索引归一化与坏版本降级；安装接口指定旧版本、降级、目标版本不兼容/被撤销/包版本不一致时拒绝；确认回调收到目标版本与当前版本；安装后启用状态和数据保留；旧索引、旧客户端忽略 `versions`；注册表生成与静态市场构建输出完整且顺序稳定的版本列表。
+
+## 插件生态原型的配套工作树
+
+桌面和市场使用同名分支 `prototype/plugin-studio`。市场图文教程见配套仓库的 `docs/handbook.pdf`，也可从本机演示市场打开。以下命令在桌面工作树执行，显式选择配套索引，避免默认读取另一个工作树的开发中版本。
+
+```sh
+export ACP_REMOTE_EXTENSIONS_MARKET_DIR="$(cd ../acp-remote-extensions-wt-studio/public && pwd)"
+node --env-file=tests/test.env --test --test-concurrency=1 tests/plugins.test.mjs tests/plugin-market*.test.mjs tests/plugin-i18n.test.mjs tests/harness-market.test.mjs
+```
+
+设置中的插件页分为发现、已安装、更新与开发者。目录调试和本地安装移入开发者，运行状态、停止调试和日志在已安装。市场索引可携带纯文本 usage 和 changelog。启用中的插件更新后激活失败会尝试恢复旧包，恢复不覆盖插件存储和外部副作用。市场撤销提示按 ID 与版本匹配，刷新时提示用户核对已安装副本。已撤销版本不能再次从当前市场安装，当前实现不强制删除或自动禁用已运行的副本。
