@@ -161,23 +161,26 @@ function spawnRawHost({ home, env = {} }) {
       child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
     });
   const stop = async () => {
-    if (child.exitCode !== null) return;
-    child.kill("SIGTERM");
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-        resolve();
-      }, 2000);
-      timer.unref?.();
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    // Closing stdin triggers the Host's graceful shutdown and connection
+    // cleanup on every platform. Windows cannot deliver SIGTERM to a child,
+    // so killing it would skip the cleanup that removes adapter files.
+    try {
+      child.stdin.end();
+    } catch {
+      /* ignore */
+    }
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+    }, 2000);
+    timer.unref?.();
+    await exited;
+    clearTimeout(timer);
   };
   return { request, stop };
 }
