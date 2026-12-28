@@ -177,7 +177,18 @@ export type Message = {
 };
 
 /** High-frequency renderer update: one changed message, or a replaced history. */
+export type MessageDelta = {
+  messageId: string;
+  baseRevision: number;
+  index: number;
+  type: "text" | "thought";
+  offset: number;
+  text: string;
+};
+
 export type ConversationMessageEvent =
+  | { conversationId: string; revision: number; invalidate: true; messageCount?: number }
+  | { conversationId: string; revision: number; delta: MessageDelta; messageCount?: number }
   | { conversationId: string; revision: number; message: Message; messageCount?: number }
   | { conversationId: string; revision: number; messages: Message[]; messageCount?: number };
 
@@ -650,6 +661,7 @@ export type PluginSidebarView = {
 };
 
 export type PluginMarketEntry = {
+  usage?: string;
   id: string;
   name: string;
   version: string;

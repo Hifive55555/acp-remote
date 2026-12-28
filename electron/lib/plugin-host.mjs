@@ -40,6 +40,111 @@ function send(message) {
   }
 }
 
+function sendStream(message) {
+  send({ op: "stream", ...message });
+}
+
+// ---------------------------------------------------------------------------
+// Node-network service channels. Plugins create transport channels; the core
+// exposes them as Duplex streams. The prototype carries channel bytes over the
+// JSON-line protocol as base64 frames; a production worker should use a binary
+// multiplexed channel instead.
+// ---------------------------------------------------------------------------
+
+const channels = new Map();
+let hostChannelSeq = 0;
+
+function createHostChannel({ pluginId, transportId, channelId, remoteNodeId, incoming }) {
+  const dataHandlers = new Set();
+  const closeHandlers = new Set();
+  let closed = false;
+  const entry = {
+    channelId,
+    pluginId,
+    transportId,
+    remoteNodeId,
+    emitData(data) {
+      if (closed) return;
+      for (const handler of [...dataHandlers]) {
+        try {
+          handler(data);
+        } catch (error) {
+          emitLog(pluginId, "error", [`channel data handler failed: ${formatArg(error)}`]);
+        }
+      }
+    },
+    emitClose(reason) {
+      if (closed) return;
+      closed = true;
+      channels.delete(channelId);
+      for (const handler of [...closeHandlers]) {
+        try {
+          handler(reason);
+        } catch (error) {
+          emitLog(pluginId, "error", [`channel close handler failed: ${formatArg(error)}`]);
+        }
+      }
+    },
+  };
+  const channel = {
+    id: channelId,
+    remoteNodeId,
+    get closed() {
+      return closed;
+    },
+    onData(handler) {
+      if (typeof handler !== "function") return () => {};
+      dataHandlers.add(handler);
+      return () => dataHandlers.delete(handler);
+    },
+    onClose(handler) {
+      if (typeof handler !== "function") return () => {};
+      closeHandlers.add(handler);
+      return () => closeHandlers.delete(handler);
+    },
+    write(data) {
+      if (closed) return false;
+      let buffer;
+      if (typeof data === "string") buffer = Buffer.from(data, "utf8");
+      else if (Buffer.isBuffer(data)) buffer = data;
+      else if (data instanceof Uint8Array) buffer = Buffer.from(data);
+      else throw new Error("Channel data must be a string, Buffer, or Uint8Array");
+      sendStream({ event: "data", channelId, data: buffer.toString("base64") });
+      return true;
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      channels.delete(channelId);
+      sendStream({ event: "close", channelId });
+    },
+  };
+  channels.set(channelId, entry);
+  if (incoming) {
+    sendStream({ event: "open", pluginId, transportId, channelId, remoteNodeId });
+  }
+  return channel;
+}
+
+function closeChannelsFor(pluginId, transportId, reason) {
+  for (const [channelId, entry] of [...channels]) {
+    if (entry.pluginId !== pluginId) continue;
+    if (transportId && entry.transportId !== transportId) continue;
+    entry.emitClose(reason);
+    sendStream({ event: "close", channelId });
+  }
+}
+
+function handleCoreStream(message) {
+  const entry = channels.get(message.channelId);
+  if (!entry) return;
+  if (message.event === "data" && typeof message.data === "string") {
+    entry.emitData(Buffer.from(message.data, "base64"));
+  } else if (message.event === "close") {
+    entry.emitClose("core");
+  }
+}
+
 function formatArg(value) {
   if (typeof value === "string") return value;
   if (value instanceof Error) return value.stack || value.message;
@@ -389,6 +494,54 @@ function makeContext(state) {
       store.delete(contributionId);
     };
   };
+  const registerService = (kind, store, requiredMethods = []) => (contribution) => {
+    if (!contribution || typeof contribution !== "object" || Array.isArray(contribution)) {
+      throw new Error(t("ctx.{kind}.register requires an object", { kind }));
+    }
+    const contributionId =
+      typeof contribution.id === "string" && contribution.id ? contribution.id : "default";
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(contributionId)) {
+      throw new Error(t("Invalid {kind} id: {id}", { kind, id: contributionId }));
+    }
+    if (store.has(contributionId)) {
+      throw new Error(t("Duplicate {kind} id: {id}", { kind, id: contributionId }));
+    }
+    for (const method of requiredMethods) {
+      if (typeof contribution[method] !== "function") {
+        throw new Error(t("ctx.{kind}.register requires a {method} function", { kind, method }));
+      }
+    }
+    const record = {
+      id: contributionId,
+      title:
+        typeof contribution.title === "string" && contribution.title
+          ? contribution.title
+          : typeof contribution.name === "string" && contribution.name
+            ? contribution.name
+            : contributionId,
+      description:
+        typeof contribution.description === "string" ? contribution.description : "",
+      ...(typeof contribution.kind === "string" && contribution.kind
+        ? { kind: contribution.kind }
+        : {}),
+      start: typeof contribution.start === "function" ? contribution.start.bind(contribution) : null,
+      stop: typeof contribution.stop === "function" ? contribution.stop.bind(contribution) : null,
+      listNodes:
+        typeof contribution.listNodes === "function"
+          ? contribution.listNodes.bind(contribution)
+          : null,
+      dial: typeof contribution.dial === "function" ? contribution.dial.bind(contribution) : null,
+      invoke:
+        typeof contribution.invoke === "function"
+          ? contribution.invoke.bind(contribution)
+          : null,
+      plan: typeof contribution.plan === "function" ? contribution.plan.bind(contribution) : null,
+    };
+    store.set(contributionId, record);
+    return () => {
+      store.delete(contributionId);
+    };
+  };
   const locale = Object.freeze({
     get current() {
       return hostLocale;
@@ -573,10 +726,56 @@ function makeContext(state) {
     themes: Object.freeze({
       register: (contribution) => registerTheme(state, contribution),
     }),
+    network: Object.freeze({
+      identity: () => callCore(id, "network.identity", {}),
+      signTransportChallenge: (providerId, challenge) =>
+        callCore(id, "network.signTransportChallenge", { providerId, challenge }),
+      nodes: () => callCore(id, "network.nodes", {}),
+      localNode: () => callCore(id, "network.localNode", {}),
+    }),
+    trust: Object.freeze({
+      grant: (input) =>
+        callCore(id, "trust.grant", input && typeof input === "object" ? input : {}),
+      revoke: (idOrGrantId) =>
+        callCore(
+          id,
+          "trust.revoke",
+          typeof idOrGrantId === "string" ? { id: idOrGrantId } : idOrGrantId || {},
+        ),
+      list: () => callCore(id, "trust.list", {}),
+      authorize: (input) =>
+        callCore(id, "trust.authorize", input && typeof input === "object" ? input : {}),
+      addIssuer: (input) =>
+        callCore(id, "trust.addIssuer", input && typeof input === "object" ? input : {}),
+    }),
+    sessions: Object.freeze({
+      create: (input) =>
+        callCore(id, "network.createSession", input && typeof input === "object" ? input : {}),
+      get: (sessionId) => callCore(id, "network.getSession", { sessionId }),
+      list: () => callCore(id, "network.listSessions", {}),
+      bind: (input) =>
+        callCore(id, "network.bindSession", input && typeof input === "object" ? input : {}),
+      plan: (input) =>
+        callCore(id, "network.planBinding", input && typeof input === "object" ? input : {}),
+      authorize: (input) =>
+        callCore(id, "network.authorize", input && typeof input === "object" ? input : {}),
+      invokeCapability: (sessionId, slot, request) =>
+        callCore(id, "network.invokeCapability", { sessionId, slot, request }),
+    }),
+    transports: Object.freeze({
+      register: registerService("transports", state.transports, []),
+    }),
+    capabilities: Object.freeze({
+      register: registerService("capabilities", state.capabilities, ["invoke"]),
+    }),
+    placements: Object.freeze({
+      register: registerService("placements", state.placements, ["plan"]),
+    }),
   });
 }
 
 async function disposeState(state) {
+  closeChannelsFor(state.entry.id, null, "plugin-disposed");
   const cleanups = state.cleanups.splice(0).reverse();
   for (const cleanup of cleanups) {
     try {
@@ -593,6 +792,9 @@ async function disposeState(state) {
   state.settings.clear();
   state.harnesses.clear();
   state.themes.clear();
+  state.transports.clear();
+  state.capabilities.clear();
+  state.placements.clear();
   state.active = false;
 }
 
@@ -614,6 +816,9 @@ async function loadPlugin(entry) {
     settings: new Map(),
     harnesses: new Map(),
     themes: new Map(),
+    transports: new Map(),
+    capabilities: new Map(),
+    placements: new Map(),
     cleanups: [],
     active: false,
   };
@@ -671,6 +876,28 @@ async function handleInit(msg) {
         settings: loaded ? summarize(loaded.settings) : [],
         harnesses: loaded ? [...loaded.harnesses.values()] : [],
         themes: loaded ? [...loaded.themes.values()] : [],
+        transports: loaded
+          ? [...loaded.transports.values()].map((item) => ({
+              id: item.id,
+              name: item.title,
+              description: item.description,
+            }))
+          : [],
+        capabilities: loaded
+          ? [...loaded.capabilities.values()].map((item) => ({
+              id: item.id,
+              kind: item.kind || item.id,
+              title: item.title,
+              description: item.description,
+            }))
+          : [],
+        placements: loaded
+          ? [...loaded.placements.values()].map((item) => ({
+              id: item.id,
+              title: item.title,
+              description: item.description,
+            }))
+          : [],
       });
     } catch (error) {
       results.push({
@@ -684,6 +911,107 @@ async function handleInit(msg) {
   send({ op: "ready", results });
 }
 
+async function handleServiceRequest(msg, payload, state, pluginId) {
+  const method = msg.method;
+  if (method === "transport.start") {
+    const transportId = typeof payload.transportId === "string" ? payload.transportId : "";
+    const provider = state.transports.get(transportId);
+    if (!provider) throw new Error(`Transport not found: ${pluginId}/${transportId}`);
+    const env = {
+      localNode:
+        payload.node && typeof payload.node === "object" && !Array.isArray(payload.node)
+          ? payload.node
+          : null,
+      setNodes: (nodes) =>
+        sendStream({
+          event: "nodes",
+          pluginId,
+          transportId,
+          nodes: Array.isArray(nodes) ? nodes : [],
+        }),
+      accept: (remoteNodeId) =>
+        createHostChannel({
+          pluginId,
+          transportId,
+          channelId: `hc_${++hostChannelSeq}`,
+          remoteNodeId: typeof remoteNodeId === "string" ? remoteNodeId : "",
+          incoming: true,
+        }),
+    };
+    provider.env = env;
+    if (provider.start) await provider.start(env);
+    return true;
+  }
+  if (method === "transport.stop") {
+    const transportId = typeof payload.transportId === "string" ? payload.transportId : "";
+    const provider = state.transports.get(transportId);
+    if (!provider) return true;
+    if (provider.stop) await provider.stop();
+    provider.env = null;
+    closeChannelsFor(pluginId, transportId, "transport-stopped");
+    return true;
+  }
+  if (method === "transport.listNodes") {
+    const transportId = typeof payload.transportId === "string" ? payload.transportId : "";
+    const provider = state.transports.get(transportId);
+    if (!provider) return [];
+    if (!provider.listNodes) return [];
+    const nodes = await provider.listNodes();
+    return Array.isArray(nodes) ? nodes : [];
+  }
+  if (method === "transport.dial") {
+    const transportId = typeof payload.transportId === "string" ? payload.transportId : "";
+    const provider = state.transports.get(transportId);
+    if (!provider) throw new Error(`Transport not found: ${pluginId}/${transportId}`);
+    if (!provider.dial) throw new Error(`Transport ${transportId} does not support dial`);
+    const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
+    if (!channelId || channels.has(channelId)) throw new Error("Invalid or duplicate channel id");
+    const remoteNodeId =
+      typeof payload.remoteNodeId === "string" ? payload.remoteNodeId : "";
+    const channel = createHostChannel({
+      pluginId,
+      transportId,
+      channelId,
+      remoteNodeId,
+      incoming: false,
+    });
+    try {
+      const result = await provider.dial(
+        remoteNodeId,
+        payload.options && typeof payload.options === "object" ? payload.options : {},
+        channel,
+      );
+      if (result === false) throw new Error("Transport provider refused the connection");
+    } catch (error) {
+      channel.close();
+      throw error;
+    }
+    return true;
+  }
+  if (method === "capability.invoke") {
+    const capabilityId =
+      typeof payload.capabilityId === "string" ? payload.capabilityId : "";
+    const capability = state.capabilities.get(capabilityId);
+    if (!capability) throw new Error(`Capability not found: ${pluginId}/${capabilityId}`);
+    const result = await capability.invoke(
+      payload.input && typeof payload.input === "object" ? payload.input : {},
+      payload.context && typeof payload.context === "object" ? payload.context : {},
+    );
+    return result === undefined ? null : result;
+  }
+  if (method === "fabric.plan") {
+    const placementId =
+      typeof payload.placementId === "string" ? payload.placementId : "";
+    const placement = state.placements.get(placementId);
+    if (!placement) throw new Error(`Placement not found: ${pluginId}/${placementId}`);
+    const result = await placement.plan(
+      payload.input && typeof payload.input === "object" ? payload.input : {},
+    );
+    return result === undefined ? null : result;
+  }
+  throw new Error(`Unknown plugin service request: ${String(method)}`);
+}
+
 async function handleRequest(msg) {
   const id = msg.id;
   // Requests share the event queue. Let the preview CLI wait for asynchronous
@@ -695,6 +1023,27 @@ async function handleRequest(msg) {
   const payload = msg.payload && typeof msg.payload === "object" ? msg.payload : {};
   try {
     const pluginId = typeof payload.pluginId === "string" ? payload.pluginId : "";
+    if (
+      msg.method === "transport.start" ||
+      msg.method === "transport.stop" ||
+      msg.method === "transport.listNodes" ||
+      msg.method === "transport.dial" ||
+      msg.method === "capability.invoke" ||
+      msg.method === "fabric.plan"
+    ) {
+      const serviceState = plugins.get(pluginId);
+      if (!serviceState || !serviceState.active) {
+        throw new Error(t("Plugin is not running: {pluginId}", { pluginId }));
+      }
+      const result = await handleServiceRequest(msg, payload, serviceState, pluginId);
+      try {
+        JSON.stringify(result === undefined ? null : result);
+      } catch {
+        throw new Error(t("The page data returned by the plugin cannot be serialized"));
+      }
+      send({ op: "response", id, ok: true, result: result === undefined ? null : result });
+      return;
+    }
     const kind =
       msg.method === "sidebar.render" || msg.method === "sidebar.action"
         ? "sidebar"
@@ -834,6 +1183,7 @@ rl.on("line", (line) => {
   else if (msg.op === "event") enqueue(() => dispatchEvent(msg.event, msg.payload));
   else if (msg.op === "request") enqueue(() => handleRequest(msg));
   else if (msg.op === "result") handleResult(msg);
+  else if (msg.op === "stream") handleCoreStream(msg);
   else if (msg.op === "shutdown") enqueue(() => shutdown(0));
 });
 rl.on("close", () => {

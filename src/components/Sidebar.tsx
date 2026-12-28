@@ -468,6 +468,7 @@ export function Sidebar({
   onSearch,
   searchFocusToken,
   pluginUpdateCount,
+  shortcutHints,
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
@@ -501,7 +502,13 @@ export function Sidebar({
   /** Incremented by the parent when the collapsed rail's search button is used. */
   searchFocusToken: number;
   pluginUpdateCount: number;
+  shortcutHints?: {
+    newConversation?: string;
+    search?: string;
+    settings?: string;
+  };
 }) {
+  const android = api.platform === "android";
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
   const [pluginScope, setPluginScope] = useState<PluginConnectionScope>(null);
   const [sidebarRefreshToken, setSidebarRefreshToken] = useState(0);
@@ -702,6 +709,8 @@ export function Sidebar({
   );
   const groups = [...localGroups, ...sharedGroups];
   const sharedOnly = localGroups.length === 0 && sharedGroups.length > 0;
+  const withShortcut = (label: string, shortcut?: string) =>
+    shortcut ? `${label} · ${shortcut}` : label;
 
   return (
     <aside
@@ -735,9 +744,9 @@ export function Sidebar({
             type="button"
             data-guide="new"
             className="icon-btn sidebar-rail-new"
-            data-tooltip={t("New conversation")}
+            data-tooltip={withShortcut(t("New conversation"), shortcutHints?.newConversation)}
             aria-label={t("New conversation")}
-            disabled={onlineCount === 0 || busy}
+            disabled={(!android && onlineCount === 0) || busy}
             onClick={() => actions.newConversation()}
           >
             <Plus size={16} />
@@ -746,7 +755,7 @@ export function Sidebar({
             type="button"
             data-guide="search"
             className="icon-btn sidebar-rail-search"
-            data-tooltip={t("Search conversations")}
+            data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
             aria-label={t("Search conversations")}
             onClick={onSearch}
           >
@@ -758,15 +767,16 @@ export function Sidebar({
             type="button"
             data-guide="settings"
             className="icon-btn sidebar-rail-settings"
-            data-tooltip={
+            data-tooltip={withShortcut(
               pluginUpdateCount > 0
                 ? pluginUpdateCount === 1
                   ? t("Settings (1 plugin update available)")
                   : t("Settings ({count} plugin updates available)", {
                       count: pluginUpdateCount,
                     })
-                : t("Settings")
-            }
+                : t("Settings"),
+              shortcutHints?.settings,
+            )}
             aria-label={t("Settings")}
             onClick={() => actions.openSettings()}
           >
@@ -809,7 +819,7 @@ export function Sidebar({
               type="button"
               data-guide="search"
               className="icon-btn sidebar-search-btn"
-              data-tooltip={t("Search conversations")}
+              data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
               aria-label={t("Search conversations")}
               aria-expanded={searchOpen}
               aria-controls="sidebar-search-input"
@@ -838,7 +848,7 @@ export function Sidebar({
             data-guide="new"
             className="new-chat-btn"
             onClick={() => actions.newConversation()}
-            disabled={onlineCount === 0 || busy}
+            disabled={(!android && onlineCount === 0) || busy}
           >
             <Plus size={15} />
             {t("New conversation")}
@@ -847,7 +857,7 @@ export function Sidebar({
 
         <div className="conn-bar" ref={connectionBarRef}>
           <div className="conn-bar-icons">
-            {connections.map((connection) => {
+            {!android && connections.map((connection) => {
               const profileId = connection.profileId;
               if (!profileId) return null;
               return (
@@ -920,18 +930,18 @@ export function Sidebar({
             className="icon-btn conn-settings-btn"
             onClick={() => {
               actions.closeMenu();
-              actions.openSettings("servers");
+              actions.openSettings(android ? "peers" : "servers");
             }}
             disabled={busy}
-            data-tooltip={t("Server settings")}
-            aria-label={t("Server settings")}
+            data-tooltip={t(android ? "Connect a computer" : "Server settings")}
+            aria-label={t(android ? "Connect a computer" : "Server settings")}
           >
             <Settings size={16} />
           </button>
         </div>
 
         <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
+          <span>{pluginScope ? pluginScope.label : android || sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
           {pluginScope ? (
             <button
               type="button"
@@ -998,7 +1008,7 @@ export function Sidebar({
                 <MessageSquare size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
                 <div>{t("No conversations yet")}</div>
                 <div style={{ marginTop: 2 }}>
-                  {t("Connect to Local or a server, then click “New conversation”")}
+                  {android ? <button className="btn" onClick={actions.openPeerSharing}>{t("Connect a computer")}</button> : t("Connect to Local or a server, then click “New conversation”")}
                 </div>
               </div>
             )

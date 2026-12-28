@@ -183,3 +183,16 @@ test("layout: compact docked windows still open sidebars at their normal width",
   assert.ok(preview.rightWidth >= PREVIEW_MIN_WIDTH);
   assert.ok(preview.centerWidth >= COMPACT_MIN_CENTER_WIDTH);
 });
+
+test("Android keeps one full-width touch panel even after rotation", () => {
+  for (const viewportWidth of [320, 412, 820, 1080]) {
+    for (const fullscreenSidebar of [null, "left", "right"]) {
+      const layout = computeSidebarLayout({ ...base, viewportWidth, mobile: true, fullscreenSidebar });
+      assert.equal(layout.narrow, true);
+      assert.equal(layout.fullscreenSidebar, fullscreenSidebar);
+      assert.equal(layout.leftWidth, fullscreenSidebar === "left" ? viewportWidth : 0);
+      assert.equal(layout.rightVisible, fullscreenSidebar === "right");
+      assert.equal(layout.centerWidth, fullscreenSidebar ? 0 : viewportWidth);
+    }
+  }
+});

@@ -889,7 +889,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       emit();
       return { ok: true };
     },
-    continueConversation: async (conversationId, text) => {
+    continueConversation: async (conversationId, _text) => {
       const conv =
         snapshot.conversations.find((item) => item.id === conversationId) ||
         snapshot.sharedConversations.find((item) => item.id === conversationId);

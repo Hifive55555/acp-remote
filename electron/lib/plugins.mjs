@@ -1168,6 +1168,7 @@ export class PluginManager {
     this.changeListeners = new Set();
     if (typeof onChange === "function") this.changeListeners.add(onChange);
     this.harnessChangeListeners = new Set();
+    this.streamListeners = new Set();
     this.secrets = new SecretStore({
       file: join(stateDir, "plugin-secrets.json"),
       codec: secretCodec || null,
@@ -1207,6 +1208,22 @@ export class PluginManager {
     if (typeof fn !== "function") return () => {};
     this.harnessChangeListeners.add(fn);
     return () => this.harnessChangeListeners.delete(fn);
+  }
+
+  onStream(fn) {
+    if (typeof fn !== "function") return () => {};
+    this.streamListeners.add(fn);
+    return () => this.streamListeners.delete(fn);
+  }
+
+  emitStream(message) {
+    for (const listener of [...this.streamListeners]) {
+      try {
+        listener(message);
+      } catch {
+        /* stream listeners must not break plugin host supervision */
+      }
+    }
   }
 
   /**
@@ -1400,6 +1417,9 @@ export class PluginManager {
           harnesses: [],
           harnessErrors: [],
           harnessFiles: [],
+          transports: [],
+          capabilities: [],
+          placements: [],
           status: valid ? "disabled" : "invalid",
           error: valid ? null : errors.join("; "),
         };
@@ -1414,13 +1434,13 @@ export class PluginManager {
   list() {
     return this.plugins.map((plugin) => {
       const session = plugin.development && this.development.get(plugin.id);
-      const hasCommandHarness = (plugin.harnesses || []).some(
-        (harness) => harness && !harness.adapter,
+      const hasSetupHarness = (plugin.harnesses || []).some(
+        (harness) => harness && (!harness.adapter || harness.setup),
       );
       const settings = (plugin.settings || [])
         .filter((item) => item.id !== HARNESS_SETTINGS_ID)
         .map((item) => ({ ...item }));
-      if (hasCommandHarness) {
+      if (hasSetupHarness) {
         settings.push({
           id: HARNESS_SETTINGS_ID,
           title: t("Harness setup"),
@@ -1481,9 +1501,11 @@ export class PluginManager {
 
   /**
    * Core-facing Harness details for the built-in setup/settings page. Unlike
-   * `list()` this carries command/args/env and the optional `setup` metadata,
-   * but only for command-type harnesses (adapter harnesses are managed by
-   * their own plugins).
+   * `list()` this carries command/args/env and the optional `setup` metadata.
+   * Command-type harnesses always appear; adapter harnesses appear when they
+   * declare `setup` metadata so their external CLI can still be installed
+   * through the core-rendered page (adapter harnesses without setup remain
+   * managed by their own plugin settings).
    */
   harnessSettingsContext(pluginId) {
     const plugin = this.plugins.find((item) => item.id === pluginId) || null;
@@ -1500,12 +1522,13 @@ export class PluginManager {
       },
       harnesses: active
         ? (plugin.harnesses || [])
-            .filter((harness) => harness && !harness.adapter)
+            .filter((harness) => harness && (!harness.adapter || harness.setup))
             .map((harness) => ({
               id: harness.id,
               kind: harness.kind,
               name: harness.name,
               description: harness.description || "",
+              ...(harness.adapter ? { adapter: { entry: harness.adapter.entry } } : {}),
               command: harness.command,
               args: [...(harness.args || [])],
               versionArgs: [...(harness.versionArgs || [])],
@@ -1854,6 +1877,80 @@ export class PluginManager {
       this.pendingRequests.set(id, { resolve, reject, timer });
       this.writeChild(child, { op: "request", id, method, payload });
     });
+  }
+
+  writeStream(message) {
+    const child = this.child;
+    if (!child?.stdin?.writable) return false;
+    try {
+      this.writeChild(child, { op: "stream", ...message });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  listTransports() {
+    return this.plugins
+      .filter((plugin) => plugin.status === "active")
+      .flatMap((plugin) =>
+        (plugin.transports || []).map((transport) => ({
+          pluginId: plugin.id,
+          ...transport,
+        })),
+      );
+  }
+
+  listCapabilities() {
+    return this.plugins
+      .filter((plugin) => plugin.status === "active")
+      .flatMap((plugin) =>
+        (plugin.capabilities || []).map((capability) => ({
+          pluginId: plugin.id,
+          ...capability,
+        })),
+      );
+  }
+
+  listPlacements() {
+    return this.plugins
+      .filter((plugin) => plugin.status === "active")
+      .flatMap((plugin) =>
+        (plugin.placements || []).map((placement) => ({
+          pluginId: plugin.id,
+          ...placement,
+        })),
+      );
+  }
+
+  async callPluginService(pluginId, method, payload = {}, timeoutMs = HOST_REQUEST_TIMEOUT_MS) {
+    if (typeof pluginId !== "string" || !pluginId) throw new Error(t("Missing plugin id"));
+    const plugin = this.plugins.find((item) => item.id === pluginId);
+    if (!plugin) throw new Error(t("Plugin does not exist"));
+    if (plugin.status !== "active") throw new Error(t("Plugin is not enabled or failed to load"));
+    return this.requestHost(
+      method,
+      { pluginId, ...(payload && typeof payload === "object" ? payload : {}) },
+      timeoutMs,
+    );
+  }
+
+  async callCapability(pluginId, capabilityId, input = {}, context = {}) {
+    return this.callPluginService(
+      pluginId,
+      "capability.invoke",
+      { capabilityId, input, context },
+      HOST_REQUEST_TIMEOUT_MS,
+    );
+  }
+
+  async callPlacement(pluginId, placementId, input = {}) {
+    return this.callPluginService(
+      pluginId,
+      "fabric.plan",
+      { placementId, input },
+      HOST_ACTION_TIMEOUT_MS,
+    );
   }
 
   async renderPanel(pluginId, panelId, input) {
@@ -2283,6 +2380,11 @@ export class PluginManager {
   async listPluginMarket() {
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      for (const item of index.revoked) {
+        if (this.plugins.some(p => p.id === item.id && p.version === item.version)) {
+          index.warnings.push(t("Market revoked {id} v{version}. Check the installed copy and disable it.", item));
+        }
+      }
       const plugins = index.plugins.map((entry) => {
         const installed = this.plugins.find((item) => item.id === entry.id) || null;
         const installedParsed = installed ? parseSemver(installed.version) : null;
@@ -2292,7 +2394,10 @@ export class PluginManager {
         );
         let compatible = true;
         let incompatibleReason = null;
-        if (entry.apiVersion !== PLUGIN_API_VERSION) {
+        if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
+          compatible = false;
+          incompatibleReason = t("This version was withdrawn.");
+        } else if (entry.apiVersion !== PLUGIN_API_VERSION) {
           compatible = false;
           incompatibleReason = t(
             "Requires plugin API version {required}, currently supports {supported}",
@@ -2316,6 +2421,7 @@ export class PluginManager {
           tags: [...entry.tags],
           detection: this.isOfficialMarketPlugin(entry.id) ? entry.detection : null,
           publisher: entry.publisher,
+          usage: entry.usage,
           homepage: entry.homepage,
           license: entry.license,
           changelog: localizedField(entry.locales, "changelog", this.locale, entry.changelog),
@@ -2352,6 +2458,9 @@ export class PluginManager {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
       if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
+      if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
+        return { ok: false, error: t("This version was withdrawn.") };
+      }
       if (entry.apiVersion !== PLUGIN_API_VERSION) {
         return {
           ok: false,
@@ -2495,7 +2604,8 @@ export class PluginManager {
           try {
             renameSync(backupDir, targetDir);
           } catch {
-            /* keep the original error */
+            stagingDir = null;
+            throw new Error(t("Restore failed. Backup at {path}: {error}", { path: backupDir, error: error.message }));
           }
         }
         throw new Error(
@@ -2509,7 +2619,33 @@ export class PluginManager {
         this.saveState();
       }
       this.scan();
-      await this.restart();
+      const started = await this.restart();
+      const current = this.plugins.find(p => p.id === entry.id);
+      if (!current || !current.valid || (current.enabled && (!started.ok || current.status !== "active"))) {
+        const reason = current?.error || started.error || t("Activation failed");
+        if (backupDir) {
+          // Keep the previous package even if a file lock prevents restoration.
+          const recovery = backupDir;
+          const failed = join(stagingDir, "failed");
+          stagingDir = null;
+          try {
+            renameSync(targetDir, failed);
+            renameSync(recovery, targetDir);
+          } catch (error) {
+            throw new Error(t("Restore failed. Backup at {path}: {error}", { path: recovery, error: error.message }));
+          }
+          stagingDir = dirname(recovery);
+          // A withdrawn build must not automatically run again.
+          if (index.revoked.some(r => r.id === existing?.id && r.version === existing.version)) {
+            this.enabled[entry.id] = false;
+            this.saveState();
+          }
+          this.scan();
+          await this.restart();
+          return { ok: false, error: t("Previous package restored. Update failed: {error}", { error: reason }) };
+        }
+        return { ok: false, installed: true, error: t("Installed but failed to activate: {error}", { error: reason }) };
+      }
       return {
         ok: true,
         installed: true,
@@ -2538,6 +2674,9 @@ export class PluginManager {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
       if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
+      if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
+        return { ok: false, error: t("This version was withdrawn.") };
+      }
       const installedParsed = parseSemver(existing.version);
       const entryParsed = parseSemver(entry.version);
       if (installedParsed && entryParsed && compareSemver(installedParsed, entryParsed) >= 0) {
@@ -2591,6 +2730,7 @@ export class PluginManager {
       entry.reject(new Error(t("Plugin host has stopped")));
     }
     this.pendingRequests.clear();
+    this.emitStream({ event: "reset" });
     const child = this.child;
     this.child = null;
     try {
@@ -2841,6 +2981,8 @@ export class PluginManager {
         else entry.reject(new Error(message.error || t("Plugin request failed")));
       } else if (message.op === "log") {
         this.emitLog(message.pluginId ?? null, message.level || "info", message.message ?? "");
+      } else if (message.op === "stream") {
+        this.emitStream(message);
       }
     });
     child.on("error", (error) => {
@@ -2859,6 +3001,7 @@ export class PluginManager {
         entry.reject(new Error(t("Plugin host has exited")));
       }
       this.pendingRequests.clear();
+      this.emitStream({ event: "reset" });
       settle({ exited: true, code, signal, stderr: stderrTail });
       if (wasReady && !this.disposed) this.onHostCrash(code, signal, stderrTail);
     });
@@ -2915,6 +3058,9 @@ export class PluginManager {
           plugin.connections = [];
           plugin.settings = [];
           plugin.themes = [];
+          plugin.transports = [];
+          plugin.capabilities = [];
+          plugin.placements = [];
           clearHarnessState(plugin);
           continue;
         }
@@ -2960,6 +3106,35 @@ export class PluginManager {
                 description: typeof item.description === "string" ? item.description : "",
               }))
           : [];
+        plugin.transports = Array.isArray(result.transports)
+          ? result.transports
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                name: typeof item.name === "string" && item.name ? item.name : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
+        plugin.capabilities = Array.isArray(result.capabilities)
+          ? result.capabilities
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                kind:
+                  typeof item.kind === "string" && item.kind ? item.kind : item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
+        plugin.placements = Array.isArray(result.placements)
+          ? result.placements
+              .filter((item) => item && typeof item.id === "string" && item.id)
+              .map((item) => ({
+                id: item.id,
+                title: typeof item.title === "string" && item.title ? item.title : item.id,
+                description: typeof item.description === "string" ? item.description : "",
+              }))
+          : [];
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : t("Plugin host did not return a load result");
@@ -2969,6 +3144,9 @@ export class PluginManager {
         plugin.connections = [];
         plugin.settings = [];
         plugin.themes = [];
+        plugin.transports = [];
+        plugin.capabilities = [];
+        plugin.placements = [];
         clearHarnessState(plugin);
       }
     }

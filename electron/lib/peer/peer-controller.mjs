@@ -1681,10 +1681,12 @@ const peerMethods = {
         entry.bridgeId = null;
       }
       if (params.turnId) entry.turnId = params.turnId;
+      const started = !conv.running || conv.status !== "running";
       conv.running = true;
       conv.status = "running";
       conv.statusText = t("Running…");
       this.applyUpdate(conv, params.turnId, params.update);
+      if (started) this.emitState();
       return;
     }
     if (method === "session.permission") {

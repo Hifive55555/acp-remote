@@ -110,10 +110,14 @@ export function PluginSettingsPage({
 }) {
   const locale = useLocale();
   const plugins = snapshot.plugins ?? [];
+  const [tab, setTab] = useState<"market" | "installed" | "updates" | "dev">("market");
+  const [recentId, setRecentId] = useState<string | null>(null);
+  const recent = plugins.find(plugin => plugin.id === recentId);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [marketPlugins, setMarketPlugins] = useState<PluginMarketEntry[]>([]);
+  const recentEntry = marketPlugins.find(entry => entry.id === recentId);
   const [marketUrl, setMarketUrl] = useState("");
   const [marketWarnings, setMarketWarnings] = useState<string[]>([]);
   const [marketLoading, setMarketLoading] = useState(false);
@@ -135,7 +139,7 @@ export function PluginSettingsPage({
 
   const runLocalAction = async (
     id: string,
-    action: () => Promise<ActionResult & { cancelled?: boolean }>,
+    action: () => Promise<ActionResult & { cancelled?: boolean; pluginId?: string }>,
   ) => {
     if (busyId) return;
     setBusyId(id);
@@ -143,6 +147,15 @@ export function PluginSettingsPage({
     try {
       const result = await action();
       if (!result.ok && !result.cancelled) setError(result.error || t("Operation failed"));
+      if (result.ok && !result.cancelled) {
+        if (id === ":folder" || id === ":archive") {
+          setRecentId(result.pluginId ?? null);
+          setMarketMessage(null);
+          setTab("installed");
+          clearInstalledFilters();
+        }
+        await refreshMarket();
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -199,6 +212,7 @@ export function PluginSettingsPage({
   const runMarketAction = async (entry: PluginMarketEntry) => {
     if (marketBusyId) return;
     setMarketBusyId(entry.id);
+    setRecentId(null);
     setMarketError(null);
     setMarketMessage(null);
     try {
@@ -206,9 +220,11 @@ export function PluginSettingsPage({
         ? await api.updatePluginFromMarket(entry.id)
         : await api.installPluginFromMarket(entry.id);
       if (result.cancelled) return;
+      setRecentId(entry.id);
       if (!result.ok) {
         setMarketError(result.error || t("Operation failed"));
       } else {
+        clearMarketFilters();
         setMarketMessage(
           result.message ||
             (result.updated
@@ -232,7 +248,12 @@ export function PluginSettingsPage({
   const selectedSettings = selectedPlugin?.settings ?? [];
   const availableUpdates = availablePluginUpdates(marketPlugins);
   const { updates, available } = useMemo(
-    () => organizePluginMarket(plugins, marketPlugins),
+    () => {
+      const grouped = organizePluginMarket(plugins, marketPlugins);
+      // Keep tools visible alongside the larger catalog of harnesses.
+      grouped.available.sort((a,b) => Number(a.category === "harness") - Number(b.category === "harness"));
+      return grouped;
+    },
     [plugins, marketPlugins],
   );
   const activeMarketTag =
@@ -455,7 +476,66 @@ export function PluginSettingsPage({
   return (
     <>
       <div className="field">
-        <div className="field-label">{t("Plugins")}</div>
+        <div className="plugin-local-actions plugin-studio-nav" role="group" aria-label={t("Plugins")}>
+          {([
+            ["market", t("Discover plugins")],
+            ["installed", t("Installed extensions") + " · " + plugins.length],
+            ["updates", t("Available updates") + " · " + availableUpdates.length],
+            ["dev", t("Developer tools")],
+          ] as const).map(([key, title]) => (
+            <button key={key} type="button" data-guide={key} aria-pressed={tab === key}
+              className={tab === key ? "btn primary sm" : "btn sm"} onClick={() => { setTab(key); setRecentId(null); setMarketMessage(null); }}>
+              {title}
+            </button>
+          ))}
+        </div>
+        {marketError ? (
+          <div className="banner error" role="alert">
+            <AlertTriangle size={14} />
+            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{marketError}</div>
+          </div>
+        ) : null}
+        {marketMessage ? <div className="field-hint">{marketMessage}</div> : null}
+        {marketWarnings.length ? (
+          <div className="banner error" role="alert">
+            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
+          </div>
+        ) : null}
+
+        {recent && (
+          <div className="plugin-notice info" role="status" style={{display:"block"}}>
+            <strong>{recent.name} · {t(STATUS_LABELS[recent.status])}</strong>
+            {recent.error && <div>{recent.error}</div>}
+            {recent.status === "active" && recentEntry?.usage && <p>{recentEntry.usage}</p>}
+            <div className="plugin-local-actions">
+              {recent.status === "active" && !!recent.settings?.length &&
+                <button type="button" className="btn sm primary" onClick={() => onSelectPluginId(recent.id)}>
+                  {t("Open settings to get started")}
+                </button>}
+              <button type="button" className="btn sm" onClick={() => {
+                clearInstalledFilters(); setInstalledQuery(recent.id); setTab("installed"); setRecentId(null); setMarketMessage(null);
+              }}>{t("See installed plugins")}</button>
+            </div>
+          </div>
+        )}
+        {tab === "updates" && <>
+          <div className="plugin-local-actions">
+            <button className="btn sm" type="button" disabled={marketLoading || !!marketBusyId} onClick={() => void refreshMarket()}>{t("Refresh")}</button>
+          </div>
+          {!marketLoading && !marketError && updates.size === 0 && <p>{t("No updates available.")}</p>}
+          <div className="plugin-grid">{[...updates.values()].map(item => (
+            <div key={item.id} className="plugin-card">
+              <strong>{item.name} · {item.installedVersion} → {item.version}</strong>
+              <div className="plugin-desc">{item.changelog || item.description}</div>
+              {item.incompatibleReason && <div className="plugin-error">{item.incompatibleReason}</div>}
+              <button className="btn sm" type="button" disabled={!item.compatible || !!marketBusyId || marketLoading}
+                onClick={() => void runMarketAction(item)}>{t("Update to v{version}", {version:item.version})}</button>
+            </div>
+          ))}</div>
+        </>}
+        {tab === "dev" && <>
+        <p>{t("Use Studio on the market website to generate a starter, copy a CLI recipe or prepare an Agent task.")}</p>
+
         <div className="field-hint">
           {t(
             "Plugins are trusted local code that runs in a separate extension host process. Make sure the source is trustworthy before enabling one; disabling a plugin immediately unregisters its event listeners and cleanup hooks.",
@@ -477,6 +557,7 @@ export function PluginSettingsPage({
             {t("Reload plugins")}
           </button>
         </div>
+        </>}
         {error ? (
           <div className="banner error" role="alert" style={{ marginTop: 10 }}>
             <AlertTriangle size={14} />
@@ -485,11 +566,11 @@ export function PluginSettingsPage({
         ) : null}
       </div>
 
-      <div className="field plugin-settings-section" ref={installedSectionRef}>
-        <div data-guide="installed" className="field-label">{t("Installed plugins")}</div>
+      {tab === "installed" && <div className="field plugin-settings-section" ref={installedSectionRef}>
+        <div className="field-label">{t("Installed plugins")}</div>
         {plugins.length === 0 ? (
           <div className="field-hint">
-            {t("No plugins installed yet. You can install them from the plugin market below.")}
+            {t("No plugins installed. Browse Discover to get started.")}
           </div>
         ) : (
           <>
@@ -727,12 +808,12 @@ export function PluginSettingsPage({
             )}
           </>
         )}
-      </div>
+      </div>}
 
-      <div className="field plugin-settings-section" ref={marketSectionRef}>
+      {tab === "market" && <div className="field plugin-settings-section" ref={marketSectionRef}>
         <div className="plugin-market-head">
           <div>
-            <div data-guide="market" className="field-label">{t("Plugin market")}</div>
+            <div className="field-label">{t("Plugin market")}</div>
             <div className="field-hint">
               {t("Download and update plugins from the extension source.")}
               {marketUrl ? (
@@ -755,6 +836,11 @@ export function PluginSettingsPage({
             {t("Refresh")}
           </button>
         </div>
+        {!hasMarketFilters && available.length > 0 && <div className="plugin-local-actions">
+          {([["productivity",t("Work smarter")],["appearance",t("Start with a theme")],["harness",t("Connect a harness")]] as const)
+            .filter(([key]) => marketCategoryCounts[key] > 0)
+            .map(([key,label]) => <button className="btn sm" type="button" key={key} onClick={() => setMarketCategoryAndPage(key)}>{label}</button>)}
+        </div>}
         <PluginFilterBar
           locale={locale}
           query={marketQuery}
@@ -789,18 +875,6 @@ export function PluginSettingsPage({
             </div>
           </div>
         ) : null}
-        {marketError ? (
-          <div className="banner error" role="alert">
-            <AlertTriangle size={14} />
-            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{marketError}</div>
-          </div>
-        ) : null}
-        {marketMessage ? <div className="field-hint">{marketMessage}</div> : null}
-        {marketWarnings.length ? (
-          <div className="field-hint">
-            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
-          </div>
-        ) : null}
         {marketLoading && marketPlugins.length === 0 ? (
           <div className="settings-loading">
             <Spinner size={16} />
@@ -827,7 +901,7 @@ export function PluginSettingsPage({
         ) : null}
         {filteredMarketPlugins.length ? (
           <>
-            <div className="plugin-grid">
+            <div className="plugin-grid plugin-discovery">
               {marketPagination.items.map((entry) => {
               const busy = marketBusyId === entry.id;
               const category = getPluginCategory(entry);
@@ -874,6 +948,14 @@ export function PluginSettingsPage({
                           })}
                         </div>
                       ) : null}
+                      <details className="plugin-logs">
+                        <summary>{t("Plugin details")}</summary>
+                        <p>{entry.usage || (category === "harness" ? t("Check the CLI on the target Host before creating a conversation.") : t("See the installed plugin for settings and registered views."))}</p>
+                        <div>API {entry.apiVersion} · {entry.license || "—"}</div>
+                        {entry.homepage && <div style={{overflowWrap:"anywhere"}}>{entry.homepage}</div>}
+                        {entry.changelog && <p>{entry.changelog}</p>}
+                        <p>{t("Review the source before enabling. Permissions listed here do not limit OS access.")}</p>
+                      </details>
                       {entry.permissions.length ? (
                         <div className="plugin-desc">
                           {t("Permissions: {permissions}", {
@@ -895,7 +977,7 @@ export function PluginSettingsPage({
                     <button
                       type="button"
                       className="btn sm primary"
-                      disabled={!entry.compatible || busy}
+                      disabled={!entry.compatible || !!marketBusyId || marketLoading}
                       onClick={() => void runMarketAction(entry)}
                     >
                       {busy ? <Spinner size={12} /> : <Download size={12} />}
@@ -917,7 +999,7 @@ export function PluginSettingsPage({
             />
           </>
         ) : null}
-      </div>
+      </div>}
     </>
   );
 }

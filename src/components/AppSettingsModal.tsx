@@ -1,7 +1,8 @@
-import { Globe, Info, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
+import { Globe, Info, Keyboard, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
+import type { ResolvedShortcuts } from "../lib/shortcuts";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import {
   collectThemePacks,
@@ -17,12 +18,14 @@ import { PeerSettingsPage } from "./PeerSettingsPage";
 import { NetworkSettingsPage } from "./NetworkSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
+import { ShortcutsSettingsPage } from "./ShortcutsSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
 import { startTutorial } from "../features/tutorial/store";
 
 export type SettingsTab =
   | "appearance"
   | "language"
+  | "shortcuts"
   | "network"
   | "servers"
   | "peers"
@@ -32,6 +35,7 @@ export type SettingsTab =
 const SETTINGS_TITLES: Record<SettingsTab, string> = {
   appearance: "Appearance",
   language: "Language",
+  shortcuts: "Keyboard shortcuts",
   network: "Network",
   servers: "Server",
   peers: "Nearby computer sharing",
@@ -52,6 +56,11 @@ export function AppSettingsModal({
   onSetFontFamily,
   fontSize,
   onSetFontSize,
+  shortcutPlatform,
+  shortcuts,
+  onSetShortcut,
+  onResetShortcut,
+  onResetAllShortcuts,
   snapshot,
   api,
   onConnectServer,
@@ -72,6 +81,11 @@ export function AppSettingsModal({
   onSetFontFamily: (fontFamily: string) => void;
   fontSize: number;
   onSetFontSize: (fontSize: number) => void;
+  shortcutPlatform: string;
+  shortcuts: ResolvedShortcuts;
+  onSetShortcut: (actionId: string, binding: string | null) => void;
+  onResetShortcut: (actionId: string) => void;
+  onResetAllShortcuts: () => void;
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
@@ -91,7 +105,7 @@ export function AppSettingsModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || api.platform === "android") return;
     let alive = true;
     setFontsLoading(true);
     setFontsError(null);
@@ -114,13 +128,14 @@ export function AppSettingsModal({
     };
   }, [api, open]);
 
+  const android = api.platform === "android";
   if (!open) return null;
   return (
     <Modal
       title={t("ACP Remote Settings")}
       onClose={onClose}
       settings
-      footer={
+      footer={!android &&
         <button className="btn" onClick={onClose}>
           {t("Done")}
         </button>
@@ -146,25 +161,36 @@ export function AppSettingsModal({
             <Languages size={14} />
             {t(SETTINGS_TITLES.language)}
           </button>
-          <button
-            type="button"
-            className={`settings-nav-item ${tab === "network" ? "active" : ""}`}
-            aria-current={tab === "network" ? "page" : undefined}
-            onClick={() => onTabChange("network")}
-          >
-            <Globe size={14} />
-            {t(SETTINGS_TITLES.network)}
-          </button>
-          <button
-            type="button"
-            data-guide="servers"
-            className={`settings-nav-item ${tab === "servers" ? "active" : ""}`}
-            aria-current={tab === "servers" ? "page" : undefined}
-            onClick={() => onTabChange("servers")}
-          >
-            <Server size={14} />
-            {t(SETTINGS_TITLES.servers)}
-          </button>
+          {!android && <>
+            <button
+              type="button"
+              className={`settings-nav-item ${tab === "shortcuts" ? "active" : ""}`}
+              aria-current={tab === "shortcuts" ? "page" : undefined}
+              onClick={() => onTabChange("shortcuts")}
+            >
+              <Keyboard size={14} />
+              {t(SETTINGS_TITLES.shortcuts)}
+            </button>
+            <button
+              type="button"
+              className={`settings-nav-item ${tab === "network" ? "active" : ""}`}
+              aria-current={tab === "network" ? "page" : undefined}
+              onClick={() => onTabChange("network")}
+            >
+              <Globe size={14} />
+              {t(SETTINGS_TITLES.network)}
+            </button>
+            <button
+              type="button"
+              data-guide="servers"
+              className={`settings-nav-item ${tab === "servers" ? "active" : ""}`}
+              aria-current={tab === "servers" ? "page" : undefined}
+              onClick={() => onTabChange("servers")}
+            >
+              <Server size={14} />
+              {t(SETTINGS_TITLES.servers)}
+            </button>
+          </>}
           <button
             type="button"
             className={`settings-nav-item ${tab === "peers" ? "active" : ""}`}
@@ -172,21 +198,23 @@ export function AppSettingsModal({
             onClick={() => onTabChange("peers")}
           >
             <Laptop size={14} />
-            {t(SETTINGS_TITLES.peers)}
+            {android ? t("Sharing") : t(SETTINGS_TITLES.peers)}
           </button>
-          <button
-            type="button"
-            data-guide="plugins"
-            className={`settings-nav-item ${tab === "plugins" ? "active" : ""}`}
-            aria-current={tab === "plugins" ? "page" : undefined}
-            onClick={() => onTabChange("plugins")}
-          >
-            <Puzzle size={14} />
-            {t(SETTINGS_TITLES.plugins)}
-            {pluginUpdateCount > 0 ? (
-              <span className="settings-nav-count update">{pluginUpdateCount}</span>
-            ) : null}
-          </button>
+          {!android && (
+            <button
+              type="button"
+              data-guide="plugins"
+              className={`settings-nav-item ${tab === "plugins" ? "active" : ""}`}
+              aria-current={tab === "plugins" ? "page" : undefined}
+              onClick={() => onTabChange("plugins")}
+            >
+              <Puzzle size={14} />
+              {t(SETTINGS_TITLES.plugins)}
+              {pluginUpdateCount > 0 ? (
+                <span className="settings-nav-count update">{pluginUpdateCount}</span>
+              ) : null}
+            </button>
+          )}
           <button
             type="button"
             className={`settings-nav-item ${tab === "about" ? "active" : ""}`}
@@ -194,14 +222,14 @@ export function AppSettingsModal({
             onClick={() => onTabChange("about")}
           >
             <Info size={14} />
-            {t(SETTINGS_TITLES.about)}
+            {android ? t("About") : t(SETTINGS_TITLES.about)}
           </button>
         </nav>
         <div className="settings-pane">
           <div className="settings-pane-head">
             <div className="settings-pane-title">{t(SETTINGS_TITLES[tab])}</div>
           </div>
-          <div className="settings-pane-body">
+          <div className="settings-pane-body" key={android ? tab : "desktop"}>
             {tab === "appearance" ? (
               <>
                 <div className="field">
@@ -226,45 +254,47 @@ export function AppSettingsModal({
                     {t("You can also click the moon / sun icon at the bottom right of the sidebar to switch quickly.")}
                   </div>
                 </div>
-                <div className="field">
-                  <div className="field-label">{t("Color theme")}</div>
-                  <Dropdown
-                    className="select"
-                    value={activeColorTheme ? colorThemeId : ""}
-                    onChange={(value) => onSetColorTheme(value)}
-                    ariaLabel={t("Color theme")}
-                    options={[
-                      { value: "", label: t("Default") },
-                      ...themePacks.map((pack) => ({
-                        value: themePackKey(pack),
-                        label: pack.name,
-                      })),
-                    ]}
-                  />
-                  <div className="field-hint">
-                    {activeColorTheme
-                      ? t("Current theme: {theme} · {variant}", {
-                          theme: activeColorTheme.pack.name,
-                          variant: themeVariantLabel(activeColorTheme.variant),
-                        })
-                      : colorThemeId
-                        ? t("The selected theme is unavailable; using the default theme.")
-                        : t("Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.")}
+                {!android && <>
+                  <div className="field">
+                    <div className="field-label">{t("Color theme")}</div>
+                    <Dropdown
+                      className="select"
+                      value={activeColorTheme ? colorThemeId : ""}
+                      onChange={(value) => onSetColorTheme(value)}
+                      ariaLabel={t("Color theme")}
+                      options={[
+                        { value: "", label: t("Default") },
+                        ...themePacks.map((pack) => ({
+                          value: themePackKey(pack),
+                          label: pack.name,
+                        })),
+                      ]}
+                    />
+                    <div className="field-hint">
+                      {activeColorTheme
+                        ? t("Current theme: {theme} · {variant}", {
+                            theme: activeColorTheme.pack.name,
+                            variant: themeVariantLabel(activeColorTheme.variant),
+                          })
+                        : colorThemeId
+                          ? t("The selected theme is unavailable; using the default theme.")
+                          : t("Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.")}
+                    </div>
                   </div>
-                </div>
-                <div className="field">
-                  <div className="field-label">{t("Font")}</div>
-                  <FontPicker
-                    value={fontFamily}
-                    fonts={systemFonts}
-                    loading={fontsLoading}
-                    error={fontsError}
-                    onChange={onSetFontFamily}
-                  />
-                  <div className="field-hint">
-                    {t("Search and choose from installed system fonts, or use a preset. Code and logs still use a monospace font.")}
+                  <div className="field">
+                    <div className="field-label">{t("Font")}</div>
+                    <FontPicker
+                      value={fontFamily}
+                      fonts={systemFonts}
+                      loading={fontsLoading}
+                      error={fontsError}
+                      onChange={onSetFontFamily}
+                    />
+                    <div className="field-hint">
+                      {t("Search and choose from installed system fonts, or use a preset. Code and logs still use a monospace font.")}
+                    </div>
                   </div>
-                </div>
+                </>}
                 <div className="field">
                   <div className="field-label">{t("Font size")}</div>
                   <Dropdown
@@ -306,13 +336,22 @@ export function AppSettingsModal({
                 </div>
               </div>
             ) : null}
+            {tab === "shortcuts" ? (
+              <ShortcutsSettingsPage
+                platform={shortcutPlatform}
+                shortcuts={shortcuts}
+                onSetShortcut={onSetShortcut}
+                onResetShortcut={onResetShortcut}
+                onResetAllShortcuts={onResetAllShortcuts}
+              />
+            ) : null}
             {tab === "network" ? (
               <NetworkSettingsPage snapshot={snapshot} api={api} />
             ) : null}
             {tab === "servers" ? (
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
-            {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} /> : null}
+            {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} onDone={onClose} /> : null}
             {tab === "plugins" ? (
               <PluginSettingsPage
                 snapshot={snapshot}
@@ -325,22 +364,24 @@ export function AppSettingsModal({
             {tab === "about" ? (
               <>
                 <UpdateSettingsPage api={api} />
-                <div className="field">
-                  <div className="field-label">{t("First steps")}</div>
-                  <div className="field-hint">
-                    {t("Explore the workspace or choose a feature to learn step by step.")}
+                {!android && (
+                  <div className="field">
+                    <div className="field-label">{t("First steps")}</div>
+                    <div className="field-hint">
+                      {t("Explore the workspace or choose a feature to learn step by step.")}
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => { onClose(); startTutorial(); }}
+                      >
+                        <Sparkles size={13} />
+                        {t("Guides")}
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => { onClose(); startTutorial(); }}
-                    >
-                      <Sparkles size={13} />
-                      {t("Guides")}
-                    </button>
-                  </div>
-                </div>
+                )}
                 <div className="field">
                   <div className="field-label">{t("License")}</div>
                   <div className="field-hint">

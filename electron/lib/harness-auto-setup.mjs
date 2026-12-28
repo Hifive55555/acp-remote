@@ -157,7 +157,23 @@ export function planHarnessAutoInstall(context, hostHarnesses, pluginId) {
   const plan = [];
   for (const harness of context.harnesses || []) {
     const hostHarness = byId.get(harness.id);
-    if (!hostHarness || hostHarness.available) continue;
+    if (!hostHarness) continue;
+    // Command harnesses report unavailable when their binary is missing.
+    // Adapter harnesses always run under Host Node; when they declare setup
+    // packages, a missing version probe means the external CLI is not ready.
+    const missingSetupCli = Boolean(
+      harness.adapter &&
+        Array.isArray(harness.setup?.install) &&
+        harness.setup.install.some(
+          (component) =>
+            component &&
+            component.required !== false &&
+            Array.isArray(component.packages) &&
+            component.packages.length > 0,
+        ) &&
+        !hostHarness.version,
+    );
+    if (hostHarness.available && !missingSetupCli) continue;
     for (const component of harness.setup?.install || []) {
       if (!component || component.required === false) continue;
       if (!Array.isArray(component.packages) || component.packages.length === 0) continue;

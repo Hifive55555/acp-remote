@@ -169,3 +169,23 @@ test("plugin manager exposes manifest category and tags on installed plugins", (
   assert.deepEqual(listed.get("test.local").tags, []);
   manager.dispose();
 });
+
+test("withdrawn versions cannot be installed even if still listed in the catalog", async t => {
+  const entry = marketEntry({ usage: "Open settings" });
+  const revoked = [null, {}, { id: entry.id, version: entry.version, sha256: entry.download.sha256 }];
+  const manager = new PluginManager({
+    stateDir: join(tmpdir(), "acp-withdrawn-metadata"),
+    marketUrl: INDEX_URL,
+    fetchImpl: async () => Response.json({ version: 2, plugins: [entry], revoked }),
+  });
+  t.after(() => manager.dispose());
+  const result = await manager.listPluginMarket();
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.plugins[0].usage, entry.usage);
+  assert.equal(result.plugins[0].compatible, false);
+  let prompted = false;
+  const install = await manager.installMarketPlugin(entry.id, { confirm: () => { prompted = true; return false; } });
+  assert.equal(install.ok, false);
+  assert.equal(install.error, result.plugins[0].incompatibleReason);
+  assert.equal(prompted, false);
+});
