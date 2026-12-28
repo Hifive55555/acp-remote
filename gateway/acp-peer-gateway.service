@@ -1,0 +1,19 @@
+[Unit]
+Description=ACP Remote peer gateway
+After=network.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/acp-peer-gateway
+Environment=HOST=127.0.0.1 PORT=8787
+ExecStart=/usr/local/bin/node relay.mjs
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=256M
+CPUQuota=40%
+
+[Install]
+WantedBy=multi-user.target

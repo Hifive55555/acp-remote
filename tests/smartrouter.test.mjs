@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FakeAcpClient, startFakeSmartRouter } from "./smartrouter-fake.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
@@ -35,7 +35,7 @@ function resolveMarketDir() {
     join(repoRoot, "..", "acp-remote-extensions", "public"),
   ].filter(Boolean);
   for (const dir of candidates) {
-    if (existsSync(join(dir, "index.json"))) return dir;
+    if (existsSync(join(dir, "index.json"))) return resolve(dir);
   }
   return null;
 }
@@ -49,7 +49,7 @@ const pluginModules = pluginDir
     }
   : null;
 const { makeTicket, parseTicket } = pluginModules?.client ?? {};
-const { buildConfigOptions } = pluginModules?.adapter ?? {};
+const { buildConfigOptions, gatewayPermissionMode } = pluginModules?.adapter ?? {};
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -85,9 +85,225 @@ test("SmartRouter cf2 ticket parsing and ACP config options", (t) => {
   assert.equal(first.selected.effort, "high");
   assert.equal(first.selected.permissionMode, "default");
   assert.deepEqual(first.configOptions.find((o) => o.id === "permission_mode").options.map((o) => o.value), ["default", "acceptEdits", "plan", "bypassPermissions"]);
+  assert.equal(
+    first.configOptions.find((o) => o.id === "permission_mode").options.find((o) => o.value === "bypassPermissions").name,
+    "跳过审批",
+  );
+  if (process.platform === "linux") {
+    const unbound = buildConfigOptions("claude", models, {}, ticket, "/unbound");
+    const local = unbound.configOptions.find(o => o.id === "isolation_mode");
+    assert.deepEqual(local.options.map(o => o.value), ["isolated"]);
+    for (const provider of ["codex", "agy", "claude"]) {
+      for (const isolationMode of ["full-access", "full-access-network"]) {
+        const active = buildConfigOptions(provider, models, { isolationMode, permissionMode: "plan" });
+        assert.equal(active.configOptions.some(o => o.id === "permission_mode"), provider === "claude");
+        const remote = buildConfigOptions(provider, models, { ...active.selected, isolationMode: "isolated" });
+        assert.equal(remote.configOptions.find(o => o.id === "permission_mode").currentValue, "plan");
+      }
+    }
+  }
   const second = buildConfigOptions("claude", models, { model: "sonnet" });
   assert.equal(second.selected.effort, undefined, "sonnet has no effort options");
   assert.ok(!second.configOptions.some((o) => o.id === "effort"));
+
+  // SmartRouter runs Codex in a workspace-write sandbox that blocks network
+  // and the local SSH client. An explicitly enabled local workspace must not
+  // become unreachable just because the permission selector is on "default".
+  if (process.platform === "linux") {
+    assert.equal(
+      gatewayPermissionMode("codex", { permissionMode: "default", isolationMode: "full-access" }),
+      "bypassPermissions",
+    );
+    assert.equal(
+      gatewayPermissionMode("codex", { permissionMode: "default", isolationMode: "full-access-network" }),
+      "bypassPermissions",
+    );
+    assert.equal(
+      gatewayPermissionMode("codex", { permissionMode: "acceptEdits", isolationMode: "full-access" }),
+      "bypassPermissions",
+    );
+    assert.equal(
+      gatewayPermissionMode("codex", { permissionMode: "default", isolationMode: "isolated" }),
+      "default",
+    );
+    assert.equal(
+      gatewayPermissionMode("claude", { permissionMode: "default", isolationMode: "full-access" }),
+      "default",
+    );
+  }
+});
+
+function workspaceAction(result, action) {
+  const options = result.configOptions.find(o => o.id === "isolation_mode").options;
+  return options.find(o => o.value.startsWith(action + ":")).value;
+}
+
+function bindProject(home, gateway, path) {
+  const { id, origin } = parseTicket(gateway.ticket, { allowInsecure: true });
+  const dir = join(home, ".config", "SmartRouter Client");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "linux-folders.json"), JSON.stringify({ [id]: { [path]: home } }));
+  return { id, origin };
+}
+
+test("SmartRouter adapter persists project access across restarts", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  if (process.platform !== "linux") return t.skip("Linux isolation option is only exposed on Linux");
+  const gateway = await startFakeSmartRouter();
+  t.after(() => gateway.close());
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-isolation-"));
+  const env = {
+    ACP_SMARTROUTER_TICKET: gateway.ticket,
+    HOME: home,
+    USERPROFILE: home,
+    ACP_SMARTROUTER_ACCESS_DIR: join(home, "access"),
+  };
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  env.XDG_CONFIG_HOME = join(home, ".config");
+  gateway.projects.unshift({ projectId: "p", path: "/demo", displayName: "Demo", sessions: [] });
+  bindProject(home, gateway, "/demo");
+  let client = new FakeAcpClient(process.execPath, [adapterPath], { env });
+  await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const created = await client.request("session/new", { cwd: "/home/user/IsolationProject", mcpServers: [] });
+  const option = created.configOptions.find((item) => item.id === "isolation_mode");
+  assert.ok(option, "the isolation option is exposed with the other per-session config");
+  assert.equal(option.currentValue, "isolated");
+  assert.deepEqual(
+    option.options.map((item) => item.value.split(":")[0]),
+    ["isolated", "full-access"],
+  );
+  const changed = await client.request("session/set_config_option", {
+    sessionId: created.sessionId,
+    configId: "isolation_mode",
+    value: workspaceAction(created, "full-access"),
+  });
+  assert.equal(changed.configOptions.find((item) => item.id === "isolation_mode").currentValue, "full-access");
+  assert.deepEqual(changed.configOptions.find(o => o.id === "isolation_mode").options.map(o => o.value.split(":")[0]),
+    ["full-access", "retry", "full-access-network", "isolated"]);
+  await client.close();
+
+  client = new FakeAcpClient(process.execPath, [adapterPath], { env });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const resumed = await client.request("session/resume", {
+    sessionId: created.sessionId,
+    cwd: "/home/user/IsolationProject",
+    mcpServers: [],
+  });
+  assert.equal(
+    resumed.configOptions.find((item) => item.id === "isolation_mode").currentValue,
+    "full-access",
+    "the adapter restores the persisted project selection",
+  );
+  const networked = await client.request("session/set_config_option", {
+    sessionId: created.sessionId,
+    configId: "isolation_mode",
+    value: workspaceAction(resumed, "full-access-network"),
+  });
+  assert.equal(
+    networked.configOptions.find((item) => item.id === "isolation_mode").currentValue,
+    "full-access-network",
+    "the network-capable workspace mode is selectable separately",
+  );
+});
+
+test("SmartRouter Codex local workspace access ignores a restrictive permission mode", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  if (process.platform !== "linux") return t.skip("Linux isolation option is only exposed on Linux");
+  const gateway = await startFakeSmartRouter();
+  t.after(() => gateway.close());
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-codex-access-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const project = { projectId: "p-codex", path: "/srv/projects/codex", displayName: "codex", sessions: [] };
+  gateway.projects.push(project);
+  gateway.makeSession(project, "codex", "sess-codex-access", "Codex 工作区", []);
+  const { id, origin } = bindProject(home, gateway, project.path);
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: {
+      ACP_SMARTROUTER_TICKET: gateway.ticket,
+      HOME: home,
+      USERPROFILE: home,
+      ACP_SMARTROUTER_ACCESS_DIR: join(home, "access"),
+      XDG_CONFIG_HOME: join(home, ".config"),
+    },
+  });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+
+  const resumed = await client.request("session/resume", {
+    sessionId: "sess-codex-access",
+    cwd: "/home/user/CodexProject",
+    mcpServers: [],
+  });
+  assert.equal(resumed.configOptions.find((item) => item.id === "permission_mode").currentValue, "default");
+  const changed = await client.request("session/set_config_option", {
+    sessionId: "sess-codex-access",
+    configId: "isolation_mode",
+    value: workspaceAction(resumed, "full-access"),
+  });
+  assert.equal(changed.configOptions.find((item) => item.id === "isolation_mode").currentValue, "full-access");
+
+  await assert.rejects(client.request("session/prompt", {
+    sessionId: "sess-codex-access", prompt: [{ type: "text", text: "通道未建立" }],
+  }), /消息未发送/);
+  assert.ok(!gateway.frames.some(f => f.type === "chat.send"));
+  const grant = JSON.parse(readFileSync(join(home, "access", "projects", id + ".json")));
+  const dir = join(home, ".acp-remote", "smartrouter");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, id + ".route.json"), JSON.stringify({
+    ...grant, origin, owner: "01234567-89ab-cdef-0123-456789abcdef", expires: Date.now() + 30000,
+  }));
+  await client.request("session/prompt", {
+    sessionId: "sess-codex-access",
+    prompt: [{ type: "text", text: "检查本机工作区" }],
+  });
+  const withWorkspace = gateway.frames.filter((frame) => frame.inbound && frame.type === "chat.send").at(-1);
+  assert.equal(
+    withWorkspace.options.permissionMode,
+    "bypassPermissions",
+    "Codex must not be sandboxed out of the local SSH channel by the default permission mode",
+  );
+
+  await client.request("session/set_config_option", {
+    sessionId: "sess-codex-access",
+    configId: "isolation_mode",
+    value: workspaceAction(changed, "isolated"),
+  });
+  await client.request("session/prompt", {
+    sessionId: "sess-codex-access",
+    prompt: [{ type: "text", text: "只在服务器运行" }],
+  });
+  const isolated = gateway.frames.filter((frame) => frame.inbound && frame.type === "chat.send").at(-1);
+  assert.equal(isolated.options.permissionMode, "default", "isolated Codex sessions keep the selected permission mode");
+});
+
+test("SmartRouter client surfaces transport causes and retries only safe reads", async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const { SmartRouterClient } = pluginModules.client;
+  const ticket = parseTicket(makeTicket("https://203.0.113.10", "B".repeat(43), "retry"));
+  let calls = 0;
+  const failing = async () => {
+    calls += 1;
+    const error = new TypeError("fetch failed");
+    error.cause = { code: "ECONNRESET", message: "read ECONNRESET" };
+    throw error;
+  };
+  const client = new SmartRouterClient(ticket, { fetchImpl: failing });
+  await assert.rejects(client.projects(), /ECONNRESET/);
+  assert.equal(calls, 2, "GET /v1/projects is retried once");
+  calls = 0;
+  await assert.rejects(client.request("POST", "/v1/projects", { name: "x" }), /ECONNRESET/);
+  assert.equal(calls, 1, "POST writes are never retried");
+  calls = 0;
+  const timeout = async () => {
+    calls += 1;
+    const error = new TypeError("fetch failed");
+    error.name = "TimeoutError";
+    throw error;
+  };
+  const timedOut = new SmartRouterClient(ticket, { fetchImpl: timeout });
+  await assert.rejects(timedOut.projects(), /请求超时/);
+  assert.equal(calls, 1, "timeouts are not retried");
 });
 
 test("SmartRouter ACP adapter bridges session/new, prompt streaming, tool calls and cancel", { timeout: 60000 }, async (t) => {
@@ -294,7 +510,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -426,6 +642,22 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(effortSet.ok, true, effortSet.error);
   const modeSet = await controller.setOption(linked.id, "permission_mode", "acceptEdits");
   assert.equal(modeSet.ok, true, modeSet.error);
+  // A sidebar refresh must keep the selected model/effort and rebuild the
+  // effort options for that model (not the default model's options).
+  const optionRefresh = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(optionRefresh.ok, true, optionRefresh.error);
+  const refreshedOptions = controller.findConversation(linked.id).configOptions;
+  assert.equal(refreshedOptions.find((option) => option.id === "model")?.currentValue, "sonnet");
+  assert.equal(refreshedOptions.find((option) => option.id === "effort")?.currentValue, "low");
+  assert.deepEqual(
+    refreshedOptions.find((option) => option.id === "effort")?.choices.map((option) => option.value),
+    ["low", "medium"],
+    "effort choices follow the selected model",
+  );
+  assert.equal(
+    refreshedOptions.find((option) => option.id === "permission_mode")?.currentValue,
+    "acceptEdits",
+  );
   const sentOld = await controller.sendPrompt(linked.id, "继续旧会话");
   assert.equal(sentOld.ok, true, sentOld.error);
   await waitFor(() => {
@@ -532,7 +764,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -603,7 +835,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: true,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.6.1",
+    harnessLabel: "SmartRouter · 0.9.2",
     filesSide: "A",
     envAllow: "A",
     workspaceLocal: workspaceB,
@@ -674,6 +906,13 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     false,
     "removing a redundant mirror must not archive the SmartRouter session",
   );
+  const protectedRemove = await controller.handlePluginCall(
+    "official.smartrouter",
+    "conversations.remove",
+    { conversationId: createdId },
+  );
+  assert.equal(protectedRemove.ok, false, "a plugin cannot remove a user-created conversation");
+  assert.match(protectedRemove.error, /user|用户/);
 
   // A conversation created with the SmartRouter harness on another connected
   // Host (server B) is adopted too: it keeps its Host/workspace and gets the
@@ -853,7 +1092,7 @@ test("SmartRouter supports multiple saved servers with one active connection and
     statePath: join(stateDir, "state.json"),
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
     pluginSecretCodec: codec,
   });
   controller.load();
@@ -959,7 +1198,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     hostScriptPath: join(repoRoot, "host/host.mjs"),
     pluginHostScriptPath: hostScriptPath,
     pluginMarketUrl: marketUrl,
-    appVersion: "0.1.0-beta.5",
+    appVersion: "0.1.0-beta.7",
   });
   controller.load();
   await controller.pluginManager.waitReady();
@@ -969,23 +1208,25 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(listed.ok, true, listed.error);
   const entry = listed.plugins.find((item) => item.id === "official.smartrouter");
   assert.ok(entry, "market index includes official.smartrouter");
+  assert.equal(entry.version, "0.9.2");
   assert.equal(entry.installed, false);
   assert.equal(entry.compatible, true);
 
-  const installed = await controller.installPluginFromMarket("official.smartrouter");
+  const installed = await controller.installPluginFromMarket("official.smartrouter", { confirm: () => true });
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.version, entry.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
+  assert.equal(plugin.version, "0.9.2");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.equal(plugin.enabled, true);
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
   assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 
-  // SmartRouter 0.6.1 uses the form-mode New Conversation API introduced in
-  // ACP Remote 0.1.0-beta.5, so older cores must treat the market entry as
-  // incompatible and refuse to install it.
-  for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4"]) {
+  // SmartRouter 0.7.x uses the form-mode New Conversation API and the inline
+  // list directory-picker action added in ACP Remote 0.1.0-beta.7, so older
+  // cores must treat the market entry as incompatible and refuse to install it.
+  for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4", "0.1.0-beta.6"]) {
     const oldStateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-old-market-state-"));
     const oldController = new Controller({
       statePath: join(oldStateDir, "state.json"),
@@ -1001,13 +1242,134 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.6.1`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.9.2`);
     assert.ok(
-      String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.5"),
+      String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.7"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.6.1`);
-    assert.ok(String(rejected.error).includes(">=0.1.0-beta.5"));
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.9.2`);
+    assert.ok(String(rejected.error).includes(">=0.1.0-beta.7"));
   }
+});
+
+test("SmartRouter archives a conversation deleted while a sync is in flight", { timeout: 120000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-race-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  const previousInsecure = process.env.ACP_SMARTROUTER_INSECURE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  process.env.ACP_SMARTROUTER_INSECURE = "1";
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+    if (previousInsecure === undefined) delete process.env.ACP_SMARTROUTER_INSECURE;
+    else process.env.ACP_SMARTROUTER_INSECURE = previousInsecure;
+  });
+
+  const gateway = await startFakeSmartRouter({ keyName: "race-gw", secret: "R".repeat(43) });
+  t.after(() => gateway.close());
+  // Delay message history responses so the sync is still in flight when the
+  // user clicks delete. Without a fix the sync finishes afterwards and
+  // recreates the deleted conversation, and the deletion handler then treats
+  // that recreated mirror as a second live conversation.
+  const proxy = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    await new Promise((resolve) =>
+      setTimeout(resolve, req.method === "GET" && req.url.includes("/messages") ? 250 : 0),
+    );
+    const upstream = await fetch(gateway.origin + req.url, {
+      method: req.method,
+      headers: { ...req.headers, host: new URL(gateway.origin).host },
+      body: chunks.length ? Buffer.concat(chunks) : undefined,
+    });
+    const body = Buffer.from(await upstream.arrayBuffer());
+    const headers = Object.fromEntries(upstream.headers.entries());
+    delete headers["content-encoding"];
+    delete headers["content-length"];
+    res.writeHead(upstream.status, headers);
+    res.end(body);
+  });
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  const ticket = makeTicket(`http://127.0.0.1:${proxy.address().port}`, gateway.secret, "race-gw");
+
+  const codec = {
+    encrypt: (text) => Buffer.from(text, "utf8").toString("base64"),
+    decrypt: (text) => Buffer.from(text, "base64").toString("utf8"),
+  };
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-sr-race-bound-"));
+  const project = { projectId: "p-race", path: "/srv/projects/race", displayName: "race", sessions: [], localFolder: workspace };
+  gateway.projects.push(project);
+  const targetId = "sess-race-target";
+  gateway.makeSession(project, "claude", targetId, "目标会话", [
+    { id: "m1", kind: "text", role: "user", content: "历史问题" },
+  ]);
+  for (let i = 0; i < 25; i += 1) {
+    gateway.makeSession(project, "claude", `sess-race-${i}`, `并发会话 ${i}`, [
+      { id: `m${i}`, kind: "text", role: "user", content: "历史" },
+    ]);
+  }
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sr-race-state-"));
+  cpSync(pluginDir, join(stateDir, "plugins", "official-smartrouter"), { recursive: true });
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    appVersion: "0.1.0-beta.7",
+    pluginSecretCodec: codec,
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  assert.equal((await controller.setPluginEnabled("official.smartrouter", true)).ok, true);
+  const saved = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "config",
+    { type: "submit", id: "config", values: { ticket } },
+    {},
+  );
+  assert.equal(saved.ok, true, saved.error);
+  const initial = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(initial.ok, true, initial.error);
+  const linked = controller.getSnapshot().conversations.find((conv) => conv.nativeSessionId === targetId);
+  assert.ok(linked, "target session is mirrored");
+
+  // Make every session look newer than its mirror so the next sidebar render
+  // refreshes history for all of them.
+  for (const projectSession of project.sessions) {
+    projectSession.lastActivity = new Date(Date.now() + 10000).toISOString();
+  }
+  const render = controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const deleted = await controller.deleteConversation(linked.id);
+  assert.equal(deleted.ok, true, deleted.error);
+  const rendered = await render;
+  assert.equal(rendered.ok, true, rendered.error);
+  await waitFor(() =>
+    gateway.requests.some(
+      (request) => request.method === "DELETE" && request.path === `/v1/sessions/${targetId}`,
+    ),
+  );
+  await waitFor(
+    () => !controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === targetId),
+  );
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === targetId),
+    false,
+    "an in-flight sync must not resurrect the deleted conversation",
+  );
+  const after = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
+  assert.equal(after.ok, true, after.error);
+  assert.equal(
+    controller.getSnapshot().conversations.some((conv) => conv.nativeSessionId === targetId),
+    false,
+    "the deleted conversation stays deleted after another refresh",
+  );
 });

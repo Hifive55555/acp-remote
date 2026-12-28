@@ -129,7 +129,7 @@ export function PdfPreview({ base64 }: { base64: string }) {
             onClick={() => setPageNumber((page) => Math.max(1, page - 1))}
             disabled={pageNumber <= 1}
             aria-label={t("Previous page")}
-            title={t("Previous page")}
+            data-tooltip={t("Previous page")}
           >
             <ChevronLeft size={15} />
           </button>
@@ -142,7 +142,7 @@ export function PdfPreview({ base64 }: { base64: string }) {
             onClick={() => setPageNumber((page) => Math.min(numPages, page + 1))}
             disabled={pageNumber >= numPages}
             aria-label={t("Next page")}
-            title={t("Next page")}
+            data-tooltip={t("Next page")}
           >
             <ChevronRight size={15} />
           </button>
@@ -154,7 +154,7 @@ export function PdfPreview({ base64 }: { base64: string }) {
             onClick={() => setZoom((value) => Math.max(0.5, Number((value - 0.2).toFixed(2))))}
             disabled={zoom <= 0.5}
             aria-label={t("Zoom out")}
-            title={t("Zoom out")}
+            data-tooltip={t("Zoom out")}
           >
             <ZoomOut size={15} />
           </button>
@@ -165,7 +165,7 @@ export function PdfPreview({ base64 }: { base64: string }) {
             onClick={() => setZoom((value) => Math.min(3, Number((value + 0.2).toFixed(2))))}
             disabled={zoom >= 3}
             aria-label={t("Zoom in")}
-            title={t("Zoom in")}
+            data-tooltip={t("Zoom in")}
           >
             <ZoomIn size={15} />
           </button>

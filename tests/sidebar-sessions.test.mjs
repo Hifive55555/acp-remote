@@ -163,6 +163,38 @@ test("sidebar sessions: SmartRouter harnesses use the banana tone", () => {
   assert.equal(harnessTone("plugin-other"), "tone-gray");
 });
 
+test("sidebar sessions: pinned conversations stay first and bring their workspace to the top", () => {
+  const olderPinned = conversation("older-pinned", {
+    pinned: true,
+    lastUserMessageAt: "2026-01-01T00:00:00.000Z",
+  });
+  const newerNormal = conversation("newer-normal", {
+    lastUserMessageAt: "2026-02-01T00:00:00.000Z",
+  });
+  assert.deepEqual(
+    groupConversationsByWorkspace([newerNormal, olderPinned]).map((group) =>
+      group.conversations.map((conv) => conv.id),
+    ),
+    [["older-pinned", "newer-normal"]],
+  );
+
+  const pinnedOldWorkspace = conversation("pinned-old", {
+    pinned: true,
+    workspaceLocal: "/home/me/old",
+    lastUserMessageAt: "2025-01-01T00:00:00.000Z",
+  });
+  const newestWorkspace = conversation("newest", {
+    workspaceLocal: "/home/me/new",
+    lastUserMessageAt: "2026-02-01T00:00:00.000Z",
+  });
+  assert.deepEqual(
+    groupConversationsByWorkspace([newerNormal, pinnedOldWorkspace, newestWorkspace]).map(
+      (group) => group.key,
+    ),
+    ["server-1|/home/me/old", "server-1|/home/me/new", "server-1|/home/me/project"],
+  );
+});
+
 const sidebarGroupings = {
   workspace: groupConversationsByWorkspace,
   shared: (conversations) =>
@@ -257,3 +289,26 @@ for (const [kind, groupConversations] of Object.entries(sidebarGroupings)) {
     }
   });
 }
+
+test("shared sidebar: search across peer and workspace names, without merging devices", () => {
+  const items = ["Laptop", "Desktop"].map((peerName) => conversation("peer:" + peerName + ":123", {
+    title: "Review changes",
+    shared: {
+      peerId: peerName,
+      peerName,
+      workspaceId: "project",
+      workspaceName: "ACP Remote",
+      workspacePath: "/work/repository",
+      online: peerName === "Desktop",
+      readOnly: peerName !== "Desktop",
+      mode: "continue",
+    },
+  }));
+  const matches = filterConversationsByQuery(items, "laptop Acp review repository");
+  assert.deepEqual(matches, [items[0]]);
+  const groups = groupSharedConversations(filterConversationsByQuery(items, "ACP"));
+  assert.equal(groups.length, 2);
+  assert.equal(groups.find(g => g.peerName === "Laptop").online, false);
+  assert.equal(groups.find(g => g.peerName === "Desktop").readOnly, false);
+  assert.deepEqual(filterConversationsByQuery(items, "unknown device"), []);
+});

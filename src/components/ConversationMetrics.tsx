@@ -20,14 +20,14 @@ export function ConversationMetrics({
       <div className="composer-inner conversation-metrics" role="group" aria-label={t("Conversation statistics")}>
         <span
           className="conversation-metric-group"
-          title={partial ? t("Older messages are missing from these counts") : undefined}
+          data-tooltip={partial ? t("Older messages are missing from these counts") : undefined}
         >
           <Gauge size={13} aria-hidden="true" />
           <span>{turns}</span>
           <span>{toolCalls}</span>
         </span>
         {context ? (
-          <span className="conversation-metric-group" title={context.detail}>
+          <span className="conversation-metric-group" data-tooltip={context.detail}>
             <Database size={13} aria-hidden="true" />
             <span>{context.summary}</span>
             {context.share !== null ? (

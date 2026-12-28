@@ -1,7 +1,8 @@
+import {gateway,disconnectGateway} from "../gateway/native.mjs";
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, session, shell } from "electron";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
@@ -26,6 +27,8 @@ import {
   validateQuestionPayload,
   validateSetOptionPayload,
   validateRenamePayload,
+  validateSetPinnedPayload,
+  validateContinuePayload,
   validateOpenExternalUrl,
   validatePeerPairPayload,
   validateConfirmPairPayload,
@@ -41,6 +44,7 @@ import {
   validateWorkspaceReadPayload,
   validateMessageAttachmentPayload,
   validateDraftPayload,
+  validateNetworkProxySettings,
 } from "./lib/ipc-input.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -148,7 +152,13 @@ function createWindow() {
     const contents = mainWindow.webContents;
     contents.setZoomLevel(zoomLevelForAction(contents.getZoomLevel(), action));
   });
-  mainWindow.once("ready-to-show", () => mainWindow.show());
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.show();
+    if (pendingPreview) {
+      void previewFromArgs(pendingPreview);
+      pendingPreview = null;
+    }
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isHttpUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
@@ -161,6 +171,70 @@ function createWindow() {
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+}
+
+async function confirmMarketPlugin({ id, version, publisher, origin, installedVersion }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const publisherId = /^[a-z0-9][a-z0-9_-]{0,119}$/i.test(publisher || "")
+    ? publisher
+    : t("Unknown publisher");
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    message: installedVersion
+      ? t("Update {id} from {current} to {version}?", { id, current: installedVersion, version })
+      : t("Install and enable {id} {version}?", { id, version }),
+    detail: [
+      t("Publisher ID (reported by market): {publisher}", { publisher: publisherId }),
+      t("Market: {origin}", { origin }),
+      "",
+      t("Plugins run unsandboxed Node.js code with your account permissions. They can read files and execute commands. Harnesses can also run commands on connected SSH hosts. Continue only if you trust this publisher and market."),
+    ].join("\n"),
+    buttons: [t("Cancel"), t("Trust this version")],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
+}
+
+async function confirmLocalPlugin({ id, version, path, kind, watch }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const folder = kind === "folder";
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    message: folder
+      ? t("Run {id} {version} from a local folder?", { id, version })
+      : t("Install and enable {id} {version}?", { id, version }),
+    detail: [
+      t("Local plugins run without a sandbox. They can read files, execute commands and run harnesses on SSH hosts. Only continue if you trust the code."),
+      watch
+        ? t("Until detached or the app exits, saved changes in this folder will run automatically without further confirmation.")
+        : t("The package will remain installed after the app exits."),
+      "",
+      path,
+    ].join("\n"),
+    buttons: [t("Cancel"), folder ? t("Trust and watch folder") : t("Trust this version")],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
+}
+
+async function confirmRemovePlugin({ id, version, dir }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    message: t("Remove {id} {version}?", { id, version }),
+    detail: [
+      t("This stops the plugin and deletes its files from disk."),
+      t("Saved settings, secrets, and plugin data are kept so a later install can reuse them."),
+      "",
+      dir,
+    ].join("\n"),
+    buttons: [t("Cancel"), t("Remove")],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return result.response === 1;
 }
 
 function registerIpc() {
@@ -207,6 +281,9 @@ function registerIpc() {
     process.env.ACP_REMOTE_LOCALE = next;
     return controller.setLocale(next);
   });
+  handle("app:setNetworkProxy", (settings) =>
+    controller.setNetworkProxy(validateNetworkProxySettings(settings)),
+  );
   handle("drafts:get", () => {
     if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     return { ok: true, drafts: draftStore.snapshot() };
@@ -278,6 +355,17 @@ function registerIpc() {
     const { conversationId, configId, value } = validateSetOptionPayload(payload);
     return controller.setOption(conversationId, configId, value);
   });
+  handle("conversation:markRead", (conversationId) =>
+    controller.markConversationRead(validateId(conversationId, t("conversation ID"))),
+  );
+  handle("conversation:setPinned", (payload) => {
+    const { conversationId, pinned } = validateSetPinnedPayload(payload);
+    return controller.setConversationPinned(conversationId, pinned);
+  });
+  handle("conversation:continue", (payload) => {
+    const { conversationId, text } = validateContinuePayload(payload);
+    return controller.continueConversation(conversationId, text);
+  });
   handle("conversation:delete", (conversationId) =>
     controller.deleteConversation(validateId(conversationId, t("conversation ID"))),
   );
@@ -290,6 +378,31 @@ function registerIpc() {
     return controller.setPluginEnabled(pluginId, enabled);
   });
   handle("plugin:reload", () => controller.reloadPlugins());
+  handle("plugin:importLocal", async (kind) => {
+    if (kind !== "folder" && kind !== "archive") throw new Error(t("Invalid argument: {label}", { label: "kind" }));
+    const folder = kind === "folder";
+    const selection = await dialog.showOpenDialog(mainWindow, folder
+      ? { title: t("Choose a plugin folder"), properties: ["openDirectory"] }
+      : {
+          title: t("Choose a plugin package"),
+          properties: ["openFile"],
+          filters: [{ name: "Plugin (.tar.gz)", extensions: ["gz"] }],
+        });
+    if (selection.canceled || !selection.filePaths[0]) return { ok: false, cancelled: true };
+    return controller.importLocalPlugin(selection.filePaths[0], {
+      watch: folder,
+      confirm: (plugin) => plugin.kind === kind && confirmLocalPlugin(plugin),
+    });
+  });
+  handle("plugin:setWatch", (payload) => {
+    const { pluginId, enabled } = validatePluginTogglePayload(payload);
+    return controller.setPluginWatch(pluginId, enabled);
+  });
+  handle("plugin:detachLocal", (payload) => controller.detachLocalPlugin(validatePluginMarketPayload(payload)));
+  handle("plugin:remove", (payload) =>
+    controller.removePlugin(validatePluginMarketPayload(payload), { confirm: confirmRemovePlugin }),
+  );
+  handle("plugin:logs", (payload) => controller.getPluginLogs(validatePluginMarketPayload(payload)));
   handle("plugin:panel", (payload) => {
     const { pluginId, panelId, input } = validatePluginViewPayload(payload, "panel");
     return controller.renderPluginPanel(pluginId, panelId, input);
@@ -305,6 +418,14 @@ function registerIpc() {
   handle("plugin:sidebarAction", (payload) => {
     const { pluginId, sidebarId, action, input } = validatePluginActionPayload(payload, { kind: "sidebar" });
     return controller.pluginSidebarAction(pluginId, sidebarId, action, input);
+  });
+  handle("plugin:pet", (payload) => {
+    const { pluginId, petId, input } = validatePluginViewPayload(payload, "pet");
+    return controller.renderPluginPet(pluginId, petId, input);
+  });
+  handle("plugin:petAction", (payload) => {
+    const { pluginId, petId, action, input } = validatePluginActionPayload(payload, { kind: "pet" });
+    return controller.pluginPetAction(pluginId, petId, action, input);
   });
   handle("plugin:connections", (payload) => {
     const { pluginId, connectionId, input } = validatePluginViewPayload(payload, "connection");
@@ -326,15 +447,16 @@ function registerIpc() {
   });
   handle("plugin:marketList", () => controller.listPluginMarket());
   handle("plugin:marketInstall", (payload) =>
-    controller.installPluginFromMarket(validatePluginMarketPayload(payload)),
+    controller.installPluginFromMarket(validatePluginMarketPayload(payload), { confirm: confirmMarketPlugin }),
   );
   handle("plugin:marketUpdate", (payload) =>
-    controller.updatePluginFromMarket(validatePluginMarketPayload(payload)),
+    controller.updatePluginFromMarket(validatePluginMarketPayload(payload), { confirm: confirmMarketPlugin }),
   );
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: t("Update service unavailable") });
   handle("app:updateDownload", () => updateManager?.download() ?? { ok: false, error: t("Update service unavailable") });
   handle("app:updateInstall", () => updateManager?.install() ?? { ok: false, error: t("Update service unavailable") });
+  handle("peer:gateway", (options) => gateway(controller,options));
   handle("peer:scan", () => controller.scanPeers());
   handle("peer:beginPair", (input) =>
     controller.beginPeerPair(validatePeerPairPayload(input)),
@@ -372,6 +494,14 @@ function registerIpc() {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: t("Choose a local workspace"),
       properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+  handle("app:pickFile", async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: t("Choose a local file"),
+      properties: ["openFile"],
     });
     return result.canceled ? null : result.filePaths[0] || null;
   });
@@ -433,16 +563,40 @@ async function loadAutoUpdater() {
   }
 }
 
+let pendingPreview = process.argv;
+let promptingPreview = false;
+async function previewFromArgs(argv) {
+  const prefix = "--preview-plugin=";
+  const path = argv?.find(arg => arg.startsWith(prefix))?.slice(prefix.length);
+  if (!path || !isAbsolute(path) || promptingPreview) return;
+  promptingPreview = true;
+  try {
+    if (!statSync(path).isDirectory()) throw new Error(t("Choose a plugin folder"));
+    const result = await controller.importLocalPlugin(path, {
+      watch: true,
+      confirm: plugin => plugin.kind === "folder" && confirmLocalPlugin(plugin),
+    });
+    if (result.cancelled) return;
+    if (!result.ok) throw new Error(result.error);
+    mainWindow?.webContents.send("plugin:preview", result.pluginId);
+  } catch (error) {
+    dialog.showErrorBox(t("Choose a plugin folder"), error.message);
+  } finally {
+    promptingPreview = false;
+  }
+}
+
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!hasSingleInstanceLock) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+    void previewFromArgs(argv);
   });
 
   app.whenReady().then(async () => {
@@ -468,6 +622,7 @@ if (!hasSingleInstanceLock) {
     // lives in the project's host/ directory.
     controller = new Controller({
       statePath: join(stateDir(), "state.json"),
+      officialPluginsDir: !app.isPackaged && (process.env.ACP_LOOPBACK_PREVIEW === "1" || process.env.ACP_WINDOW_TEST === "1") ? join(projectRoot, ".local", "client-plugins") : undefined,
       hostScriptPath: app.isPackaged
         ? join(process.resourcesPath, "host", "host.mjs")
         : join(projectRoot, "host", "host.mjs"),
@@ -477,6 +632,7 @@ if (!hasSingleInstanceLock) {
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
       locale: appLocale,
+      harnessAutoSetup: true,
     });
     draftStore = new DraftStore(join(stateDir(), "drafts.json"));
     controller.on("state", (snapshot) => {
@@ -488,6 +644,10 @@ if (!hasSingleInstanceLock) {
       mainWindow.webContents.send("conversation-message", event);
     });
     controller.load();
+    if (process.env.ACP_LOOPBACK_PREVIEW === "1") {
+      const { serve } = await import("../gateway/local.mjs");
+      console.log("Local preview", await serve(controller, stateDir()));
+    }
     Promise.resolve(controller.autoConnectPeers?.()).catch(() => {});
     await createUpdaterManager();
     registerIpc();
@@ -499,6 +659,7 @@ if (!hasSingleInstanceLock) {
   });
 
   app.on("before-quit", () => {
+    disconnectGateway();
     try {
       controller?.dispose();
     } catch {

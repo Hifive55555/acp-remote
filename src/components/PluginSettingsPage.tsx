@@ -3,19 +3,37 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Download,
+  FolderOpen,
+  PackageOpen,
   Puzzle,
   RefreshCw,
-  Search,
   Settings,
-  X,
+  Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
-import { getLocale, t, useLocale } from "../lib/i18n";
-import { availablePluginUpdates, organizePluginMarket } from "../lib/plugin-market";
+import type { ActionResult, AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
+import { t, useLocale, type Locale } from "../lib/i18n";
+import {
+  availablePluginUpdates,
+  countInstalledPluginCategories,
+  countPluginMarketCategories,
+  filterInstalledPlugins,
+  filterPluginMarketEntries,
+  getPluginCategory,
+  getPluginMarketTags,
+  organizePluginMarket,
+  pluginCategoryLabel,
+  resolveInstalledPlugins,
+  type PluginCategoryFilter,
+} from "../lib/plugin-market";
+import { paginate } from "../lib/pagination";
+import { Pagination } from "./Pagination";
+import { PluginFilterBar } from "./PluginFilterBar";
 import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
+
+const PLUGIN_PAGE_SIZE = 8;
 
 const STATUS_LABELS: Record<PluginInfo["status"], string> = {
   active: "Running",
@@ -29,16 +47,52 @@ function sourceLabel(source: string): string {
   return source === "official" ? t("Official") : t("Local source");
 }
 
-function joinNames(items: string[]): string {
-  return items.join(getLocale() === "zh-CN" ? "、" : ", ");
+function joinNames(items: string[], locale: Locale): string {
+  return items.join(locale === "zh-CN" ? "、" : ", ");
 }
 
-function joinDetails(items: string[]): string {
-  return items.join(getLocale() === "zh-CN" ? "；" : "; ");
+function joinDetails(items: string[], locale: Locale): string {
+  return items.join(locale === "zh-CN" ? "；" : "; ");
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function PluginLogs({ api, pluginId }: { api: AcpRemoteBridge; pluginId: string }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let stopped = false;
+    let timer: number;
+    const refresh = async () => {
+      try {
+        const result = await api.getPluginLogs(pluginId);
+        if (stopped) return;
+        setText(result.ok
+          ? result.logs?.slice().reverse().map(row =>
+              `${new Date(row.at).toLocaleTimeString()} [${row.level}] ${row.message}`
+            ).join("\n") || ""
+          : result.error || t("Operation failed"));
+      } catch (error) {
+        if (!stopped) setText(errorMessage(error));
+      }
+      if (!stopped) timer = window.setTimeout(refresh, 1500);
+    };
+    void refresh();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, open, pluginId]);
+
+  return (
+    <details className="plugin-logs" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>{t("Plugin logs")}</summary>
+      <pre>{text || t("No logs yet.")}</pre>
+    </details>
+  );
 }
 
 export function PluginSettingsPage({
@@ -54,8 +108,8 @@ export function PluginSettingsPage({
   onSelectPluginId: (pluginId: string | null) => void;
   onPluginUpdateCountChange: (count: number) => void;
 }) {
-  const plugins = snapshot.plugins ?? [];
   const locale = useLocale();
+  const plugins = snapshot.plugins ?? [];
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,15 +121,28 @@ export function PluginSettingsPage({
   const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
   const [marketMessage, setMarketMessage] = useState<string | null>(null);
   const [marketQuery, setMarketQuery] = useState("");
+  const [marketCategory, setMarketCategory] = useState<PluginCategoryFilter>("all");
+  const [marketTag, setMarketTag] = useState<string | null>(null);
+  const [marketPage, setMarketPage] = useState(1);
+  const [installedQuery, setInstalledQuery] = useState("");
+  const [installedCategory, setInstalledCategory] =
+    useState<PluginCategoryFilter>("all");
+  const [installedTag, setInstalledTag] = useState<string | null>(null);
+  const [installedPage, setInstalledPage] = useState(1);
   const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
+  const installedSectionRef = useRef<HTMLDivElement>(null);
+  const marketSectionRef = useRef<HTMLDivElement>(null);
 
-  const toggle = async (plugin: PluginInfo) => {
+  const runLocalAction = async (
+    id: string,
+    action: () => Promise<ActionResult & { cancelled?: boolean }>,
+  ) => {
     if (busyId) return;
-    setBusyId(plugin.id);
+    setBusyId(id);
     setError(null);
     try {
-      const result = await api.setPluginEnabled(plugin.id, !plugin.enabled);
-      if (!result.ok) setError(result.error || t("Operation failed"));
+      const result = await action();
+      if (!result.ok && !result.cancelled) setError(result.error || t("Operation failed"));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -138,6 +205,7 @@ export function PluginSettingsPage({
       const result = entry.installed
         ? await api.updatePluginFromMarket(entry.id)
         : await api.installPluginFromMarket(entry.id);
+      if (result.cancelled) return;
       if (!result.ok) {
         setMarketError(result.error || t("Operation failed"));
       } else {
@@ -167,16 +235,129 @@ export function PluginSettingsPage({
     () => organizePluginMarket(plugins, marketPlugins),
     [plugins, marketPlugins],
   );
-  const filteredMarketPlugins = useMemo(() => {
-    const query = marketQuery.trim().toLowerCase();
-    if (!query) return available;
-    return available.filter((entry) =>
-      [entry.name, entry.id, entry.description, entry.publisher?.name ?? ""]
-        .join(" ")
-        .toLowerCase()
-        .includes(query),
-    );
-  }, [available, marketQuery]);
+  const activeMarketTag =
+    marketTag && available.some((entry) => getPluginMarketTags(entry).includes(marketTag))
+      ? marketTag
+      : null;
+  useEffect(() => {
+    if (marketTag && activeMarketTag === null) setMarketTag(null);
+  }, [marketTag, activeMarketTag]);
+  const marketCategoryCounts = useMemo(
+    () =>
+      countPluginMarketCategories(available, {
+        query: marketQuery,
+        tag: activeMarketTag,
+        locale,
+      }),
+    [available, marketQuery, activeMarketTag, locale],
+  );
+  const filteredMarketPlugins = useMemo(
+    () =>
+      filterPluginMarketEntries(available, {
+        query: marketQuery,
+        category: marketCategory,
+        tag: activeMarketTag,
+        locale,
+      }),
+    [available, marketCategory, marketQuery, activeMarketTag, locale],
+  );
+  const installedListings = useMemo(
+    () => resolveInstalledPlugins(plugins, marketPlugins),
+    [plugins, marketPlugins],
+  );
+  const activeInstalledTag =
+    installedTag &&
+    installedListings.some((listing) => listing.tags.includes(installedTag))
+      ? installedTag
+      : null;
+  useEffect(() => {
+    if (installedTag && activeInstalledTag === null) setInstalledTag(null);
+  }, [installedTag, activeInstalledTag]);
+  const installedCategoryCounts = useMemo(
+    () =>
+      countInstalledPluginCategories(installedListings, {
+        query: installedQuery,
+        tag: activeInstalledTag,
+        locale,
+      }),
+    [installedListings, installedQuery, activeInstalledTag, locale],
+  );
+  const filteredInstalledPlugins = useMemo(
+    () =>
+      filterInstalledPlugins(installedListings, {
+        query: installedQuery,
+        category: installedCategory,
+        tag: activeInstalledTag,
+        locale,
+      }),
+    [installedListings, installedCategory, installedQuery, activeInstalledTag, locale],
+  );
+  const hasMarketFilters =
+    marketQuery.trim() !== "" || marketCategory !== "all" || activeMarketTag !== null;
+  const hasInstalledFilters =
+    installedQuery.trim() !== "" ||
+    installedCategory !== "all" ||
+    activeInstalledTag !== null;
+  const clearMarketFilters = () => {
+    setMarketQuery("");
+    setMarketCategory("all");
+    setMarketTag(null);
+    setMarketPage(1);
+  };
+  const toggleMarketTag = (tag: string) => {
+    setMarketTag((current) => (current === tag ? null : tag));
+    setMarketPage(1);
+  };
+  const setMarketQueryAndPage = (value: string) => {
+    setMarketQuery(value);
+    setMarketPage(1);
+  };
+  const setMarketCategoryAndPage = (category: PluginCategoryFilter) => {
+    setMarketCategory(category);
+    setMarketPage(1);
+  };
+  const clearInstalledFilters = () => {
+    setInstalledQuery("");
+    setInstalledCategory("all");
+    setInstalledTag(null);
+    setInstalledPage(1);
+  };
+  const toggleInstalledTag = (tag: string) => {
+    setInstalledTag((current) => (current === tag ? null : tag));
+    setInstalledPage(1);
+  };
+  const setInstalledQueryAndPage = (value: string) => {
+    setInstalledQuery(value);
+    setInstalledPage(1);
+  };
+  const setInstalledCategoryAndPage = (category: PluginCategoryFilter) => {
+    setInstalledCategory(category);
+    setInstalledPage(1);
+  };
+  const marketPagination = paginate(filteredMarketPlugins, marketPage, PLUGIN_PAGE_SIZE);
+  const installedPagination = paginate(
+    filteredInstalledPlugins,
+    installedPage,
+    PLUGIN_PAGE_SIZE,
+  );
+  useEffect(() => {
+    if (marketPage > marketPagination.pageCount) {
+      setMarketPage(marketPagination.pageCount);
+    }
+  }, [marketPage, marketPagination.pageCount]);
+  useEffect(() => {
+    if (installedPage > installedPagination.pageCount) {
+      setInstalledPage(installedPagination.pageCount);
+    }
+  }, [installedPage, installedPagination.pageCount]);
+  const changeMarketPage = (page: number) => {
+    setMarketPage(page);
+    marketSectionRef.current?.scrollIntoView({ block: "start" });
+  };
+  const changeInstalledPage = (page: number) => {
+    setInstalledPage(page);
+    installedSectionRef.current?.scrollIntoView({ block: "start" });
+  };
   const activeSetting =
     selectedSettings.find((setting) => setting.id === selectedSettingId) ??
     selectedSettings[0] ??
@@ -230,7 +411,7 @@ export function PluginSettingsPage({
               </div>
             ) : null}
             <PluginPanelView
-              key={`${selectedPlugin.id}:${activeSetting.id}`}
+              key={`${selectedPlugin.id}:${activeSetting.id}:${selectedPlugin.development?.revision ?? 0}`}
               kind="settings"
               pluginId={selectedPlugin.id}
               panelId={activeSetting.id}
@@ -281,8 +462,17 @@ export function PluginSettingsPage({
           )}
         </div>
         <div className="field-hint">{t("Enable plugins only from sources you trust.")}</div>
-        <div style={{ marginTop: 10 }}>
-          <button type="button" className="btn sm" onClick={() => void reload()} disabled={reloading}>
+        <div className="field-hint">{t("Open a folder to reload on save until you quit, or install a .tar.gz package permanently.")}</div>
+        <div className="plugin-local-actions">
+          <button type="button" className="btn sm" disabled={!!busyId || reloading}
+            onClick={() => void runLocalAction(":folder", () => api.importLocalPlugin("folder"))}>
+            <FolderOpen size={12} />{t("Open plugin folder")}
+          </button>
+          <button type="button" className="btn sm" disabled={!!busyId || reloading}
+            onClick={() => void runLocalAction(":archive", () => api.importLocalPlugin("archive"))}>
+            <PackageOpen size={12} />{t("Install package")}
+          </button>
+          <button type="button" className="btn sm" onClick={() => void reload()} disabled={reloading || !!busyId}>
             {reloading ? <Spinner size={12} /> : <RefreshCw size={12} />}
             {t("Reload plugins")}
           </button>
@@ -295,142 +485,261 @@ export function PluginSettingsPage({
         ) : null}
       </div>
 
-      <div className="field">
-        <div className="field-label">{t("Installed plugins")}</div>
+      <div className="field plugin-settings-section" ref={installedSectionRef}>
+        <div data-guide="installed" className="field-label">{t("Installed plugins")}</div>
         {plugins.length === 0 ? (
           <div className="field-hint">
             {t("No plugins installed yet. You can install them from the plugin market below.")}
           </div>
         ) : (
-          <div className="plugin-grid">
-            {plugins.map((plugin) => {
-              const update = updates.get(plugin.id);
-              const updating = marketBusyId === plugin.id;
-              return (
-              <div className={`plugin-card ${plugin.status}`} key={plugin.id}>
-                <div className="plugin-main">
-                  <span className="plugin-icon">
-                    <Puzzle size={16} />
-                  </span>
-                  <div className="plugin-info">
-                    <div className="plugin-title">
-                      <span>{plugin.name}</span>
-                      <span className="plugin-version">v{plugin.version}</span>
-                      <span className="plugin-source">{sourceLabel(plugin.source)}</span>
-                      {update ? (
-                        <span className="plugin-update-badge">{t("Update available")}</span>
-                      ) : null}
-                    </div>
-                    <div className="plugin-id">{plugin.id}</div>
-                    {plugin.description ? <div className="plugin-desc">{plugin.description}</div> : null}
-                    {plugin.permissions?.length ? (
-                      <div className="plugin-desc">
-                        {t("Permissions: {permissions}", {
-                          permissions: joinNames(plugin.permissions),
-                        })}
-                      </div>
-                    ) : null}
-                    {plugin.harnesses?.length ? (
-                      <div className="plugin-desc">
-                        {t("Contributed harnesses: {harnesses}", {
-                          harnesses: joinNames(
-                            plugin.harnesses.map((harness) =>
-                              harness.adapter
-                                ? t("{name} (adapter)", { name: harness.name })
-                                : harness.name,
-                            ),
-                          ),
-                        })}
-                      </div>
-                    ) : null}
-                    {plugin.themes?.length ? (
-                      <div className="plugin-desc">
-                        {t("Contributed themes: {themes}", {
-                          themes: joinNames(plugin.themes.map((theme) => theme.name)),
-                        })}
-                      </div>
-                    ) : null}
-                    {plugin.error ? (
-                      <div className="plugin-error" role="alert">
-                        <AlertTriangle size={12} />
-                        <span>{plugin.error}</span>
-                      </div>
-                    ) : null}
-                    {plugin.harnessErrors?.length ? (
-                      <div className="plugin-error" role="alert">
-                        <AlertTriangle size={12} />
-                        <span>
-                          {t("Invalid harness contributions: {errors}", {
-                            errors: joinDetails(plugin.harnessErrors),
-                          })}
-                        </span>
-                      </div>
-                    ) : null}
-                    {update && !update.compatible ? (
-                      <div className="plugin-error" role="alert">
-                        <AlertTriangle size={12} />
-                        <span>
-                          {update.incompatibleReason || t("Incompatible with this version")}
-                        </span>
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="plugin-actions">
-                  <span className={`plugin-status ${plugin.status}`}>
-                    {t(STATUS_LABELS[plugin.status])}
-                  </span>
-                  {update ? (
-                    <button
-                      type="button"
-                      className="btn sm update"
-                      disabled={!update.compatible || marketBusyId !== null || marketLoading}
-                      onClick={() => void runMarketAction(update)}
-                    >
-                      {updating ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
-                      {t("Update to v{version}", { version: update.version })}
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => {
-                      setSelectedSettingId(null);
-                      onSelectPluginId(plugin.id);
-                    }}
-                  >
-                    <Settings size={12} />
-                    {t("Settings")}
+          <>
+            <PluginFilterBar
+              locale={locale}
+              query={installedQuery}
+              category={installedCategory}
+              tag={activeInstalledTag}
+              counts={installedCategoryCounts}
+              showCategories
+              searchPlaceholder={t("Search by plugin name, ID, description, tag, or category")}
+              searchAriaLabel={t("Search installed plugins")}
+              categoryAriaLabel={t("Filter plugins by category")}
+              onQueryChange={setInstalledQueryAndPage}
+              onCategoryChange={setInstalledCategoryAndPage}
+              onTagChange={(tag) => {
+                setInstalledTag(tag);
+                setInstalledPage(1);
+              }}
+              onClearFilters={clearInstalledFilters}
+            />
+            {filteredInstalledPlugins.length === 0 ? (
+              <div className="plugin-market-empty">
+                <div className="field-hint">{t("No matching plugins found.")}</div>
+                {hasInstalledFilters ? (
+                  <button type="button" className="btn sm" onClick={clearInstalledFilters}>
+                    {t("Clear filters")}
                   </button>
-                  <button
-                    type="button"
-                    className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
-                    disabled={!plugin.valid || busyId === plugin.id}
-                    onClick={() => void toggle(plugin)}
-                    aria-pressed={plugin.enabled}
-                  >
-                    {busyId === plugin.id ? <Spinner size={12} /> : null}
-                    {plugin.enabled ? t("Disable") : t("Enable")}
-                  </button>
-                </div>
+                ) : null}
               </div>
-              );
-            })}
-          </div>
+            ) : (
+              <>
+                <div className="plugin-grid">
+                  {installedPagination.items.map((listing) => {
+                    const { plugin, category, tags } = listing;
+                    const dev = plugin.development;
+                    const update = dev ? undefined : updates.get(plugin.id);
+                    const updating = marketBusyId === plugin.id;
+                    return (
+                      <div className={`plugin-card ${plugin.status}`} key={plugin.id}>
+                        <div className="plugin-main">
+                          <span className="plugin-icon">
+                            <Puzzle size={16} />
+                          </span>
+                          <div className="plugin-info">
+                            <div className="plugin-title">
+                              <span>{plugin.name}</span>
+                              <span className="plugin-version">v{plugin.version}</span>
+                              <span className="plugin-source">{dev ? t("Development") : sourceLabel(plugin.source)}</span>
+                              <span className="plugin-category-badge">
+                                {pluginCategoryLabel(category, locale)}
+                              </span>
+                              {update ? (
+                                <span className="plugin-update-badge">{t("Update available")}</span>
+                              ) : null}
+                            </div>
+                            <div className="plugin-id">{plugin.id}</div>
+                            {plugin.description ? (
+                              <div className="plugin-desc">{plugin.description}</div>
+                            ) : null}
+                            {tags.length ? (
+                              <div className="plugin-tags">
+                                {tags.map((tag, index) => {
+                                  const selected = activeInstalledTag === tag;
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={`${tag}:${index}`}
+                                      className={`plugin-tag-chip${selected ? " active" : ""}`}
+                                      aria-pressed={selected}
+                                      aria-label={
+                                        selected
+                                          ? t("Clear tag filter: {tag}", { tag })
+                                          : t("Filter by tag: {tag}", { tag })
+                                      }
+                                      onClick={() => toggleInstalledTag(tag)}
+                                    >
+                                      #{tag}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                            {plugin.permissions?.length ? (
+                              <div className="plugin-desc">
+                                {t("Permissions: {permissions}", {
+                                  permissions: joinNames(plugin.permissions, locale),
+                                })}
+                              </div>
+                            ) : null}
+                            {plugin.harnesses?.length ? (
+                              <div className="plugin-desc">
+                                {t("Contributed harnesses: {harnesses}", {
+                                  harnesses: joinNames(
+                                    plugin.harnesses.map((harness) =>
+                                      harness.adapter
+                                        ? t("{name} (adapter)", { name: harness.name })
+                                        : harness.name,
+                                    ),
+                                    locale,
+                                  ),
+                                })}
+                              </div>
+                            ) : null}
+                            {plugin.themes?.length ? (
+                              <div className="plugin-desc">
+                                {t("Contributed themes: {themes}", {
+                                  themes: joinNames(
+                                    plugin.themes.map((theme) => theme.name),
+                                    locale,
+                                  ),
+                                })}
+                              </div>
+                            ) : null}
+                            {plugin.pets?.length ? (
+                              <div className="plugin-desc">
+                                {t("Contributed pets: {pets}", {
+                                  pets: joinNames(
+                                    plugin.pets.map((pet) => pet.title || pet.id),
+                                    locale,
+                                  ),
+                                })}
+                              </div>
+                            ) : null}
+                            {plugin.error ? (
+                              <div className="plugin-error" role="alert">
+                                <AlertTriangle size={12} />
+                                <span>{plugin.error}</span>
+                              </div>
+                            ) : null}
+                            {plugin.harnessErrors?.length ? (
+                              <div className="plugin-error" role="alert">
+                                <AlertTriangle size={12} />
+                                <span>
+                                  {t("Invalid harness contributions: {errors}", {
+                                    errors: joinDetails(plugin.harnessErrors, locale),
+                                  })}
+                                </span>
+                              </div>
+                            ) : null}
+                            {update && !update.compatible ? (
+                              <div className="plugin-error" role="alert">
+                                <AlertTriangle size={12} />
+                                <span>
+                                  {update.incompatibleReason ||
+                                    t("Incompatible with this version")}
+                                </span>
+                              </div>
+                            ) : null}
+                          </div>
+                        </div>
+                        {dev && (
+                          <div>
+                            <div className="plugin-desc" style={{ overflowWrap: "anywhere" }}>{dev.path}</div>
+                            {dev.error && <div className="plugin-error" role="alert">{dev.error}</div>}
+                            <div className="plugin-local-actions">
+                              <button type="button" className="btn sm" disabled={!!busyId || reloading}
+                                onClick={() => void runLocalAction(plugin.id, () => api.setPluginWatch(plugin.id, !dev.watch))}>
+                                {dev.watch ? t("Pause auto-reload") : t("Resume auto-reload")}
+                              </button>
+                              <button type="button" className="btn sm ghost" disabled={!!busyId || reloading}
+                                onClick={() => void runLocalAction(plugin.id, () => api.detachLocalPlugin(plugin.id))}>
+                                {t("Detach folder")}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <PluginLogs api={api} pluginId={plugin.id} />
+                        <div className="plugin-actions">
+                          <span className={`plugin-status ${plugin.status}`}>
+                            {t(STATUS_LABELS[plugin.status])}
+                          </span>
+                          {update ? (
+                            <button
+                              type="button"
+                              className="btn sm update"
+                              disabled={
+                                !update.compatible || marketBusyId !== null || marketLoading
+                              }
+                              onClick={() => void runMarketAction(update)}
+                            >
+                              {updating ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
+                              {t("Update to v{version}", { version: update.version })}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() => {
+                              setSelectedSettingId(null);
+                              onSelectPluginId(plugin.id);
+                            }}
+                          >
+                            <Settings size={12} />
+                            {t("Settings")}
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
+                            disabled={!plugin.valid || !!busyId || reloading}
+                            onClick={() => void runLocalAction(plugin.id, () => api.setPluginEnabled(plugin.id, !plugin.enabled))}
+                            aria-pressed={plugin.enabled}
+                          >
+                            {busyId === plugin.id ? <Spinner size={12} /> : null}
+                            {plugin.enabled ? t("Disable") : t("Enable")}
+                          </button>
+                          {!dev && plugin.source === "user" ? (
+                            <button
+                              type="button"
+                              className="btn sm danger"
+                              disabled={!!busyId || reloading || marketBusyId !== null}
+                              onClick={() =>
+                                void runLocalAction(plugin.id, () => api.removePlugin(plugin.id))
+                              }
+                            >
+                              <Trash2 size={12} />
+                              {t("Remove")}
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <Pagination
+                  page={installedPagination.page}
+                  pageCount={installedPagination.pageCount}
+                  from={installedPagination.from}
+                  to={installedPagination.to}
+                  total={installedPagination.total}
+                  ariaLabel={t("Installed plugins pagination")}
+                  onPageChange={changeInstalledPage}
+                />
+              </>
+            )}
+          </>
         )}
       </div>
 
-      <div className="field">
+      <div className="field plugin-settings-section" ref={marketSectionRef}>
         <div className="plugin-market-head">
           <div>
-            <div className="field-label">{t("Plugin market")}</div>
+            <div data-guide="market" className="field-label">{t("Plugin market")}</div>
             <div className="field-hint">
               {t("Download and update plugins from the extension source.")}
               {marketUrl ? (
                 <>
                   {" "}
                   {t("Source:")}
-                  {getLocale() === "zh-CN" ? null : " "}
+                  {locale === "zh-CN" ? null : " "}
                   <span className="plugin-market-url">{marketUrl}</span>
                 </>
               ) : null}
@@ -446,27 +755,24 @@ export function PluginSettingsPage({
             {t("Refresh")}
           </button>
         </div>
-        <div className="plugin-market-search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            className="input"
-            type="search"
-            value={marketQuery}
-            placeholder={t("Search by plugin name, ID, or description")}
-            aria-label={t("Search the plugin market")}
-            onChange={(event) => setMarketQuery(event.target.value)}
-          />
-          {marketQuery ? (
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setMarketQuery("")}
-              aria-label={t("Clear search")}
-            >
-              <X size={13} />
-            </button>
-          ) : null}
-        </div>
+        <PluginFilterBar
+          locale={locale}
+          query={marketQuery}
+          category={marketCategory}
+          tag={activeMarketTag}
+          counts={marketCategoryCounts}
+          showCategories={available.length > 0 || hasMarketFilters}
+          searchPlaceholder={t("Search by plugin name, ID, description, tag, or category")}
+          searchAriaLabel={t("Search the plugin market")}
+          categoryAriaLabel={t("Filter plugins by category")}
+          onQueryChange={setMarketQueryAndPage}
+          onCategoryChange={setMarketCategoryAndPage}
+          onTagChange={(tag) => {
+            setMarketTag(tag);
+            setMarketPage(1);
+          }}
+          onClearFilters={clearMarketFilters}
+        />
         {availableUpdates.length > 0 ? (
           <div className="banner info" role="status">
             <ArrowUpCircle size={14} />
@@ -477,7 +783,7 @@ export function PluginSettingsPage({
                   : "{count} plugin updates available: {names}.",
                 {
                   count: availableUpdates.length,
-                  names: joinNames(availableUpdates.map((entry) => entry.name)),
+                  names: joinNames(availableUpdates.map((entry) => entry.name), locale),
                 },
               )}
             </div>
@@ -492,7 +798,7 @@ export function PluginSettingsPage({
         {marketMessage ? <div className="field-hint">{marketMessage}</div> : null}
         {marketWarnings.length ? (
           <div className="field-hint">
-            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings) })}
+            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
           </div>
         ) : null}
         {marketLoading && marketPlugins.length === 0 ? (
@@ -508,12 +814,24 @@ export function PluginSettingsPage({
           <div className="field-hint">{t("All market plugins are installed.")}</div>
         ) : null}
         {!marketError && marketPlugins.length > 0 && available.length > 0 && filteredMarketPlugins.length === 0 ? (
-          <div className="field-hint">{t("No matching plugins found.")}</div>
+          <div className="plugin-market-empty">
+            <div className="field-hint">
+              {t("No plugins match the current search or filters.")}
+            </div>
+            {hasMarketFilters ? (
+              <button type="button" className="btn sm" onClick={clearMarketFilters}>
+                {t("Clear filters")}
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {filteredMarketPlugins.length ? (
-          <div className="plugin-grid">
-            {filteredMarketPlugins.map((entry) => {
+          <>
+            <div className="plugin-grid">
+              {marketPagination.items.map((entry) => {
               const busy = marketBusyId === entry.id;
+              const category = getPluginCategory(entry);
+              const tags = getPluginMarketTags(entry);
               return (
                 <div className={`plugin-card market ${entry.compatible ? "" : "invalid"}`} key={entry.id}>
                   <div className="plugin-main">
@@ -524,16 +842,42 @@ export function PluginSettingsPage({
                       <div className="plugin-title">
                         <span>{entry.name}</span>
                         <span className="plugin-version">v{entry.version}</span>
+                        <span className="plugin-category-badge">
+                          {pluginCategoryLabel(category, locale)}
+                        </span>
                         {entry.publisher?.name ? (
                           <span className="plugin-source">{entry.publisher.name}</span>
                         ) : null}
                       </div>
                       <div className="plugin-id">{entry.id}</div>
                       {entry.description ? <div className="plugin-desc">{entry.description}</div> : null}
+                      {tags.length ? (
+                        <div className="plugin-tags">
+                          {tags.map((tag, index) => {
+                            const selected = activeMarketTag === tag;
+                            return (
+                              <button
+                                type="button"
+                                key={`${tag}:${index}`}
+                                className={`plugin-tag-chip${selected ? " active" : ""}`}
+                                aria-pressed={selected}
+                                aria-label={
+                                  selected
+                                    ? t("Clear tag filter: {tag}", { tag })
+                                    : t("Filter by tag: {tag}", { tag })
+                                }
+                                onClick={() => toggleMarketTag(tag)}
+                              >
+                                #{tag}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                       {entry.permissions.length ? (
                         <div className="plugin-desc">
                           {t("Permissions: {permissions}", {
-                            permissions: joinNames(entry.permissions),
+                            permissions: joinNames(entry.permissions, locale),
                           })}
                         </div>
                       ) : null}
@@ -560,8 +904,18 @@ export function PluginSettingsPage({
                   </div>
                 </div>
               );
-            })}
-          </div>
+              })}
+            </div>
+            <Pagination
+              page={marketPagination.page}
+              pageCount={marketPagination.pageCount}
+              from={marketPagination.from}
+              to={marketPagination.to}
+              total={marketPagination.total}
+              ariaLabel={t("Plugin market pagination")}
+              onPageChange={changeMarketPage}
+            />
+          </>
         ) : null}
       </div>
     </>

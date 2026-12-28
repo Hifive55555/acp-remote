@@ -17,7 +17,7 @@ const MAX_PREVIEW_CACHE = 40;
 /** Conversation+attachment -> pending preview read, shared by repeated thumbnail mounts. */
 const previewCache = new Map<string, Promise<WorkspaceFilePreview>>();
 
-function loadAttachmentPreview(
+export function loadAttachmentPreview(
   api: AcpRemoteBridge,
   conversationId: string,
   attachmentId: string,
@@ -66,7 +66,7 @@ function AttachmentChip({
     <button
       type="button"
       className="message-attachment-chip"
-      title={attachment.name}
+      data-tooltip={attachment.name}
       aria-label={t("Open attachment {name}", { name: attachment.name })}
       onClick={() => onOpen(attachment)}
     >
@@ -120,7 +120,7 @@ function ImageAttachmentThumb({
     <button
       type="button"
       className="message-attachment-thumb"
-      title={attachment.name}
+      data-tooltip={attachment.name}
       aria-label={t("Open attachment {name}", { name: attachment.name })}
       onClick={() => onOpen(attachment)}
     >

@@ -93,7 +93,7 @@ function SidebarPluginCard({
           type="button"
           className="sidebar-plugin-toggle"
           aria-expanded={!collapsed}
-          title={t(collapsed ? "Expand {title}" : "Collapse {title}", { title })}
+          data-tooltip={t(collapsed ? "Expand {title}" : "Collapse {title}", { title })}
           onClick={toggle}
         >
           {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
@@ -104,7 +104,7 @@ function SidebarPluginCard({
           <button
             type="button"
             className="sidebar-plugin-refresh"
-            title={t("Refresh")}
+            data-tooltip={t("Refresh")}
             aria-label={t("Refresh {title}", { title })}
             onClick={onRefresh}
             disabled={loading}
@@ -347,7 +347,7 @@ export function SidebarPluginWidgets({
                     type="button"
                     className="sidebar-plugin-header-action"
                     key={action.id}
-                    title={action.label}
+                    data-tooltip={action.label}
                     aria-label={action.label}
                     disabled={busyKey === key}
                     onClick={() => void runAction(plugin.id, sidebar.id, view, action)}
@@ -396,7 +396,7 @@ export function SidebarPluginWidgets({
                     return (
                       <div className="sidebar-plugin-bar" key={`${bar.label}-${index}`}>
                         <div className="sidebar-plugin-bar-head">
-                          <span className="sidebar-plugin-bar-label" title={bar.label}>
+                          <span className="sidebar-plugin-bar-label" data-tooltip={bar.label}>
                             {bar.label}
                           </span>
                           <span className="sidebar-plugin-bar-value">

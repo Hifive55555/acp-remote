@@ -201,10 +201,10 @@ export function PeerConnectionMenu({
       label={t("{name} sharing settings", { name: peer.name })}
     >
       <div className="conn-menu-head">
-        <div className="conn-menu-name" title={peer.name}>
+        <div className="conn-menu-name" data-tooltip={peer.name}>
           {peer.name}
         </div>
-        <div className="conn-menu-meta" title={peerStatusText(peer)}>
+        <div className="conn-menu-meta" data-tooltip={peerStatusText(peer)}>
           {peerStatusText(peer)}
         </div>
       </div>
@@ -223,7 +223,7 @@ export function PeerConnectionMenu({
         ) : groups.length === 0 ? (
           out.workspaces.map((workspace) => (
             <div key={workspace.id} className="peer-menu-ws">
-              <span className="peer-menu-ws-name" title={workspace.path}>
+              <span className="peer-menu-ws-name" data-tooltip={workspace.path}>
                 {workspace.name}
               </span>
               <span className={`ws-badge ${out.shareMode === "read" ? "readonly" : "continue"}`}>
@@ -234,7 +234,7 @@ export function PeerConnectionMenu({
         ) : (
           groups.map((group) => (
             <div key={group.key} className="peer-menu-group">
-              <div className="peer-menu-ws" title={group.workspacePath}>
+              <div className="peer-menu-ws" data-tooltip={group.workspacePath}>
                 <span className="peer-menu-ws-name">{group.workspaceName}</span>
                 <span className={`ws-badge ${group.mode === "read" ? "readonly" : "continue"}`}>
                   {group.mode === "read" ? t("Read-only") : t("Continue")}
@@ -249,7 +249,7 @@ export function PeerConnectionMenu({
                     type="button"
                     role="menuitem"
                     className="conn-menu-item peer-menu-conv"
-                    title={conv.title}
+                    data-tooltip={conv.title}
                     onClick={() => {
                       onSelect(conv.id);
                       onClose();
@@ -259,7 +259,7 @@ export function PeerConnectionMenu({
                     <span className="peer-menu-conv-text">
                       <span className="peer-menu-conv-title">{conv.title}</span>
                       {info.summary ? (
-                        <span className="peer-menu-conv-meta" title={info.detail || undefined}>
+                        <span className="peer-menu-conv-meta" data-tooltip={info.detail || undefined}>
                           {info.summary}
                         </span>
                       ) : null}
@@ -437,7 +437,7 @@ export function PeerConnectionMenu({
             <button
               className="btn sm"
               disabled={busyKey !== null}
-              title={t(
+              data-tooltip={t(
                 "Control whether the other computer can confirm tool approvals when it accesses Local",
               )}
               onClick={() => void toggleApprove()}

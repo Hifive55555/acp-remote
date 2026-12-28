@@ -8,6 +8,7 @@
 
 import { isHttpUrl } from "./security-policy.mjs";
 import { t } from "./i18n.mjs";
+import { isValidHttpProxyUrl, NETWORK_PROXY_MODES } from "./proxy-env.mjs";
 
 const MAX_ID = 512;
 const MAX_PATH = 4096;
@@ -16,6 +17,7 @@ const MAX_TITLE = 500;
 const MAX_PROMPT_CHARS = 2_000_000;
 const MAX_DRAFT_CHARS = 2_000_000;
 const MAX_PEER_CODE = 64;
+const MAX_PROXY_URL = 2048;
 
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -319,6 +321,31 @@ export function validateRenamePayload(payload) {
   };
 }
 
+export function validateContinuePayload(payload) {
+  const source = requireObject(payload, t("send message arguments"));
+  const conversationId = validateId(source.conversationId, t("conversation ID"));
+  const text =
+    typeof source.text === "string"
+      ? requireString(source.text, t("message content"), {
+          maxLength: MAX_PROMPT_CHARS,
+          multiline: true,
+          allowEmpty: true,
+        })
+      : "";
+  return { conversationId, text };
+}
+
+export function validateSetPinnedPayload(payload) {
+  const source = requireObject(payload, t("pin arguments"));
+  if (typeof source.pinned !== "boolean") {
+    throw new Error(t("Invalid argument: {label}", { label: "pinned" }));
+  }
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    pinned: source.pinned,
+  };
+}
+
 /** Optional paging options for conversation:getMessages. */
 export function validateConversationHistoryOptions(options) {
   if (options === undefined || options === null) return {};
@@ -397,6 +424,31 @@ export function validatePeerSettingsPatch(patch) {
   return out;
 }
 
+/** Network proxy setting for ACP Remote's local plugin host and local Host. */
+export function validateNetworkProxySettings(input) {
+  const source = requireObject(input, t("proxy settings"));
+  if (typeof source.mode !== "string" || !NETWORK_PROXY_MODES.includes(source.mode)) {
+    throw new Error(t("Invalid proxy mode"));
+  }
+  const mode = source.mode;
+  let url = "";
+  if (source.url !== undefined && source.url !== null) {
+    url = requireString(source.url, t("Proxy URL"), {
+      maxLength: MAX_PROXY_URL,
+      allowEmpty: true,
+    }).trim();
+  }
+  if (mode === "manual") {
+    if (!url) throw new Error(t("Enter a proxy URL"));
+    if (!isValidHttpProxyUrl(url)) throw new Error(t("Only http:// and https:// proxy URLs are supported"));
+  } else if (url && !isValidHttpProxyUrl(url)) {
+    // Non-manual modes do not use the URL; drop an invalid draft instead of
+    // failing a switch back to the system/direct modes.
+    url = "";
+  }
+  return { mode, url };
+}
+
 export function validateCreateSharedConversationPayload(input) {
   const source = requireObject(input, t("create shared conversation arguments"));
   const out = {
@@ -441,6 +493,7 @@ const PLUGIN_VIEW_FIELDS = {
   sidebar: { idField: "sidebarId", idLabel: "sidebar component ID" },
   settings: { idField: "settingsId", idLabel: "settings page ID" },
   connection: { idField: "connectionId", idLabel: "connection bar component ID" },
+  pet: { idField: "petId", idLabel: "pet ID" },
 };
 
 function pluginViewFields(kind) {

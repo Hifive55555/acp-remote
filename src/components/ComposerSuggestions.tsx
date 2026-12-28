@@ -135,7 +135,7 @@ export function useComposerSuggestions({
         const Icon = isCommand ? Slash : item.kind === "directory" ? Folder : FileText;
         return (
           <button type="button" key={`${item.kind}:${item.name}`} id={`${id}-${i}`}
-            role="option" aria-selected={active === i} tabIndex={-1} title={item.detail}
+            role="option" aria-selected={active === i} tabIndex={-1} data-tooltip={item.detail}
             onClick={() => choose(item)}>
             <Icon size={13} />
             <span>{isCommand ? "/" : ""}{item.name}</span>

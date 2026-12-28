@@ -27,15 +27,44 @@ const messages: Record<string, string> = {
   "Disconnected from {server}": "已断开 {server} 的连接",
   "Switched Host": "已切换 Host",
   "Failed to switch Host": "切换 Host 失败",
-  "Cannot open this link: only relative paths to files inside the workspace are supported.":
-    "无法打开该链接：仅支持工作区内文件的相对路径",
+  "Cannot open this link: the file must be inside the current workspace.":
+    "无法打开该链接：仅支持当前工作区内的文件（相对路径或绝对路径）",
   "The window is too narrow to open the file preview.": "窗口宽度不足，无法打开文件预览",
   "Skip to main content": "跳到主要内容",
   "Close notification": "关闭通知",
+  "Link actions": "链接操作",
+  "Open containing folder": "打开对应文件夹",
+  "Copy link address": "复制链接地址",
+  "Copy link text": "复制链接文字",
+  "Copied link address": "已复制链接地址",
+  "Copied link text": "已复制链接文字",
+  "Failed to copy": "复制失败",
 
   // AppSettingsModal.tsx
   Appearance: "外观",
   Language: "语言",
+  Network: "网络",
+  "Proxy mode": "代理模式",
+  "Manual proxy": "手动代理",
+  "Direct (no proxy)": "直连（不使用代理）",
+  "Proxy URL": "代理地址",
+  "Enter a proxy URL": "请输入代理地址",
+  "Only http:// and https:// proxy URLs are supported": "仅支持 http:// 和 https:// 代理地址",
+  "Invalid proxy mode": "无效的代理模式",
+  "proxy settings": "代理设置",
+  "Follow the HTTP(S) proxy from ACP Remote's launch environment; connect directly when none is set.":
+    "跟随 ACP Remote 启动环境中的 HTTP(S) 代理；未设置时直连。",
+  "Enter an http:// or https:// proxy URL. The host's NO_PROXY list is preserved.":
+    "输入 http:// 或 https:// 代理地址；宿主环境中的 NO_PROXY 列表会保留。",
+  "Connect directly without a proxy.": "不使用代理，直接连接。",
+  "These settings apply to the plugin host and the local Host on this computer. Remote Hosts use their own network and proxy settings.":
+    "这些设置作用于本机的插件宿主和本机 Host。远端 Host 使用其自身的网络和代理设置。",
+  "Save proxy settings": "保存代理设置",
+  "Saving…": "保存中…",
+  "Changes take effect after ACP Remote restarts.": "更改在重启 ACP Remote 后生效。",
+  "Proxy settings saved. Restart ACP Remote to apply them.":
+    "代理设置已保存。重启 ACP Remote 后生效。",
+  "Failed to save proxy settings": "保存代理设置失败",
   "Interface language": "界面语言",
   "Follow system": "跟随系统",
   "Choose the language for ACP Remote menus and settings. Conversations keep their original language.":
@@ -221,6 +250,9 @@ const messages: Record<string, string> = {
   "Display name": "显示名称",
   "e.g. My server": "例如 我的服务器",
   "Save and connect": "保存并连接",
+
+  // AppSettingsModal.tsx
+  "First steps": "新手教程",
   License: "许可证",
   "Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.":
     "仅限个人非商业学习（含自然人的非商业课堂使用与学术研究）；商业或组织使用需另行取得书面许可。详情见 LICENSE。",

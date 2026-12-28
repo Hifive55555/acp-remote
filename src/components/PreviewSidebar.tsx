@@ -44,9 +44,11 @@ import {
   resolveWorkspaceLink,
 } from "../lib/preview";
 import { MarkdownBlock } from "./MarkdownBlock";
+import { ImagePreview } from "./ImagePreview";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
 import { t } from "../lib/i18n";
+import { copyTextToClipboard } from "../lib/clipboard";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -181,7 +183,7 @@ function TabContextMenu({
         role="menuitem"
         className="dropdown-option"
         disabled={!canReveal}
-        title={
+        data-tooltip={
           canReveal ? undefined : t("Files in this workspace are not on this computer.")
         }
         onClick={onReveal}
@@ -191,27 +193,6 @@ function TabContextMenu({
     </div>,
     document.body,
   );
-}
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const area = document.createElement("textarea");
-      area.value = text;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      const copied = document.execCommand("copy");
-      area.remove();
-      return copied;
-    } catch {
-      return false;
-    }
-  }
 }
 
 export function PreviewSidebar({
@@ -682,7 +663,7 @@ export function PreviewSidebar({
   };
 
   const copyFileText = async (text: string) => {
-    const ok = await copyToClipboard(text);
+    const ok = await copyTextToClipboard(text);
     if (!ok) return;
     setCopied(true);
     if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -745,7 +726,7 @@ export function PreviewSidebar({
             style={{ paddingLeft: 10 + depth * 14 }}
             aria-expanded={isDirectory ? isOpen : undefined}
             aria-current={selectedTreePath === entry.path ? "true" : undefined}
-            title={entry.path}
+            data-tooltip={entry.path}
             onClick={() => {
               if (isDirectory) toggleDirectory(entry);
               else void openFile(entry.path);
@@ -792,19 +773,19 @@ export function PreviewSidebar({
           {activeTab ? (
             <>
               <div className="preview-topbar-title">
-                <span className="preview-topbar-name" title={currentPath}>
+                <span className="preview-topbar-name" data-tooltip={currentPath}>
                   {file?.name || fileNameOf(currentPath)}
                 </span>
                 {file ? <span className="preview-kind-badge">{fileKindLabel(file)}</span> : null}
               </div>
-              <div className="preview-topbar-sub" title={currentPath}>
+              <div className="preview-topbar-sub" data-tooltip={currentPath}>
                 {metadata || currentPath}
               </div>
             </>
           ) : (
             <>
               <div className="preview-topbar-title">{t("File Preview")}</div>
-              <div className="preview-topbar-sub" title={workspacePath}>
+              <div className="preview-topbar-sub" data-tooltip={workspacePath}>
                 <span className="preview-source-badge">{workspaceSource}</span>
                 <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
               </div>
@@ -840,7 +821,7 @@ export function PreviewSidebar({
             <button
               type="button"
               className="icon-btn"
-              title={copied ? t("Copied") : t("Copy contents")}
+              data-tooltip={copied ? t("Copied") : t("Copy contents")}
               aria-label={copied ? t("Copied") : t("Copy contents")}
               onClick={() => void copyFileText(file.text)}
             >
@@ -850,7 +831,7 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn"
-            title={t("Refresh file list and open files")}
+            data-tooltip={t("Refresh file list and open files")}
             aria-label={t("Refresh file list and open files")}
             onClick={refresh}
             disabled={rootLoading}
@@ -860,7 +841,7 @@ export function PreviewSidebar({
           <button
             type="button"
             className={`icon-btn preview-tree-toggle ${treeOpen ? "active" : ""}`}
-            title={treeOpen ? t("Hide file list") : t("Show file list")}
+            data-tooltip={treeOpen ? t("Hide file list") : t("Show file list")}
             aria-label={treeOpen ? t("Hide file list") : t("Show file list")}
             aria-expanded={treeOpen}
             onClick={() => setTreeOpen((open) => !open)}
@@ -870,7 +851,7 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn preview-collapse-btn"
-            title={t("Collapse preview")}
+            data-tooltip={t("Collapse preview")}
             aria-label={t("Collapse preview")}
             onClick={onClose}
           >
@@ -907,7 +888,7 @@ export function PreviewSidebar({
                   className="preview-tab-main"
                   aria-selected={active}
                   aria-busy={tab.loading || undefined}
-                  title={title}
+                  data-tooltip={title}
                   onClick={() => activateTab(tab.key)}
                 >
                   <span className="preview-tab-name">{name}</span>
@@ -915,7 +896,7 @@ export function PreviewSidebar({
                 <button
                   type="button"
                   className="preview-tab-close"
-                  title={t("Close tab")}
+                  data-tooltip={t("Close tab")}
                   aria-label={t("Close {name}", { name })}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -956,7 +937,11 @@ export function PreviewSidebar({
       ) : null}
 
       <div className="preview-content-row" ref={contentRowRef}>
-        <div className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}>
+        <div
+          className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}
+          // Clicking the preview dismisses the floating file list.
+          onClick={treeOpen ? () => setTreeOpen(false) : undefined}
+        >
           {activeTab ? (
             <div className="preview-file-view" key={activeTab.key}>
               {activeTab.loading ? (
@@ -988,14 +973,11 @@ export function PreviewSidebar({
                   <PdfPreview base64={file.base64} />
                 </Suspense>
               ) : file?.kind === "image" ? (
-                <div className="preview-image-scroll">
-                  <img
-                    className="preview-image"
-                    src={`data:${file.mimeType};base64,${file.base64}`}
-                    alt={file.name}
-                    draggable={false}
-                  />
-                </div>
+                <ImagePreview
+                  name={file.name}
+                  mimeType={file.mimeType}
+                  base64={file.base64}
+                />
               ) : file?.kind === "audio" ? (
                 <div className="preview-audio-scroll">
                   <audio
@@ -1018,9 +1000,12 @@ export function PreviewSidebar({
                     <MarkdownBlock
                       text={file.text}
                       onOpenFile={(href) => {
-                        const target = resolveWorkspaceLink(file.path, href);
+                        const target = resolveWorkspaceLink(file.path, href, workspacePath);
                         if (target) void openFile(target);
                       }}
+                      resolveFileLink={(href) =>
+                        resolveWorkspaceLink(file.path, href, workspacePath)
+                      }
                     />
                   </div>
                 ) : (

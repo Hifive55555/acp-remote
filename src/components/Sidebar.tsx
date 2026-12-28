@@ -5,10 +5,12 @@ import {
   Laptop,
   MessageSquare,
   Monitor,
+  MoreHorizontal,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -33,15 +35,24 @@ import {
   WORKSPACE_SESSION_PAGE_SIZE,
   filterConversationsByQuery,
   groupConversationsByWorkspace,
+  groupSharedConversations,
   harnessTone,
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
+import {
+  loadSessionWatermarks,
+  loadWorkspaceCollapsed,
+  preserveWorkspaceSessionWatermark,
+  saveSessionWatermarks,
+  saveWorkspaceCollapsed,
+} from "../lib/sidebar-state";
 import type { SettingsTab } from "./AppSettingsModal";
 import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
+import { ContextMenu } from "./ContextMenu";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
 
@@ -85,6 +96,9 @@ type SidebarActions = {
   openSettings: (tab?: SettingsTab, pluginId?: string) => void;
   deleteConversation: (id: string) => void;
   renameConversation: (id: string) => void;
+  pinConversation: (id: string, pinned: boolean) => void;
+  toggleConversationMenu: (id: string, anchor: HTMLElement) => void;
+  closeConversationMenu: () => void;
   reconnect: (profileId: string) => void;
   disconnect: (profileId: string) => void;
   refresh: (profileId: string) => void;
@@ -137,7 +151,7 @@ const ConnectionButton = memo(
           type="button"
           className={`conn-icon-btn ${status} ${menuOpen ? "open" : ""}`}
           data-tone={connectionTone(profileId)}
-          title={`${name} · ${statusText}`}
+          data-tooltip={`${name} · ${statusText}`}
           aria-label={`${name} · ${statusText}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
@@ -153,10 +167,10 @@ const ConnectionButton = memo(
             label={t("{name} connection actions", { name })}
           >
             <div className="conn-menu-head">
-              <div className="conn-menu-name" title={name}>
+              <div className="conn-menu-name" data-tooltip={name}>
                 {name}
               </div>
-              <div className="conn-menu-meta" title={statusText}>
+              <div className="conn-menu-meta" data-tooltip={statusText}>
                 {statusText}
               </div>
             </div>
@@ -274,6 +288,10 @@ type ConversationRowProps = {
   title: string;
   status: Conversation["status"];
   active: boolean;
+  unread: boolean;
+  pinned: boolean;
+  menu: { x: number; y: number } | null;
+  shared: boolean;
   harnessName: string;
   harnessKind: string;
   /** Compact metadata line (messages, context usage, last activity). */
@@ -289,6 +307,10 @@ const ConversationRow = memo(
     title,
     status,
     active,
+    unread,
+    pinned,
+    menu,
+    shared,
     harnessName,
     harnessKind,
     infoText,
@@ -308,7 +330,7 @@ const ConversationRow = memo(
             className={`chat-harness-bar ${harnessTone(harnessKind)}`}
             role="img"
             aria-label={harnessName}
-            title={harnessName}
+            data-tooltip={harnessName}
           />
           <span className="chat-item-text">
             <span className="chat-item-title">
@@ -317,15 +339,22 @@ const ConversationRow = memo(
                   className={`mini-dot ${status}`}
                   role="img"
                   aria-label={statusLabel(status)}
-                  title={statusLabel(status)}
+                  data-tooltip={statusLabel(status)}
+                />
+              ) : unread && !active ? (
+                <span
+                  className="mini-dot idle"
+                  role="img"
+                  aria-label={t("New reply")}
+                  data-tooltip={t("New reply")}
                 />
               ) : null}
-              <span className="chat-item-title-text" title={title}>
+              <span className="chat-item-title-text" data-tooltip={title}>
                 {title}
               </span>
             </span>
             {infoText ? (
-              <span className="chat-item-meta" title={infoDetail || undefined}>
+              <span className="chat-item-meta" data-tooltip={infoDetail || undefined}>
                 {infoText}
               </span>
             ) : null}
@@ -333,28 +362,67 @@ const ConversationRow = memo(
         </button>
         <button
           type="button"
-          className="chat-action chat-rename"
-          title={t("Rename conversation")}
-          aria-label={t("Rename conversation")}
+          className={`chat-action chat-pin ${pinned ? "pinned" : ""}`}
+          data-tooltip={pinned ? t("Unpin conversation") : t("Pin conversation")}
+          aria-label={pinned ? t("Unpin conversation") : t("Pin conversation")}
+          aria-pressed={pinned}
           onClick={(event) => {
             event.stopPropagation();
-            actions.renameConversation(id);
+            actions.pinConversation(id, !pinned);
           }}
         >
-          <Pencil size={12} />
+          <Pin size={12} fill={pinned ? "currentColor" : "none"} />
         </button>
-        <button
-          type="button"
-          className="chat-action chat-delete"
-          title={t("Delete conversation")}
-          aria-label={t("Delete conversation")}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.deleteConversation(id);
-          }}
-        >
-          <Trash2 size={12} />
-        </button>
+        {!shared && (
+          <button
+            type="button"
+            className={`chat-action chat-more ${menu ? "open" : ""}`}
+            data-tooltip={t("More actions")}
+            aria-label={t("More actions")}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(menu)}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.toggleConversationMenu(id, event.currentTarget);
+            }}
+          >
+            <MoreHorizontal size={14} />
+          </button>
+        )}
+        {menu ? (
+          <ContextMenu
+            x={menu.x}
+            y={menu.y}
+            label={t("Conversation actions")}
+            onDismiss={actions.closeConversationMenu}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-option context-menu-item"
+              onClick={() => {
+                actions.closeConversationMenu();
+                actions.renameConversation(id);
+              }}
+            >
+              <Pencil size={12} aria-hidden="true" />
+              {t("Rename conversation")}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-option context-menu-item danger"
+              onClick={() => {
+                actions.closeConversationMenu();
+                actions.deleteConversation(id);
+              }}
+            >
+              <Trash2 size={12} aria-hidden="true" />
+              {t("Delete conversation")}
+            </button>
+          </ContextMenu>
+        ) : null}
       </div>
     );
   },
@@ -363,6 +431,10 @@ const ConversationRow = memo(
     previous.title === next.title &&
     previous.status === next.status &&
     previous.active === next.active &&
+    previous.unread === next.unread &&
+    previous.pinned === next.pinned &&
+    previous.menu === next.menu &&
+    previous.shared === next.shared &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
     previous.infoText === next.infoText &&
@@ -378,6 +450,7 @@ export function Sidebar({
   onOpenSettings,
   onDelete,
   onRename,
+  onPin,
   onReconnect,
   onDisconnect,
   onRefresh,
@@ -403,6 +476,7 @@ export function Sidebar({
   onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string) => void;
+  onPin: (id: string, pinned: boolean) => void;
   onReconnect: (profileId: string) => void;
   onDisconnect: (profileId: string) => void;
   onRefresh: (profileId: string) => void;
@@ -436,6 +510,11 @@ export function Sidebar({
     id: string;
     anchor: HTMLElement;
   } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    id: string;
+    x: number;
+    y: number;
+  } | null>(null);
   // Refresh relative timestamps in the session list once a minute.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -452,6 +531,7 @@ export function Sidebar({
     onOpenSettings,
     onDelete,
     onRename,
+    onPin,
     onReconnect,
     onDisconnect,
     onRefresh,
@@ -464,6 +544,7 @@ export function Sidebar({
     onOpenSettings,
     onDelete,
     onRename,
+    onPin,
     onReconnect,
     onDisconnect,
     onRefresh,
@@ -477,6 +558,15 @@ export function Sidebar({
       openSettings: (tab, pluginId) => latestHandlers.current.onOpenSettings(tab, pluginId),
       deleteConversation: (id) => latestHandlers.current.onDelete(id),
       renameConversation: (id) => latestHandlers.current.onRename(id),
+      pinConversation: (id, pinned) => latestHandlers.current.onPin(id, pinned),
+      toggleConversationMenu: (id, anchor) => {
+        const rect = anchor.getBoundingClientRect();
+        setOpenMenu(null);
+        setRowMenu((current) =>
+          current?.id === id ? null : { id, x: rect.left, y: rect.bottom + 4 },
+        );
+      },
+      closeConversationMenu: () => setRowMenu(null),
       reconnect: (profileId) => latestHandlers.current.onReconnect(profileId),
       disconnect: (profileId) => latestHandlers.current.onDisconnect(profileId),
       refresh: (profileId) => latestHandlers.current.onRefresh(profileId),
@@ -484,6 +574,7 @@ export function Sidebar({
       toggleMenu: (kind, id, anchor) => {
         setPluginScope(null);
         setSidebarRefreshToken((token) => token + 1);
+        setRowMenu(null);
         setOpenMenu((current) =>
           current && current.kind === kind && current.id === id
             ? null
@@ -543,10 +634,20 @@ export function Sidebar({
     () => connections.filter((item) => item.status === "online").length,
     [connections],
   );
-  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>({});
+  const [groupCollapsed, setGroupCollapsed] = useState<Record<string, boolean>>(() =>
+    loadWorkspaceCollapsed(),
+  );
   // User-raised visible-session counts per workspace. An absent key means the
   // default page; the selected/active conversations are revealed on top of it.
-  const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>({});
+  const [sessionWatermarks, setSessionWatermarks] = useState<Record<string, number>>(() =>
+    loadSessionWatermarks(),
+  );
+  useEffect(() => {
+    saveWorkspaceCollapsed(groupCollapsed);
+  }, [groupCollapsed]);
+  useEffect(() => {
+    saveSessionWatermarks(sessionWatermarks);
+  }, [sessionWatermarks]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
@@ -595,6 +696,12 @@ export function Sidebar({
     () => groupConversationsByWorkspace(filteredConversations, profiles),
     [filteredConversations, profiles, locale],
   );
+  const sharedGroups = useMemo(
+    () => pluginScope ? [] : groupSharedConversations(filterConversationsByQuery(sharedConversations, searchQuery)),
+    [pluginScope, sharedConversations, searchQuery, locale],
+  );
+  const groups = [...localGroups, ...sharedGroups];
+  const sharedOnly = localGroups.length === 0 && sharedGroups.length > 0;
 
   return (
     <aside
@@ -610,7 +717,7 @@ export function Sidebar({
           <button
             type="button"
             className="icon-btn sidebar-expand-btn"
-            title={
+            data-tooltip={
               !expandable
                 ? t("Window is too narrow to expand the sidebar")
                 : autoCollapsed
@@ -626,8 +733,9 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            data-guide="new"
             className="icon-btn sidebar-rail-new"
-            title={t("New conversation")}
+            data-tooltip={t("New conversation")}
             aria-label={t("New conversation")}
             disabled={onlineCount === 0 || busy}
             onClick={() => actions.newConversation()}
@@ -636,8 +744,9 @@ export function Sidebar({
           </button>
           <button
             type="button"
+            data-guide="search"
             className="icon-btn sidebar-rail-search"
-            title={t("Search conversations")}
+            data-tooltip={t("Search conversations")}
             aria-label={t("Search conversations")}
             onClick={onSearch}
           >
@@ -647,8 +756,9 @@ export function Sidebar({
         <div className="sidebar-rail-bottom">
           <button
             type="button"
+            data-guide="settings"
             className="icon-btn sidebar-rail-settings"
-            title={
+            data-tooltip={
               pluginUpdateCount > 0
                 ? pluginUpdateCount === 1
                   ? t("Settings (1 plugin update available)")
@@ -671,7 +781,7 @@ export function Sidebar({
             type="button"
             className="icon-btn sidebar-rail-theme"
             onClick={actions.toggleTheme}
-            title={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+            data-tooltip={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
             aria-label={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
           >
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
@@ -697,8 +807,9 @@ export function Sidebar({
           <div className="sidebar-head-actions">
             <button
               type="button"
+              data-guide="search"
               className="icon-btn sidebar-search-btn"
-              title={t("Search conversations")}
+              data-tooltip={t("Search conversations")}
               aria-label={t("Search conversations")}
               aria-expanded={searchOpen}
               aria-controls="sidebar-search-input"
@@ -712,7 +823,7 @@ export function Sidebar({
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"
-              title={t("Collapse sidebar")}
+              data-tooltip={t("Collapse sidebar")}
               aria-label={t("Collapse sidebar")}
               aria-expanded={true}
               onClick={onToggle}
@@ -724,6 +835,7 @@ export function Sidebar({
 
         <div className="sidebar-section">
           <button
+            data-guide="new"
             className="new-chat-btn"
             onClick={() => actions.newConversation()}
             disabled={onlineCount === 0 || busy}
@@ -776,7 +888,7 @@ export function Sidebar({
                     type="button"
                     className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
                     data-tone={connectionTone(peer.id)}
-                    title={`${peer.name} · ${statusText}`}
+                    data-tooltip={`${peer.name} · ${statusText}`}
                     aria-label={`${peer.name} · ${statusText}`}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
@@ -811,7 +923,7 @@ export function Sidebar({
               actions.openSettings("servers");
             }}
             disabled={busy}
-            title={t("Server settings")}
+            data-tooltip={t("Server settings")}
             aria-label={t("Server settings")}
           >
             <Settings size={16} />
@@ -819,12 +931,12 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : t("My workspaces")}</span>
+          <span>{pluginScope ? pluginScope.label : sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
           {pluginScope ? (
             <button
               type="button"
               className="sidebar-label-clear"
-              title={t("Show all workspaces")}
+              data-tooltip={t("Show all workspaces")}
               onClick={() => {
                 setPluginScope(null);
                 setSidebarRefreshToken((token) => token + 1);
@@ -861,7 +973,7 @@ export function Sidebar({
               <button
                 type="button"
                 className="icon-btn"
-                title={t("Clear search")}
+                data-tooltip={t("Clear search")}
                 aria-label={t("Clear search")}
                 onClick={() => {
                   setSearchQuery("");
@@ -875,7 +987,7 @@ export function Sidebar({
         ) : null}
 
         <div className="chat-list">
-          {localGroups.length === 0 ? (
+          {groups.length === 0 ? (
             searching ? (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
                 <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
@@ -891,57 +1003,82 @@ export function Sidebar({
               </div>
             )
           ) : (
-            localGroups.map((group) => {
-              const key = `local:${group.key}`;
+            groups.map((group, index) => {
+              const shared = "peerId" in group;
+              const name = shared ? group.workspaceName : group.name;
+              const key = shared ? `peer:${group.key}` : `local:${group.key}`;
+              const pageKey = shared ? key : group.key;
               const isCollapsed = !searching && Boolean(groupCollapsed[key]);
               const baseline = workspaceSessionWatermark(group.conversations, selectedId);
               const watermark = searching
                 ? group.conversations.length
-                : Math.max(baseline, sessionWatermarks[group.key] ?? 0);
+                : Math.max(baseline, sessionWatermarks[pageKey] ?? 0);
               const visibleConversations = group.conversations.slice(0, watermark);
               const hiddenCount = group.conversations.length - visibleConversations.length;
               const canCollapse = !searching && group.conversations.length > baseline;
-              const targetOnline = group.profileId
+              const targetOnline = shared ? group.online : group.profileId
                 ? connections.some(
                     (item) => item.profileId === group.profileId && item.status === "online",
                   )
                 : onlineCount > 0;
               const addDisabled = !targetOnline || busy;
               return (
-                <div key={group.key} className="ws-group">
-                  <div className="ws-group-head" title={group.workspacePath}>
+                <div key={key} className={shared && !group.online ? "ws-group offline" : "ws-group"}>
+                  {shared && index === localGroups.length && index > 0 && (
+                    <div className="sidebar-label shared-label">{t("Shared workspaces")}</div>
+                  )}
+                  <div className="ws-group-head" data-tooltip={group.workspacePath}>
                     <button
                       type="button"
                       className="ws-group-toggle"
-                      onClick={() => toggle(key)}
+                      onClick={() => {
+                        if (!isCollapsed) {
+                          setSessionWatermarks((prev) =>
+                            preserveWorkspaceSessionWatermark(
+                              prev,
+                              pageKey,
+                              visibleConversations.length,
+                              group.conversations.length,
+                            ),
+                          );
+                        }
+                        toggle(key);
+                      }}
                       aria-expanded={!isCollapsed}
                     >
                       {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                      <span className="ws-group-name">{group.name}</span>
-                      <span className="ws-group-meta">{group.machine}</span>
+                      <span className="ws-group-name">{name}</span>
+                      {shared && <Monitor size={12} aria-hidden="true" />}
+                      <span className="ws-group-meta">{shared ? group.peerName : group.machine}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="ws-group-add"
-                      title={
-                        targetOnline
-                          ? t("New conversation in “{name}”", { name: group.name })
-                          : t("Cannot start a new conversation: {machine} is not connected", {
-                              machine: group.machine,
-                            })
-                      }
-                      aria-label={t("New conversation in “{name}”", { name: group.name })}
-                      disabled={addDisabled}
-                      onClick={() =>
-                        actions.newConversation({
-                          profileId: group.profileId,
-                          workspacePath: group.workspacePath,
-                          filesSide: group.filesSide,
-                        })
-                      }
-                    >
-                      <Plus size={13} />
-                    </button>
+                    {shared ? (
+                      <span className={`ws-badge ${!group.online ? "offline" : group.readOnly ? "readonly" : "continue"}`}>
+                        {!group.online ? t("Offline") : group.readOnly ? t("Read-only") : t("Continue")}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="ws-group-add"
+                        data-tooltip={
+                          targetOnline
+                            ? t("New conversation in “{name}”", { name: group.name })
+                            : t("Cannot start a new conversation: {machine} is not connected", {
+                                machine: group.machine,
+                              })
+                        }
+                        aria-label={t("New conversation in “{name}”", { name: group.name })}
+                        disabled={addDisabled}
+                        onClick={() =>
+                          actions.newConversation({
+                            profileId: group.profileId,
+                            workspacePath: group.workspacePath,
+                            filesSide: group.filesSide,
+                          })
+                        }
+                      >
+                        <Plus size={13} />
+                      </button>
+                    )}
                   </div>
                   {isCollapsed
                     ? null
@@ -954,6 +1091,10 @@ export function Sidebar({
                             title={conv.title}
                             status={conv.status}
                             active={conv.id === selectedId}
+                            unread={Boolean(conv.unread)}
+                            pinned={Boolean(conv.pinned)}
+                            menu={rowMenu?.id === conv.id ? rowMenu : null}
+                            shared={shared}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             infoText={info.summary}
@@ -971,14 +1112,14 @@ export function Sidebar({
                         if (hiddenCount === 0) {
                           setSessionWatermarks((prev) => {
                             const next = { ...prev };
-                            delete next[group.key];
+                            delete next[pageKey];
                             return next;
                           });
                           return;
                         }
                         setSessionWatermarks((prev) => ({
                           ...prev,
-                          [group.key]:
+                          [pageKey]:
                             hiddenCount <= WORKSPACE_SESSION_PAGE_SIZE
                               ? Number.POSITIVE_INFINITY
                               : watermark + WORKSPACE_SESSION_PAGE_SIZE,
@@ -1011,9 +1152,10 @@ export function Sidebar({
         <div className="sidebar-foot">
           <button
             type="button"
+            data-guide="settings"
             className="sidebar-settings-btn"
             onClick={() => actions.openSettings()}
-            title={
+            data-tooltip={
               pluginUpdateCount > 0
                 ? pluginUpdateCount === 1
                   ? t("Settings (1 plugin update available)")
@@ -1033,7 +1175,7 @@ export function Sidebar({
             type="button"
             className="icon-btn"
             onClick={actions.toggleTheme}
-            title={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
+            data-tooltip={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
             aria-label={theme === "dark" ? t("Switch to light mode") : t("Switch to dark mode")}
           >
             {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}

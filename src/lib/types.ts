@@ -1,4 +1,5 @@
 import type { ErrorInfo } from "../../electron/lib/error-info.mjs";
+import type { PluginCategory } from "./plugin-market.ts";
 
 export type HarnessInstance = {
   id: string;
@@ -143,8 +144,19 @@ export type PlanBlock = {
 
 export type TextBlock = { type: "text"; text: string };
 export type ThoughtBlock = { type: "thought"; text: string };
+/** An image the assistant included in its reply (inline base64). */
+export type ImageBlock = {
+  type: "image";
+  mimeType: string;
+  name?: string;
+  /** Inline base64 for imported histories without a stored attachment. */
+  data?: string;
+  /** Stored attachment id for images received from a Harness reply. */
+  attachmentId?: string;
+  size?: number;
+};
 
-export type Block = TextBlock | ThoughtBlock | ToolBlock | PlanBlock;
+export type Block = TextBlock | ThoughtBlock | ImageBlock | ToolBlock | PlanBlock;
 
 /** Lightweight metadata for a file attached to a sent user message. */
 export type MessageAttachment = {
@@ -271,6 +283,12 @@ export type Conversation = {
   nativeSessionId: string | null;
   agentInfo: { name?: string; version?: string } | null;
   configOptions: ConfigOption[];
+  /** A background turn finished and the user has not viewed this conversation yet. */
+  unread?: boolean;
+  /** Pinned conversations stay at the top of their workspace list. */
+  pinned?: boolean;
+  /** The last turn was interrupted by an error or lost connection and can be continued. */
+  interrupted?: boolean;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;
@@ -393,6 +411,15 @@ export type PeerSettings = {
   name: string;
 };
 
+export type NetworkProxyMode = "system" | "manual" | "direct";
+
+export type NetworkProxySettings = {
+  mode: NetworkProxyMode;
+  url: string;
+};
+
+export const DEFAULT_NETWORK_PROXY: NetworkProxySettings = { mode: "system", url: "" };
+
 export const EMPTY_PEER_SETTINGS: PeerSettings = {
   enabled: false,
   discoverable: false,
@@ -415,6 +442,7 @@ export type AppSnapshot = {
   sharedConversations: SharedConversation[];
   pendingPeerPairings: PendingPeerPairing[];
   peerSettings: PeerSettings;
+  networkProxy: NetworkProxySettings;
   plugins?: PluginInfo[];
 };
 
@@ -466,6 +494,7 @@ export type PluginThemePack = {
 };
 
 export type PluginInfo = {
+  development?: { path: string; watch: boolean; error?: string | null; revision?: number };
   id: string;
   name: string;
   version: string;
@@ -474,9 +503,14 @@ export type PluginInfo = {
   dir: string;
   apiVersion: number | null;
   permissions: string[];
+  /** Curated discovery category declared by the plugin manifest, if any. */
+  category?: PluginCategory;
+  /** Discovery tags declared by the plugin manifest. */
+  tags?: string[];
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
+  pets?: PluginPetMeta[];
   connections?: PluginConnectionMeta[];
   settings?: PluginPanelMeta[];
   themes?: PluginThemePack[];
@@ -508,6 +542,35 @@ export type PluginSidebarMeta = {
   id: string;
   title: string;
   description?: string;
+};
+
+/** Metadata for a desktop pet contributed through ctx.pets.register. */
+export type PluginPetMeta = {
+  id: string;
+  title: string;
+  description?: string;
+};
+
+/** A button shown in a desktop pet's speech bubble. */
+export type PluginPetAction = {
+  id: string;
+  label: string;
+};
+
+/**
+ * Declarative view returned by a desktop pet's `render(input)`. The renderer
+ * is deliberately tolerant: unknown fields are ignored and invalid images,
+ * actions, or styling values are dropped before rendering.
+ */
+export type PluginPetView = {
+  title?: string;
+  emoji?: string;
+  /** Base64 data URL (`data:image/(png|jpeg|webp|gif|svg+xml);base64,...`). */
+  image?: string;
+  speech?: string;
+  accent?: string;
+  actions?: PluginPetAction[];
+  hidden?: boolean;
 };
 
 export type PluginConnectionMeta = {
@@ -591,6 +654,10 @@ export type PluginMarketEntry = {
   name: string;
   version: string;
   description: string;
+  /** Curated discovery category; older or partial catalogs may omit it. */
+  category?: PluginCategory;
+  /** Free-form discovery tags; older or partial catalogs may omit them. */
+  tags?: string[];
   apiVersion: number;
   permissions: string[];
   publisher: { id?: string | null; name?: string | null; url?: string | null } | null;
@@ -607,16 +674,49 @@ export type PluginMarketEntry = {
   incompatibleReason: string | null;
 };
 
-export type PluginPanelField = {
+export type PluginFormFieldOption = {
+  value: string;
+  label: string;
+  description?: string;
+  meta?: string;
+  hint?: string;
+  disabled?: boolean;
+};
+
+export type PluginFormFieldType =
+  | "text"
+  | "password"
+  | "textarea"
+  | "number"
+  | "checkbox"
+  | "select"
+  | "radio"
+  | "date"
+  | "time"
+  | "datetime"
+  | "directory"
+  | "file";
+
+/** Shared field vocabulary for plugin panels and form-mode conversation sources. */
+export type PluginFormField = {
   name: string;
   label: string;
-  type?: "text" | "password" | "textarea";
+  type?: PluginFormFieldType;
   placeholder?: string;
   value?: string;
   required?: boolean;
   hint?: string;
   rows?: number;
+  /** Input constraints for number/date/time fields. */
+  min?: string | number;
+  max?: string | number;
+  step?: string | number;
+  /** Choices for `select` and `radio`; values are plain strings. */
+  options?: PluginFormFieldOption[];
 };
+
+export type PluginPanelFieldOption = PluginFormFieldOption;
+export type PluginPanelField = PluginFormField;
 
 export type PluginPanelControl = {
   id: string;
@@ -660,7 +760,17 @@ export type PluginPanelSection =
         title: string;
         subtitle?: string;
         meta?: string;
-        action?: { id: string; label?: string; values?: Record<string, string> };
+        action?: {
+          id: string;
+          label?: string;
+          values?: Record<string, string>;
+          /**
+           * Open the system directory picker before invoking the action and
+           * store the selected path under this value key. Cancelling the
+           * picker skips the action.
+           */
+          pickDirectory?: string;
+        };
       }[];
     };
 
@@ -681,26 +791,12 @@ export type PluginPanelView = {
   sections?: PluginPanelSection[];
 };
 
-export type PluginConversationFormOption = {
-  value: string;
-  label: string;
-  description?: string;
-  meta?: string;
-  hint?: string;
-  disabled?: boolean;
-};
+export type PluginConversationFormOption = PluginFormFieldOption;
 
-export type PluginConversationFormField = {
-  type: "text" | "password" | "select" | "radio" | "directory";
-  name: string;
-  label: string;
-  value?: string;
-  placeholder?: string;
-  required?: boolean;
-  hint?: string;
+export type PluginConversationFormField = PluginFormField & {
+  type: PluginFormFieldType;
   /** Re-ask the plugin for the form whenever this field changes. */
   reloadOnChange?: boolean;
-  options?: PluginConversationFormOption[];
 };
 
 export type PluginConversationFormNotice = {
@@ -800,5 +896,6 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   sharedConversations: [],
   pendingPeerPairings: [],
   peerSettings: EMPTY_PEER_SETTINGS,
+  networkProxy: DEFAULT_NETWORK_PROXY,
   plugins: [],
 };

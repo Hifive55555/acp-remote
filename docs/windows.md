@@ -45,14 +45,14 @@ pnpm dev
 - 应用状态（`state.json`、`conversations/`）默认在 Electron 的 userData 目录，Windows 上通常是 `%APPDATA%\ACP Remote`；可用环境变量 `ACP_REMOTE_STATE_DIR` 覆盖。
 - Host 自身的配置目录在 `%USERPROFILE%\.acp-remote\`（即 `C:\Users\<用户名>\.acp-remote\`）：
   - `env`：可选，`KEY=VALUE` 每行一个，例如 `DEEPSEEK_API_KEY=sk-...`；支持 `#` 注释和引号；只有进程环境里没有该变量时才生效；Host 启动时读取一次。
-  - `plugin-harnesses/`、`plugin-harnesses.json`：由 `harness.sync` 独占管理，部署插件贡献的 Harness 与适配器文件；不是用户配置入口（Host 不再读取 `harnesses.json`，也没有内置 Harness）。
+  - `harness-connections/host-<随机串>/` 下的 `plugin-harnesses/` 和 `plugin-harnesses.json`：由 `harness.sync` 独占管理，部署插件贡献的 Harness 与适配器文件；不是用户配置入口（Host 不再读取 `harnesses.json`，也没有内置 Harness）。
   - `patches/only-a.yml`、`workspaces/`：由 Host 在用到时自动创建。
 
 ### 2.3 本机模式要装什么
 
 1. 在 Windows 上安装要用的 Harness 命令，并确认它在 PowerShell 里能直接运行（例如 `dsh --profile acp`）。
    - Harness 条目全部由插件市场提供，Host 不再内置任何 Harness：需在应用内「设置 → 插件 → 插件市场」安装并启用对应官方 Harness 插件（`official.harness-*` 共 16 个：DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe、Factory Droid；完整 id 与启动命令见 [plugins.md](plugins.md) §4.11），并确认对应命令可运行；只安装命令不会出现 Harness 条目。
-   - 安装插件后打开该插件的「Harness 设置」：Host 0.6.0 起可对 npm 分发的 CLI/ACP 适配器一键安装（装到 `%USERPROFILE%\.acp-remote\harness-tools\` 并自动加入 Host 的 PATH，不修改全局 npm）；其他 Harness 按设置页里的官方命令/文档手动安装。也可以在设置页填写自定义命令路径（支持 `~` / `$HOME` 形式，由 Host 展开），无需修改插件。
+   - 首次连接本机 Host 时，应用会自动扫描 PATH 中已安装的 Harness 命令，安装对应的官方 Harness 插件，并自动安装插件声明且缺失的 npm CLI/ACP 适配器（装到 `%USERPROFILE%\.acp-remote\harness-tools\` 并自动加入 Host 的 PATH，不修改全局 npm）。未命中自动检测、或自动安装没有成功的 Harness，可打开该插件的「Harness 设置」查看检测状态、手动一键安装（Host 0.6.0+），或填写自定义命令路径（支持 `~` / `$HOME` 形式，由 Host 展开）。其他 Harness 按设置页里的官方命令/文档手动安装。
    - 通过 npm 全局安装的命令在 Windows 上是 `.cmd` 包装（例如 `%APPDATA%\npm\dsh.cmd`）。Host 会按 `PATH`（分号分隔）和 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）找到它，并通过 `cmd.exe /d /s /c` 启动，不需要手工处理。注意 npm 同时在同目录生成一个**无扩展名的 sh 脚本** `dsh` 和 Windows 包装 `dsh.cmd`；解析命令时**先按 `PATHEXT` 找 `.cmd`/`.exe`，再回退到同名无扩展名文件**（与 cmd.exe 的行为一致），否则会选中无法被 `CreateProcess` 启动的 sh 脚本。
    - 如果 Harness 的目录不在 `PATH` 里：优先在插件「Harness 设置」的启动设置里填写命令的完整路径（或 `~` / `$HOME` 展开路径），该覆盖按 Host 保存；也可以把目录加进用户 `PATH` 后重启应用。Host 不再读取 `harnesses.json`。
 2. 如果 Harness 需要 API 密钥，放进 `%USERPROFILE%\.acp-remote\env`（见 2.2），或在启动应用前的终端里设置环境变量。
@@ -364,7 +364,7 @@ pnpm test
 
 ## 九、相关文档与已知限制
 
-- [README](../README.md)：总体功能、使用步骤、服务器 B 要求。
+- [项目首页](../README.md) · [连接步骤与服务器 B 要求](remote.md)
 - [客户端 ↔ Host 协议（Protocol v2）](protocol.md)：stdio 换行 JSON、消息类型、`hello` 与能力字段、全部方法、兼容规则；用白话解释协议。
 - [局域网对等协同（Peer Collaboration）](peer-collaboration.md)：附近电脑、对称双工配对与发现、两方向视图与共享会话、`peerProtocol: 1`、权限与安全模型、限制与路线。
 - [Windows 支持计划（含实施状态）](windows-support-plan.md)：分阶段计划、每阶段验收、本分支已做/未做清单。

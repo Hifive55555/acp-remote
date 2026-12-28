@@ -1,6 +1,6 @@
 import type { MessageAttachment } from "./types";
 
-export function isImageAttachment(attachment: MessageAttachment): boolean {
+export function isImageAttachment(attachment: Pick<MessageAttachment, "mimeType">): boolean {
   return attachment.mimeType.startsWith("image/");
 }
 

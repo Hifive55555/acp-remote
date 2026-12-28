@@ -119,6 +119,7 @@ export default {
   "Shared conversations do not support attachments yet": "共享会话暂不支持附件",
   "Message cannot be empty": "消息不能为空",
   "Conversation is being deleted": "会话正在删除",
+  Continue: "继续",
   "The current turn is still running": "当前回合仍在运行",
   "The current conversation is starting; please wait": "当前会话正在启动，请稍候",
   "Startup cancelled": "已取消启动",
@@ -164,8 +165,36 @@ export default {
   "This computer": "本机",
   "Shared conversations are managed by the other computer and cannot be renamed by plugins":
     "共享会话由对方电脑管理，不能由插件重命名",
+  "Shared conversations are managed by the other computer and cannot be removed by plugins":
+    "共享会话由对方电脑管理，不能由插件移除",
+  "Plugins can only remove conversations they manage": "插件只能移除自己管理的会话",
+  "Plugins cannot remove conversations created by the user": "插件不能移除用户创建的会话",
   "The conversation title was set by the user or another plugin; plugins cannot overwrite it":
     "会话标题已由用户或其他插件设置，插件不能覆盖",
+  "Missing template conversation ID": "缺少模板会话 ID",
+  "Invalid conversation ID": "会话 ID 无效",
+  "Shared conversations cannot be used as templates": "共享会话不能用作模板",
+  "Template conversation not found": "模板会话不存在",
+  "Template conversation is being deleted": "模板会话正在删除中",
+  "Template conversation has no Harness": "模板会话没有关联的 Harness",
+  "Conversation title must be a string": "会话标题必须是字符串",
+  "Conversation title cannot exceed 500 characters": "会话标题不能超过 500 个字符",
+  "Conversation title contains invalid characters": "会话标题包含无效字符",
+  "Unable to create the conversation": "无法创建会话",
+  "Missing conversation ID": "缺少会话 ID",
+  "Message content must be a string": "消息内容必须是字符串",
+  "Message content is too long": "消息内容过长",
+  "Message content contains invalid characters": "消息内容包含无效字符",
+  "Model prompt cannot exceed {max} characters": "模型提示词不能超过 {max} 个字符",
+  "Model ID cannot exceed {max} characters": "模型 ID 不能超过 {max} 个字符",
+  "The model returned no text": "模型没有返回任何文本",
+  "The model call timed out": "模型调用超时",
+  "The model call was cancelled": "模型调用已取消",
+  "The selected Harness does not expose a model option": "所选 Harness 没有提供模型选项",
+  'The selected Harness does not support model "{model}"; using its default model':
+    "所选 Harness 不支持模型「{model}」，已改用其默认模型",
+  "The conversation has no Harness": "会话没有关联的 Harness",
+  "Model prompt must not be empty": "模型提示词不能为空",
   "No saved servers": "没有已保存的服务器",
   "Connection failed": "连接失败",
 
@@ -265,4 +294,9 @@ export default {
   "Unsupported Harness settings action": "不支持的 Harness 设置操作",
   "Failed to sync Harness settings to the Host": "同步 Harness 设置到 Host 失败",
   "This plugin does not provide a configurable Harness": "该插件没有可配置的 Harness",
+  "Failed to load plugin market": "加载插件市场失败",
+  "Automatic Harness plugin installation failed: {error}":
+    "自动安装 Harness 插件失败：{error}",
+  "Automatic Harness dependency installation failed: {label}":
+    "自动安装 Harness 依赖失败：{label}",
 };

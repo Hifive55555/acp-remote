@@ -71,6 +71,7 @@ const messages: Record<string, string> = {
 
   // ConversationView — host switching and action errors
   "Failed to send": "发送失败",
+  "Failed to continue": "继续失败",
   "Failed to stop": "停止失败",
   "Failed to update setting": "设置失败",
   "Failed to reply to the permission request": "回复权限请求失败",
@@ -118,6 +119,7 @@ const messages: Record<string, string> = {
   "Stop generating": "停止生成",
   "Send": "发送",
   "Send message": "发送消息",
+  "Continue conversation": "继续会话",
 
   // ComposerSuggestions
   "Couldn't list workspace files": "无法列出工作区文件",

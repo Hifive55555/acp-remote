@@ -1,0 +1,19 @@
+[Unit]
+Description=ACP Remote peer gateway
+After=network.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/acp-peer-tunnel
+Environment=PORT=8788
+ExecStart=/usr/local/bin/node router.mjs
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=256M
+CPUQuota=40%
+
+[Install]
+WantedBy=multi-user.target

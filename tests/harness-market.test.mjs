@@ -28,7 +28,7 @@ import { Controller } from "../electron/lib/controller.mjs";
 import { closeSshControlMaster } from "../electron/lib/ssh.mjs";
 import { resolveCommandOnPath } from "../host/host.mjs";
 import { HARNESS_SETTINGS_ID } from "../electron/lib/plugin-protocol.mjs";
-import { findSshd, startSshd } from "./helpers.mjs";
+import { connectionHarnessRoot, findSshd, startSshd } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -37,7 +37,7 @@ const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 const OFFICIAL_HARNESS_PLUGINS = [
   {
     id: "official.harness-codex",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "codex",
       kind: "codex",
@@ -51,7 +51,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-claude",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "claude",
       kind: "claude",
@@ -65,7 +65,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-antigravity",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "antigravity",
       kind: "antigravity",
@@ -79,7 +79,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-gemini",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "gemini",
       kind: "gemini",
@@ -93,7 +93,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-qwen",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "qwen",
       kind: "qwen",
@@ -107,7 +107,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kimi",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "kimi",
       kind: "kimi",
@@ -121,7 +121,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-opencode",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "opencode",
       kind: "opencode",
@@ -135,7 +135,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cursor",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "cursor",
       kind: "cursor",
@@ -149,7 +149,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-copilot",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "copilot",
       kind: "copilot",
@@ -163,7 +163,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kiro",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "kiro",
       kind: "kiro",
@@ -177,7 +177,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-goose",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "goose",
       kind: "goose",
@@ -191,7 +191,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cline",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "cline",
       kind: "cline",
@@ -205,7 +205,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-auggie",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "auggie",
       kind: "auggie",
@@ -220,7 +220,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-mistral-vibe",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "mistral-vibe",
       kind: "mistral-vibe",
@@ -234,7 +234,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-factory-droid",
-    version: "0.2.1",
+    version: "0.2.0",
     harness: {
       id: "factory-droid",
       kind: "factory-droid",
@@ -252,7 +252,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.3.1",
+    version: "0.3.0",
     harness: {
       id: "dsh",
       kind: "dsh",
@@ -513,7 +513,7 @@ function findProcessArgvContaining(needle) {
 
 async function installAllHarnessPlugins(controller, t) {
   for (const pluginId of HARNESS_PLUGIN_IDS) {
-    const installed = await controller.installPluginFromMarket(pluginId);
+    const installed = await controller.installPluginFromMarket(pluginId, { confirm: () => true });
     assert.equal(installed.ok, true, `${pluginId}: ${installed.error}`);
     assert.equal(installed.installed, true, pluginId);
     assert.equal(installed.version, EXPECTED_BY_ID.get(pluginId).version, pluginId);
@@ -675,7 +675,7 @@ test("all 16 official harness plugins install from the built market and appear a
   );
 
   // The Host registry is the only Harness registry; no harnesses.json is used.
-  const registryPath = join(home, ".acp-remote", "plugin-harnesses.json");
+  const registryPath = join(connectionHarnessRoot(home), "plugin-harnesses.json");
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   assert.equal(registry.version, 1);
   assert.equal(registry.harnesses.length, 16);
@@ -819,7 +819,7 @@ test("official harness stubs use PATH discovery and start with their declared ar
 // 3. official.harness-dsh only-A on a real remote Host
 // ---------------------------------------------------------------------------
 
-test("official.harness-dsh only-A on a remote Host expands $HOME, writes the patch and passes --patch once", {
+test("official.harness-dsh only-A on a remote Host expands $HOME, writes the patches and passes both --patch overlays", {
   timeout: 180000,
   skip: process.platform === "win32" || !findSshd(),
 }, async (t) => {
@@ -843,7 +843,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
 
-  const installed = await controller.installPluginFromMarket("official.harness-dsh");
+  const installed = await controller.installPluginFromMarket("official.harness-dsh", { confirm: () => true });
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.version, DSH_PLUGIN.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.harness-dsh");
@@ -886,7 +886,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   assert.equal(typeof listedDsh.version, "string", "real dsh --version is probed");
 
   // The Host registry keeps placeholders; expansion happens at session.create.
-  const registryPath = join(sshd.home, ".acp-remote", "plugin-harnesses.json");
+  const registryPath = join(connectionHarnessRoot(sshd.home), "plugin-harnesses.json");
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   assert.equal(registry.harnesses.length, 1);
   assert.equal(registry.harnesses[0].pluginId, "official.harness-dsh");
@@ -920,9 +920,13 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   assert.match(patchText, /Generated by acp-remote/);
   assert.match(patchText, /- id: tool-bash/);
   assert.match(patchText, /- id: tool-fs/);
+  const modelPatchPath = join(sshd.home, ".acp-remote", "patches", "dsh-acp-model.yml");
+  assert.ok(existsSync(modelPatchPath), "the Host writes the DSH ACP default-model overlay");
+  assert.match(readFileSync(modelPatchPath, "utf8"), /ctx\.get\('agentDefaultModel'\)/);
 
   // Inspect the real dsh process argv where the OS exposes it: the Host must
-  // have expanded $HOME and appended the plugin-declared --patch exactly once.
+  // have expanded $HOME and appended both the plugin-declared only-A overlay
+  // and the Host-owned DSH ACP model overlay.
   const matches = findProcessArgvContaining(patchPath);
   if (matches) {
     assert.ok(
@@ -932,13 +936,18 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
     for (const match of matches) {
       assert.equal(
         match.argv.filter((arg) => arg === "--patch").length,
-        1,
-        `pid ${match.pid}: exactly one --patch is passed`,
+        2,
+        `pid ${match.pid}: both --patch overlays are passed`,
       );
       assert.equal(
         match.argv.filter((arg) => arg === patchPath).length,
         1,
         `pid ${match.pid}: the only-a patch path is passed once`,
+      );
+      assert.equal(
+        match.argv.filter((arg) => arg === modelPatchPath).length,
+        1,
+        `pid ${match.pid}: the DSH ACP model patch path is passed once`,
       );
       assert.equal(
         match.argv.some((arg) => arg.includes("$HOME") || arg.includes("${HOME}")),
@@ -990,7 +999,7 @@ test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-bet
     assert.match(entry.incompatibleReason || "", /0\.1\.0-beta\.1/, expected.id);
     assert.equal(entry.installed, false, expected.id);
 
-    const installed = await controller.installPluginFromMarket(expected.id);
+    const installed = await controller.installPluginFromMarket(expected.id, { confirm: () => true });
     assert.equal(installed.ok, false, `${expected.id} must not install on 0.1.0-beta.1`);
     assert.match(
       installed.error || "",

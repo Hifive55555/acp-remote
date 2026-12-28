@@ -39,6 +39,17 @@ import { getLocale, t } from "./i18n.mjs";
 import { matchLocale } from "./locale.mjs";
 import { PluginManager } from "./plugins.mjs";
 import {
+  DEFAULT_NETWORK_PROXY,
+  applyNetworkProxyEnv,
+  normalizeNetworkProxy,
+} from "./proxy-env.mjs";
+import {
+  autoInstallAttemptKey,
+  findLocalCommands,
+  planHarnessAutoInstall,
+  selectDetectedMarketPlugins,
+} from "./harness-auto-setup.mjs";
+import {
   listWorkspaceDirectory,
   readWorkspaceEntry,
   resolveWorkspaceFilePath,
@@ -70,6 +81,101 @@ const PROMPT_TIMEOUT_MS = HOST_PROMPT_TIMEOUT_MS + 60_000;
 // Host session.create covers initialize (30s) + session/new (60s), plus
 // discovery/mount setup on slower servers.
 const SESSION_CREATE_TIMEOUT_MS = 150_000;
+// Do not retry an automatic npm install on every launch after it failed or
+// left the command undiscoverable; the manual Harness settings action remains
+// available at all times.
+const HARNESS_AUTO_INSTALL_RETRY_MS = 24 * 60 * 60 * 1000;
+
+// Limits for plugin → core conversation calls (ctx.conversations.create/send).
+// They mirror the renderer IPC limits so plugins cannot bypass input bounds.
+const PLUGIN_CREATE_TITLE_MAX_CHARS = 500;
+const PLUGIN_PROMPT_MAX_CHARS = 2_000_000;
+const CONVERSATION_ID_MAX_CHARS = 512;
+// Limits for plugin model calls (ctx.models.complete). The plugin supplies the
+// prompt; the core starts a temporary Harness session and returns its text.
+const PLUGIN_MODEL_PROMPT_MAX_CHARS = 120_000;
+const PLUGIN_MODEL_ID_MAX_CHARS = 1_000;
+const PLUGIN_MODEL_RESPONSE_MAX_CHARS = 100_000;
+const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
+
+/** Find the model choice option exposed by an ACP Harness. */
+function modelConfigOption(configOptions) {
+  const list = Array.isArray(configOptions) ? configOptions : [];
+  return (
+    list.find(
+      (option) =>
+        option &&
+        typeof option === "object" &&
+        (option.id === "model" ||
+          /(^|[._-])model($|[._-])/i.test(String(option.id || "")) ||
+          /^(model|模型)$/i.test(String(option.name || ""))),
+    ) || null
+  );
+}
+
+function configOptionChoices(option) {
+  if (!option || typeof option !== "object") return [];
+  if (Array.isArray(option.choices)) return option.choices;
+  if (Array.isArray(option.options)) return option.options;
+  return [];
+}
+
+/** Resolve a user-facing model id/name to one of the Harness's choices. */
+function findModelChoice(option, wanted) {
+  const choices = configOptionChoices(option);
+  const text = String(wanted || "").trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  let match = choices.find(
+    (choice) => choice && (choice.value === text || choice.name === text),
+  );
+  if (match) return match;
+  match = choices.find(
+    (choice) =>
+      choice &&
+      typeof choice.name === "string" &&
+      choice.name.trim().toLowerCase() === lower,
+  );
+  if (match) return match;
+  return (
+    choices.find((choice) => {
+      if (!choice) return false;
+      if (typeof choice.name === "string") {
+        const tail = choice.name.split("·").pop().trim();
+        if (tail.toLowerCase() === lower) return true;
+      }
+      if (typeof choice.value === "string") {
+        try {
+          const parsed = JSON.parse(choice.value);
+          if (
+            Array.isArray(parsed) &&
+            typeof parsed[parsed.length - 1] === "string" &&
+            parsed[parsed.length - 1].toLowerCase() === lower
+          ) {
+            return true;
+          }
+        } catch {
+          /* not a JSON-encoded compound value */
+        }
+      }
+      return false;
+    }) || null
+  );
+}
+
+function modelSessionKey(profileId, hostSessionId) {
+  return `${profileId || ""}\u0000${hostSessionId || ""}`;
+}
+
+/** Match the renderer IPC rule: reject control characters (allows \t \n \r when multiline). */
+function hasForbiddenControlChars(value, { multiline = false } = {}) {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code === 0 || code === 0x7f) return true;
+    if (code < 0x20 && !(multiline && (code === 9 || code === 10 || code === 13))) return true;
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // History limits
@@ -93,6 +199,15 @@ export const TOOL_SUMMARY_LIMIT = 20000;
 export const TOOL_TITLE_LIMIT = 500;
 export const THOUGHT_BLOCK_LIMIT = 200_000;
 export const TEXT_BLOCK_LIMIT = 1_000_000;
+export const REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const REPLY_IMAGE_MAX_COUNT = 16;
+export const REPLY_IMAGE_MIME_TYPES = Object.freeze([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+const REPLY_IMAGE_MIME_SET = new Set(REPLY_IMAGE_MIME_TYPES);
 /** Maximum messages returned by one paginated history request. */
 export const MAX_HISTORY_PAGE_SIZE = 1000;
 
@@ -229,6 +344,20 @@ function sanitizeHarnessSettingsState(raw) {
       if (Object.keys(harnesses).length) plugins[pluginId] = harnesses;
     }
     if (Object.keys(plugins).length) out[profileId] = plugins;
+  }
+  return out;
+}
+
+function sanitizeHarnessAutoInstallState(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= 256) break;
+    if (typeof key !== "string" || !key || key.length > 1024) continue;
+    if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) continue;
+    out[key] = value;
+    count += 1;
   }
   return out;
 }
@@ -422,6 +551,29 @@ function normalizeImportedMessages(input) {
       if (block.type === "text" || block.type === "thought") {
         if (typeof block.text !== "string" || !block.text) continue;
         blocks.push({ type: block.type, text: block.text });
+      } else if (block.type === "image") {
+        if (blocks.filter((item) => item.type === "image").length >= REPLY_IMAGE_MAX_COUNT) continue;
+        const image = normalizeReplyImageContent(block);
+        if (image) {
+          blocks.push(image);
+          continue;
+        }
+        // Attachment-backed image blocks (written by this controller) keep
+        // only metadata in the log; inline bytes are not repeated there.
+        if (
+          typeof block.attachmentId === "string" &&
+          block.attachmentId &&
+          typeof block.mimeType === "string" &&
+          block.mimeType.startsWith("image/")
+        ) {
+          blocks.push({
+            type: "image",
+            attachmentId: block.attachmentId,
+            mimeType: block.mimeType,
+            name: typeof block.name === "string" ? block.name.slice(0, 200) : undefined,
+            size: Number.isFinite(block.size) ? block.size : undefined,
+          });
+        }
       } else if (block.type === "tool") {
         const toolCallId =
           typeof block.toolCallId === "string" && block.toolCallId ? block.toolCallId : nextId();
@@ -520,6 +672,83 @@ function mergePluginConfigOptions(existing, incoming) {
     const allowed = option.choices.some((choice) => choice.value === old.currentValue);
     return allowed ? { ...option, currentValue: old.currentValue } : option;
   });
+}
+
+function cloneConfigOptions(options) {
+  if (!Array.isArray(options)) return [];
+  return options
+    .filter((option) => option && typeof option === "object" && typeof option.id === "string" && option.id)
+    .map((option) => ({
+      ...option,
+      choices: Array.isArray(option.choices)
+        ? option.choices
+            .filter((choice) => choice && typeof choice === "object" && typeof choice.value === "string")
+            .map((choice) => ({ ...choice }))
+        : [],
+    }));
+}
+
+function configValueAllowed(option, value) {
+  if (value === null || value === undefined) return false;
+  if (!Array.isArray(option.choices) || option.choices.length === 0) return true;
+  return option.choices.some((choice) => choice.value === value);
+}
+
+/**
+ * Re-apply locally saved config selections after a native session is resumed
+ * or recreated. Adapters may return fresh defaults on resume (or omit config
+ * options entirely), so validate each saved choice against the live options
+ * and push it back through session.setOption. Unsupported/stale choices are
+ * dropped and the Harness default remains.
+ */
+async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput) {
+  const saved = cloneConfigOptions(savedInput);
+  const fresh = cloneConfigOptions(freshInput);
+  if (!saved.length) return fresh;
+  const hasFresh = fresh.length > 0;
+  let current = hasFresh ? fresh : saved;
+  const savedById = new Map(saved.map((option) => [option.id, option]));
+  const order = [];
+  const seen = new Set();
+  // Apply the model first: reasoning-effort choices usually depend on it.
+  const modelId = modelConfigOption(current)?.id ?? modelConfigOption(saved)?.id ?? null;
+  if (modelId && savedById.has(modelId)) {
+    order.push(savedById.get(modelId));
+    seen.add(modelId);
+  }
+  for (const option of saved) {
+    if (seen.has(option.id)) continue;
+    order.push(option);
+    seen.add(option.id);
+  }
+  for (const previous of order) {
+    const value = previous.currentValue;
+    if (value === null || value === undefined) continue;
+    const target = current.find((option) => option.id === previous.id);
+    if (!target) continue;
+    if (hasFresh && !configValueAllowed(target, value)) continue;
+    // An adapter that omitted options on resume did not report its current
+    // state, so push every saved value; otherwise only changed values.
+    if (hasFresh && target.currentValue === value) continue;
+    try {
+      const result = await agent.request(
+        "session.setOption",
+        { sessionId, configId: previous.id, value },
+        30000,
+      );
+      const updated = cloneConfigOptions(result?.configOptions);
+      if (updated.length) {
+        current = updated;
+      } else {
+        current = current.map((option) =>
+          option.id === previous.id ? { ...option, currentValue: value } : option,
+        );
+      }
+    } catch {
+      // A stale or unsupported saved choice must not block resuming the chat.
+    }
+  }
+  return current;
 }
 
 /** Normalize a Host `session.question` payload into the stored pending shape. */
@@ -964,12 +1193,99 @@ function safeJsonStringify(value) {
 }
 
 /**
+ * Validate and normalize an assistant reply image block (ACP `image` or an
+ * embedded image `resource`). Returns null for unsupported or oversized data.
+ */
+export function normalizeReplyImageContent(content) {
+  if (!content || typeof content !== "object") return null;
+  let mimeType = "";
+  let data = "";
+  if (content.type === "image") {
+    mimeType = typeof content.mimeType === "string" ? content.mimeType.toLowerCase() : "";
+    data = content.data;
+  } else if (
+    content.type === "resource" &&
+    content.resource &&
+    typeof content.resource === "object" &&
+    typeof content.resource.mimeType === "string" &&
+    content.resource.mimeType.toLowerCase().startsWith("image/")
+  ) {
+    mimeType = content.resource.mimeType.toLowerCase();
+    data = content.resource.blob;
+  } else {
+    return null;
+  }
+  if (!REPLY_IMAGE_MIME_SET.has(mimeType)) return null;
+  if (typeof data !== "string" || !data) return null;
+  if (data.length > Math.ceil(REPLY_IMAGE_MAX_BYTES / 3) * 4) return null;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > REPLY_IMAGE_MAX_BYTES) return null;
+  if (bytes.toString("base64") !== data) return null;
+  const normalized = { type: "image", mimeType, data };
+  if (typeof content.name === "string" && content.name.trim()) {
+    normalized.name = content.name.trim().slice(0, 200);
+  }
+  return normalized;
+}
+
+const REPLY_IMAGE_EXTENSIONS = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/**
+ * Store an assistant reply image as a conversation attachment and return the
+ * lightweight metadata block persisted in the message log. The renderer reads
+ * the bytes through the existing message-attachment API.
+ */
+function saveReplyImageBlock(attachmentsDir, conversationId, image, index) {
+  const rawName = typeof image.name === "string" ? image.name.trim() : "";
+  const fallback = `image-${index}.${REPLY_IMAGE_EXTENSIONS[image.mimeType] || "img"}`;
+  const name =
+    (rawName ? rawName.replace(/[\\/\x00-\x1f\x7f]/g, "_").slice(0, 200) : "") || fallback;
+  try {
+    const [saved] = saveMessageAttachments(attachmentsDir, conversationId, [
+      { name, mimeType: image.mimeType, data: image.data },
+    ]);
+    if (!saved) return null;
+    return {
+      type: "image",
+      attachmentId: saved.id,
+      name: saved.name,
+      mimeType: saved.mimeType,
+      size: saved.size,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeReplyMessageContent(content) {
+  if (!content || typeof content !== "object") return content;
+  const isImage =
+    content.type === "image" ||
+    (content.type === "resource" &&
+      typeof content.resource?.mimeType === "string" &&
+      content.resource.mimeType.toLowerCase().startsWith("image/"));
+  if (!isImage) return content;
+  const normalized = normalizeReplyImageContent(content);
+  return normalized || { type: "text", text: "" };
+}
+
+/**
  * Bound tool-call payloads in a display update before they are stored in a
  * message, broadcast to peers, or sent to the renderer. The harness/model
  * never receives this copy, so prompt context is unaffected.
  */
 export function sanitizeDisplayUpdate(update) {
   if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate === "agent_message_chunk") {
+    const content = sanitizeReplyMessageContent(update.content);
+    if (content === update.content) return update;
+    return { ...update, content };
+  }
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
     return update;
   }
@@ -1065,6 +1381,7 @@ export class Controller extends EventEmitter {
     appVersion,
     pluginSecretCodec,
     locale,
+    harnessAutoSetup,
   }) {
     super();
     this.statePath = statePath;
@@ -1090,6 +1407,9 @@ export class Controller extends EventEmitter {
     );
     /** profileId -> promise chain serializing harness.sync per Host. */
     this.harnessSyncChains = new Map();
+    /** Desktop app opt-in: bootstrap the local Host after it connects. */
+    this.harnessAutoSetupEnabled = harnessAutoSetup === true;
+    this.harnessAutoSetupInFlight = null;
     if (typeof this.pluginManager.onHarnessChange === "function") {
       this.pluginManager.onHarnessChange(() => {
         void this.syncPluginHarnesses();
@@ -1118,9 +1438,15 @@ export class Controller extends EventEmitter {
       conversations: [],
       /** profileId -> pluginId -> harnessId -> { command?, args?, env? } launch overrides. */
       harnessSettings: {},
+      /** key -> ISO timestamp of the last automatic npm install attempt. */
+      harnessAutoInstall: {},
+      /** Network proxy for the plugin host and the local Host/adapters. */
+      networkProxy: { ...DEFAULT_NETWORK_PROXY },
     };
     this.connections = new Map(); // profileId -> runtime connection
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
+    /** profileId+hostSessionId -> temporary Harness session for plugin model calls. */
+    this.modelSessions = new Map();
     this.deletingConversations = new WeakSet();
     /** profileId -> monotonic counter invalidating in-flight connectProfile calls. */
     this.connectGenerations = new Map();
@@ -1161,6 +1487,8 @@ export class Controller extends EventEmitter {
             : null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
+          harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
+          networkProxy: normalizeNetworkProxy(parsed.networkProxy),
         };
       }
     } catch (error) {
@@ -1171,6 +1499,8 @@ export class Controller extends EventEmitter {
         connectedProfileIds: [],
         conversations: [],
         harnessSettings: {},
+        harnessAutoInstall: {},
+        networkProxy: { ...DEFAULT_NETWORK_PROXY },
       };
       this.lastLoadError = errorMessage(error);
     }
@@ -1239,7 +1569,12 @@ export class Controller extends EventEmitter {
       }
       conv.filesSide = normalizeFilesSide(conv.filesSide);
       conv.envAllow = normalizeEnvAllow(conv.envAllow);
-      if (["running", "starting", "syncing", "syncing-back"].includes(conv.status) || conv.status === "disconnected") {
+      if (["running", "starting", "syncing", "syncing-back"].includes(conv.status)) {
+        if (conv.status === "running") conv.interrupted = true;
+        conv.status = "disconnected";
+        conv.statusText = null;
+        conv.cancelling = false;
+      } else if (conv.status === "disconnected") {
         conv.status = "disconnected";
         conv.statusText = null;
         conv.cancelling = false;
@@ -1249,9 +1584,22 @@ export class Controller extends EventEmitter {
     }
     this.loaded = true;
     this.afterPeerLoad();
+    // Child Node processes inherit this environment. "system" keeps the
+    // launch environment; manual/direct overrides are applied before the
+    // extension host and any Host processes start.
+    applyNetworkProxyEnv(this.state.networkProxy, process.env);
     this.pluginManager.load();
     this.flush();
     this.emitState();
+  }
+
+  /** Persist the proxy setting; child processes pick it up after a restart. */
+  setNetworkProxy(input) {
+    const previous = this.state.networkProxy || DEFAULT_NETWORK_PROXY;
+    this.state.networkProxy = normalizeNetworkProxy(input, previous);
+    this.flush();
+    this.emitState();
+    return { ok: true, networkProxy: { ...this.state.networkProxy } };
   }
 
   conversationLogPath(id) {
@@ -1664,6 +2012,7 @@ export class Controller extends EventEmitter {
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
       plugins: this.pluginManager.list(),
+      networkProxy: { ...this.state.networkProxy },
       ...this.peerSnapshotFields(),
     };
   }
@@ -1689,6 +2038,7 @@ export class Controller extends EventEmitter {
       sshAliases: listSshAliases(),
       loadError: this.lastLoadError || null,
       plugins: this.pluginManager.list(),
+      networkProxy: { ...this.state.networkProxy },
       ...peerFields,
       sharedConversations: (peerFields.sharedConversations || []).map((conv) =>
         this.rendererConversation(conv, { shared: true }),
@@ -2333,6 +2683,11 @@ export class Controller extends EventEmitter {
       this.syncServerConversations(rt);
       this.flush();
       this.emitState();
+      if (local && this.harnessAutoSetupEnabled) {
+        // Bootstrap the local Host in the background: scanning/installing must
+        // not delay the connection result or session creation.
+        void this.autoSetupLocalHarnesses(entry.id);
+      }
       return { ok: true, info: publicHostInfo(rt.info) };
     } catch (error) {
       if (!isCurrent()) {
@@ -2535,6 +2890,7 @@ export class Controller extends EventEmitter {
     for (const conv of this.state.conversations) {
       if (conv.profileId !== profileId) continue;
       const state = this.runtime.get(conv.id);
+      const wasRunning = conv.status === "running";
       if (state) {
         this.runtime.delete(conv.id);
         if (conv.status !== "error") conv.status = "disconnected";
@@ -2543,7 +2899,8 @@ export class Controller extends EventEmitter {
       conv.cancelling = false;
       conv.pendingPermission = null;
       clearPendingQuestions(conv);
-      if (conv.status === "running") {
+      if (wasRunning) {
+        conv.interrupted = true;
         conv.status = "disconnected";
         conv.statusText = null;
       }
@@ -2830,6 +3187,9 @@ export class Controller extends EventEmitter {
       nativeSessions: {},
       agentInfo: null,
       configOptions: [],
+      unread: false,
+      pinned: false,
+      interrupted: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -2955,6 +3315,7 @@ export class Controller extends EventEmitter {
     try {
       const sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
       if (usesWorkspaceMount(conv)) await this.ensureWorkspaceMount(rt, conv);
+      const savedConfigOptions = cloneConfigOptions(conv.configOptions);
       let result;
       let resumed = false;
       const interrupted = startupError();
@@ -3004,7 +3365,17 @@ export class Controller extends EventEmitter {
         harnessKind: conv.harnessKind || storedEntry?.harnessKind || null,
       });
       if (Array.isArray(result.configOptions)) {
-        conv.configOptions = result.configOptions;
+        conv.configOptions = await restoreConversationConfigOptions(
+          agent,
+          result.sessionId,
+          savedConfigOptions,
+          result.configOptions,
+        );
+        const restoreAborted = startupError();
+        if (restoreAborted) {
+          await agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
+          throw new Error(restoreAborted);
+        }
       }
       conv.agentInfo = result.agentInfo || null;
       conv.status = "idle";
@@ -3049,6 +3420,46 @@ export class Controller extends EventEmitter {
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
     return this.startConversationSession(conv);
+  }
+
+  /**
+   * One-click recovery for an interrupted conversation: reconnect its Host if
+   * needed, resume the native session, and continue the interrupted turn with
+   * either the supplied text or a short continuation prompt.
+   */
+  async continueConversation(conversationId, text = "") {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    const existing = this.runtime.get(conv.id);
+    if (existing?.running) return { ok: false, error: t("The current turn is still running") };
+    if (existing?.starting || conv.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      if (rt?.status === "connecting") {
+        return { ok: false, error: t("This server is already connecting") };
+      }
+      const profile = this.state.profiles.find((item) => item.id === conv.profileId);
+      if (!profile) return { ok: false, error: t("Not connected to a server") };
+      const connected = await this.connectProfile(profile);
+      if (!connected.ok) return connected;
+    }
+    const blocked = this.conversationBlockedReason(conv);
+    if (blocked) return { ok: false, error: blocked };
+    const customText = typeof text === "string" ? text.trim() : "";
+    const shouldPrompt = Boolean(customText) || Boolean(conv.interrupted);
+    if (!shouldPrompt) return this.startConversationSession(conv);
+    return this.startConversationSession(conv, {
+      text: customText || t("Continue"),
+      attachments: [],
+    });
   }
 
   async sendPrompt(conversationId, text, attachments = []) {
@@ -3169,6 +3580,8 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       clearConversationError(conv);
       conv.cancelling = false;
+      conv.unread = false;
+      conv.interrupted = false;
       conv.status = "running";
       conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
@@ -3294,6 +3707,8 @@ export class Controller extends EventEmitter {
       });
     }
     conv.status = promptError ? "error" : "idle";
+    conv.interrupted = Boolean(promptError);
+    if (!promptError && !cancelled) conv.unread = true;
     conv.statusText = null;
     conv.updatedAt = nowIso();
     this.persistLatestAssistant(conv);
@@ -3364,7 +3779,7 @@ export class Controller extends EventEmitter {
     if (update.sessionUpdate === "config_option_update") {
       if (Array.isArray(update.configOptions)) conv.configOptions = update.configOptions;
       conv.updatedAt = nowIso();
-      this.save();
+      this.flush();
       this.emitState();
       this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId: turnId || null, update });
       return;
@@ -3390,6 +3805,19 @@ export class Controller extends EventEmitter {
 
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
+        const image = normalizeReplyImageContent(update.content);
+        if (image) {
+          if (blocks.filter((item) => item.type === "image").length >= REPLY_IMAGE_MAX_COUNT) return;
+          const saved = saveReplyImageBlock(
+            this.attachmentsDir,
+            conv.id,
+            image,
+            blocks.filter((item) => item.type === "image").length + 1,
+          );
+          if (!saved) return;
+          blocks.push(saved);
+          break;
+        }
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
         if (last()?.type === "text") appendBoundedText(last(), "text", text, TEXT_BLOCK_LIMIT);
@@ -3470,6 +3898,15 @@ export class Controller extends EventEmitter {
 
   onHostNotification(profileId, msg) {
     const params = msg.params || {};
+    if (typeof params.sessionId === "string" && params.sessionId) {
+      const modelCall = this.modelSessions.get(
+        modelSessionKey(profileId, params.sessionId),
+      );
+      if (modelCall) {
+        this.handleModelSessionNotification(modelCall, msg, params);
+        return;
+      }
+    }
     if (msg.method === "session.event") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (conv) this.applyUpdate(conv, params.turnId, params.update);
@@ -3566,6 +4003,7 @@ export class Controller extends EventEmitter {
               this.locale,
             );
           }
+          conv.interrupted = true;
           conv.status = "error";
         } else if (conv.status === "idle" || conv.status === "starting") {
           conv.status = "disconnected";
@@ -3589,6 +4027,59 @@ export class Controller extends EventEmitter {
       if (rt?.hostSessionId === hostSessionId) return conv;
     }
     return null;
+  }
+
+  /**
+   * Notifications from a temporary model session never reach conversations or
+   * the renderer: collect assistant text, decline tool approvals/questions,
+   * and ignore the rest.
+   */
+  handleModelSessionNotification(call, msg, params) {
+    if (msg.method === "session.event") {
+      if (params.update?.sessionUpdate === "agent_message_chunk") {
+        const text = params.update.content?.text;
+        if (typeof text === "string" && text) {
+          call.text += text;
+          if (call.text.length > PLUGIN_MODEL_RESPONSE_MAX_CHARS) {
+            call.text = call.text.slice(0, PLUGIN_MODEL_RESPONSE_MAX_CHARS);
+          }
+        }
+      }
+      return;
+    }
+    if (msg.method === "session.permission") {
+      const reject = Array.isArray(params.options)
+        ? params.options.find(
+            (option) => typeof option?.kind === "string" && /reject|deny/i.test(option.kind),
+          )
+        : null;
+      void call.agent
+        .request(
+          "session.permissionReply",
+          {
+            sessionId: params.sessionId,
+            requestId: params.requestId,
+            optionId: reject?.optionId || null,
+          },
+          15_000,
+        )
+        .catch(() => {});
+      return;
+    }
+    if (msg.method === "session.question") {
+      void call.agent
+        .request(
+          "session.questionReply",
+          {
+            sessionId: params.sessionId,
+            requestId: params.requestId,
+            action: "decline",
+          },
+          15_000,
+        )
+        .catch(() => {});
+      return;
+    }
   }
 
   /**
@@ -3727,11 +4218,55 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      conv.updatedAt = nowIso();
+      this.flush();
       this.emitState();
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
+  }
+
+  async markConversationRead(conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      if (conv.unread) {
+        conv.unread = false;
+        this.emitState();
+      }
+      return { ok: true };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (conv.unread) {
+      conv.unread = false;
+      conv.updatedAt = nowIso();
+      this.flush();
+      this.emitState();
+    }
+    return { ok: true };
+  }
+
+  async setConversationPinned(conversationId, pinned) {
+    const next = pinned === true;
+    if (isPeerConversationId(conversationId)) {
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      if (Boolean(conv.pinned) !== next) {
+        conv.pinned = next;
+        this.emitState();
+      }
+      return { ok: true };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (Boolean(conv.pinned) !== next) {
+      conv.pinned = next;
+      this.flush();
+      this.emitState();
+    }
+    return { ok: true };
   }
 
   async deleteConversation(conversationId) {
@@ -3972,9 +4507,23 @@ export class Controller extends EventEmitter {
     let metadata = null;
     for (const message of conv.messages) {
       const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
-      const match = attachments.find((item) => item && item.id === attachmentId);
+      const match =
+        attachments.find((item) => item && item.id === attachmentId) ||
+        (Array.isArray(message?.blocks)
+          ? message.blocks.find(
+              (block) => block?.type === "image" && block.attachmentId === attachmentId,
+            )
+          : null);
       if (match) {
-        metadata = match;
+        metadata =
+          match.type === "image"
+            ? {
+                id: match.attachmentId,
+                name: match.name || "image",
+                mimeType: match.mimeType,
+                size: match.size,
+              }
+            : match;
         break;
       }
     }
@@ -4018,9 +4567,10 @@ export class Controller extends EventEmitter {
    * trusted-plugin model.
    */
   async handlePluginCall(pluginId, method, params) {
+    const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
     if (method === "conversations.rename") {
-      const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
-      const title = typeof params.title === "string" ? params.title : "";
+      const conversationId = typeof input.conversationId === "string" ? input.conversationId : "";
+      const title = typeof input.title === "string" ? input.title : "";
       return this.renameConversationByPlugin(pluginId, conversationId, title);
     }
     if (method === "conversations.list") {
@@ -4048,22 +4598,321 @@ export class Controller extends EventEmitter {
       };
     }
     if (method === "conversations.sync") {
-      return this.syncPluginConversations(pluginId, params && typeof params === "object" ? params : {});
+      return this.syncPluginConversations(pluginId, input);
+    }
+    if (method === "conversations.create") {
+      return this.createConversationFromTemplate(input);
+    }
+    if (method === "conversations.send") {
+      return this.sendPromptByPlugin(input);
+    }
+    if (method === "conversations.remove") {
+      const conversationId = typeof params.conversationId === "string" ? params.conversationId : "";
+      return this.removePluginConversation(pluginId, conversationId);
+    }
+    if (method === "models.complete") {
+      return this.completeWithConversationHarness(input);
     }
     if (method === "secrets.get") {
-      return this.pluginManager.getSecret(pluginId, params.key);
+      return this.pluginManager.getSecret(pluginId, input.key);
     }
     if (method === "secrets.set") {
-      if (typeof params.key !== "string" || !params.key) throw new Error(t("Missing secret name"));
-      if (typeof params.value !== "string") throw new Error(t("Secret value must be a string"));
-      this.pluginManager.setSecret(pluginId, params.key, params.value);
+      if (typeof input.key !== "string" || !input.key) throw new Error(t("Missing secret name"));
+      if (typeof input.value !== "string") throw new Error(t("Secret value must be a string"));
+      this.pluginManager.setSecret(pluginId, input.key, input.value);
       return true;
     }
     if (method === "secrets.delete") {
-      this.pluginManager.deleteSecret(pluginId, params.key);
+      this.pluginManager.deleteSecret(pluginId, input.key);
+      return true;
+    }
+    if (method === "storage.get") {
+      return this.pluginManager.getStorage(pluginId, input.key);
+    }
+    if (method === "storage.set") {
+      return this.pluginManager.setStorage(pluginId, input.key, input.value);
+    }
+    if (method === "storage.delete") {
+      this.pluginManager.deleteStorage(pluginId, input.key);
       return true;
     }
     throw new Error(t("Unknown plugin core call: {method}", { method: String(method) }));
+  }
+
+  /**
+   * Plugin core call: create a fresh conversation from an existing local
+   * conversation's harness/workspace configuration. The template only provides
+   * settings; creation runs through the normal createConversation validation
+   * and session startup path (Host connection, Harness availability, workspace
+   * checks, ...). Shared/peer conversations are rejected because their
+   * configuration is managed by the other computer.
+   */
+  async createConversationFromTemplate(params) {
+    const rawTemplateId = params.templateConversationId;
+    const templateConversationId = typeof rawTemplateId === "string" ? rawTemplateId.trim() : "";
+    if (!templateConversationId) {
+      return { ok: false, error: t("Missing template conversation ID") };
+    }
+    if (
+      templateConversationId.length > CONVERSATION_ID_MAX_CHARS ||
+      hasForbiddenControlChars(templateConversationId)
+    ) {
+      return { ok: false, error: t("Invalid conversation ID") };
+    }
+    if (isPeerConversationId(templateConversationId)) {
+      return { ok: false, error: t("Shared conversations cannot be used as templates") };
+    }
+    const template = this.findConversation(templateConversationId);
+    if (!template || this.isSharedConversation(template)) {
+      return { ok: false, error: t("Template conversation not found") };
+    }
+    if (this.deletingConversations.has(template)) {
+      return { ok: false, error: t("Template conversation is being deleted") };
+    }
+    let title;
+    if (params.title !== undefined && params.title !== null) {
+      if (typeof params.title !== "string") {
+        return { ok: false, error: t("Conversation title must be a string") };
+      }
+      if (params.title.length > PLUGIN_CREATE_TITLE_MAX_CHARS) {
+        return { ok: false, error: t("Conversation title cannot exceed 500 characters") };
+      }
+      if (hasForbiddenControlChars(params.title)) {
+        return { ok: false, error: t("Conversation title contains invalid characters") };
+      }
+      title = params.title;
+    }
+    if (typeof template.harnessId !== "string" || !template.harnessId) {
+      return { ok: false, error: t("Template conversation has no Harness") };
+    }
+    const result = await this.createConversation({
+      harnessId: template.harnessId,
+      profileId: template.profileId,
+      localWorkspace: template.workspaceLocal,
+      remoteWorkspace: template.workspaceRemote,
+      filesSide: template.filesSide,
+      envAllow: template.envAllow,
+      title,
+    });
+    if (result.ok) return { ok: true, conversationId: result.id };
+    return {
+      ok: false,
+      error: result.error || t("Unable to create the conversation"),
+      ...(result.id ? { conversationId: result.id } : {}),
+    };
+  }
+
+  /**
+   * Plugin core call: send a prompt into an existing conversation through the
+   * normal sendPrompt path, so running/deleted/not-found/new-session checks and
+   * title/event behavior stay exactly the same as for the UI. The call resolves
+   * once the prompt has been accepted (which may include session startup); the
+   * turn itself continues and reports through plugin events.
+   */
+  async sendPromptByPlugin(params) {
+    const rawConversationId = params.conversationId;
+    const conversationId = typeof rawConversationId === "string" ? rawConversationId.trim() : "";
+    if (!conversationId) {
+      return { ok: false, error: t("Missing conversation ID") };
+    }
+    if (
+      conversationId.length > CONVERSATION_ID_MAX_CHARS ||
+      hasForbiddenControlChars(conversationId)
+    ) {
+      return { ok: false, error: t("Invalid conversation ID") };
+    }
+    const text = params.text;
+    if (typeof text !== "string") {
+      return { ok: false, error: t("Message content must be a string") };
+    }
+    if (text.length > PLUGIN_PROMPT_MAX_CHARS) {
+      return { ok: false, error: t("Message content is too long") };
+    }
+    if (hasForbiddenControlChars(text, { multiline: true })) {
+      return { ok: false, error: t("Message content contains invalid characters") };
+    }
+    return this.sendPrompt(conversationId, text);
+  }
+
+  /**
+   * Plugin core call: ask the conversation's Harness for one model completion.
+   * A disposable Harness session is started in a temporary working directory,
+   * so the completion does not add messages to the conversation, expose the
+   * user's workspace to title generation, or use any provider credentials that
+   * the core would have to store itself. The conversation's Harness supplies
+   * its configured default model; `params.model` overrides the model when the
+   * Harness exposes a model config option and accepts that value.
+   */
+  async completeWithConversationHarness(params) {
+    const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+    const conversationId =
+      typeof input.conversationId === "string" ? input.conversationId.trim() : "";
+    if (!conversationId) return { ok: false, error: t("Missing conversation ID") };
+    if (
+      conversationId.length > CONVERSATION_ID_MAX_CHARS ||
+      hasForbiddenControlChars(conversationId)
+    ) {
+      return { ok: false, error: t("Invalid conversation ID") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const prompt = typeof input.prompt === "string" ? input.prompt : "";
+    if (!prompt.trim()) return { ok: false, error: t("Model prompt must not be empty") };
+    if (prompt.length > PLUGIN_MODEL_PROMPT_MAX_CHARS) {
+      return {
+        ok: false,
+        error: t("Model prompt cannot exceed {max} characters", {
+          max: PLUGIN_MODEL_PROMPT_MAX_CHARS,
+        }),
+      };
+    }
+    const explicitModel = typeof input.model === "string" ? input.model.trim() : "";
+    if (explicitModel.length > PLUGIN_MODEL_ID_MAX_CHARS) {
+      return {
+        ok: false,
+        error: t("Model ID cannot exceed {max} characters", { max: PLUGIN_MODEL_ID_MAX_CHARS }),
+      };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (this.isSharedConversation(conv)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    if (typeof conv.harnessId !== "string" || !conv.harnessId) {
+      return { ok: false, error: t("The conversation has no Harness") };
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: t("Host is not connected; reconnect to the server first") };
+    }
+    const harness = (rt.info?.harnesses || []).find(
+      (item) => item && item.id === conv.harnessId,
+    );
+    if (!harness) {
+      return { ok: false, error: t("The selected Harness instance does not exist") };
+    }
+    if (!harness.available) {
+      return {
+        ok: false,
+        error: t("Harness unavailable: {reason}", {
+          reason: harness.error || harness.name,
+        }),
+      };
+    }
+    const agent = rt.agent;
+    let sessionEnv = {};
+    try {
+      sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+    // A small scratch directory keeps title generation away from the user's
+    // project files; Host creates it recursively when it does not exist.
+    const home = typeof rt.info?.home === "string" ? rt.info.home.trim() : "";
+    const cwd = home
+      ? join(home, ".acp-remote", "title-session")
+      : conv.workspaceRemote || conv.workspaceLocal;
+    if (typeof cwd !== "string" || !cwd) {
+      return { ok: false, error: t("Please select a workspace directory") };
+    }
+    let session;
+    try {
+      session = await agent.request(
+        "session.create",
+        sessionCreateParams(conv, { cwd, clientBridge: false }, sessionEnv),
+        SESSION_CREATE_TIMEOUT_MS,
+      );
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+    const hostSessionId = session.sessionId;
+    const key = modelSessionKey(conv.profileId, hostSessionId);
+    const call = { profileId: conv.profileId, agent, text: "" };
+    this.modelSessions.set(key, call);
+    let warning = null;
+    try {
+      let configOptions = Array.isArray(session.configOptions) ? session.configOptions : [];
+      // Default to the conversation's current model (for a new conversation
+      // that is the workspace Harness's default model). An explicit plugin
+      // setting overrides it when the Harness accepts that value.
+      const conversationModel = modelConfigOption(conv.configOptions);
+      const wantedModel =
+        explicitModel ||
+        (typeof conversationModel?.currentValue === "string"
+          ? conversationModel.currentValue
+          : "");
+      const modelOption = modelConfigOption(configOptions);
+      if (modelOption) {
+        const current =
+          typeof modelOption.currentValue === "string" ? modelOption.currentValue : "";
+        if (wantedModel && wantedModel !== current) {
+          const match = findModelChoice(modelOption, wantedModel);
+          try {
+            const result = await agent.request(
+              "session.setOption",
+              {
+                sessionId: hostSessionId,
+                configId: modelOption.id,
+                value: match ? match.value : wantedModel,
+              },
+              30_000,
+            );
+            if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
+          } catch {
+            // Unknown model values are a configuration mismatch, not a reason
+            // to lose the title: continue with the Harness default.
+            if (explicitModel) {
+              warning = t(
+                'The selected Harness does not support model "{model}"; using its default model',
+                { model: explicitModel },
+              );
+            }
+          }
+        }
+      } else if (explicitModel) {
+        warning = t("The selected Harness does not expose a model option");
+      }
+      const actualOption = modelConfigOption(configOptions);
+      const actualValue =
+        typeof actualOption?.currentValue === "string" ? actualOption.currentValue : "";
+      const actualChoice = configOptionChoices(actualOption).find(
+        (choice) => choice && choice.value === actualValue,
+      );
+      await agent.request(
+        "session.prompt",
+        { sessionId: hostSessionId, text: prompt, turnId: randomUUID() },
+        PLUGIN_MODEL_TIMEOUT_MS,
+      );
+      const text = call.text.trim();
+      if (!text) return { ok: false, error: t("The model returned no text") };
+      return {
+        ok: true,
+        text: text.slice(0, PLUGIN_MODEL_RESPONSE_MAX_CHARS),
+        ...(warning ? { warning } : {}),
+        harnessId: conv.harnessId,
+        harnessKind: conv.harnessKind || null,
+        model: actualOption
+          ? {
+              id: actualOption.id,
+              value: actualValue,
+              ...(actualChoice?.name ? { name: actualChoice.name } : {}),
+            }
+          : null,
+      };
+    } catch (error) {
+      const message = errorMessage(error);
+      if (/timed out/i.test(message)) {
+        return { ok: false, error: t("The model call timed out") };
+      }
+      return { ok: false, error: message };
+    } finally {
+      this.modelSessions.delete(key);
+      await agent.request("session.close", { sessionId: hostSessionId }, 10_000).catch(() => {});
+    }
   }
 
   /**
@@ -4215,6 +5064,9 @@ export class Controller extends EventEmitter {
           },
           agentInfo: null,
           configOptions: [],
+          unread: false,
+          pinned: false,
+          interrupted: false,
           usage: null,
           currentModeId: null,
           pendingPermission: null,
@@ -4366,6 +5218,46 @@ export class Controller extends EventEmitter {
     removeConversationAttachments(this.attachmentsDir, conv.id);
   }
 
+  /**
+   * Remove an auto-linked conversation owned by a plugin. User-created and
+   * running conversations are protected: plugins may only clean up mirrors they
+   * created themselves (for example a session that raced a user deletion).
+   */
+  async removePluginConversation(pluginId, conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be removed by plugins"),
+      };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (conv.pluginId !== pluginId) {
+      return { ok: false, error: t("Plugins can only remove conversations they manage") };
+    }
+    if (conv.pluginWorkspacePinned) {
+      return { ok: false, error: t("Plugins cannot remove conversations created by the user") };
+    }
+    if (
+      conv.status === "running" ||
+      conv.status === "starting" ||
+      this.runtime.get(conv.id)?.running ||
+      this.deletingConversations.has(conv)
+    ) {
+      return { ok: false, error: t("The current turn is still running") };
+    }
+    this.deletingConversations.add(conv);
+    try {
+      await this.removeStalePluginConversation(conv);
+    } finally {
+      this.deletingConversations.delete(conv);
+    }
+    this.save();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    return { ok: true };
+  }
+
   async renameConversationByPlugin(pluginId, conversationId, title) {
     if (isPeerConversationId(conversationId)) {
       return {
@@ -4414,6 +5306,37 @@ export class Controller extends EventEmitter {
     return result;
   }
 
+  async importLocalPlugin(path, options) {
+    const result = await this.pluginManager.importLocalPlugin(path, options);
+    if (result.cancelled) return result;
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return result;
+  }
+
+  async setPluginWatch(pluginId, enabled) {
+    return this.pluginManager.setPluginWatch(pluginId, enabled);
+  }
+
+  async detachLocalPlugin(pluginId) {
+    const result = await this.pluginManager.detachLocalPlugin(pluginId);
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return result;
+  }
+
+  async removePlugin(pluginId, options) {
+    const result = await this.pluginManager.removePlugin(pluginId, options);
+    if (result.cancelled) return result;
+    await this.syncPluginHarnesses();
+    this.emitState();
+    return result;
+  }
+
+  getPluginLogs(pluginId) {
+    return this.pluginManager.getPluginLogs(pluginId);
+  }
+
   async setLocale(locale) {
     const next = matchLocale(locale);
     if (!next) return { ok: false, error: t("Unsupported interface language") };
@@ -4438,6 +5361,23 @@ export class Controller extends EventEmitter {
 
   async pluginSidebarAction(pluginId, sidebarId, action, input) {
     return this.pluginManager.sidebarAction(pluginId, sidebarId, action, input);
+  }
+
+  async renderPet(pluginId, petId, input) {
+    return this.pluginManager.renderPet(pluginId, petId, input);
+  }
+
+  async petAction(pluginId, petId, action, input) {
+    return this.pluginManager.petAction(pluginId, petId, action, input);
+  }
+
+  // IPC-facing names follow the other renderPlugin*/plugin*Action proxies.
+  async renderPluginPet(pluginId, petId, input) {
+    return this.renderPet(pluginId, petId, input);
+  }
+
+  async pluginPetAction(pluginId, petId, action, input) {
+    return this.petAction(pluginId, petId, action, input);
   }
 
   async renderPluginConnections(pluginId, connectionId, input) {
@@ -4886,18 +5826,158 @@ export class Controller extends EventEmitter {
     return this.pluginManager.listPluginMarket();
   }
 
-  async installPluginFromMarket(pluginId) {
-    const result = await this.pluginManager.installMarketPlugin(pluginId);
+  async installPluginFromMarket(pluginId, options) {
+    const result = await this.pluginManager.installMarketPlugin(pluginId, options);
+    if (result.cancelled) return result;
     await this.syncPluginHarnesses();
     this.emitState();
     return result;
   }
 
-  async updatePluginFromMarket(pluginId) {
-    const result = await this.pluginManager.updateMarketPlugin(pluginId);
+  async updatePluginFromMarket(pluginId, options) {
+    const result = await this.pluginManager.updateMarketPlugin(pluginId, options);
+    if (result.cancelled) return result;
     await this.syncPluginHarnesses();
     this.emitState();
     return result;
+  }
+
+  /**
+   * Bootstrap the local Host: detect already-installed Harness CLIs, install
+   * the matching official market plugins, then install missing ACP adapters
+   * through harness.install. Runs in the background after the local Host
+   * connects; explicit calls (tests, future retry UI) reuse the same promise.
+   */
+  async autoSetupLocalHarnesses(profileId = LOCAL_PROFILE_ID) {
+    if (this.harnessAutoSetupInFlight) return this.harnessAutoSetupInFlight;
+    const run = this.runHarnessAutoSetup(profileId)
+      .catch((error) => ({ ok: false, error: errorMessage(error) }))
+      .finally(() => {
+        if (this.harnessAutoSetupInFlight === run) this.harnessAutoSetupInFlight = null;
+      });
+    this.harnessAutoSetupInFlight = run;
+    return run;
+  }
+
+  autoInstallRecentlyAttempted(key, now = Date.now()) {
+    const stamp = this.state.harnessAutoInstall?.[key];
+    if (typeof stamp !== "string") return false;
+    const at = Date.parse(stamp);
+    return Number.isFinite(at) && now - at < HARNESS_AUTO_INSTALL_RETRY_MS;
+  }
+
+  async runHarnessAutoSetup(profileId) {
+    const rt = this.connections.get(profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: t("Not connected to a server") };
+    }
+    if (!isLocalProfile(rt.profile)) {
+      return { ok: true, skipped: true, installedPlugins: [], installedPackages: [] };
+    }
+    const market = await this.pluginManager.listPluginMarket();
+    if (!market || market.ok !== true) {
+      return { ok: false, error: market?.error || t("Failed to load plugin market") };
+    }
+    const entries = (market.plugins || []).filter(
+      (entry) => entry?.detection?.autoInstall === true,
+    );
+    if (!entries.length) {
+      return { ok: true, installedPlugins: [], installedPackages: [] };
+    }
+    const commands = [...new Set(entries.flatMap((entry) => entry.detection.commands || []))];
+    const found = await findLocalCommands(commands);
+    const detected = selectDetectedMarketPlugins(entries, found);
+    if (!detected.length) {
+      return { ok: true, installedPlugins: [], installedPackages: [] };
+    }
+
+    const installedPlugins = [];
+    for (const entry of detected) {
+      if (entry.installed) continue;
+      const result = await this.installPluginFromMarket(entry.id);
+      if (result?.ok) {
+        installedPlugins.push(entry.id);
+      } else {
+        this.pluginManager.emitLog(
+          null,
+          "warn",
+          t("Automatic Harness plugin installation failed: {error}", {
+            error: result?.error || "",
+          }),
+        );
+      }
+    }
+    // The market install path syncs the Host itself. When every detected
+    // plugin was already installed, sync once so host availability reflects
+    // the current plugin state before we decide whether an adapter is needed.
+    if (!installedPlugins.length) {
+      await this.syncPluginHarnessesToHost(profileId);
+    }
+
+    const installedPackages = [];
+    for (const entry of detected) {
+      const context = this.pluginManager.harnessSettingsContext(entry.id);
+      if (!context || context.plugin.status !== "active") continue;
+      const target = this.connections.get(profileId);
+      if (!target || target.status !== "online" || !target.agent) continue;
+      if (target.info?.capabilities?.harnessInstall !== true) continue;
+      const plan = planHarnessAutoInstall(context, target.info?.harnesses || [], entry.id);
+      for (const item of plan) {
+        // Respect an explicit custom command: npm install would not affect it.
+        const override = this.harnessSettingsEntry(profileId, entry.id, item.harnessId);
+        if (override?.command) continue;
+        const key = autoInstallAttemptKey({
+          pluginId: entry.id,
+          pluginVersion: context.plugin.version,
+          harnessId: item.harnessId,
+          componentId: item.componentId,
+          packages: item.packages,
+        });
+        if (this.autoInstallRecentlyAttempted(key)) continue;
+        try {
+          const installed = await target.agent.request(
+            "harness.install",
+            { pluginId: entry.id, harnessId: item.harnessId, packages: item.packages },
+            660000,
+          );
+          this.state.harnessAutoInstall[key] = nowIso();
+          this.save();
+          if (!installed || installed.ok !== true) {
+            this.pluginManager.emitLog(
+              entry.id,
+              "warn",
+              t("Automatic Harness dependency installation failed: {label}", {
+                label: `${item.label} (${installed?.error || ""})`,
+              }),
+            );
+            continue;
+          }
+          installedPackages.push({
+            pluginId: entry.id,
+            harnessId: item.harnessId,
+            componentId: item.componentId,
+          });
+          await this.refreshHarnesses(profileId);
+        } catch (error) {
+          this.state.harnessAutoInstall[key] = nowIso();
+          this.save();
+          this.pluginManager.emitLog(
+            entry.id,
+            "warn",
+            t("Automatic Harness dependency installation failed: {label}", {
+              label: `${item.label} (${errorMessage(error)})`,
+            }),
+          );
+        }
+      }
+    }
+    this.emitState();
+    return {
+      ok: true,
+      detected: detected.map((entry) => entry.id),
+      installedPlugins,
+      installedPackages,
+    };
   }
 
   async autoConnect() {

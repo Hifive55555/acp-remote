@@ -1,12 +1,22 @@
 import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
+import {
+  firstMissingRequiredPluginPanelField,
+  initialPluginPanelValues,
+  normalizePluginPanelFields,
+  pluginPanelListActionValues,
+} from "../lib/plugin-panel";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
+import { PluginFormFieldControl } from "./PluginFormFields";
 import { PluginDonutChart, PluginGaugeCard } from "./PluginVisuals";
 import { Spinner } from "./ui";
 
 type FormSection = Extract<PluginPanelSection, { type: "form" }>;
+type ListItemAction = NonNullable<
+  Extract<PluginPanelSection, { type: "list" }>["items"][number]["action"]
+>;
 
 function inputKey(value: Record<string, unknown>): string {
   try {
@@ -20,15 +30,20 @@ function PanelForm({
   section,
   onSubmit,
   onSubmittingChange,
+  onPickDirectory,
+  onPickFile,
   busy = false,
 }: {
   section: FormSection;
   onSubmit: (values: Record<string, string>) => Promise<string | null>;
   onSubmittingChange?: (submitting: boolean) => void;
+  onPickDirectory: () => Promise<string | null>;
+  onPickFile: () => Promise<string | null>;
   busy?: boolean;
 }) {
+  const fields = useMemo(() => normalizePluginPanelFields(section.fields), [section.fields]);
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(section.fields.map((field) => [field.name, field.value ?? ""])),
+    initialPluginPanelValues(fields),
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +52,13 @@ function PanelForm({
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (disabled) return;
+    // Select fields use the themed Dropdown instead of a native <select>, so
+    // enforce `required` here for every field (text inputs also keep the
+    // native attribute).
+    if (firstMissingRequiredPluginPanelField(fields, values)) {
+      setError(t("Fill in the required fields"));
+      return;
+    }
     setSubmitting(true);
     onSubmittingChange?.(true);
     setError(null);
@@ -55,45 +77,20 @@ function PanelForm({
     <form className="plugin-form" onSubmit={(event) => void submit(event)}>
       {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
       {section.hint ? <div className="field-hint">{section.hint}</div> : null}
-      {section.fields.map((field) => {
-        const id = `plugin-${section.id}-${field.name}`;
-        return (
-          <div className="field" key={field.name}>
-            <label className="field-label" htmlFor={id}>
-              {field.label}
-            </label>
-            {field.type === "textarea" ? (
-              <textarea
-                id={id}
-                className="input"
-                rows={field.rows ?? 3}
-                value={values[field.name] ?? ""}
-                placeholder={field.placeholder}
-                required={field.required}
-                disabled={disabled}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
-                }
-              />
-            ) : (
-              <input
-                id={id}
-                className="input"
-                type={field.type === "password" ? "password" : "text"}
-                value={values[field.name] ?? ""}
-                placeholder={field.placeholder}
-                required={field.required}
-                disabled={disabled}
-                autoComplete={field.type === "password" ? "off" : "on"}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
-                }
-              />
-            )}
-            {field.hint ? <div className="field-hint">{field.hint}</div> : null}
-          </div>
-        );
-      })}
+      {fields.map((field) => (
+        <PluginFormFieldControl
+          key={field.name}
+          field={field}
+          value={values[field.name] ?? ""}
+          disabled={disabled}
+          inputId={`plugin-${section.id}-${field.name}`}
+          onChange={(next) =>
+            setValues((current) => ({ ...current, [field.name]: next }))
+          }
+          onPickDirectory={onPickDirectory}
+          onPickFile={onPickFile}
+        />
+      ))}
       {error ? (
         <div className="plugin-notice error" role="alert">
           <AlertTriangle size={13} />
@@ -315,6 +312,32 @@ export function PluginPanelView({
     ],
   );
 
+  const runListAction = useCallback(
+    async (action: ListItemAction) => {
+      if (!action) return;
+      if (!action.pickDirectory) {
+        await runPanelAction(action.id, action.values || {});
+        return;
+      }
+      if (busyAction) return;
+      setBusyAction(action.id);
+      setError(null);
+      let directory: string | null = null;
+      try {
+        directory = await api.pickDirectory();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        setBusyAction(null);
+        return;
+      }
+      setBusyAction(null);
+      const values = pluginPanelListActionValues(action, directory);
+      if (!values) return;
+      await runPanelAction(action.id, values);
+    },
+    [api, busyAction, runPanelAction],
+  );
+
   const renderSection = (section: PluginPanelSection, index: number) => {
     switch (section.type) {
       case "metrics":
@@ -438,6 +461,8 @@ export function PluginPanelView({
             busy={loading || Boolean(busyAction)}
             onSubmit={(values) => submitForm(section, values)}
             onSubmittingChange={setFormSubmitting}
+            onPickDirectory={() => api.pickDirectory()}
+            onPickFile={() => api.pickFile()}
           />
         );
       case "list":
@@ -453,8 +478,13 @@ export function PluginPanelView({
                     {item.subtitle ? <div className="plugin-list-sub">{item.subtitle}</div> : null}
                   </div>
                 );
-                const meta = item.meta ? <span className="plugin-list-meta">{item.meta}</span> : null;
-                if (!item.action) {
+                const meta = item.meta ? (
+                  <span className="plugin-list-meta" title={item.meta}>
+                    {item.meta}
+                  </span>
+                ) : null;
+                const itemAction = item.action;
+                if (!itemAction) {
                   return (
                     <div className="plugin-list-item" key={item.id ?? `${item.title}-${itemIndex}`}>
                       {content}
@@ -462,14 +492,31 @@ export function PluginPanelView({
                     </div>
                   );
                 }
-                const actionId = item.action.id;
+                const actionId = itemAction.id;
+                if (itemAction.label || itemAction.pickDirectory) {
+                  return (
+                    <div className="plugin-list-item" key={item.id ?? `${item.title}-${itemIndex}`}>
+                      {content}
+                      {meta}
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        disabled={Boolean(busyAction) || loading || formSubmitting}
+                        onClick={() => void runListAction(itemAction)}
+                      >
+                        {busyAction === actionId ? <Spinner size={12} /> : null}
+                        {itemAction.label || actionId}
+                      </button>
+                    </div>
+                  );
+                }
                 return (
                   <button
                     type="button"
                     className="plugin-list-item clickable"
                     key={item.id ?? `${item.title}-${itemIndex}`}
                     disabled={Boolean(busyAction) || formSubmitting}
-                    onClick={() => void runPanelAction(actionId, item.action?.values || {})}
+                    onClick={() => void runPanelAction(actionId, itemAction.values || {})}
                   >
                     {content}
                     {meta}

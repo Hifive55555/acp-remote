@@ -13,6 +13,11 @@ directories:
 files:
   - dist/**
   - electron/**
+  - gateway/vendor/ws/**
+  - gateway/local*.js
+  - gateway/local.mjs
+  - gateway/handlers.mjs
+  - gateway/native.mjs
   - package.json
   # electron-builder always adds production node_modules, which pull in
   # dependency source maps that are useless inside the asar.

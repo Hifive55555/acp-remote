@@ -1,0 +1,192 @@
+
+.mobile-top-bar {
+  display: none;
+}
+
+/* Phone: hide the permanent icon rail, the desktop conversation header and
+   let the new top bar drive navigation instead. */
+/* Keep the full-width panel mounted so it can slide in both directions.
+   The inline widths are for the docked desktop layout. */
+.app-shell.narrow .sidebar-rail {
+  display: none;
+}
+.app-shell.narrow .sidebar,
+.app-shell.narrow .preview-shell {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  width: 100% !important;
+  min-width: 0 !important;
+  transition: transform 240ms cubic-bezier(.22, 1, .36, 1), visibility 0s;
+  transform: translateX(0);
+}
+.app-shell.narrow .sidebar.collapsed,
+.app-shell.narrow .preview-shell.collapsed {
+  transform: translateX(-100%);
+  pointer-events: none;
+  visibility: hidden;
+  transition: transform 200ms ease-in, visibility 0s linear 200ms;
+}
+.app-shell.narrow .preview-shell.collapsed {
+  transform: translateX(100%);
+}
+.app-shell.narrow .sidebar .sidebar-panel {
+  visibility: inherit;
+  opacity: 1;
+  transition: none;
+}
+.app-shell.narrow .chat-item-main,
+.app-shell.narrow .ws-group-toggle {
+  min-height: 44px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.narrow .sidebar,
+  .app-shell.narrow .preview-shell {
+    transition-delay: 0s;
+  }
+}
+.app-shell.narrow .main-header {
+  display: none;
+}
+
+.app-shell.narrow .mobile-top-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 52px;
+  padding: 0 4px;
+  background: var(--background);
+}
+.mobile-top-bar .icon-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  flex: none;
+}
+.mobile-top-bar .icon-btn svg {
+  width: 21px;
+  height: 21px;
+}
+.mobile-top-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: calc(16px * var(--ui-font-scale, 1));
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-top-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+/* Conversation: more room for messages, less secondary detail. */
+.app-shell.narrow .transcript {
+  padding: 14px 12px 10px;
+}
+.app-shell.narrow .transcript-inner {
+  gap: 14px;
+}
+.app-shell.narrow .msg.user .msg-body {
+  max-width: 88%;
+}
+.app-shell.narrow .msg.user .bubble {
+  padding: 8px 12px;
+  border-radius: 16px 16px 4px 16px;
+  font-size: calc(14px * var(--ui-font-scale, 1));
+}
+.app-shell.narrow .conversation-start-workspace,
+.app-shell.narrow .conversation-metrics-wrap {
+  display: none;
+}
+.app-shell.narrow .scroll-bottom-btn {
+  right: 12px;
+  bottom: 8px;
+}
+
+/* Empty state: keep the call to action and the actual choices, hide the long
+   explanation, flow diagram and tip. */
+.app-shell.narrow .empty-main {
+  padding: 18px 14px calc(24px + env(safe-area-inset-bottom));
+}
+.app-shell.narrow .hero-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  margin-bottom: 12px;
+}
+.app-shell.narrow .hero h1 {
+  font-size: calc(20px * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  margin-bottom: 12px;
+}
+.app-shell.narrow .hero > p,
+.app-shell.narrow .hero-flow,
+.app-shell.narrow .hero-tip {
+  display: none !important;
+}
+.app-shell.narrow .harness-grid {
+  gap: 8px;
+}
+.app-shell.narrow .harness-card {
+  padding: 10px;
+  border-radius: 10px;
+}
+.app-shell.narrow .harness-side {
+  display: none;
+}
+
+/* Composer: a quieter, larger touch target; the long keyboard-shortcut hint
+   is replaced in Composer.tsx and the metrics line is hidden above. */
+.app-shell.narrow .composer-wrap {
+  padding: 6px 10px 8px;
+}
+.app-shell.narrow .conversation-composer > .composer-wrap {
+  padding-bottom: calc(8px + env(safe-area-inset-bottom));
+}
+.app-shell.narrow .composer {
+  border-radius: 18px;
+}
+.app-shell.narrow .composer textarea {
+  min-height: 42px;
+  padding: 10px 12px 4px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+}
+.app-shell.narrow .composer-bar {
+  gap: 6px;
+  padding: 4px 6px 6px 8px;
+}
+.app-shell.narrow .composer-left {
+  gap: 2px;
+}
+.app-shell.narrow .composer-left .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.app-shell.narrow .composer-select {
+  max-width: 112px;
+  height: 32px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.app-shell.narrow .composer-option-icon {
+  display: none;
+}
+.app-shell.narrow .composer-send {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+}
+
+.app-shell.narrow .peer-pairing-card {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+.app-shell.narrow .peer-pairing-card .profile-item-info { flex: 1 1 75%; min-width: 0; }
+.app-shell.narrow .peer-pairing-card .peer-row-actions { flex-direction: row; flex-wrap: wrap; }
+.app-shell.narrow .pairing-code-row { flex-wrap: wrap; }
+.app-shell.narrow .peer-settings-box .btn { min-height: 40px; }

@@ -1,4 +1,4 @@
-import { AlertTriangle, FolderOpen } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -8,56 +8,30 @@ import {
   useState,
 } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import { baseName } from "../lib/format";
 import { t } from "../lib/i18n";
+import {
+  initialPluginFormFieldValue,
+  isPluginFormFieldMissing,
+  normalizePluginFormField,
+} from "../lib/plugin-panel";
 import type {
   PluginConversationFormField,
   PluginConversationFormNotice,
-  PluginConversationFormOption,
   PluginConversationFormView,
 } from "../lib/types";
-import { Dropdown } from "./Dropdown";
+import { PluginFormFieldControl } from "./PluginFormFields";
 import { Spinner } from "./ui";
-
-const FORM_FIELD_TYPES = new Set(["text", "password", "select", "radio", "directory"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function normalizeOption(raw: unknown): PluginConversationFormOption | null {
-  if (!isRecord(raw)) return null;
-  if (typeof raw.value !== "string" || typeof raw.label !== "string") return null;
-  return {
-    value: raw.value,
-    label: raw.label,
-    ...(typeof raw.description === "string" ? { description: raw.description } : {}),
-    ...(typeof raw.meta === "string" ? { meta: raw.meta } : {}),
-    ...(typeof raw.hint === "string" ? { hint: raw.hint } : {}),
-    ...(raw.disabled === true ? { disabled: true } : {}),
-  };
-}
-
 function normalizeField(raw: unknown): PluginConversationFormField | null {
-  if (!isRecord(raw)) return null;
-  if (typeof raw.name !== "string" || !raw.name) return null;
-  if (typeof raw.type !== "string" || !FORM_FIELD_TYPES.has(raw.type)) return null;
-  const type = raw.type as PluginConversationFormField["type"];
-  if (typeof raw.label !== "string" || !raw.label) return null;
-  const options = Array.isArray(raw.options)
-    ? raw.options.map(normalizeOption).filter((item): item is PluginConversationFormOption => Boolean(item))
-    : [];
-  return {
-    type,
-    name: raw.name,
-    label: raw.label,
-    ...(typeof raw.value === "string" ? { value: raw.value } : {}),
-    ...(typeof raw.placeholder === "string" ? { placeholder: raw.placeholder } : {}),
-    ...(raw.required === true ? { required: true } : {}),
-    ...(typeof raw.hint === "string" ? { hint: raw.hint } : {}),
-    ...(raw.reloadOnChange === true ? { reloadOnChange: true } : {}),
-    ...(options.length ? { options } : {}),
-  };
+  return normalizePluginFormField(raw, {
+    fallbackType: null,
+    requireLabel: true,
+    preserveReloadOnChange: true,
+  });
 }
 
 function normalizeFormView(raw: unknown): PluginConversationFormView | null {
@@ -177,7 +151,7 @@ export function usePluginConversationForm({
           else if (Object.prototype.hasOwnProperty.call(nextValues, field.name)) {
             next[field.name] = nextValues[field.name];
           } else {
-            next[field.name] = "";
+            next[field.name] = initialPluginFormFieldValue(field);
           }
         }
         viewRef.current = normalized;
@@ -230,7 +204,7 @@ export function usePluginConversationForm({
     () =>
       Boolean(
         (view?.fields || []).some(
-          (field) => field.required && !String(values[field.name] ?? "").trim(),
+          (field) => field.required && isPluginFormFieldMissing(field, values[field.name]),
         ),
       ),
     [values, view],
@@ -268,7 +242,8 @@ export function usePluginConversationForm({
     const currentValues = valuesRef.current;
     if (
       (currentView?.fields || []).some(
-        (field) => field.required && !String(currentValues[field.name] ?? "").trim(),
+        (field) =>
+          field.required && isPluginFormFieldMissing(field, currentValues[field.name]),
       )
     ) {
       return;
@@ -313,175 +288,35 @@ export function usePluginConversationForm({
   };
 }
 
-function DirectoryField({
-  value,
-  disabled,
-  onPickDirectory,
-  onChange,
-}: {
-  value: string;
-  disabled: boolean;
-  onPickDirectory: () => Promise<string | null>;
-  onChange: (value: string) => void;
-}) {
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const pick = async () => {
-    setPicking(true);
-    setError(null);
-    try {
-      const directory = await onPickDirectory();
-      if (directory) onChange(directory);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setPicking(false);
-    }
-  };
-  const title = value ? baseName(value.replace(/\\/g, "/")) : t("No local folder selected");
-  return (
-    <>
-      <div className={`workspace-box ${value ? "filled" : ""}`}>
-        <span className="workspace-icon">
-          <FolderOpen size={15} />
-        </span>
-        <div className="workspace-info">
-          <div
-            className="workspace-title"
-            style={value ? undefined : { color: "var(--muted-foreground)", fontWeight: 500 }}
-          >
-            {title}
-          </div>
-          {value ? (
-            <div className="workspace-path" title={value}>
-              {value}
-            </div>
-          ) : null}
-        </div>
-        <button
-          type="button"
-          className="btn sm"
-          onClick={() => void pick()}
-          disabled={disabled || picking}
-        >
-          {picking ? <Spinner size={12} /> : null}
-          {value ? t("Change") : t("Choose Directory")}
-        </button>
-        {value ? (
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => onChange("")}
-            disabled={disabled || picking}
-          >
-            {t("Clear")}
-          </button>
-        ) : null}
-      </div>
-      {error ? (
-        <div className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
-          {error}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 export function PluginConversationFormBody({
   state,
   onChange,
   onReload,
   onPickDirectory,
+  onPickFile,
 }: {
   state: PluginConversationFormState;
   onChange: (name: string, value: string) => void;
   onReload: () => void;
   onPickDirectory: () => Promise<string | null>;
+  onPickFile: () => Promise<string | null>;
 }) {
   const formId = useId().replace(/:/g, "");
   const { view, values, loading, submitting, loadError, submitError } = state;
   const disabled = loading || submitting || Boolean(loadError);
 
   const renderField = (field: PluginConversationFormField, index: number) => {
-    const inputId = `${formId}-${index}`;
-    const labelId = `${inputId}-label`;
-    const value = values[field.name] ?? field.value ?? "";
     return (
-      <div className="field" key={`${field.name}-${index}`}>
-        {field.type === "text" || field.type === "password" ? (
-          <label className="field-label" htmlFor={inputId}>
-            {field.label}
-          </label>
-        ) : (
-          <div className="field-label" id={labelId}>
-            {field.label}
-          </div>
-        )}
-        {field.type === "select" ? (
-          <Dropdown
-            id={inputId}
-            className="select"
-            value={value}
-            options={(field.options || []).map((option) => ({
-              value: option.value,
-              label: option.label,
-              disabled: option.disabled,
-            }))}
-            ariaLabel={field.label}
-            placeholder={field.placeholder}
-            disabled={disabled}
-            onChange={(next) => onChange(field.name, next)}
-          />
-        ) : field.type === "radio" ? (
-          <div className="harness-pick" role="group" aria-labelledby={labelId}>
-            {(field.options || []).map((option) => {
-              const selected = value === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`harness-option plugin-choice-option ${selected ? "selected" : ""}`}
-                  aria-pressed={selected}
-                  disabled={disabled || option.disabled}
-                  onClick={() => onChange(field.name, option.value)}
-                >
-                  <span className="harness-info plugin-choice-info">
-                    <span className="harness-name">{option.label}</span>
-                    {option.description ? (
-                      <span className="plugin-choice-description">{option.description}</span>
-                    ) : null}
-                    {option.meta ? <span className="plugin-choice-meta">{option.meta}</span> : null}
-                    {option.hint ? <span className="plugin-choice-hint">{option.hint}</span> : null}
-                  </span>
-                  <span className="harness-side">
-                    <span className="radio-dot" />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ) : field.type === "directory" ? (
-          <DirectoryField
-            value={value}
-            disabled={disabled}
-            onPickDirectory={onPickDirectory}
-            onChange={(next) => onChange(field.name, next)}
-          />
-        ) : (
-          <input
-            id={inputId}
-            className="input"
-            type={field.type === "password" ? "password" : "text"}
-            value={value}
-            placeholder={field.placeholder}
-            required={field.required}
-            disabled={disabled}
-            autoComplete={field.type === "password" ? "off" : "on"}
-            onChange={(event) => onChange(field.name, event.target.value)}
-          />
-        )}
-        {field.hint ? <div className="field-hint">{field.hint}</div> : null}
-      </div>
+      <PluginFormFieldControl
+        key={`${field.name}-${index}`}
+        field={field}
+        value={values[field.name] ?? field.value ?? ""}
+        disabled={disabled}
+        inputId={`${formId}-${index}`}
+        onChange={(next) => onChange(field.name, next)}
+        onPickDirectory={onPickDirectory}
+        onPickFile={onPickFile}
+      />
     );
   };
 

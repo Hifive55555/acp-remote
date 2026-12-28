@@ -8,7 +8,7 @@ import {
   PanelRight,
   Pencil,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ActionResult,
   Conversation,
@@ -45,6 +45,8 @@ const SUGGESTIONS = [
 
 /** Keep following the transcript while the latest content is within this many px of the bottom. */
 const SCROLL_FOLLOW_THRESHOLD = 80;
+/** Load the next older page when the transcript gets this close to the top. */
+const LOAD_OLDER_THRESHOLD = 140;
 
 /**
  * One transcript row. Memoized by content because every state snapshot hands
@@ -92,7 +94,11 @@ const MessageRow = memo(
     return (
       <div className="msg assistant">
         <div className="msg-body">
-          <BlockList blocks={message.blocks || []} />
+          <BlockList
+            blocks={message.blocks || []}
+            api={api}
+            conversationId={conversationId}
+          />
         </div>
       </div>
     );
@@ -124,7 +130,11 @@ function newestMessageSignature(messages: Message[]): string {
       : 0;
   const toolStatus = lastBlock?.type === "tool" ? lastBlock.status : "";
   const planEntries = lastBlock?.type === "plan" ? lastBlock.entries.length : 0;
-  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}`;
+  const imageLength =
+    lastBlock?.type === "image"
+      ? (lastBlock.attachmentId?.length ?? 0) + (lastBlock.data?.length ?? 0)
+      : 0;
+  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}:${imageLength}`;
 }
 
 function StatusPill({
@@ -199,6 +209,7 @@ export function ConversationView({
   connection,
   connections,
   onSend,
+  onContinue,
   onCancel,
   onReplyPermission,
   onReplyQuestion,
@@ -218,6 +229,7 @@ export function ConversationView({
   connections: Connection[];
   api: AcpRemoteBridge;
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
+  onContinue: (text?: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onReplyQuestion: (
@@ -257,6 +269,8 @@ export function ConversationView({
     scrollHeight: number;
     scrollTop: number;
   } | null>(null);
+  const loadingOlderRef = useRef(false);
+  const loadOlderRef = useRef<(() => Promise<void>) | null>(null);
   // Scroll events fired by our own programmatic scrolling would otherwise
   // look like the user leaving the bottom (e.g. while `content-visibility`
   // updates row heights); ignore them for a short window.
@@ -265,8 +279,8 @@ export function ConversationView({
   // The App passes fresh inline callbacks every snapshot. The composer is
   // memoized, so its handlers must stay referentially stable and read the
   // latest props through this ref instead.
-  const latestCallbacks = useRef({ onSend, onCancel, onSetOption, onToast, onOpenAttachment });
-  latestCallbacks.current = { onSend, onCancel, onSetOption, onToast, onOpenAttachment };
+  const latestCallbacks = useRef({ onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment });
+  latestCallbacks.current = { onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment };
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -290,6 +304,14 @@ export function ConversationView({
   );
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
+  const canContinue =
+    !shared &&
+    !running &&
+    !busy &&
+    (Boolean(conversation.interrupted) ||
+      conversation.status === "disconnected" ||
+      conversation.status === "error" ||
+      !connected);
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
   const sharedReadOnly = Boolean(shared && (shared.readOnly || shared.mode === "read"));
@@ -333,6 +355,19 @@ export function ConversationView({
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
 
+  // Entering a conversation always starts at the newest message before the
+  // first paint (the viewer is keyed by conversation id in App).
+  useLayoutEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    atBottomRef.current = true;
+    setShowScrollButton(false);
+    setHasNewContent(false);
+    programmaticScrollUntilRef.current = performance.now() + 150;
+    el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    lastSignatureRef.current = newestMessageSignature(conversation.messages);
+  }, []);
+
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = transcriptRef.current;
     if (!el) return;
@@ -354,6 +389,9 @@ export function ConversationView({
     atBottomRef.current = nearBottom;
     setShowScrollButton((previous) => (previous === !nearBottom ? previous : !nearBottom));
     if (nearBottom) setHasNewContent((previous) => (previous ? false : previous));
+    if (el.scrollTop <= LOAD_OLDER_THRESHOLD) {
+      void loadOlderRef.current?.();
+    }
   }, []);
 
   const scheduleFollowBottom = useCallback(() => {
@@ -382,7 +420,10 @@ export function ConversationView({
       if (el) {
         const delta = el.scrollHeight - anchor.scrollHeight;
         programmaticScrollUntilRef.current = performance.now() + 150;
-        el.scrollTop = anchor.scrollTop + Math.max(0, delta);
+        el.scrollTo({
+          top: anchor.scrollTop + Math.max(0, delta),
+          behavior: "instant",
+        });
       }
       lastSignatureRef.current = newestMessageSignature(conversation.messages);
       return;
@@ -409,6 +450,21 @@ export function ConversationView({
     }
   }, [conversation.pendingPermission, conversation.status, pendingQuestions, scheduleFollowBottom]);
 
+  // Keep the transcript pinned to the newest message when async content above
+  // it changes height (images, syntax highlighting, font fallback).
+  useEffect(() => {
+    const el = transcriptRef.current;
+    const inner = el?.firstElementChild;
+    if (!el || !inner || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!atBottomRef.current) return;
+      programmaticScrollUntilRef.current = performance.now() + 150;
+      el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(
     () => () => {
       if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current);
@@ -421,6 +477,15 @@ export function ConversationView({
     const result = await latestCallbacks.current.onSend(text, attachments);
     if (!result.ok) {
       latestCallbacks.current.onToast(result.error || t("Failed to send"), true);
+      return false;
+    }
+    return true;
+  }, []);
+
+  const handleContinue = useCallback(async (text?: string): Promise<boolean> => {
+    const result = await latestCallbacks.current.onContinue(text);
+    if (!result.ok) {
+      latestCallbacks.current.onToast(result.error || t("Failed to continue"), true);
       return false;
     }
     return true;
@@ -451,7 +516,8 @@ export function ConversationView({
   }, []);
 
   const handleLoadOlder = useCallback(async () => {
-    if (!onLoadOlder || loadingOlder) return;
+    if (!onLoadOlder || loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
     const el = transcriptRef.current;
     prependAnchorRef.current = {
       length: conversation.messages.length,
@@ -463,9 +529,11 @@ export function ConversationView({
     try {
       await onLoadOlder();
     } finally {
+      loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
-  }, [onLoadOlder, loadingOlder, conversation.messages]);
+  }, [onLoadOlder, conversation.messages]);
+  loadOlderRef.current = hasOlderMessages && onLoadOlder ? handleLoadOlder : null;
 
   const handleSwitchHost = async () => {
     if (!switchTarget || switching) return;
@@ -483,14 +551,14 @@ export function ConversationView({
         <div className="header-left">
           <div style={{ minWidth: 0 }}>
             <div className="header-title-row">
-              <h1 className="header-title" title={conversation.title}>
+              <h1 className="header-title" data-tooltip={conversation.title}>
                 {conversation.title}
               </h1>
               {!shared && onRename ? (
                 <button
                   type="button"
                   className="icon-btn header-rename-btn"
-                  title={t("Rename conversation")}
+                  data-tooltip={t("Rename conversation")}
                   aria-label={t("Rename conversation")}
                   onClick={onRename}
                 >
@@ -501,7 +569,7 @@ export function ConversationView({
             <div className="header-meta">
               <span>{conversation.harnessLabel}</span>
               <span className="dot">·</span>
-              <span className="header-path-wrap" title={workspacePath}>
+              <span className="header-path-wrap" data-tooltip={workspacePath}>
                 <FolderOpen size={11} />
                 <span className="header-path">{shortenPath(workspacePath, 38)}</span>
               </span>
@@ -548,7 +616,7 @@ export function ConversationView({
             <button
               type="button"
               className="icon-btn preview-toggle-btn"
-              title={
+              data-tooltip={
                 previewAvailable
                   ? t("Open file preview")
                   : t("Window is too narrow to open the file preview")
@@ -756,6 +824,8 @@ export function ConversationView({
           draft={draft}
           onDraftChange={handleDraftChange}
           onSend={handleSend}
+          onContinue={handleContinue}
+          canContinue={canContinue}
           onCancel={handleCancel}
           onSetOption={handleSetOption}
           connected={connected}

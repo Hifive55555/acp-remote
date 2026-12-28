@@ -148,7 +148,7 @@ export function Dropdown({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
-        title={currentLabel}
+        data-tooltip={currentLabel}
         onClick={() => setOpen((current) => !current)}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -183,7 +183,7 @@ export function Dropdown({
                     aria-selected={selected}
                     className={`dropdown-option ${selected ? "selected" : ""}`}
                     disabled={option.disabled}
-                    title={option.label}
+                    data-tooltip={option.label}
                     onClick={() => choose(option.value)}
                   >
                     <span className="dropdown-option-label">{option.label}</span>

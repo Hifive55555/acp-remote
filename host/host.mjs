@@ -18,7 +18,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -869,6 +871,24 @@ function loadEnvFile() {
 
 loadEnvFile();
 
+/**
+ * Node only reads HTTP(S)_PROXY at startup when NODE_USE_ENV_PROXY is set.
+ * Remote Hosts may receive the standard proxy variables through their SSH
+ * environment or ~/.acp-remote/env. Enable the opt-in for ACP adapters while
+ * preserving an explicit value from the user.
+ */
+function withNodeEnvProxy(env) {
+  if (!env || env.NODE_USE_ENV_PROXY !== undefined) return env;
+  for (const [name, value] of Object.entries(env)) {
+    const lower = name.toLowerCase();
+    if (lower !== "http_proxy" && lower !== "https_proxy") continue;
+    if (typeof value === "string" && value.trim()) {
+      return { ...env, NODE_USE_ENV_PROXY: "1" };
+    }
+  }
+  return env;
+}
+
 function firstLine(text) {
   return String(text || "")
     .split("\n")
@@ -940,13 +960,32 @@ function normalizeHarnessEnv(raw) {
 
 // ---------------------------------------------------------------------------
 // Harness adapter plugins: active plugins contribute harnesses that the
-// Controller syncs to every Host through harness.sync. Adapter files are
-// deployed under ~/.acp-remote/plugin-harnesses/<pluginId>/ and a small
-// registry (no file contents, no secret values) records the active set.
+// Controller syncs to every Host through harness.sync. One stdio process
+// serves one connection. Legacy clients use the shared on-disk registry.
 // ---------------------------------------------------------------------------
 
-const pluginHarnessRootDir = () => join(homedir(), ".acp-remote", "plugin-harnesses");
-const pluginHarnessRegistryFile = () => join(homedir(), ".acp-remote", "plugin-harnesses.json");
+let harnessPathInitialized = false;
+let connectionHarnessRoot = null;
+let connectionDeployment = null;
+const harnessDeploymentRoot = () => connectionHarnessRoot ?? join(homedir(), ".acp-remote");
+const pluginHarnessRootDir = () => join(harnessDeploymentRoot(), "plugin-harnesses");
+const pluginHarnessRegistryFile = () => join(harnessDeploymentRoot(), "plugin-harnesses.json");
+
+function initializeHarnessPath(isolate) {
+  // Wait for hello before reading even the managed PATH from a shared registry.
+  // Legacy callers may skip hello and send another request first.
+  if (isolate && !connectionHarnessRoot) {
+    const parent = join(homedir(), ".acp-remote", "harness-connections");
+    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    connectionHarnessRoot = mkdtempSync(join(parent, "host-"));
+    harnessDiscoveryCache = null;
+    toolProbeCache.clear();
+  } else if (harnessPathInitialized) {
+    return;
+  }
+  refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
+  harnessPathInitialized = true;
+}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -1012,6 +1051,8 @@ function normalizePluginSecretMapping(raw) {
 }
 
 function readPluginHarnessRegistry() {
+  // Never import another connection's commands, env or secret mappings.
+  if (connectionHarnessRoot) return { entries: connectionDeployment?.entries ?? [], warnings: [] };
   const file = pluginHarnessRegistryFile();
   if (!existsSync(file)) return { entries: [], warnings: [] };
   try {
@@ -1225,6 +1266,12 @@ function cloneHarnessResult(result) {
  * harness.list, i.e. the client's "refresh harnesses" action) re-probes.
  */
 export function discoverHarnesses({ fresh = false } = {}) {
+  // Check before the cache hit: a cached adapter path can already be gone.
+  if (connectionDeployment && !deploymentIntact(connectionDeployment)) {
+    deployPluginHarnesses(connectionDeployment.entries);
+    log("restored connection harness deployment from last successful sync");
+    fresh = true;
+  }
   const now = Date.now();
   if (!fresh && harnessDiscoveryCache && now - harnessDiscoveryCache.at < DISCOVERY_TTL_MS) {
     return cloneHarnessResult(harnessDiscoveryCache.result);
@@ -1562,6 +1609,18 @@ function validatePluginHarnessSync(params) {
   return entries;
 }
 
+function deploymentIntact({ files }) {
+  try {
+    for (const [path, expected] of files) {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.size !== expected.length || !readFileSync(path).equals(expected)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Replace the deployed plugin harness tree and registry with the desired set.
  * Files are staged first, then the old directory and registry are moved aside
@@ -1569,9 +1628,10 @@ function validatePluginHarnessSync(params) {
  * only descriptors (secret mapping names, no values and no file contents).
  */
 function deployPluginHarnesses(entries) {
-  const root = join(homedir(), ".acp-remote");
+  const root = harnessDeploymentRoot();
   const baseDir = pluginHarnessRootDir();
   const registryFile = pluginHarnessRegistryFile();
+  const files = new Map();
   const registryText =
     entries.length === 0
       ? null
@@ -1598,7 +1658,7 @@ function deployPluginHarnesses(entries) {
   let registryBackedUp = false;
   let registryInstalled = false;
   try {
-    mkdirSync(root, { recursive: true });
+    mkdirSync(root, { recursive: true, mode: 0o700 });
     mkdirSync(stageDir, { recursive: true });
     stageCreated = true;
     for (const entry of entries) {
@@ -1606,6 +1666,7 @@ function deployPluginHarnesses(entries) {
         const target = pluginHarnessTreePath(stageDir, entry.pluginId, file.path);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, file.content, { mode: 0o600 });
+        files.set(pluginHarnessFilePath(entry.pluginId, file.path), file.content);
         try {
           chmodSync(target, 0o600);
         } catch {
@@ -1615,6 +1676,7 @@ function deployPluginHarnesses(entries) {
     }
     if (registryText !== null) {
       writeFileSync(registryTemp, registryText, { mode: 0o600 });
+      files.set(registryFile, Buffer.from(registryText));
       try {
         chmodSync(registryTemp, 0o600);
       } catch {
@@ -1685,6 +1747,9 @@ function deployPluginHarnesses(entries) {
     }
     throw acpError("EINTERNAL", t("Failed to deploy plugin harnesses: {error}", { error: error?.message || error }));
   }
+  // Publish only after the swap succeeds. An empty sync revokes the old
+  // snapshot too, so recovery can never resurrect a disabled plugin.
+  if (connectionHarnessRoot) connectionDeployment = entries.length ? { entries, files } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2216,6 +2281,57 @@ function ensureOnlyAPatchFile() {
   return file;
 }
 
+// DSH's ACP bundle pins its own initial provider/model, which may not declare
+// image input even when the profile's default model does. dsh-acp computes
+// promptCapabilities.image once at initialize, so point its ACP row at the
+// profile's current default model before it starts.
+const DSH_ACP_MODEL_PATCH = [
+  "# Generated by acp-remote: initialize DSH ACP with the profile's default model so image prompts use that route.",
+  "- id: acp",
+  "  config:",
+  "    provider: !!js ctx.get('agentDefaultModel')?.currentSelection?.().provider",
+  "    model: !!js ctx.get('agentDefaultModel')?.currentSelection?.().model",
+  "",
+].join("\n");
+
+let dshAcpModelPatchFile = null;
+
+/** Ensure the Host-owned DSH ACP model overlay exists and return its path. */
+function ensureDshAcpModelPatchFile() {
+  if (dshAcpModelPatchFile) return dshAcpModelPatchFile;
+  const dir = join(homedir(), ".acp-remote", "patches");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "dsh-acp-model.yml");
+  try {
+    if (readFileSync(file, "utf8") !== DSH_ACP_MODEL_PATCH) writeFileSync(file, DSH_ACP_MODEL_PATCH);
+  } catch {
+    writeFileSync(file, DSH_ACP_MODEL_PATCH);
+  }
+  dshAcpModelPatchFile = file;
+  return file;
+}
+
+/**
+ * Whether a Harness launches the DSH CLI's ACP profile (not an adapter
+ * package). Used to add Host-owned DSH profile overlays at session start.
+ */
+export function usesDshAcpProfile(harness) {
+  if (!harness || harness.adapterPath) return false;
+  const args = Array.isArray(harness.args) ? harness.args : [];
+  const hasAcpProfile = args.some(
+    (arg, index) => arg === "--profile=acp" || (arg === "--profile" && args[index + 1] === "acp"),
+  );
+  if (!hasAcpProfile) return false;
+  if (harness.kind === "dsh") return true;
+  const command = typeof harness.command === "string" ? harness.command.trim() : "";
+  return /(^|[\\/])dsh(?:\.(?:exe|cmd|bat|sh))?$/i.test(command);
+}
+
+/** Extra DSH CLI args that let dsh-acp advertise image input from the profile default model. */
+export function dshAcpModelPatchArgs(harness) {
+  return usesDshAcpProfile(harness) ? ["--patch", ensureDshAcpModelPatchFile()] : [];
+}
+
 /**
  * Expand `$HOME` / `${HOME}` and a leading `~/` (or `~\`) in a command path to
  * the Host home directory. Only those forms are substituted; nothing is passed
@@ -2733,7 +2849,7 @@ class AcpSession {
   start() {
     // process.env carries the managed harness-tools .bin dirs (refreshed at
     // startup and after harness.install), so installed CLIs resolve here too.
-    const env = { ...process.env, ...(this.harness.env || {}) };
+    const env = withNodeEnvProxy({ ...process.env, ...(this.harness.env || {}) });
     const spec = buildSpawnSpec(this.harness.command, this.harness.args || []);
     // POSIX: detached puts the harness in its own process group so the whole
     // tree can be signalled with process.kill(-pid). Windows uses taskkill /T.
@@ -3312,12 +3428,69 @@ function truncateJson(value, limit) {
 const HOST_TOOL_RAW_INPUT_LIMIT = 4000;
 const HOST_TOOL_SUMMARY_LIMIT = 20000;
 const HOST_TOOL_TITLE_LIMIT = 500;
+// Reply images are forwarded as inline base64. Keep them bounded so one
+// image cannot dominate the Host channel or the conversation log.
+const HOST_REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+const HOST_REPLY_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
 
 function truncateHostText(value, limit) {
   if (typeof value !== "string" || value.length <= limit) return value;
   const note = t("\n… (content truncated; original length {length} characters)", { length: value.length });
   if (limit <= note.length) return value.slice(0, Math.max(0, limit));
   return value.slice(0, limit - note.length) + note;
+}
+
+function isValidHostReplyImage(mimeType, data) {
+  if (!HOST_REPLY_IMAGE_MIME_TYPES.has(mimeType)) return false;
+  if (typeof data !== "string" || !data) return false;
+  if (data.length > Math.ceil(HOST_REPLY_IMAGE_MAX_BYTES / 3) * 4) return false;
+  const bytes = Buffer.from(data, "base64");
+  if (!bytes.length || bytes.length > HOST_REPLY_IMAGE_MAX_BYTES) return false;
+  return bytes.toString("base64") === data;
+}
+
+/**
+ * Normalize an assistant image content block (ACP `image` or an embedded
+ * image `resource`) and drop invalid or oversized images. Returns undefined
+ * when the content is not an image block.
+ */
+function normalizeHostReplyImage(content) {
+  if (!content || typeof content !== "object") return undefined;
+  let mimeType = "";
+  let data = "";
+  if (content.type === "image") {
+    mimeType = typeof content.mimeType === "string" ? content.mimeType.toLowerCase() : "";
+    data = content.data;
+  } else if (
+    content.type === "resource" &&
+    content.resource &&
+    typeof content.resource === "object" &&
+    typeof content.resource.mimeType === "string" &&
+    content.resource.mimeType.toLowerCase().startsWith("image/")
+  ) {
+    mimeType = content.resource.mimeType.toLowerCase();
+    data = content.resource.blob;
+  } else {
+    return undefined;
+  }
+  if (!isValidHostReplyImage(mimeType, data)) return null;
+  const normalized = { type: "image", mimeType, data };
+  if (typeof content.name === "string" && content.name.trim()) {
+    normalized.name = content.name.trim().slice(0, 200);
+  }
+  return normalized;
+}
+
+function sanitizeHostMessageContent(content) {
+  const normalized = normalizeHostReplyImage(content);
+  if (normalized === undefined) return content;
+  // Invalid images arrive as empty text so the client simply ignores them.
+  return normalized || { type: "text", text: "" };
 }
 
 function stringifyForHost(value) {
@@ -3352,6 +3525,11 @@ function summarizeToolContentForClient(content) {
 /** Bound a harness session/update before forwarding it to the desktop client. */
 export function sanitizeUpdateForClient(update) {
   if (!update || typeof update !== "object") return update;
+  if (update.sessionUpdate === "agent_message_chunk") {
+    const content = sanitizeHostMessageContent(update.content);
+    if (content === update.content) return update;
+    return { ...update, content };
+  }
   if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
     return update;
   }
@@ -3777,6 +3955,7 @@ function fail(message, id) {
 async function handleRequest(msg) {
   const { id, method, params = {} } = msg;
   try {
+    initializeHarnessPath(method === "hello" && params?.harnessScope === "connection");
     switch (method) {
       case "hello": {
         const platform = process.platform;
@@ -4017,6 +4196,8 @@ async function handleRequest(msg) {
           const onlyAArgs = expandHomeArgs(harness.onlyA?.args);
           if (onlyAArgs.length) sessionHarness.args.push(...onlyAArgs);
         }
+        const dshPatchArgs = dshAcpModelPatchArgs(sessionHarness);
+        if (dshPatchArgs.length) sessionHarness.args.push(...dshPatchArgs);
         // Env precedence: host env (added in AcpSession.start) < harness.env <
         // onlyA.env (only when envAllow === "A") < per-session env from the
         // Controller's secret resolution. Never log these values.
@@ -4279,6 +4460,13 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
 
 /** Best-effort synchronous fallback for an unexpected process exit. */
 function emergencyCleanup() {
+  if (connectionHarnessRoot) {
+    try {
+      rmSync(connectionHarnessRoot, { recursive: true, force: true });
+    } catch (error) {
+      log("failed to remove connection harness directory", error.message);
+    }
+  }
   for (const session of sessions.values()) {
     try {
       if (process.platform !== "win32" && session.proc?.pid && session.detached) {
@@ -4319,9 +4507,6 @@ function handleIncomingLine(rawLine) {
 }
 
 function main() {
-  // Managed npm-installed Harness CLIs must be on PATH before discovery and
-  // before AcpSession children inherit process.env.
-  refreshManagedHarnessPath({ managedHarnessKeys: registeredManagedHarnessKeys() });
   outboxBackpressureHandler = (paused) => {
     try {
       if (paused) process.stdin.pause();

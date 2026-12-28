@@ -6,12 +6,14 @@ import type {
   ConversationMessagesResult,
   CreateConversationOptions,
   DraftsResult,
+  NetworkProxySettings,
   QuestionReplyAction,
   PeerSettings,
   PluginMarketEntry,
   PluginConnectionView,
   PluginConversationFormView,
   PluginPanelView,
+  PluginPetView,
   PluginSidebarContext,
   PluginSidebarView,
   PromptAttachment,
@@ -32,6 +34,7 @@ export type AcpRemoteBridge = {
   getState(): Promise<AppSnapshot>;
   /** Tell the main process which interface language is active. */
   setLocale(locale: string): Promise<ActionResult & { locale?: string }>;
+  setNetworkProxy(settings: NetworkProxySettings): Promise<ActionResult & { networkProxy?: NetworkProxySettings }>;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
   getSystemFonts(): Promise<SystemFontsResult>;
@@ -40,6 +43,7 @@ export type AcpRemoteBridge = {
     options?: ConversationMessagesOptions,
   ): Promise<ConversationMessagesResult>;
   pickDirectory(): Promise<string | null>;
+  pickFile(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<ActionResult>;
@@ -61,6 +65,11 @@ export type AcpRemoteBridge = {
     content?: Record<string, unknown>,
   ): Promise<ActionResult>;
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
+  /** Clear the green unread dot after the conversation is viewed. */
+  markConversationRead(conversationId: string): Promise<ActionResult>;
+  setConversationPinned(conversationId: string, pinned: boolean): Promise<ActionResult>;
+  /** Reconnect/resume an interrupted conversation and continue it. */
+  continueConversation(conversationId: string, text?: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
@@ -71,6 +80,13 @@ export type AcpRemoteBridge = {
   revealWorkspaceFile(conversationId: string, path: string): Promise<ActionResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
   reloadPlugins(): Promise<ActionResult>;
+  importLocalPlugin(kind: "folder" | "archive"): Promise<ActionResult & { pluginId?: string; cancelled?: boolean }>;
+  setPluginWatch(pluginId: string, enabled: boolean): Promise<ActionResult>;
+  detachLocalPlugin(pluginId: string): Promise<ActionResult>;
+  removePlugin(pluginId: string): Promise<ActionResult & { removed?: boolean; cancelled?: boolean }>;
+  getPluginLogs(pluginId: string): Promise<ActionResult & {
+    logs?: { at: string; level: string; message: string }[];
+  }>;
   renderPluginPanel(
     pluginId: string,
     panelId: string,
@@ -101,6 +117,17 @@ export type AcpRemoteBridge = {
   pluginSidebarAction(
     pluginId: string,
     sidebarId: string,
+    action: Record<string, unknown>,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult>;
+  renderPluginPet(
+    pluginId: string,
+    petId: string,
+    input?: Record<string, unknown>,
+  ): Promise<ActionResult & { view?: PluginPetView }>;
+  pluginPetAction(
+    pluginId: string,
+    petId: string,
     action: Record<string, unknown>,
     input?: Record<string, unknown>,
   ): Promise<ActionResult>;
@@ -136,11 +163,12 @@ export type AcpRemoteBridge = {
   >;
   installPluginFromMarket(
     pluginId: string,
-  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string }>;
+  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
   updatePluginFromMarket(
     pluginId: string,
-  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string }>;
+  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
   // Peer / LAN collaboration -------------------------------------------------
+  peerGateway?(options?: {address:string}|null): Promise<{active:boolean;online?:boolean;address?:string;nodes:{id:string;name:string;enabled:boolean;platform:string}[];error?:string}>;
   scanPeers(): Promise<ActionResult>;
   beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
   confirmPeerPair(input: {
@@ -166,6 +194,7 @@ export type AcpRemoteBridge = {
     harnessId?: string;
     title?: string;
   }): Promise<ActionResult & { conversationId?: string }>;
+  onPluginPreview?(callback: (id: string) => void): () => void;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
   onUpdateState(callback: (state: UpdateState) => void): () => void;
   /** Incremental message updates for the renderer's per-conversation cache. */
@@ -191,6 +220,7 @@ const DEMO_IMAGE_BASE64 =
 /** Demo snapshot for browser preview (vite dev in a plain browser). */
 export function createDemoBridge(): AcpRemoteBridge {
   let snapshot: AppSnapshot;
+  let demoPetPats = 0;
   const listeners = new Set<(s: AppSnapshot) => void>();
   const emit = () => listeners.forEach((listener) => listener(snapshot));
   const now = new Date().toISOString();
@@ -473,6 +503,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     ],
     pendingPeerPairings: [],
     peerSettings: { ...EMPTY_PEER_SETTINGS, enabled: true, discoverable: true, shareMode: "read", name: t("My computer") },
+    networkProxy: { mode: "system", url: "" },
     plugins: [
       {
         id: "official.session-title",
@@ -507,6 +538,24 @@ export function createDemoBridge(): AcpRemoteBridge {
         ],
         sidebar: [{ id: "quota", title: t("Quota Commons"), description: t("Today's usage and personal limits") }],
         settings: [{ id: "credentials", title: t("Sign-in credentials"), description: t("Configure your Quota Commons sign-in credentials") }],
+        valid: true,
+        status: "active",
+        error: null,
+      },
+      {
+        id: "official.desktop-pet",
+        name: t("Desktop pet"),
+        version: "0.1.0",
+        description: t("A small floating desktop pet contributed by a plugin."),
+        source: "official",
+        dir: "/opt/acp-remote/plugins/official-desktop-pet",
+        apiVersion: 1,
+        permissions: [],
+        enabled: true,
+        panels: [],
+        sidebar: [],
+        pets: [{ id: "mochi", title: t("Mochi"), description: t("A demo desktop pet") }],
+        settings: [],
         valid: true,
         status: "active",
         error: null,
@@ -736,6 +785,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pickDirectory: async () => "/home/user/Projects/acp-remote",
+    pickFile: async () => "/home/user/Projects/acp-remote/README.md",
     openExternal: async () => ({ ok: true }),
     getUpdateState: async () => ({ ...updateState }),
     checkForUpdates: async () => {
@@ -813,6 +863,53 @@ export function createDemoBridge(): AcpRemoteBridge {
     replyPermission: reply,
     replyQuestion: reply,
     setOption: reply,
+    markConversationRead: async (conversationId) => {
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, unread: false } : conv,
+        ),
+        sharedConversations: snapshot.sharedConversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, unread: false } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    setConversationPinned: async (conversationId, pinned) => {
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, pinned } : conv,
+        ),
+        sharedConversations: snapshot.sharedConversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, pinned } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    continueConversation: async (conversationId, text) => {
+      const conv =
+        snapshot.conversations.find((item) => item.id === conversationId) ||
+        snapshot.sharedConversations.find((item) => item.id === conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((item) =>
+          item.id === conversationId
+            ? { ...item, status: "idle", statusText: null, error: null, interrupted: false }
+            : item,
+        ),
+        sharedConversations: snapshot.sharedConversations.map((item) =>
+          item.id === conversationId
+            ? { ...item, status: "idle", statusText: null, error: null, interrupted: false }
+            : item,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
     deleteConversation: reply,
     renameConversation: async (conversationId, title) => {
       const next = title.trim();
@@ -918,6 +1015,11 @@ export function createDemoBridge(): AcpRemoteBridge {
       emit();
       return { ok: true };
     },
+    setNetworkProxy: async (settings) => {
+      snapshot = { ...snapshot, networkProxy: { ...settings } };
+      emit();
+      return { ok: true, networkProxy: { ...settings } };
+    },
     setPluginEnabled: async (pluginId, enabled) => {
       snapshot = {
         ...snapshot,
@@ -931,6 +1033,11 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
+    importLocalPlugin: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
+    setPluginWatch: async () => ({ ok: false }),
+    detachLocalPlugin: async () => ({ ok: false }),
+    removePlugin: async () => ({ ok: false, error: t("Demo mode: plugin removal is unavailable") }),
+    getPluginLogs: async () => ({ ok: true, logs: [] }),
     renderPluginPanel: async (_pluginId, panelId) => {
       if (panelId === "api-keys") {
         const keysView: PluginPanelView = {
@@ -1224,6 +1331,28 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
     },
     pluginSidebarAction: async () => ({ ok: true }),
+    renderPluginPet: async (pluginId, petId) => {
+      if (pluginId === "official.desktop-pet" && petId === "mochi") {
+        return {
+          ok: true,
+          view: {
+            title: t("Mochi"),
+            emoji: "🐱",
+            speech:
+              demoPetPats > 0
+                ? t("Purr… {count} pats so far. Drag me anywhere!", { count: demoPetPats })
+                : t("Hi! I'm a demo desktop pet. Pat me or drag me around."),
+            accent: "#e7935b",
+            actions: [{ id: "pat", label: t("Pat") }],
+          },
+        };
+      }
+      return { ok: true, view: { title: t("Desktop pet"), emoji: "🐾" } };
+    },
+    pluginPetAction: async (pluginId, petId) => {
+      if (pluginId === "official.desktop-pet" && petId === "mochi") demoPetPats += 1;
+      return { ok: true };
+    },
     renderPluginConnections: async () => ({ ok: true, view: { items: [] } }),
     pluginConnectionAction: async () => ({ ok: true }),
     listPluginMarket: async () => {

@@ -310,7 +310,7 @@ export function NewConversationModal({
               className="btn primary"
               onClick={() => void pluginForm.submit()}
               disabled={!pluginForm.canSubmit || busy}
-              title={pluginForm.submitDisabledReason || undefined}
+              data-tooltip={pluginForm.submitDisabledReason || undefined}
             >
               {pluginForm.submitting ? <Spinner size={13} /> : <Sparkles size={13} />}
               {pluginForm.submitting ? t("Creating…") : pluginForm.submitLabel}
@@ -364,7 +364,7 @@ export function NewConversationModal({
         connection ? (
           <>
       <div className="field">
-        <div className="field-label">{t("Host (Server running Harness)")}</div>
+        <div data-guide="host" className="field-label">{t("Host (Server running Harness)")}</div>
         <Dropdown
           className="select"
           value={connection.profileId || ""}
@@ -384,7 +384,7 @@ export function NewConversationModal({
       </div>
 
       <div className="field">
-        <div className="field-label">{t("Harness Instance")}</div>
+        <div data-guide="harness" className="field-label">{t("Harness Instance")}</div>
         <div className="harness-pick">
           {harnesses.map((harness) => (
             <button
@@ -436,7 +436,7 @@ export function NewConversationModal({
                 type="button"
                 className={filesSide === "A" ? "active" : ""}
                 disabled={creating || (mountUnsupported && !supportsOnlyA)}
-                title={
+                data-tooltip={
                   mountUnsupported && !supportsOnlyA
                     ? t("{reason}, put the workspace on Server B.", {
                         reason: t(MOUNT_UNSUPPORTED_REASON),
@@ -471,7 +471,7 @@ export function NewConversationModal({
                 type="button"
                 className={envAllow === "A" ? "active" : ""}
                 disabled={creating || filesSide === "B" || !supportsOnlyA}
-                title={
+                data-tooltip={
                   !supportsOnlyA
                     ? t("This Harness cannot hide Server B's native tools")
                     : undefined
@@ -487,7 +487,7 @@ export function NewConversationModal({
                 type="button"
                 className={envAllow === "B" ? "active" : ""}
                 disabled={creating || (mountUnsupported && filesSide === "A")}
-                title={
+                data-tooltip={
                   mountUnsupported && filesSide === "A"
                     ? t(MOUNT_UNSUPPORTED_REASON)
                     : undefined
@@ -500,7 +500,7 @@ export function NewConversationModal({
                 type="button"
                 className={envAllow === "AB" ? "active" : ""}
                 disabled={creating || filesSide === "B" || mountUnsupported}
-                title={mountUnsupported ? t(MOUNT_UNSUPPORTED_REASON) : undefined}
+                data-tooltip={mountUnsupported ? t(MOUNT_UNSUPPORTED_REASON) : undefined}
                 onClick={() => setEnvAllow("AB")}
               >
                 {t("A and B")}
@@ -536,7 +536,7 @@ export function NewConversationModal({
       )}
 
       <div className="field">
-        <div className="field-label">
+        <div data-guide="directory" className="field-label">
           {local
             ? t("Workspace Directory")
             : filesSide === "A"
@@ -552,7 +552,7 @@ export function NewConversationModal({
                 </span>
                 <div className="workspace-info">
                   <div className="workspace-title">{baseName(workspace)}</div>
-                  <div className="workspace-path" title={workspace}>
+                  <div className="workspace-path" data-tooltip={workspace}>
                     {workspace}
                   </div>
                 </div>
@@ -650,6 +650,7 @@ export function NewConversationModal({
           onChange={pluginForm.changeValue}
           onReload={pluginForm.reload}
           onPickDirectory={onPickDirectory}
+          onPickFile={() => api.pickFile()}
         />
       ) : pluginSource ? (
         <PluginPanelView

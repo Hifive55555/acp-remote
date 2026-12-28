@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   systemLanguages: ipcRenderer.sendSync("app:systemLanguages"),
   getState: () => ipcRenderer.invoke("app:state"),
   setLocale: (locale) => ipcRenderer.invoke("app:setLocale", locale),
+  setNetworkProxy: (settings) => ipcRenderer.invoke("app:setNetworkProxy", settings),
   getDrafts: () => ipcRenderer.invoke("drafts:get"),
   saveDraft: (conversationId, shared, text) =>
     ipcRenderer.invoke("drafts:set", { conversationId, shared, text }),
@@ -13,6 +14,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   getConversationMessages: (conversationId, options) =>
     ipcRenderer.invoke("conversation:getMessages", conversationId, options),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
+  pickFile: () => ipcRenderer.invoke("app:pickFile"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
   getUpdateState: () => ipcRenderer.invoke("app:updateState"),
   checkForUpdates: () => ipcRenderer.invoke("app:updateCheck"),
@@ -34,6 +36,12 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("conversation:question", { conversationId, requestId, action, content }),
   setOption: (conversationId, configId, value) =>
     ipcRenderer.invoke("conversation:setOption", { conversationId, configId, value }),
+  markConversationRead: (conversationId) =>
+    ipcRenderer.invoke("conversation:markRead", conversationId),
+  setConversationPinned: (conversationId, pinned) =>
+    ipcRenderer.invoke("conversation:setPinned", { conversationId, pinned }),
+  continueConversation: (conversationId, text) =>
+    ipcRenderer.invoke("conversation:continue", { conversationId, text }),
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
   renameConversation: (conversationId, title) =>
     ipcRenderer.invoke("conversation:rename", { conversationId, title }),
@@ -48,6 +56,11 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPluginEnabled: (pluginId, enabled) =>
     ipcRenderer.invoke("plugin:setEnabled", { pluginId, enabled }),
   reloadPlugins: () => ipcRenderer.invoke("plugin:reload"),
+  importLocalPlugin: (kind) => ipcRenderer.invoke("plugin:importLocal", kind),
+  setPluginWatch: (pluginId, enabled) => ipcRenderer.invoke("plugin:setWatch", { pluginId, enabled }),
+  detachLocalPlugin: (pluginId) => ipcRenderer.invoke("plugin:detachLocal", { pluginId }),
+  removePlugin: (pluginId) => ipcRenderer.invoke("plugin:remove", { pluginId }),
+  getPluginLogs: (pluginId) => ipcRenderer.invoke("plugin:logs", { pluginId }),
   renderPluginPanel: (pluginId, panelId, input) =>
     ipcRenderer.invoke("plugin:panel", { pluginId, panelId, input }),
   pluginPanelAction: (pluginId, panelId, action, input) =>
@@ -60,6 +73,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("plugin:sidebar", { pluginId, sidebarId, input }),
   pluginSidebarAction: (pluginId, sidebarId, action, input) =>
     ipcRenderer.invoke("plugin:sidebarAction", { pluginId, sidebarId, action, input }),
+  renderPluginPet: (pluginId, petId, input) =>
+    ipcRenderer.invoke("plugin:pet", { pluginId, petId, input }),
+  pluginPetAction: (pluginId, petId, action, input) =>
+    ipcRenderer.invoke("plugin:petAction", { pluginId, petId, action, input }),
   renderPluginConnections: (pluginId, connectionId, input) =>
     ipcRenderer.invoke("plugin:connections", { pluginId, connectionId, input }),
   pluginConnectionAction: (pluginId, connectionId, action, input) =>
@@ -71,6 +88,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   listPluginMarket: () => ipcRenderer.invoke("plugin:marketList"),
   installPluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketInstall", { pluginId }),
   updatePluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketUpdate", { pluginId }),
+  peerGateway: (...args) => ipcRenderer.invoke("peer:gateway", ...args),
   scanPeers: () => ipcRenderer.invoke("peer:scan"),
   beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
   confirmPeerPair: (input) => ipcRenderer.invoke("peer:confirmPair", input),
@@ -84,6 +102,11 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPeerApprove: (peerId, approve) => ipcRenderer.invoke("peer:setApprove", { peerId, approve }),
   setPeerSettings: (patch) => ipcRenderer.invoke("peer:setSettings", patch),
   createSharedConversation: (input) => ipcRenderer.invoke("peer:createConversation", input),
+  onPluginPreview: (callback) => {
+    const listener = (_event, id) => callback(id);
+    ipcRenderer.on("plugin:preview", listener);
+    return () => ipcRenderer.removeListener("plugin:preview", listener);
+  },
   onState: (callback) => {
     const listener = (_event, snapshot) => callback(snapshot);
     ipcRenderer.on("state", listener);

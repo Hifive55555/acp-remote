@@ -3,7 +3,11 @@ import test from "node:test";
 import {
   addAttachments,
   attachmentIssue,
+  clearComposerAttachments,
   commandSuggestions,
+  composerAttachmentCacheKey,
+  loadComposerAttachments,
+  saveComposerAttachments,
   completionAt,
   nativeCommands,
   pathSuggestions,
@@ -89,4 +93,35 @@ test("composer: validate capability, encoding, names, count and total bytes befo
   await assert.rejects(addAttachments([], [large, text], {}), /256 KiB/);
   const image = new File([new Uint8Array(2 * 1024 * 1024)], "a.png");
   await assert.rejects(addAttachments([], [image, text], { image: true }), /2 MiB/);
+});
+
+test("composer: pending attachments are cached per conversation and scope", () => {
+  const image = { name: "shot.png", mimeType: "image/png", data: "AQID", size: 3 };
+  const note = { name: "notes.txt", mimeType: "text/plain", data: "aGk=", size: 2 };
+  clearComposerAttachments("cache-conv-a");
+  clearComposerAttachments("cache-conv-b");
+  clearComposerAttachments("cache-conv-a", true);
+
+  assert.deepEqual(loadComposerAttachments("cache-conv-a"), []);
+  saveComposerAttachments("cache-conv-a", false, [image]);
+  saveComposerAttachments("cache-conv-b", false, [note]);
+  saveComposerAttachments("cache-conv-a", true, [note]);
+
+  assert.equal(composerAttachmentCacheKey("cache-conv-a"), "local:cache-conv-a");
+  assert.equal(composerAttachmentCacheKey("cache-conv-a", true), "shared:cache-conv-a");
+  assert.deepEqual(loadComposerAttachments("cache-conv-a"), [image]);
+  assert.deepEqual(loadComposerAttachments("cache-conv-b"), [note]);
+  assert.deepEqual(loadComposerAttachments("cache-conv-a", true), [note]);
+
+  // Callers get a copy of the cached list, so edits cannot mutate the cache.
+  loadComposerAttachments("cache-conv-a").push(note);
+  assert.deepEqual(loadComposerAttachments("cache-conv-a"), [image]);
+
+  saveComposerAttachments("cache-conv-a", false, []);
+  assert.deepEqual(loadComposerAttachments("cache-conv-a"), []);
+  assert.deepEqual(loadComposerAttachments("cache-conv-b"), [note]);
+  clearComposerAttachments("cache-conv-b");
+  assert.deepEqual(loadComposerAttachments("cache-conv-b"), []);
+  clearComposerAttachments("cache-conv-a", true);
+  assert.deepEqual(loadComposerAttachments("cache-conv-a", true), []);
 });
