@@ -387,6 +387,7 @@ test("download page renders channels, tabs and signed verification details", asy
       `acp-remote-${version}-linux-x86_64.AppImage`,
       `acp-remote-${version}-linux-amd64.deb`,
     ];
+    if (tag.includes("-beta.")) names.push("ACP-Remote-Android.apk");
     for (const name of names) await writeFile(join(directory, name), name);
     const manifest = `version: ${version}\nreleaseDate: '2026-01-02T03:04:05.000Z'\n`;
     await writeFile(join(directory, "latest.yml"), manifest);
@@ -408,6 +409,8 @@ test("download page renders channels, tabs and signed verification details", asy
     beta: { tag_name: "v1.1.0-beta.1" },
   });
 
+  assert.match(index, /href="\/dl\/acp-remote\/beta\/ACP-Remote-Android\.apk"/);
+  assert.doesNotMatch(index, /href="\/dl\/acp-remote\/stable\/ACP-Remote-Android\.apk"/);
   assert.match(index, /data-channel-tabs/);
   assert.match(index, /data-channel-tab="stable"/);
   assert.match(index, /data-channel-tab="beta"/);

@@ -468,7 +468,7 @@ async function updateAptLinks(linksDir, releasesDir, channels, log) {
 
 const PAGE_TITLE = "下载 ACP Remote — 远程 Harness 工作台";
 const PAGE_DESCRIPTION =
-  "ACP Remote 是一个远程 Harness 工作台：通过 SSH 将桌面客户端连接到你的服务器，工作区文件留在本机，Harness 在远端运行。下载 Windows x64 与 Linux x64 安装包。";
+  "ACP Remote 是一个远程 Harness 工作台：通过 SSH 将桌面客户端连接到你的服务器，工作区文件留在本机，Harness 在远端运行。下载 Windows、Linux 与 Android 安装包。";
 
 const ICON_PATHS = {
   windows:
@@ -497,11 +497,20 @@ const ICON_PATHS = {
 };
 
 /**
- * Desktop artifacts we can describe on the download page. The release
+ * Release artifacts we can describe on the download page. The release
  * directory is the source of truth; extension matching keeps the page in step
  * with whatever the packaging jobs upload.
  */
 const DOWNLOAD_PLATFORMS = [
+  {
+    id: "android",
+    os: "android",
+    pattern: /\.apk$/i,
+    icon: "file",
+    title: "Android APK",
+    meta: "Android 8+ · ARM64 / x86_64",
+    description: "安装后可通过共享网关连接电脑上的会话。",
+  },
   {
     id: "windows",
     os: "windows",
@@ -2286,7 +2295,8 @@ const PAGE_SCRIPT = `
   var userAgent = navigator.userAgent || "";
   var os = "";
   if (/Windows NT/i.test(userAgent)) os = "windows";
-  else if (!/Android|iPhone|iPad|iPod|CrOS/i.test(userAgent) && /Linux|X11/i.test(userAgent)) os = "linux";
+  else if (/Android/i.test(userAgent)) os = "android";
+  else if (!/iPhone|iPad|iPod|CrOS/i.test(userAgent) && /Linux|X11/i.test(userAgent)) os = "linux";
   if (os) {
     Array.prototype.forEach.call(
       document.querySelectorAll('.platform-card[data-os="' + os + '"]'),
@@ -2618,7 +2628,7 @@ function renderDownloadSection(channelEntries, apt, anyWindows) {
       <div class="section-head-copy">
         <p class="eyebrow"><span class="eyebrow-dot"></span>DOWNLOAD</p>
         <h2>选择你的平台</h2>
-        <p class="section-desc">安装包由 GitHub Releases 镜像提供，覆盖 Windows x64 与 Linux x64。</p>
+        <p class="section-desc">安装包由 GitHub Releases 镜像提供，各平台的安装包以所选通道列出的文件为准。</p>
         ${hint}
       </div>
       ${tabsHtml}
