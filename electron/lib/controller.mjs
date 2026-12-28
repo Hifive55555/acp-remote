@@ -4411,7 +4411,9 @@ export class Controller extends EventEmitter {
     // A small scratch directory keeps title generation away from the user's
     // project files; Host creates it recursively when it does not exist.
     const home = typeof rt.info?.home === "string" ? rt.info.home.trim() : "";
-    const cwd = home ? join(home, ".acp-remote", "title-session") : conv.workspaceRemote || conv.workspaceLocal;
+    const cwd = home
+      ? join(home, ".acp-remote", "title-session")
+      : conv.workspaceRemote || conv.workspaceLocal;
     if (typeof cwd !== "string" || !cwd) {
       return { ok: false, error: t("Please select a workspace directory") };
     }
