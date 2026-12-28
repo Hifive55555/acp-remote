@@ -220,6 +220,7 @@ export function ConversationView({
   previewOpen,
   previewAvailable,
   onTogglePreview,
+  previewShortcut,
   onOpenAttachment,
   hasOlderMessages = false,
   onLoadOlder,
@@ -244,6 +245,7 @@ export function ConversationView({
   previewOpen: boolean;
   previewAvailable: boolean;
   onTogglePreview: () => void;
+  previewShortcut?: string;
   /** Open a sent message attachment in the right preview sidebar. */
   onOpenAttachment?: (attachment: MessageAttachment) => void;
   /** True when older messages exist before the loaded window. */
@@ -618,7 +620,9 @@ export function ConversationView({
               className="icon-btn preview-toggle-btn"
               data-tooltip={
                 previewAvailable
-                  ? t("Open file preview")
+                  ? previewShortcut
+                    ? `${t("Open file preview")} · ${previewShortcut}`
+                    : t("Open file preview")
                   : t("Window is too narrow to open the file preview")
               }
               aria-label={t("Open file preview")}

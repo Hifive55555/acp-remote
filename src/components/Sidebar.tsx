@@ -468,6 +468,7 @@ export function Sidebar({
   onSearch,
   searchFocusToken,
   pluginUpdateCount,
+  shortcutHints,
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
@@ -501,6 +502,11 @@ export function Sidebar({
   /** Incremented by the parent when the collapsed rail's search button is used. */
   searchFocusToken: number;
   pluginUpdateCount: number;
+  shortcutHints?: {
+    newConversation?: string;
+    search?: string;
+    settings?: string;
+  };
 }) {
   const android = api.platform === "android";
   const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
@@ -703,6 +709,8 @@ export function Sidebar({
   );
   const groups = [...localGroups, ...sharedGroups];
   const sharedOnly = localGroups.length === 0 && sharedGroups.length > 0;
+  const withShortcut = (label: string, shortcut?: string) =>
+    shortcut ? `${label} · ${shortcut}` : label;
 
   return (
     <aside
@@ -736,7 +744,7 @@ export function Sidebar({
             type="button"
             data-guide="new"
             className="icon-btn sidebar-rail-new"
-            data-tooltip={t("New conversation")}
+            data-tooltip={withShortcut(t("New conversation"), shortcutHints?.newConversation)}
             aria-label={t("New conversation")}
             disabled={(!android && onlineCount === 0) || busy}
             onClick={() => actions.newConversation()}
@@ -747,7 +755,7 @@ export function Sidebar({
             type="button"
             data-guide="search"
             className="icon-btn sidebar-rail-search"
-            data-tooltip={t("Search conversations")}
+            data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
             aria-label={t("Search conversations")}
             onClick={onSearch}
           >
@@ -759,15 +767,16 @@ export function Sidebar({
             type="button"
             data-guide="settings"
             className="icon-btn sidebar-rail-settings"
-            data-tooltip={
+            data-tooltip={withShortcut(
               pluginUpdateCount > 0
                 ? pluginUpdateCount === 1
                   ? t("Settings (1 plugin update available)")
                   : t("Settings ({count} plugin updates available)", {
                       count: pluginUpdateCount,
                     })
-                : t("Settings")
-            }
+                : t("Settings"),
+              shortcutHints?.settings,
+            )}
             aria-label={t("Settings")}
             onClick={() => actions.openSettings()}
           >
@@ -810,7 +819,7 @@ export function Sidebar({
               type="button"
               data-guide="search"
               className="icon-btn sidebar-search-btn"
-              data-tooltip={t("Search conversations")}
+              data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
               aria-label={t("Search conversations")}
               aria-expanded={searchOpen}
               aria-controls="sidebar-search-input"

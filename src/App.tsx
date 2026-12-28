@@ -53,6 +53,18 @@ import {
   collectThemePacks,
   resolveColorTheme,
 } from "./lib/themes";
+import {
+  SHORTCUT_DEFINITIONS,
+  comboFromEvent,
+  isEditableTarget,
+  isModifierShortcut,
+  loadShortcutOverrides,
+  resetShortcutOverride,
+  resolveBindings,
+  saveShortcutOverrides,
+  setShortcutOverride,
+  type ShortcutOverrides,
+} from "./lib/shortcuts";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
@@ -223,6 +235,26 @@ function AppContent({
     normalizeFontSize(readPreference(FONT_SIZE_STORAGE_KEY) ?? (android ? 14 : null)),
   );
   const [selectedId, setSelectedId] = useState<string | null>(() => readPreference("acp-remote-selected"));
+  const shortcutPlatform = api.platform || "linux";
+  const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() =>
+    loadShortcutOverrides(),
+  );
+  const shortcuts = useMemo(
+    () => resolveBindings(SHORTCUT_DEFINITIONS, shortcutOverrides, shortcutPlatform),
+    [shortcutOverrides, shortcutPlatform],
+  );
+  const shortcutHints = useMemo(
+    () => ({
+      newConversation: shortcuts.byId["conversation.new"]?.display || undefined,
+      search: shortcuts.byId["conversation.search"]?.display || undefined,
+      settings: shortcuts.byId["settings.open"]?.display || undefined,
+      preview: shortcuts.byId["view.togglePreview"]?.display || undefined,
+    }),
+    [shortcuts],
+  );
+  const shortcutsRef = useRef(shortcuts);
+  shortcutsRef.current = shortcuts;
+  const shortcutActionsRef = useRef<Record<string, () => void>>({});
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [preselectProfile, setPreselectProfile] = useState<string | null>(null);
   const [preselectHarness, setPreselectHarness] = useState<string | null>(null);
@@ -468,6 +500,10 @@ function AppContent({
     savePreference(FONT_FAMILY_STORAGE_KEY, fontFamily);
     savePreference(FONT_SIZE_STORAGE_KEY, String(fontSize));
   }, [fontFamily, fontSize]);
+
+  useEffect(() => {
+    saveShortcutOverrides(shortcutOverrides);
+  }, [shortcutOverrides]);
 
   useEffect(() => {
     localStorage.setItem("acp-remote-preview-open", previewOpen ? "1" : "0");
@@ -1127,6 +1163,91 @@ function AppContent({
     if (preview) openSettings("plugins", preview.id);
   }, [preview, openSettings]);
 
+  const setShortcutBinding = useCallback((actionId: string, binding: string | null) => {
+    setShortcutOverrides((current) =>
+      setShortcutOverride(SHORTCUT_DEFINITIONS, current, actionId, binding),
+    );
+  }, []);
+  const resetShortcutBinding = useCallback((actionId: string) => {
+    setShortcutOverrides((current) => resetShortcutOverride(current, actionId));
+  }, []);
+  const resetAllShortcutBindings = useCallback(() => setShortcutOverrides({}), []);
+
+  // Keep handlers fresh without re-attaching the global listener on every
+  // streaming snapshot.
+  shortcutActionsRef.current = {
+    "conversation.new": () => {
+      const onlineCount = snapshot.connections.filter((item) => item.status === "online").length;
+      if (onlineCount === 0 || busy) return;
+      openNewConversation(null, null, null);
+    },
+    "conversation.search": () => openSidebarSearch(),
+    "conversation.stop": () => {
+      if (!selected || selected.status !== "running" || selected.cancelling) return;
+      void api.cancelTurn(selected.id).then((result) => {
+        if (!result.ok) showToast(result.error || t("Failed to stop"), true);
+      });
+    },
+    "conversation.focusComposer": () => {
+      if (!selected) return;
+      const focusInput = () => {
+        const input = document.querySelector<HTMLTextAreaElement>(".composer textarea");
+        if (!input || input.disabled) return;
+        input.focus({ preventScroll: true });
+        input.scrollIntoView({ block: "nearest" });
+      };
+      if (layout.narrow && fullscreenSidebar) {
+        skipSidebarFocusRef.current = true;
+        setFullscreenSidebar(null);
+        requestAnimationFrame(focusInput);
+        return;
+      }
+      focusInput();
+    },
+    "view.toggleSidebar": () => toggleLeftSidebar(),
+    "view.togglePreview": () => {
+      if (!selected) return;
+      if (!layout.rightAvailable) {
+        showToast(t("The window is too narrow to open the file preview."), true);
+        return;
+      }
+      togglePreview();
+    },
+    "theme.toggle": () => setTheme((current) => (current === "dark" ? "light" : "dark")),
+    "settings.open": () => openSettings("appearance"),
+    "shortcuts.open": () => openSettings("shortcuts"),
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (
+        document.querySelector(
+          ".modal-overlay, .reply-image-overlay, .guide-card, .dropdown-menu, .conn-menu",
+        )
+      ) {
+        return;
+      }
+      const binding = comboFromEvent(event, shortcutPlatform);
+      if (!binding) return;
+      const resolved = shortcutsRef.current;
+      const actionId = resolved.byBinding[binding];
+      if (!actionId) return;
+      const shortcut = resolved.byId[actionId];
+      if (!shortcut || shortcut.conflicted || !shortcut.binding) return;
+      if (isEditableTarget(event.target)) {
+        if (shortcut.action.allowInEditable === false) return;
+        if (!isModifierShortcut(shortcut.binding)) return;
+      }
+      const handler = shortcutActionsRef.current[actionId];
+      if (!handler) return;
+      event.preventDefault();
+      handler();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shortcutPlatform]);
+
   if (!loaded) {
     return (
       <div style={{ height: "100%", display: "grid", placeItems: "center", color: "var(--muted-foreground)" }}>
@@ -1184,6 +1305,7 @@ function AppContent({
         onSearch={openSidebarSearch}
         searchFocusToken={sidebarSearchToken}
         pluginUpdateCount={pluginUpdateCount}
+        shortcutHints={shortcutHints}
       />
 
       <main className="main" id="main-content" tabIndex={-1} inert={activeSidebar !== null}>
@@ -1232,6 +1354,7 @@ function AppContent({
               previewOpen={layout.rightVisible}
               previewAvailable={layout.rightAvailable}
               onTogglePreview={togglePreview}
+              previewShortcut={shortcutHints.preview}
               onOpenAttachment={openAttachment}
             />
           ) : (
@@ -1315,6 +1438,11 @@ function AppContent({
             onSetFontFamily={setFontFamily}
             fontSize={fontSize}
             onSetFontSize={setFontSize}
+            shortcutPlatform={shortcutPlatform}
+            shortcuts={shortcuts}
+            onSetShortcut={setShortcutBinding}
+            onResetShortcut={resetShortcutBinding}
+            onResetAllShortcuts={resetAllShortcutBindings}
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
