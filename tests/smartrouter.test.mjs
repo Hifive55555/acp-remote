@@ -603,7 +603,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: true,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.6.0",
+    harnessLabel: "SmartRouter · 0.6.1",
     filesSide: "A",
     envAllow: "A",
     workspaceLocal: workspaceB,
@@ -982,7 +982,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.ok(plugin.settings.some((item) => item.id === "config"));
   assert.ok(plugin.sidebar.some((item) => item.id === "smartrouter"));
 
-  // SmartRouter 0.6.0 uses the form-mode New Conversation API introduced in
+  // SmartRouter 0.6.1 uses the form-mode New Conversation API introduced in
   // ACP Remote 0.1.0-beta.5, so older cores must treat the market entry as
   // incompatible and refuse to install it.
   for (const oldVersion of ["0.1.0-beta.1", "0.1.0-beta.2", "0.1.0-beta.3", "0.1.0-beta.4"]) {
@@ -1001,13 +1001,13 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.6.0`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.6.1`);
     assert.ok(
       String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.5"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.6.0`);
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.6.1`);
     assert.ok(String(rejected.error).includes(">=0.1.0-beta.5"));
   }
 });

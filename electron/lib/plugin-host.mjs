@@ -13,9 +13,20 @@ import {
   MAX_PLUGIN_THEME_PACKS,
   normalizeThemeContribution,
 } from "./theme-protocol.mjs";
-import { t } from "./i18n.mjs";
+import { setLocale as setHostI18nLocale, t } from "./i18n.mjs";
+import {
+  SUPPORTED_LOCALES,
+  formatLocalizedText,
+  localizedText,
+  matchLocale,
+} from "./locale.mjs";
 
 const protocolWrite = process.stdout.write.bind(process.stdout);
+
+// The parent restarts this process when the interface locale changes. The
+// locale is also accepted in the init message so plugins get the same value
+// through ctx.locale even if they were started outside Electron.
+let hostLocale = matchLocale(process.env.ACP_REMOTE_LOCALE) || "en";
 
 function send(message) {
   try {
@@ -352,8 +363,26 @@ function makeContext(state) {
       store.delete(contributionId);
     };
   };
+  const locale = Object.freeze({
+    get current() {
+      return hostLocale;
+    },
+    supported: SUPPORTED_LOCALES,
+    /**
+     * Resolve plugin-authored text for the active interface language.
+     * Accepts a plain string or a map such as `{ en: "Details", "zh-CN": "详情" }`,
+     * optionally with `{name}` placeholders and a variables object.
+     */
+    text(value, vars) {
+      return formatLocalizedText(localizedText(value, hostLocale), vars);
+    },
+    t(value, vars) {
+      return formatLocalizedText(localizedText(value, hostLocale), vars);
+    },
+  });
   return Object.freeze({
     plugin: meta,
+    locale,
     logger,
     on(event, handler) {
       if (typeof event !== "string" || !PLUGIN_EVENTS.includes(event)) {
@@ -508,6 +537,11 @@ async function loadPlugin(entry) {
 }
 
 async function handleInit(msg) {
+  const requestedLocale = matchLocale(msg.locale);
+  if (requestedLocale) {
+    hostLocale = requestedLocale;
+    setHostI18nLocale(requestedLocale);
+  }
   const results = [];
   const entries = Array.isArray(msg.plugins) ? msg.plugins : [];
   for (const entry of entries) {

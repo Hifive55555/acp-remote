@@ -37,7 +37,7 @@ const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 const OFFICIAL_HARNESS_PLUGINS = [
   {
     id: "official.harness-codex",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "codex",
       kind: "codex",
@@ -51,7 +51,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-claude",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "claude",
       kind: "claude",
@@ -65,7 +65,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-antigravity",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "antigravity",
       kind: "antigravity",
@@ -79,7 +79,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-gemini",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "gemini",
       kind: "gemini",
@@ -93,7 +93,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-qwen",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "qwen",
       kind: "qwen",
@@ -107,7 +107,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kimi",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "kimi",
       kind: "kimi",
@@ -121,7 +121,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-opencode",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "opencode",
       kind: "opencode",
@@ -135,7 +135,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cursor",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "cursor",
       kind: "cursor",
@@ -149,7 +149,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-copilot",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "copilot",
       kind: "copilot",
@@ -163,7 +163,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kiro",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "kiro",
       kind: "kiro",
@@ -177,7 +177,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-goose",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "goose",
       kind: "goose",
@@ -191,7 +191,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cline",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "cline",
       kind: "cline",
@@ -205,7 +205,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-auggie",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "auggie",
       kind: "auggie",
@@ -220,7 +220,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-mistral-vibe",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "mistral-vibe",
       kind: "mistral-vibe",
@@ -234,7 +234,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-factory-droid",
-    version: "0.2.0",
+    version: "0.2.1",
     harness: {
       id: "factory-droid",
       kind: "factory-droid",
@@ -252,7 +252,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "dsh",
       kind: "dsh",

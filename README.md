@@ -98,7 +98,7 @@ AppImage 另有分离签名 `*.AppImage.asc`；APT 仓库的 `InRelease` / `Rele
 
 ### 界面语言
 
-界面语言在启动时跟随系统：系统语言为中文时显示简体中文，其他语言、缺少语言信息或无法匹配时显示英文。可用环境变量 `ACP_REMOTE_LOCALE=zh-CN` 或 `ACP_REMOTE_LOCALE=en` 临时覆盖。界面文案、主进程错误与远程 Host 提示都按同一语言输出，详见 [docs/i18n.md](docs/i18n.md)。
+界面语言默认跟随系统：系统语言为中文时显示简体中文，其他语言、缺少语言信息或无法匹配时显示英文；也可以在「设置 → 语言」中切换。可用环境变量 `ACP_REMOTE_LOCALE=zh-CN` 或 `ACP_REMOTE_LOCALE=en` 临时覆盖。界面文案、主进程错误与远程 Host 提示都按同一语言输出；插件清单、插件市场索引和插件通过 `ctx.locale` 提供的界面文案也会跟随语言，未提供翻译时回退插件自己的默认文案。详见 [docs/i18n.md](docs/i18n.md)。
 
 ### 从源码运行
 
@@ -296,7 +296,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 - **Codex ACP**（`@agentclientprotocol/codex-acp` ≥ 2.17）：把 app-server 的 `request_user_input` 映射为 ACP form elicitation（`oneOf` 选项 + 备注字段），客户端声明 `clientCapabilities.elicitation.form` 后才会提问。
 - **Claude Agent ACP**（`@agentclientprotocol/claude-agent-acp` ≥ 0.119）：把 `AskUserQuestion`、MCP 表单 elicitation 与拒绝回退确认映射为 ACP form elicitation；未声明 form 能力时会禁用 `AskUserQuestion`。
-- **SmartRouter**（`official.smartrouter` 0.6.0 适配器）：把 SmartRouter 的 `AskUserQuestion` 转成 ACP form elicitation（单选用 `oneOf`，多选用 `array` + `items.anyOf`），回答写回 `chat.permission-response` 的 `updatedInput.answers`；跳过/取消对应 `decline`/`cancel`，客户端没有表单能力时降级为普通审批卡片。SmartRouter 的 `ExitPlanMode` 显示为「计划，等你确认」审批卡片（批准并执行 / 继续修改计划），`TodoWrite` 显示为任务计划而不是普通工具卡。
+- **SmartRouter**（`official.smartrouter` 0.6.1 适配器）：把 SmartRouter 的 `AskUserQuestion` 转成 ACP form elicitation（单选用 `oneOf`，多选用 `array` + `items.anyOf`），回答写回 `chat.permission-response` 的 `updatedInput.answers`；跳过/取消对应 `decline`/`cancel`，客户端没有表单能力时降级为普通审批卡片。SmartRouter 的 `ExitPlanMode` 显示为「计划，等你确认」审批卡片（批准并执行 / 继续修改计划），`TodoWrite` 显示为任务计划而不是普通工具卡。
 - **DSH**（`dsh --profile acp`，0.3.0-rc.4）：该配置目前不发送 ACP elicitation，也不把 `ask_user_question` 暴露给模型（只有 `session/request_permission` 审批），所以暂时看不到 DSH 的选择题卡片；需要等 DSH ACP 侧支持 elicitation 或在 DSH 组合里挂载相应的答题插件。
 - **其它插件 Harness**：只要在 `initialize` 中按 ACP schema 发 form elicitation，且客户端声明了 `elicitation.form`，就会显示卡片。`url` 模式的 elicitation 暂不支持，Host 会回 `-32602` 让 Harness 降级。
 
@@ -343,9 +343,9 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 - 16 个官方 Harness 插件提供 DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe 和 Factory Droid。可在「Harness 设置」中查看安装引导并按 Host 配置启动参数。
 - 过年主题色与 SmartRouter 主题可随浅色/深色模式切换。
-- 会话自动标题、额度公社与 SmartRouter 接入。SmartRouter 0.6.0 需要 Beta.5 或更高版本，可在「新对话」表单选择项目。Linux 工作区远程控制需在项目设置中单独授权，授权范围覆盖该 Key 的所有会话。
+- 会话自动标题、额度公社与 SmartRouter 接入。SmartRouter 0.6.1 需要 Beta.5 或更高版本，可在「新对话」表单选择项目。Linux 工作区远程控制需在项目设置中单独授权，授权范围覆盖该 Key 的所有会话。
 
-可信本地插件在独立扩展宿主运行，支持声明式设置页、插件面板、侧栏、密钥存储、Harness 与 ACP 适配器包同步及主题注册（`ctx.themes.register`）。连接方式插件化尚未实现。详见 [插件系统](docs/plugins.md) 与 [SmartRouter](docs/smartrouter.md)。
+可信本地插件在独立扩展宿主运行，支持声明式设置页、插件面板、侧栏、密钥存储、Harness 与 ACP 适配器包同步、主题注册（`ctx.themes.register`）与多语言文案（清单 `locales`、`ctx.locale`）。连接方式插件化尚未实现。详见 [插件系统](docs/plugins.md) 与 [SmartRouter](docs/smartrouter.md)。
 
 ## 文件
 
@@ -396,7 +396,7 @@ pnpm test
 - `tests/harness-install-host.test.mjs`：直接启动 Host 子进程验证 `harness.install` 参数校验、假 npm 安装到 `~/.acp-remote/harness-tools/`、托管 PATH 前插、版本探测、失败输出截断/脱敏与新建目录清理。
 - `tests/harness-market.test.mjs`：官方 Harness 插件（`official.harness-*`，见 [docs/plugins.md](docs/plugins.md) §4.11）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。
 - `tests/themes.test.mjs`：主题插件支持——主题贡献校验、渲染层主题包收集与浅色/深色变体选择、token 白名单、根元素 CSS 变量写入与清除；`tests/plugins.test.mjs` 验证主题贡献进入插件列表、无效主题数据使插件加载失败。
-- `tests/smartrouter.test.mjs`：SmartRouter 插件端到端——连接栏/多 Key 切换、会话镜像与新建、模型/思考强度等会话选项、额度面板与刷新、旧版本从「新对话」创建的会话按原生会话 ID 收编并保留工作区/标题、删除关联会话后归档网关会话且不再复活，以及从构建市场安装（0.6.0）。`tests/smartrouter-plugin-extra.test.mjs` 覆盖 0.6.0 插件功能：选中会话 `selectedHarness` 下的侧栏卡片/额度面板/项目设置目标、标题栏 `headerActions`、`new-session` 表单来源（选连接/对话类型/项目、创建项目并开会话、统一底部提交）、`projects` 设置页绑定本机文件夹（Linux 写 `linux-folders.json`、Windows 路径写网关）、重命名回写、回合结束后自动同步历史、移除连接、`TodoWrite`/`text.compact`/附件名历史导入。`tests/smartrouter-adapter-extra.test.mjs` 覆盖适配器能力：`AskUserQuestion` → 提问表单、`ExitPlanMode` 计划审批、普通 permission 带 `updatedInput`、`TodoWrite` → 任务计划、`usage_update`、`availableCommands`、附件上传与首次派发/重连的回合结束判定；SmartRouter Harness 由插件贡献，不再写 `~/.acp-remote/harnesses.json`。
+- `tests/smartrouter.test.mjs`：SmartRouter 插件端到端——连接栏/多 Key 切换、会话镜像与新建、模型/思考强度等会话选项、额度面板与刷新、旧版本从「新对话」创建的会话按原生会话 ID 收编并保留工作区/标题、删除关联会话后归档网关会话且不再复活，以及从构建市场安装（0.6.1）。`tests/smartrouter-plugin-extra.test.mjs` 覆盖 0.6.1 插件功能：选中会话 `selectedHarness` 下的侧栏卡片/额度面板/项目设置目标、标题栏 `headerActions`、`new-session` 表单来源（选连接/对话类型/项目、创建项目并开会话、统一底部提交）、`projects` 设置页绑定本机文件夹（Linux 写 `linux-folders.json`、Windows 路径写网关）、重命名回写、回合结束后自动同步历史、移除连接、`TodoWrite`/`text.compact`/附件名历史导入。`tests/smartrouter-adapter-extra.test.mjs` 覆盖适配器能力：`AskUserQuestion` → 提问表单、`ExitPlanMode` 计划审批、普通 permission 带 `updatedInput`、`TodoWrite` → 任务计划、`usage_update`、`availableCommands`、附件上传与首次派发/重连的回合结束判定；SmartRouter Harness 由插件贡献，不再写 `~/.acp-remote/harnesses.json`。
 - `tests/plugin-sidebar-refresh.test.mjs`：插件侧栏卡片刷新逻辑——会话运行状态识别（`starting`/`running`）、回合结束时触发刷新、流式期间不重复触发与空输入安全。
 
 对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟两台对称的电脑，覆盖双工自动连接/同步、按方向只读与审批、按方向断开/重连与取消配对）：
@@ -448,7 +448,7 @@ node --test tests/harness-market.test.mjs
 - **服务器 B**：仍需是 Linux（Node.js >= 18）；不支持 Windows 服务器 B。Android/Web 客户端、Rust 重写 Host 不在本期。
 - 同一时刻只保持一个服务器连接（局域网对等协同的每个方向连接都独立于这条服务器连接，见 [docs/peer-collaboration.md](docs/peer-collaboration.md)）。
 - **局域网对等协同（MVP，对称双工）**：只支持同一局域网直连，没有公网中继/多主机 fabric/移交/离线队列/文件同步/按工作区授权；哪一侧切服务器、退出或断网，该侧被访问的共享就断，另一方向不受影响；审批与回答提问默认由被访问本机确认；双方都监听才双工，且两台都要放行入站端口；手动“断开”仅暂停该方向自动回连、不是撤销；真机记录见 [docs/peer-collaboration.md](docs/peer-collaboration.md) §10.4——旧单向时期的 Windows 同机双实例、Linux↔Windows 跨机与 Windows 真实 DSH 跨机共享，以及双工版本 Linux↔Windows 真机双向自动连接/同步、按方向只读/审批/断开/重连、取消配对、重启重连与旧记录迁移；两台物理 Windows 机器之间的完整流程、真实 DSH 下的工具审批卡片、Codex、睡眠/切网重连、旧/新版本混用待实测。
-- **提问卡片**：只支持 ACP `elicitation/create` 的 `form` 模式（不支持 `url` 模式、定时/后台提问或 DSH 的 `ask_user_question`）；Codex ACP 与 Claude Agent ACP 需要客户端声明 form 能力后才会启用；SmartRouter 会话由适配器 0.6.0 把 `AskUserQuestion` 转成 form 提问；真实 Codex / Claude 账号下的提问链路尚未在真机验证。
+- **提问卡片**：只支持 ACP `elicitation/create` 的 `form` 模式（不支持 `url` 模式、定时/后台提问或 DSH 的 `ask_user_question`）；Codex ACP 与 Claude Agent ACP 需要客户端声明 form 能力后才会启用；SmartRouter 会话由适配器 0.6.1 把 `AskUserQuestion` 转成 form 提问；真实 Codex / Claude 账号下的提问链路尚未在真机验证。
 - 不支持 SSH 密码认证；只支持密钥或 `ssh-agent`（`BatchMode=yes`）。
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。

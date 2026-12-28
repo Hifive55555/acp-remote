@@ -150,7 +150,12 @@ export default function App() {
 }
 
 function AppContent({ api, demo }: { api: AcpRemoteBridge; demo: boolean }) {
-  useLocale();
+  const locale = useLocale();
+  // Keep the main process, plugin host, and existing menus on the same
+  // language as the renderer (the preference is stored in localStorage).
+  useEffect(() => {
+    void api.setLocale(locale).catch(() => {});
+  }, [api, locale]);
   const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY_SNAPSHOT);
   const [loaded, setLoaded] = useState(false);
   const [messageCache, setMessageCache] = useState<MessageCache>(emptyMessageCache);

@@ -1,6 +1,7 @@
 // Translations for controller.mjs. Keys are the English source strings.
 export default {
   Ready: "就绪",
+  "Unsupported interface language": "不支持的界面语言",
   "\n… (content too long and was truncated; original length {length} characters)":
     "\n…（内容过长已截断，原文 {length} 字符）",
   "Invalid history paging parameters": "无效的历史分页参数",

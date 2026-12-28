@@ -2,7 +2,7 @@
 
 > 状态：实验性实现，针对 SmartRouter 2.5.0 网关的 `cf2.` Key、REST `/v1/*` 与 WebSocket `/v1/ws` 协议。
 > 插件源码在独立仓库 `acp-remote-extensions` 的 `plugins/official-smartrouter/`，通过 `extension.hi55555.cn` 插件市场分发。
-> SmartRouter 0.6.0 要求 ACP Remote `>=0.1.0-beta.5`：表单型“新对话”来源 `ctx.newConversations.registerForm` 以及它与 Host 共用的表单壳/底部主操作依赖该版本；Harness 的 `creatable: false` 元数据与侧栏标题栏 `settings` 图标自 `0.1.0-beta.4` 起可用；更早的内核会在插件市场中把该插件标记为不兼容并拒绝安装/加载。
+> SmartRouter 0.6.1 要求 ACP Remote `>=0.1.0-beta.5`：表单型“新对话”来源 `ctx.newConversations.registerForm` 以及它与 Host 共用的表单壳/底部主操作依赖该版本；Harness 的 `creatable: false` 元数据与侧栏标题栏 `settings` 图标自 `0.1.0-beta.4` 起可用；更早的内核会在插件市场中把该插件标记为不兼容并拒绝安装/加载。
 > 0.4.0 起 SmartRouter Harness 不再出现在通用“新对话”的 Harness 列表；0.5.0 起创建会话由统一“新对话”弹窗的 SmartRouter 表单来源完成，并与 Host 共用底部主操作。侧栏卡片底部的「新建会话」「配置」按钮已移除，配置移到标题栏齿轮。0.6.0 起可在 Linux 上为已绑定的工作区单独开启远程控制。
 > 另见主题插件 `official.theme-smartrouter`：它参考 SmartRouter 客户端的暖色、低对比配色（浅色 `#faf9f5` / `#c96442`，深色 `#262624` / `#d97757`），在 ACP Remote「设置 → 外观 → 配色主题」中选择，并按浅色/深色模式自动切换。
 
@@ -26,11 +26,11 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 
 | 文件 | 作用 |
 | --- | --- |
-| `acp-remote-extensions/plugins/official-smartrouter/plugin.json` | 插件清单（id `official.smartrouter`，API v1，版本 0.6.0，要求 ACP Remote `>=0.1.0-beta.5`） |
+| `acp-remote-extensions/plugins/official-smartrouter/plugin.json` | 插件清单（id `official.smartrouter`，API v1，版本 0.6.1，要求 ACP Remote `>=0.1.0-beta.5`） |
 | `acp-remote-extensions/plugins/official-smartrouter/index.mjs` | 插件入口：设置页（连接、项目）、连接栏、侧栏（卡片 + 标题栏）、额度面板、统一“新对话”来源、连接与密钥管理、Harness 贡献、会话同步、重命名与回合事件回写 |
 | `acp-remote-extensions/plugins/official-smartrouter/client.mjs` | 网关客户端：`cf2.` Key 解析、REST（项目/文件夹/会话/消息/额度/资产上传）、WebSocket 重连与订阅补发 |
 | `acp-remote-extensions/plugins/official-smartrouter/adapter.mjs` | ACP 适配器：stdio JSON-RPC 与 SmartRouter REST/WS 的双向翻译（提问/计划审批/任务计划/用量/命令/附件/历史转换） |
-| `acp-remote-extensions/public/packages/official.smartrouter-0.6.0.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
+| `acp-remote-extensions/public/packages/official.smartrouter-0.6.1.tar.gz` | 插件市场分发包（由 `node scripts/build.mjs` 生成） |
 | `~/.config/SmartRouter Client/linux-folders.json` | SmartRouter Linux 客户端保存的“项目 → 本机文件夹”绑定；插件读取它决定工作区，也会在「项目」设置页把本机 POSIX 目录的绑定写入该文件（可用 `ACP_SMARTROUTER_CLIENT_DIR` 指定数据目录） |
 | `~/.acp-remote/workspaces/SmartRouter/<服务器名>/<项目名>/` | 项目未绑定可用本机文件夹时的回退关联会话工作区（由插件通过 `ctx.conversations.sync` 指定） |
 | Host 的 `~/.acp-remote/plugin-harnesses/` | 插件通过 `ctx.harnesses.register` 贡献的适配器文件（由 ACP Remote 内核同步） |
@@ -106,7 +106,7 @@ ACP Remote 的关联会话工作区按以下顺序解析：
 
 ## 使用
 
-1. 在 ACP Remote 的「设置 → 插件 → 插件市场」安装或更新 **SmartRouter**（0.6.0；需要 ACP Remote `>=0.1.0-beta.5`）。
+1. 在 ACP Remote 的「设置 → 插件 → 插件市场」安装或更新 **SmartRouter**（0.6.1；需要 ACP Remote `>=0.1.0-beta.5`）。
 2. 在「设置 → 插件 → SmartRouter → 设置」或侧栏 SmartRouter 卡片标题栏的齿轮中粘贴 `cf2.` Key 并保存；需要多个 SmartRouter 服务器时继续粘贴另一把 Key。设置页会列出已保存的连接，可切换、移除连接（移除会删除该连接的 Key 与 Harness，已有会话在重新添加同一 Key 前不可继续）。
 3. 左侧服务器连接栏出现 SmartRouter 香蕉黄图标；点击图标切换到对应 SmartRouter 服务器，工作区随连接切换。选中某个 SmartRouter 会话后，侧栏卡片额度、标题栏「额度详情」与「项目」设置页会跟随该会话所属连接；没有选中 SmartRouter 会话时跟随连接栏当前连接。
 4. 会话自动出现在其 SmartRouter 项目绑定的本机工作区下（未绑定时在 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`）；点击会话进入并同步历史。
@@ -200,16 +200,16 @@ node --test --test-concurrency=1 tests/plugin-sidebar-refresh.test.mjs
 
 覆盖：
 
-- **`tests/smartrouter.test.mjs`**（插件与适配器端到端，`tests/smartrouter-fake.mjs` 模拟网关）：`cf2.` Key 解析、ACP 会话与流式/工具/权限/取消、插件只凭 Key 保存配置（设置页）、会话同步与历史导入、按 SmartRouter 项目绑定解析本机工作区（网关 `localFolder` + Linux `linux-folders.json` + 回退路径）、旧版本创建的会话被收编并保留工作区/标题、旧重复镜像清理、删除关联会话后归档 SmartRouter 会话且同步不会重新导入、会话模型/思考强度/权限模式选项在 `chat.send` 中生效、多个 SmartRouter 连接保存与连接栏切换（同一时间一个 active）、额度面板只显示额度与香蕉黄主题、从已构建插件市场安装（0.6.0）、旧内核（`0.1.0-beta.1`/`0.1.0-beta.2`/`0.1.0-beta.3`/`0.1.0-beta.4`）拒绝安装 0.6.0。侧栏断言已更新为标题栏 `headerActions` 与无底部按钮；通用 `createConversation` 拒绝 `creatable: false` 的 SmartRouter Harness。
-- **`tests/smartrouter-plugin-extra.test.mjs`**（插件 0.6.0 功能，端到端）：多连接下 `selectedHarness` 切换侧栏卡片/额度面板/项目设置目标、标题栏 `headerActions`（额度详情 + 配置齿轮）、`new-session` 表单来源选连接/对话类型/项目、创建项目并开会话、统一底部提交、侧栏无直接创建动作、`projects` 设置页 `set-folder`（本机 POSIX 写入 `linux-folders.json` 并更新会话工作区；Windows 路径调用网关 `PUT /v1/projects/:id/folder`）、重命名回写 `PUT /v1/sessions/:id`、`turn.completed` 后自动触发历史同步、移除连接（Key/secret/Harness/active 回退/删除标记清理）、`TodoWrite`/`text.compact`/附件名历史导入、`ACP_SMARTROUTER_CLIENT_DIR` 下写入 Linux 文件夹绑定。
+- **`tests/smartrouter.test.mjs`**（插件与适配器端到端，`tests/smartrouter-fake.mjs` 模拟网关）：`cf2.` Key 解析、ACP 会话与流式/工具/权限/取消、插件只凭 Key 保存配置（设置页）、会话同步与历史导入、按 SmartRouter 项目绑定解析本机工作区（网关 `localFolder` + Linux `linux-folders.json` + 回退路径）、旧版本创建的会话被收编并保留工作区/标题、旧重复镜像清理、删除关联会话后归档 SmartRouter 会话且同步不会重新导入、会话模型/思考强度/权限模式选项在 `chat.send` 中生效、多个 SmartRouter 连接保存与连接栏切换（同一时间一个 active）、额度面板只显示额度与香蕉黄主题、从已构建插件市场安装（0.6.1）、旧内核（`0.1.0-beta.1`/`0.1.0-beta.2`/`0.1.0-beta.3`/`0.1.0-beta.4`）拒绝安装 0.6.1。侧栏断言已更新为标题栏 `headerActions` 与无底部按钮；通用 `createConversation` 拒绝 `creatable: false` 的 SmartRouter Harness。
+- **`tests/smartrouter-plugin-extra.test.mjs`**（插件 0.6.1 功能，端到端）：多连接下 `selectedHarness` 切换侧栏卡片/额度面板/项目设置目标、标题栏 `headerActions`（额度详情 + 配置齿轮）、`new-session` 表单来源选连接/对话类型/项目、创建项目并开会话、统一底部提交、侧栏无直接创建动作、`projects` 设置页 `set-folder`（本机 POSIX 写入 `linux-folders.json` 并更新会话工作区；Windows 路径调用网关 `PUT /v1/projects/:id/folder`）、重命名回写 `PUT /v1/sessions/:id`、`turn.completed` 后自动触发历史同步、移除连接（Key/secret/Harness/active 回退/删除标记清理）、`TodoWrite`/`text.compact`/附件名历史导入、`ACP_SMARTROUTER_CLIENT_DIR` 下写入 Linux 文件夹绑定。
 - **`tests/smartrouter-adapter-extra.test.mjs`**（适配器 0.3.6 能力）：`AskUserQuestion` → `elicitation/create` 表单（提交写回 `updatedInput.answers`、跳过 `decline`、取消 `cancel`、无表单能力降级为 permission 请求）、`ExitPlanMode` 计划审批卡片与拒绝提示、普通 permission 允许时带 `updatedInput`、`TodoWrite` 实时与历史转 `plan`、`usage_update`（含读取失败/超时不影响回合结束）、`availableCommands`（Claude/Antigravity 的 `/compact`、Codex 为空）、附件经 `POST /v1/assets` 上传进入 `options.images`/`options.files`、首次派发后迟到空闲快照与真实重连后的回合结束判定。
 - **`tests/plugin-sidebar-refresh.test.mjs`**（应用侧渲染层）：`running`/`starting` 状态识别、会话从运行中转出触发刷新检测、`starting → running` 不算结束、无结束不触发、流式期间不重复触发、空/畸形输入安全。面板表单提交返回 `conversationId` 时打开对应会话由 `PluginPanelView` 实现，随集成验证（该测试不覆盖 React 组件）。
 
-测试从 `ACP_REMOTE_SMARTROUTER_PLUGIN_DIR` 或同级 `acp-remote-extensions-smartrouter` 目录解析插件源码；找不到时相关用例跳过。插件 0.3.4 起不再包含旧版 ACP Remote 内核的兼容逻辑，0.6.0 要求 ACP Remote `>=0.1.0-beta.5`；更早内核会在插件市场中标记为不兼容并拒绝安装。
+测试从 `ACP_REMOTE_SMARTROUTER_PLUGIN_DIR` 或同级 `acp-remote-extensions-smartrouter` 目录解析插件源码；找不到时相关用例跳过。插件 0.3.4 起不再包含旧版 ACP Remote 内核的兼容逻辑，0.6.1 要求 ACP Remote `>=0.1.0-beta.5`；更早内核会在插件市场中标记为不兼容并拒绝安装。
 
 真实 SmartRouter 验收建议：
 
-1. 安装 SmartRouter 0.6.0，在「设置 → 插件 → SmartRouter → 设置」（或侧栏标题栏齿轮）粘贴 Key 保存；观察连接栏出现香蕉黄 SmartRouter 图标，侧栏工作区出现该服务器的会话与工作区目录。
+1. 安装 SmartRouter 0.6.1，在「设置 → 插件 → SmartRouter → 设置」（或侧栏标题栏齿轮）粘贴 Key 保存；观察连接栏出现香蕉黄 SmartRouter 图标，侧栏工作区出现该服务器的会话与工作区目录。
 2. 打开「设置 → 插件 → SmartRouter → 项目」：选择项目，填入一个本机 POSIX 绝对目录并提交，确认 `linux-folders.json` 写入该绑定、侧栏关联会话移动到该目录下；再填入 Windows 绝对路径（如 `C:\work\proj`）提交，确认网关项目 `localFolder` 更新（可在 SmartRouter 桌面端看到），再改回本机目录。
 3. 如果保存了多个 Key，点击连接栏图标切换到另一把 Key，确认工作区、侧栏额度和额度面板切换到对应服务器；再点击另一个连接下的 SmartRouter 会话，确认侧栏卡片额度与标题栏「额度详情」跟随该选中会话的连接。
 4. 点击 ACP Remote 的「新对话」，在“创建方式”中切换到 SmartRouter：确认为与 Host 共用的表单壳和底部按钮；连接（多连接时）、对话类型（未就绪项带原因）、项目以表单字段呈现。选择项目后点击「开始对话」并确认客户端打开新会话；选择「新建项目」后在同一表单填写名称，并通过目录选择器选择可选本机文件夹，提交后确认项目创建并直接打开新会话，且会话出现在对应工作区。确认侧栏标题栏信息图标能打开额度详情、齿轮能打开设置页，卡片底部没有按钮；通用 Harness 选择器里没有 SmartRouter。

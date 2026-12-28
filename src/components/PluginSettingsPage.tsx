@@ -12,7 +12,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
-import { getLocale, t } from "../lib/i18n";
+import { getLocale, t, useLocale } from "../lib/i18n";
 import { availablePluginUpdates, organizePluginMarket } from "../lib/plugin-market";
 import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
@@ -55,6 +55,7 @@ export function PluginSettingsPage({
   onPluginUpdateCountChange: (count: number) => void;
 }) {
   const plugins = snapshot.plugins ?? [];
+  const locale = useLocale();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,9 +120,10 @@ export function PluginSettingsPage({
 
   useEffect(() => {
     void refreshMarket();
-    // Load the catalog once when the settings page mounts.
+    // Load the catalog when the page mounts and refetch localized metadata
+    // when the interface language changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     setSelectedSettingId(null);
