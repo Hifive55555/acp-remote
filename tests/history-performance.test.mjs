@@ -162,3 +162,61 @@ test("cancelled replies stay ahead of the stop notice after reopening", async t 
   await c.runTurn(x.id, "t", Promise.resolve({ stopReason: "cancelled" }), c.state.profiles[0], {});
   assert.deepEqual(readConversationLog(c.conversationLogPath(x.id)).map(m => m.role), ["user", "assistant", "system"]);
 });
+
+test("same-length external replacement followed by append cannot revive stale offsets", t => {
+  const c = fixture(t, [conv("x")]);
+  const x = c.findConversation("x");
+  const path = c.conversationLogPath("x");
+  c.writeConversationLog(x, [msg("old")]);
+  const page = () => c.history.readPage("x", 2);
+  assert.equal(page().messages[0].id, "old");
+  const cached = c.history.index.last;
+  assert.ok(cached);
+  page();
+  assert.equal(c.history.index.last, cached);
+  writeFileSync(path + ".replacement", serializeConversationLog("x", [msg("new")]));
+  renameSync(path + ".replacement", path);
+  c.pushSystemMessage(x, "next");
+  assert.equal(page().messages[0].id, "new");
+  assert.equal(page().messages[1].text, "next");
+  c.history.remove("x");
+  assert.equal(c.history.index.last, null);
+  assert.throws(() => readFileSync(path + ".idx"), { code: "ENOENT" });
+});
+
+test("peer streaming publishes the running transition once", t => {
+  const c = fixture(t);
+  const id = "peer:peer-1:conv-1";
+  c.sharedConversations.set(id, { id, status: "idle", messages: [{ id: "m", role: "assistant", blocks: [] }] });
+  let states = 0;
+  c.emitState = () => states++;
+  for (const text of ["hello", " there"]) {
+    c.onPeerEvent({
+      peerId: "peer-1", method: "session.event",
+      params: { conversationId: "conv-1", turnId: "t",
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } },
+    });
+  }
+  assert.equal(states, 1);
+  assert.equal(c.sharedConversations.get(id).messages[0].blocks[0].text, "hello there");
+  delete c.emitState;
+});
+
+test("a single unwritable conversation does not block other queued appends", t => {
+  const c = fixture(t, [conv("a"), conv("b")]);
+  mkdirSync(c.conversationsDir, { recursive: true });
+  for (const id of ["a", "b"]) {
+    const conversation = c.findConversation(id);
+    void conversation.messages;
+    mkdirSync(c.conversationLogPath(id));
+    c.pushSystemMessage(conversation, id);
+  }
+  assert.equal(c.history.pending.size, 2);
+  rmSync(c.conversationLogPath("b"), { recursive: true });
+  c.flush();
+  assert.deepEqual([...c.history.pending.keys()], ["a"]);
+  assert.equal(readConversationLog(c.conversationLogPath("b"))[0].text, "b");
+  rmSync(c.conversationLogPath("a"), { recursive: true });
+  c.flush();
+  assert.equal(c.history.pending.size, 0);
+});

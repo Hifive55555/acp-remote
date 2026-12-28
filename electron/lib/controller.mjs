@@ -1386,6 +1386,7 @@ export class Controller extends EventEmitter {
         };
       }
     } catch (error) {
+      this.stateStore.writable = false;
       this.state = {
         version: 3,
         profiles: [],
@@ -1675,7 +1676,12 @@ export class Controller extends EventEmitter {
   saveNow() {
     if (!this.loaded) return;
     try {
-      for (const id of this.history.pending.keys()) this.history.retry(id);
+      let retryError;
+      for (const id of this.history.pending.keys()) {
+        try { this.history.retry(id); }
+        catch (error) { retryError ??= error; }
+      }
+      if (retryError) throw retryError;
       // Messages are stored separately in per-conversation JSONL logs.
       // Copy metadata with Object.keys instead of destructuring so a lazy
       // `messages` getter is never invoked while saving.
@@ -1857,7 +1863,7 @@ export class Controller extends EventEmitter {
     if (this.isSharedConversation(conv)) {
       all = Array.isArray(conv.messages) ? conv.messages : [];
     } else if (this.messageCache.has(conv.id)) {
-      all = this.messageCache.get(conv.id) || [];
+      all = this.messageArrayFor(conv);
     } else if (limit !== undefined) {
       try {
         const page = this.history.readPage(conv.id, limit, before);
@@ -5777,6 +5783,8 @@ export class Controller extends EventEmitter {
       clearTimeout(this.emitTimer);
       this.emitTimer = null;
     }
+    clearTimeout(this.messageEventTimer);
+    this.pendingMessageEvents.clear();
     this.flush();
   }
 }

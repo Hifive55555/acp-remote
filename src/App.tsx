@@ -372,7 +372,9 @@ function AppContent({
       if (revision < currentRevision) {
         // A newer message event arrived while the history was in flight; keep
         // the incremental cache and only retry if we never had a full history.
-        if (!messageCacheRef.current.loaded[conversationId]) void fetchMessages(conversationId);
+        if (activeIdRef.current === conversationId && !messageCacheRef.current.loaded[conversationId]) {
+          void fetchMessages(conversationId);
+        }
         return;
       }
       messageRevisionsRef.current[conversationId] = revision;

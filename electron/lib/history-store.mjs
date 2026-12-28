@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { readPage, saveIndex } from "./history-index.mjs";
+import { HistoryIndex, saveIndex } from "./history-index.mjs";
 import { writeAtomic } from "./state-store.mjs";
 
 const fingerprint = json => createHash("sha1").update(json).digest("base64");
@@ -90,6 +90,7 @@ function prefixForAppend(file, id, size) {
 export class HistoryStore {
   constructor(dir) {
     this.dir = dir;
+    this.index = new HistoryIndex();
     this.readCount = 0;
     this.persisted = new Map();
     this.stats = new Map();
@@ -101,7 +102,7 @@ export class HistoryStore {
   }
 
   readPage(id, limit, before) {
-    return readPage(this.path(id), limit, before, () => this.readCount++);
+    return this.index.readPage(this.path(id), limit, before, () => this.readCount++);
   }
 
   remember(id, entries, bytes, records = entries.length) {
@@ -125,7 +126,7 @@ export class HistoryStore {
     const { content, rows, bytes } = format(headerLine(id), entries);
     const file = this.path(id);
     writeAtomic(file, content);
-    saveIndex(file, 0, rows);
+    saveIndex(file, null, rows);
     this.remember(id, entries, bytes);
   }
 
@@ -145,12 +146,13 @@ export class HistoryStore {
     const entries = [...this.pending.get(id).values()];
     const file = this.path(id);
     mkdirSync(this.dir, { recursive: true });
-    const start = statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    const previous = statSync(file, { throwIfNoEntry: false });
+    const start = previous?.size ?? 0;
     const prefix = prefixForAppend(file, id, start);
     const { content, rows, bytes } = format(prefix, entries, start);
     appendFileSync(file, content, { mode: 0o600 });
     this.pending.delete(id);
-    saveIndex(file, start, rows);
+    saveIndex(file, previous, rows);
     const stats = this.stats.get(id) || { records: 0, duplicateBytes: 0 };
     const saved = this.persisted.get(id) || new Map();
     for (const { id: key, length, hash } of entries) {
@@ -185,7 +187,7 @@ export class HistoryStore {
       if (content !== log.rawText) {
         if (log.invalidLines) writeAtomic(file + ".damaged", log.rawText);
         writeAtomic(file, content);
-        saveIndex(file, 0, rows);
+        saveIndex(file, null, rows);
         result.compacted = true;
         result.afterBytes = bytes;
       }
@@ -204,6 +206,7 @@ export class HistoryStore {
   remove(id) {
     this.pending.delete(id);
     this.forget(id);
+    this.index.clear(this.path(id));
     for (const suffix of ["", ".idx", ".damaged"]) rmSync(this.path(id) + suffix, { force: true });
   }
 }
