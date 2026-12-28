@@ -1003,6 +1003,9 @@ export function PreviewSidebar({
                         const target = resolveWorkspaceLink(file.path, href, workspacePath);
                         if (target) void openFile(target);
                       }}
+                      resolveFileLink={(href) =>
+                        resolveWorkspaceLink(file.path, href, workspacePath)
+                      }
                     />
                   </div>
                 ) : (

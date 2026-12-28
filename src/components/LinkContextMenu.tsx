@@ -1,4 +1,4 @@
-import { Link, Type } from "lucide-react";
+import { FolderOpen, Link, Type } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { t, useLocale } from "../lib/i18n";
@@ -7,6 +7,7 @@ import { ContextMenu } from "./ContextMenu";
 type LinkContextTarget = {
   href: string;
   text: string;
+  fileTarget: string | null;
   x: number;
   y: number;
 };
@@ -17,8 +18,14 @@ type LinkContextTarget = {
  */
 export function LinkContextMenu({
   onToast,
+  onRevealFile,
+  revealDisabled = false,
+  revealDisabledReason,
 }: {
   onToast: (text: string, error?: boolean) => void;
+  onRevealFile: (workspacePath: string) => void | Promise<void>;
+  revealDisabled?: boolean;
+  revealDisabledReason?: string;
 }) {
   useLocale();
   const [target, setTarget] = useState<LinkContextTarget | null>(null);
@@ -37,6 +44,7 @@ export function LinkContextMenu({
       setTarget({
         href,
         text: (element.textContent || "").trim(),
+        fileTarget: element.getAttribute("data-workspace-file") || null,
         x: event.clientX,
         y: event.clientY,
       });
@@ -63,6 +71,23 @@ export function LinkContextMenu({
       <div className="context-menu-head" data-tooltip={target.href}>
         <span className="context-menu-url">{target.href}</span>
       </div>
+      {target.fileTarget ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="dropdown-option context-menu-item"
+          disabled={revealDisabled}
+          data-tooltip={revealDisabled ? revealDisabledReason : target.fileTarget}
+          onClick={() => {
+            const fileTarget = target.fileTarget;
+            setTarget(null);
+            if (fileTarget && !revealDisabled) void onRevealFile(fileTarget);
+          }}
+        >
+          <FolderOpen size={12} aria-hidden="true" />
+          {t("Open containing folder")}
+        </button>
+      ) : null}
       <button
         type="button"
         role="menuitem"

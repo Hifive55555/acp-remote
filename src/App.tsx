@@ -15,7 +15,10 @@ import { EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
-import { MarkdownFileLinkContext } from "./components/MarkdownBlock";
+import {
+  MarkdownFileLinkContext,
+  MarkdownFileLinkTargetContext,
+} from "./components/MarkdownBlock";
 import { PetOverlay } from "./components/PetOverlay";
 import { LinkContextMenu } from "./components/LinkContextMenu";
 import type { RenameTarget } from "./components/RenameConversationModal";
@@ -596,6 +599,11 @@ function AppContent({
   )?.shared?.workspacePath;
   const selectedWorkspaceRoot =
     sharedWorkspacePath ?? (selectedMeta ? filesPathOf(selectedMeta) : "");
+  const canRevealWorkspaceFile = Boolean(
+    selectedMeta &&
+      !("shared" in selectedMeta) &&
+      (selectedMeta.local || selectedMeta.filesSide !== "B"),
+  );
   const selectedMessagesLoaded = selectedMeta ? Boolean(messageCache.loaded[selectedMeta.id]) : true;
 
   // A file request belongs to the conversation that produced it.
@@ -966,9 +974,14 @@ function AppContent({
     setPreviewAttachmentRequest(null);
   }, []);
 
+  const resolveWorkspaceLinkTarget = useCallback(
+    (href: string) => resolveWorkspaceLink("", href, selectedWorkspaceRoot),
+    [selectedWorkspaceRoot],
+  );
+
   const openWorkspaceLink = useCallback(
     (href: string) => {
-      const target = resolveWorkspaceLink("", href, selectedWorkspaceRoot);
+      const target = resolveWorkspaceLinkTarget(href);
       if (!target) {
         showToast(
           t("Cannot open this link: the file must be inside the current workspace."),
@@ -994,7 +1007,26 @@ function AppContent({
         setPreviewOpen(true);
       }
     },
-    [effectiveSelectedId, layout.narrow, layout.rightAvailable, selectedWorkspaceRoot, showToast],
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, resolveWorkspaceLinkTarget, showToast],
+  );
+
+  const revealWorkspaceLink = useCallback(
+    async (targetPath: string) => {
+      const conversationId = effectiveSelectedId;
+      if (!conversationId) return;
+      try {
+        const result = await api.revealWorkspaceFile(conversationId, targetPath);
+        if (!result.ok) {
+          showToast(result.error || t("Failed to show file in folder"), true);
+        }
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : String(error),
+          true,
+        );
+      }
+    },
+    [api, effectiveSelectedId, showToast],
   );
 
   const openAttachment = useCallback(
@@ -1039,6 +1071,7 @@ function AppContent({
 
   return (
     <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
+      <MarkdownFileLinkTargetContext.Provider value={resolveWorkspaceLinkTarget}>
       <div
         ref={shellRef}
         className={`app-shell${layout.narrow ? " narrow" : ""}${activeSidebar ? ` show-${activeSidebar}` : ""}`}
@@ -1259,7 +1292,13 @@ function AppContent({
       ) : null}
       </div>
       <PetOverlay snapshot={snapshot} api={api} />
-      <LinkContextMenu onToast={showToast} />
+      <LinkContextMenu
+        onToast={showToast}
+        onRevealFile={revealWorkspaceLink}
+        revealDisabled={!canRevealWorkspaceFile}
+        revealDisabledReason={t("Files in this workspace are not on this computer.")}
+      />
+      </MarkdownFileLinkTargetContext.Provider>
     </MarkdownFileLinkContext.Provider>
   );
 }

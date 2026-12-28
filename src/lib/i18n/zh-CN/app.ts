@@ -33,6 +33,7 @@ const messages: Record<string, string> = {
   "Skip to main content": "跳到主要内容",
   "Close notification": "关闭通知",
   "Link actions": "链接操作",
+  "Open containing folder": "打开对应文件夹",
   "Copy link address": "复制链接地址",
   "Copy link text": "复制链接文字",
   "Copied link address": "已复制链接地址",
