@@ -1,5 +1,8 @@
 // Translations for controller.mjs. Keys are the English source strings.
 export default {
+  "Recovered the conversation index from backup.": "已从备份恢复会话索引。",
+  "Cannot read the conversation index. Saving is disabled: {error}": "无法读取会话索引，已暂停保存：{error}",
+  "Could not save conversations. Retrying: {error}": "会话保存失败，将重试：{error}",
   Ready: "就绪",
   "Unsupported interface language": "不支持的界面语言",
   "\n… (content too long and was truncated; original length {length} characters)":

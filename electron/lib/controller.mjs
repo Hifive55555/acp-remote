@@ -2,17 +2,11 @@
 // its harnesses, create a conversation whose workspace lives on A or B and
 // whose tools run on A, B, or both, and stream ACP events.
 
-import { createHash, randomUUID } from "node:crypto";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { HistoryStore } from "./history-store.mjs";
+import { StateStore } from "./state-store.mjs";
+export { readConversationLog, readConversationLogWithStats, serializeConversationLog } from "./history-store.mjs";
 import { arch, homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -186,10 +180,7 @@ function hasForbiddenControlChars(value, { multiline = false } = {}) {
 // their JSONL log on demand (the log is the source of truth).
 const MAX_LOADED_HISTORIES = 12;
 
-// JSONL compaction: rewrite the log with only the latest snapshot per message
-// once duplicate records dominate the file or it grows too large.
-const LOG_COMPACT_MIN_RECORDS = 120;
-const LOG_COMPACT_MAX_BYTES = 8 * 1024 * 1024;
+const HISTORY_CACHE_BYTES = 64 * 1024 * 1024;
 
 // Tool payloads shown in the UI and persisted in the conversation log are
 // bounded so one tool call cannot make a message/event several MB large. The
@@ -494,18 +485,6 @@ function harnessComponentManualCommand(component, platform) {
 
 function managedHarnessToolsDir(pluginId, harnessId) {
   return `~/.acp-remote/harness-tools/${pluginId}/${harnessId}`;
-}
-
-/**
- * Compact fingerprint for the persisted-message cache. Keeping the full JSON
- * string of every message in memory would double the conversation footprint.
- */
-function messageFingerprint(message) {
-  return createHash("sha1").update(JSON.stringify(message)).digest("base64");
-}
-
-function jsonFingerprint(json) {
-  return createHash("sha1").update(json).digest("base64");
 }
 
 /** Store a conversation error together with its code so the UI can classify it. */
@@ -1034,84 +1013,6 @@ function matchHarnessOnServer(rt, conv) {
   return { ok: false, code: "missing", harness: null };
 }
 
-/**
- * Read one conversation's message log with bookkeeping for lazy loading and
- * compaction. Each line is a complete message snapshot; later snapshots for
- * the same message id win, so in-place updates (streaming assistant text,
- * tool status) can be appended without rewriting the file. A torn trailing
- * line or an unparsable record is ignored.
- */
-export function readConversationLogWithStats(file) {
-  const empty = {
-    messages: [],
-    recordCount: 0,
-    invalidLines: 0,
-    bytes: 0,
-    rawText: "",
-    header: null,
-  };
-  if (!existsSync(file)) return empty;
-  let text;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return empty;
-  }
-  const byId = new Map();
-  let header = null;
-  let recordCount = 0;
-  let invalidLines = 0;
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      invalidLines += 1;
-      continue;
-    }
-    if (record?.type === "message" && record.message && typeof record.message.id === "string") {
-      byId.set(record.message.id, record.message);
-      recordCount += 1;
-    } else if (record?.type === "header") {
-      if (!header) header = record;
-    } else {
-      invalidLines += 1;
-    }
-  }
-  return {
-    messages: [...byId.values()],
-    recordCount,
-    invalidLines,
-    bytes: Buffer.byteLength(text),
-    rawText: text,
-    header,
-  };
-}
-
-/** Read one conversation's message log as the latest snapshot of each message. */
-export function readConversationLog(file) {
-  return readConversationLogWithStats(file).messages;
-}
-
-/** Serialize a conversation log: one header line, then the latest snapshot per message in order. */
-export function serializeConversationLog(conversationId, messages, { createdAt = nowIso() } = {}) {
-  const lines = [JSON.stringify({ type: "header", version: 1, conversationId, createdAt })];
-  for (const message of Array.isArray(messages) ? messages : []) {
-    if (!message?.id) continue;
-    lines.push(`{"type":"message","message":${JSON.stringify(message)}}`);
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-/** Atomically replace a file (temp file in the same directory + rename). */
-function writeFileAtomicSync(file, content, mode = 0o600) {
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  writeFileSync(tmp, content, { mode });
-  renameSync(tmp, file);
-}
-
 function normalizeToolStatus(raw) {
   switch (raw) {
     case "pending":
@@ -1415,20 +1316,12 @@ export class Controller extends EventEmitter {
         void this.syncPluginHarnesses();
       });
     }
-    /** convId -> Map(messageId -> fingerprint of the last persisted snapshot) */
-    this.persistedMessages = new Map();
-    /**
-     * convId -> in-memory message array for local conversations whose log has
-     * been loaded. Conversations absent from this map are loaded lazily from
-     * their JSONL file when first accessed (conv.messages getter or paging).
-     */
+    this.stateStore = new StateStore(this.statePath);
+    this.history = new HistoryStore(this.conversationsDir);
+    this.persistedMessages = this.history.persisted;
     this.messageCache = new Map();
-    /** Loaded history order for simple LRU eviction. */
-    this.historyOrder = [];
-    /** convId -> { recordCount, bytes, header } for compaction decisions. */
-    this.logStats = new Map();
-    /** Number of JSONL history reads; used by tests to prove load() is lazy. */
-    this.historyReadCount = 0;
+    this.storageError = null;
+    this.retryTimer = null;
     this.state = {
       version: 3,
       profiles: [],
@@ -1474,8 +1367,9 @@ export class Controller extends EventEmitter {
     let previousVersion = 1;
     let hadConnectedProfileList = false;
     try {
-      if (existsSync(this.statePath)) {
-        const parsed = JSON.parse(readFileSync(this.statePath, "utf8"));
+      const parsed = this.stateStore.load();
+      if (this.stateStore.recovered) this.lastLoadError = t("Recovered the conversation index from backup.");
+      if (parsed) {
         previousVersion = Number(parsed.version) || 1;
         hadConnectedProfileList = Array.isArray(parsed.connectedProfileIds);
         this.state = {
@@ -1502,7 +1396,7 @@ export class Controller extends EventEmitter {
         harnessAutoInstall: {},
         networkProxy: { ...DEFAULT_NETWORK_PROXY },
       };
-      this.lastLoadError = errorMessage(error);
+      this.lastLoadError = t("Cannot read the conversation index. Saving is disabled: {error}", { error: errorMessage(error) });
     }
     this.ensureLocalProfile();
     // v2: the built-in localhost server is the default. Existing installs
@@ -1524,8 +1418,14 @@ export class Controller extends EventEmitter {
         // Legacy state files still embed messages; migrate them to JSONL once.
         const legacyMessages = conv.messages;
         delete conv.messages;
-        this.writeConversationLog(conv, legacyMessages);
-        this.attachConversationHistory(conv, legacyMessages);
+        // Recovered metadata can predate migration. Preserve newer logs.
+        if (existsSync(this.conversationLogPath(conv.id))) {
+          this.attachConversationHistory(conv);
+          delete conv.messageCount;
+        } else {
+          this.writeConversationLog(conv, legacyMessages);
+          this.attachConversationHistory(conv, legacyMessages);
+        }
       } else {
         // Messages are loaded lazily on first access; startup only reads the
         // conversation metadata (including the carried messageCount).
@@ -1597,9 +1497,12 @@ export class Controller extends EventEmitter {
     return { ok: true, networkProxy: { ...this.state.networkProxy } };
   }
 
+  get historyReadCount() {
+    return this.history.readCount;
+  }
+
   conversationLogPath(id) {
-    const safe = String(id).replace(/[^A-Za-z0-9._-]/g, "_");
-    return join(this.conversationsDir, `${safe}.jsonl`);
+    return this.history.path(id);
   }
 
   // -------------------------------------------------------------------------
@@ -1639,67 +1542,38 @@ export class Controller extends EventEmitter {
   /** Put a fully loaded message array into the in-memory cache. */
   setConversationHistory(conv, messages) {
     const list = Array.isArray(messages) ? messages : [];
+    this.messageCache.delete(conv.id);
     this.messageCache.set(conv.id, list);
     conv.messageCount = list.length;
-    const cache = new Map();
-    for (const message of list) {
-      if (message?.id) cache.set(message.id, messageFingerprint(message));
-    }
-    this.persistedMessages.set(conv.id, cache);
-    this.touchHistory(conv.id);
+    this.evictHistories(conv.id);
   }
 
-  touchHistory(conversationId) {
-    this.historyOrder = this.historyOrder.filter((id) => id !== conversationId);
-    this.historyOrder.push(conversationId);
-  }
-
-  /**
-   * The message array for a local conversation. Loads the JSONL log on first
-   * access (synchronously, to keep existing synchronous callers working).
-   */
   messageArrayFor(conv) {
-    if (this.isSharedConversation(conv)) return Array.isArray(conv.messages) ? conv.messages : [];
+    if (this.isSharedConversation(conv)) return conv.messages || [];
     const cached = this.messageCache.get(conv.id);
     if (cached) {
-      this.touchHistory(conv.id);
+      this.messageCache.delete(conv.id);
+      this.messageCache.set(conv.id, cached);
       return cached;
     }
-    const stats = readConversationLogWithStats(this.conversationLogPath(conv.id));
-    this.historyReadCount += 1;
-    this.logStats.set(conv.id, { recordCount: stats.recordCount, bytes: stats.bytes, header: stats.header });
-    this.setConversationHistory(conv, stats.messages);
-    this.evictHistories(conv.id);
-    return this.messageCache.get(conv.id) || [];
+    const list = this.history.load(conv.id);
+    this.setConversationHistory(conv, list);
+    return list;
   }
 
-  /**
-   * Bound main-process memory: drop the least-recently-used idle histories
-   * when too many conversations are loaded. Running/starting conversations
-   * and those with pending permissions are never evicted.
-   */
   evictHistories(keepId = null) {
-    while (this.messageCache.size > MAX_LOADED_HISTORIES) {
-      let victim = null;
-      for (const id of this.historyOrder) {
-        if (id === keepId) continue;
-        const conv = this.findConversation(id);
-        if (!conv) {
-          victim = id;
-          break;
-        }
-        if (conv.status === "running" || conv.status === "starting") continue;
-        const rt = this.runtime.get(id);
-        if (rt?.running || rt?.starting || rt?.cancelRequested) continue;
-        if (conv.pendingPermission) continue;
-        victim = id;
-        break;
-      }
-      if (!victim) break;
-      this.messageCache.delete(victim);
-      this.historyOrder = this.historyOrder.filter((id) => id !== victim);
-      this.persistedMessages.delete(victim);
-      this.logStats.delete(victim);
+    let bytes = 0;
+    for (const id of this.messageCache.keys()) bytes += this.history.stats.get(id)?.bytes || 0;
+    for (const id of this.messageCache.keys()) {
+      if (this.messageCache.size <= MAX_LOADED_HISTORIES && bytes <= HISTORY_CACHE_BYTES) break;
+      if (id === keepId || this.history.pending.has(id)) continue;
+      const conv = this.findConversation(id);
+      const rt = this.runtime.get(id);
+      if (conv?.status === "running" || conv?.status === "starting" || conv?.pendingPermission ||
+          rt?.running || rt?.starting || rt?.cancelRequested) continue;
+      bytes -= this.history.stats.get(id)?.bytes || 0;
+      this.messageCache.delete(id);
+      this.history.forget(id);
     }
   }
 
@@ -1729,150 +1603,35 @@ export class Controller extends EventEmitter {
     if (this.loaded) this.save();
   }
 
-  /** Replace a conversation's log with the given messages (migration only). */
   writeConversationLog(conv, messages) {
-    const list = (Array.isArray(messages) ? messages : []).filter((message) => message?.id);
-    const content = serializeConversationLog(conv.id, list);
-    writeFileAtomicSync(this.conversationLogPath(conv.id), content);
-    const cache = new Map();
-    for (const message of list) {
-      cache.set(message.id, messageFingerprint(message));
-    }
-    this.persistedMessages.set(conv.id, cache);
-    this.logStats.set(conv.id, { recordCount: list.length, bytes: Buffer.byteLength(content), header: null });
+    this.history.replace(conv.id, messages);
   }
 
-  /**
-   * Append message snapshots that changed since the last append. Call this
-   * when a message is created, completed, or about to be lost (disconnect /
-   * quit); streaming token updates in between are kept in memory.
-   */
   persistMessages(conv, messages = conv.messages) {
     if (!this.loaded || !conv?.id || !Array.isArray(messages)) return;
-    // Make sure the fingerprint cache reflects what is already on disk (the
-    // history may still be lazy after a restart or after LRU eviction).
-    // Do not load a brand-new conversation (no log yet) here: reading the
-    // missing log would cache an empty history before the first append, and
-    // later reads would return that stale empty array instead of the messages
-    // just persisted.
-    const file = this.conversationLogPath(conv.id);
-    if (!this.isHistoryLoaded(conv) && existsSync(file)) this.messageArrayFor(conv);
-    let cache = this.persistedMessages.get(conv.id);
-    if (!cache) {
-      cache = new Map();
-      this.persistedMessages.set(conv.id, cache);
-    }
-    const pending = [];
-    for (const message of messages) {
-      if (!message?.id) continue;
-      const json = JSON.stringify(message);
-      const fingerprint = jsonFingerprint(json);
-      if (cache.get(message.id) === fingerprint) continue;
-      pending.push({ id: message.id, fingerprint, line: `{"type":"message","message":${json}}` });
-    }
-    if (!pending.length) return;
     try {
-      mkdirSync(this.conversationsDir, { recursive: true });
-      const knownCount = Number.isInteger(conv.messageCount) ? conv.messageCount : 0;
-      const stats = this.logStats.get(conv.id) || {
-        // Lower bound for an existing log written by a previous process: every
-        // current message has at least one record on disk.
-        recordCount: existsSync(file) ? knownCount : 0,
-        bytes: existsSync(file) ? statSync(file).size : 0,
-        header: null,
-      };
-      if (!existsSync(file)) {
-        const headerLine = JSON.stringify({
-          type: "header",
-          version: 1,
-          conversationId: conv.id,
-          createdAt: nowIso(),
-        });
-        appendFileSync(file, headerLine + "\n", { mode: 0o600 });
-        stats.bytes += Buffer.byteLength(headerLine + "\n");
-      }
-      const payload = pending.map((entry) => entry.line).join("\n") + "\n";
-      appendFileSync(file, payload, { mode: 0o600 });
-      for (const entry of pending) cache.set(entry.id, entry.fingerprint);
-      stats.recordCount += pending.length;
-      stats.bytes += Buffer.byteLength(payload);
-      this.logStats.set(conv.id, stats);
-      this.maybeCompactConversationLog(conv);
-    } catch {
-      /* persistence failures must not break the session */
+      this.history.append(conv.id, messages);
+      this.evictHistories(conv.id);
+    } catch (error) {
+      this.reportStorageError(error);
     }
   }
 
-  /** Compact a conversation log when duplicate snapshots dominate it. */
-  maybeCompactConversationLog(conv) {
-    const stats = this.logStats.get(conv.id);
-    if (!stats) return;
-    const count = this.isHistoryLoaded(conv)
-      ? (this.messageCache.get(conv.id) || []).length
-      : Number.isInteger(conv.messageCount)
-        ? conv.messageCount
-        : 0;
-    const duplicateHeavy =
-      stats.recordCount >= LOG_COMPACT_MIN_RECORDS &&
-      stats.recordCount > Math.max(count * 2, count + LOG_COMPACT_MIN_RECORDS);
-    const oversized = stats.bytes > LOG_COMPACT_MAX_BYTES;
-    if (!duplicateHeavy && !oversized) return;
-    try {
-      this.compactConversationLog(conv.id);
-    } catch {
-      /* compaction is best-effort */
-    }
+  reportStorageError(error) {
+    this.storageError = t("Could not save conversations. Retrying: {error}", { error: errorMessage(error) });
+    if (this.retryTimer || this.disposed) return;
+    this.emitState();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.flush();
+    }, 5000);
+    this.retryTimer.unref?.();
   }
 
-  /**
-   * Rewrite a conversation log with only the latest snapshot per message (in
-   * first-seen order), dropping duplicate earlier snapshots, torn lines and
-   * unparsable records. Atomic (tmp + rename) and idempotent.
-   */
   compactConversationLog(conversationId) {
     const id = typeof conversationId === "string" ? conversationId : conversationId?.id;
     if (!id) return { ok: false, error: t("Conversation not found") };
-    const file = this.conversationLogPath(id);
-    if (!existsSync(file)) {
-      return {
-        ok: true,
-        compacted: false,
-        beforeRecords: 0,
-        afterRecords: 0,
-        beforeBytes: 0,
-        afterBytes: 0,
-      };
-    }
-    const stats = readConversationLogWithStats(file);
-    this.historyReadCount += 1;
-    const createdAt =
-      stats.header && typeof stats.header.createdAt === "string" ? stats.header.createdAt : nowIso();
-    const content = serializeConversationLog(id, stats.messages, { createdAt });
-    const afterBytes = Buffer.byteLength(content);
-    const result = {
-      ok: true,
-      compacted: false,
-      beforeRecords: stats.recordCount + stats.invalidLines,
-      afterRecords: stats.messages.length,
-      beforeBytes: stats.bytes,
-      afterBytes,
-    };
-    if (stats.rawText !== content) {
-      writeFileAtomicSync(file, content);
-      result.compacted = true;
-    }
-    this.logStats.set(id, { recordCount: stats.messages.length, bytes: afterBytes, header: stats.header });
-    // The latest snapshot in the log is the persisted source of truth for
-    // loaded histories; unloaded ones only keep their finger-print cache if it
-    // was already present (compacting must not pull histories into memory).
-    if (this.messageCache.has(id)) {
-      const cache = new Map();
-      for (const message of stats.messages) {
-        if (message?.id) cache.set(message.id, messageFingerprint(message));
-      }
-      this.persistedMessages.set(id, cache);
-    }
-    return result;
+    return this.history.compact(id);
   }
 
   /** Explicit compaction pass over every local conversation log. */
@@ -1916,8 +1675,7 @@ export class Controller extends EventEmitter {
   saveNow() {
     if (!this.loaded) return;
     try {
-      mkdirSync(dirname(this.statePath), { recursive: true });
-      const tmp = `${this.statePath}.tmp`;
+      for (const id of this.history.pending.keys()) this.history.retry(id);
       // Messages are stored separately in per-conversation JSONL logs.
       // Copy metadata with Object.keys instead of destructuring so a lazy
       // `messages` getter is never invoked while saving.
@@ -1934,10 +1692,15 @@ export class Controller extends EventEmitter {
         version: 3,
         conversations: this.state.conversations.map(stripMessages),
       };
-      writeFileSync(tmp, JSON.stringify(metadata, null, 2), { mode: 0o600 });
-      renameSync(tmp, this.statePath);
-    } catch {
-      /* persistence failures must not break the session */
+      this.stateStore.save(metadata);
+      if (this.storageError) {
+        this.storageError = null;
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+        if (!this.disposed) this.emitState();
+      }
+    } catch (error) {
+      this.reportStorageError(error);
     }
   }
 
@@ -2005,7 +1768,7 @@ export class Controller extends EventEmitter {
       connections: this.state.profiles.map((profile) => this.connectionSnapshot(profile.id)),
       conversations: this.state.conversations.map((conv) => this.publicConversation(conv)),
       sshAliases: listSshAliases(),
-      loadError: this.lastLoadError || null,
+      loadError: this.storageError || this.lastLoadError || null,
       plugins: this.pluginManager.list(),
       networkProxy: { ...this.state.networkProxy },
       ...this.peerSnapshotFields(),
@@ -2031,7 +1794,7 @@ export class Controller extends EventEmitter {
       // metadata and messageCount, so emitting state does not load logs.
       conversations: this.state.conversations.map((conv) => this.rendererConversation(conv)),
       sshAliases: listSshAliases(),
-      loadError: this.lastLoadError || null,
+      loadError: this.storageError || this.lastLoadError || null,
       plugins: this.pluginManager.list(),
       networkProxy: { ...this.state.networkProxy },
       ...peerFields,
@@ -2096,13 +1859,16 @@ export class Controller extends EventEmitter {
     } else if (this.messageCache.has(conv.id)) {
       all = this.messageCache.get(conv.id) || [];
     } else if (limit !== undefined) {
-      // Windowed read of a lazy history: parse the log for this request only
-      // and do not keep the entire array resident in the main process.
-      const stats = readConversationLogWithStats(this.conversationLogPath(conv.id));
-      this.historyReadCount += 1;
-      this.logStats.set(conv.id, { recordCount: stats.recordCount, bytes: stats.bytes, header: stats.header });
-      this.noteMessageCount(conv, stats.messages.length);
-      all = stats.messages;
+      try {
+        const page = this.history.readPage(conv.id, limit, before);
+        this.noteMessageCount(conv, page.totalCount);
+        return {
+          ok: true, ...page, revision: this.messageRevision(conversationId),
+          hasMore: page.startIndex > 0, nextCursor: page.startIndex || null,
+        };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
     } else {
       all = this.messageArrayFor(conv);
     }
@@ -2141,12 +1907,25 @@ export class Controller extends EventEmitter {
    * message and flushed at most once per 40ms, so a streaming turn sends only
    * the one assistant message that is actually changing.
    */
-  emitConversationMessage(conversationId, message) {
+  emitConversationMessage(conversationId, message, delta = null) {
     if (!conversationId || !message || typeof message.id !== "string") return;
+    const baseRevision = this.messageRevision(conversationId);
     this.noteConversationMessageChange(conversationId);
-    this.pendingMessageEvents.set(`${conversationId}\u0000${message.id}`, {
-      conversationId,
-      message,
+    const key = conversationId + "\u0000" + message.id;
+    const prior = this.pendingMessageEvents.get(key);
+    // Pending full messages already reference the live object. Only combine
+    // contiguous extensions of a single block. Edits fall back to snapshots.
+    if (delta && prior) {
+      if (prior.delta && prior.delta.index === delta.index && prior.delta.type === delta.type &&
+          prior.delta.offset + prior.delta.text.length === delta.offset) {
+        prior.delta.text += delta.text;
+        return;
+      }
+      delta = null;
+    }
+    this.pendingMessageEvents.set(key, {
+      conversationId, message,
+      delta: delta ? { ...delta, baseRevision, messageId: message.id } : null,
     });
     this.scheduleMessageEvents();
   }
@@ -2161,7 +1940,7 @@ export class Controller extends EventEmitter {
    * Tell the renderer that a conversation's whole message list was replaced
    * (peer history sync). Pending single-message updates for it are subsumed.
    */
-  emitConversationMessagesReset(conversationId) {
+  emitConversationMessagesReset(conversationId, { invalidate = false } = {}) {
     if (!conversationId) return;
     const conv = this.findConversationAny(conversationId);
     if (!conv) return;
@@ -2171,7 +1950,7 @@ export class Controller extends EventEmitter {
     }
     this.emit("conversation-message", {
       conversationId,
-      messages: Array.isArray(conv.messages) ? conv.messages : [],
+      ...(invalidate ? { invalidate: true } : { messages: Array.isArray(conv.messages) ? conv.messages : [] }),
       revision,
       messageCount: this.conversationMessageCount(conv) ?? undefined,
     });
@@ -2190,12 +1969,12 @@ export class Controller extends EventEmitter {
     if (!this.pendingMessageEvents.size) return;
     const pending = [...this.pendingMessageEvents.values()];
     this.pendingMessageEvents.clear();
-    for (const { conversationId, message } of pending) {
+    for (const { conversationId, message, delta } of pending) {
       const conv = this.findConversationAny(conversationId);
       if (!conv) continue;
       this.emit("conversation-message", {
         conversationId,
-        message,
+        ...(delta ? { delta } : { message }),
         revision: this.messageRevision(conversationId),
         messageCount: this.conversationMessageCount(conv) ?? undefined,
       });
@@ -3193,7 +2972,6 @@ export class Controller extends EventEmitter {
       messages: [],
     };
     this.attachConversationHistory(conv, []);
-    this.logStats.set(id, { recordCount: 0, bytes: 0, header: null });
     this.state.conversations.unshift(conv);
     if (mountKeyAdded) {
       this.pushSystemMessage(
@@ -3626,6 +3404,7 @@ export class Controller extends EventEmitter {
     clearPendingQuestions(conv);
     conv.cancelling = false;
     conv.updatedAt = nowIso();
+    this.persistLatestAssistant(conv);
     if (cancelled) {
       this.pushSystemMessage(conv, t("Generation stopped for this turn."));
     }
@@ -3661,13 +3440,12 @@ export class Controller extends EventEmitter {
     if (!promptError && !cancelled) conv.unread = true;
     conv.statusText = null;
     conv.updatedAt = nowIso();
-    this.persistLatestAssistant(conv);
     this.flush();
     this.emitState();
     this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
     this.broadcastPeerEvent("conversation.changed", { conversationId: conv.id });
     const conversation = this.pluginConversationSnapshot(conv);
-    const assistantMessage = [...conv.messages].reverse().find((message) => message.role === "assistant");
+    const assistantMessage = conv.messages.findLast((message) => message.role === "assistant");
     if (assistantMessage && !cancelled) {
       const text = Array.isArray(assistantMessage.blocks)
         ? assistantMessage.blocks
@@ -3747,11 +3525,23 @@ export class Controller extends EventEmitter {
     const entry = this.runtime.get(conv.id);
     if (!entry || entry.turnId !== turnId) return;
     this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId, update });
-    const assistant = [...conv.messages].reverse().find((m) => m.role === "assistant");
+    const assistant = conv.messages.findLast((m) => m.role === "assistant");
     if (!assistant) return;
     if (!Array.isArray(assistant.blocks)) assistant.blocks = [];
     const blocks = assistant.blocks;
-    const last = () => blocks[blocks.length - 1];
+    let delta = null;
+    function appendText(type, text, limit) {
+      const block = blocks.at(-1);
+      if (block?.type !== type) {
+        blocks.push({ type, text: truncateDisplayText(text, limit) });
+        return;
+      }
+      const offset = block.text.length;
+      appendBoundedText(block, "text", text, limit);
+      if (offset + text.length <= limit) {
+        delta = { type, index: blocks.length - 1, offset, text };
+      }
+    }
 
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
@@ -3770,15 +3560,13 @@ export class Controller extends EventEmitter {
         }
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
-        if (last()?.type === "text") appendBoundedText(last(), "text", text, TEXT_BLOCK_LIMIT);
-        else blocks.push({ type: "text", text: truncateDisplayText(text, TEXT_BLOCK_LIMIT) });
+        appendText("text", text, TEXT_BLOCK_LIMIT);
         break;
       }
       case "agent_thought_chunk": {
         const text = update.content?.text;
         if (typeof text !== "string" || !text) return;
-        if (last()?.type === "thought") appendBoundedText(last(), "text", text, THOUGHT_BLOCK_LIMIT);
-        else blocks.push({ type: "thought", text: truncateDisplayText(text, THOUGHT_BLOCK_LIMIT) });
+        appendText("thought", text, THOUGHT_BLOCK_LIMIT);
         break;
       }
       case "tool_call":
@@ -3822,7 +3610,7 @@ export class Controller extends EventEmitter {
               status: e.status || "pending",
             }))
           : [];
-        let plan = [...blocks].reverse().find((b) => b.type === "plan");
+        let plan = blocks.findLast((b) => b.type === "plan");
         if (plan) plan.entries = entries;
         else blocks.push({ type: "plan", entries });
         break;
@@ -3840,7 +3628,10 @@ export class Controller extends EventEmitter {
     }
     conv.updatedAt = nowIso();
     if (update.sessionUpdate !== "usage_update") {
-      this.emitConversationMessage(conv.id, assistant);
+      this.emitConversationMessage(conv.id, assistant, delta);
+      // Streamed blocks only change updatedAt in the metadata. Publish it at
+      // the next usage update or turn boundary instead of on every chunk.
+      return;
     }
     this.save();
     this.emitState();
@@ -4267,17 +4058,14 @@ export class Controller extends EventEmitter {
     }
     this.runtime.delete(conv.id);
     this.endedHostSessionIds.delete(conv.id);
-    this.persistedMessages.delete(conv.id);
     this.messageCache.delete(conv.id);
-    this.historyOrder = this.historyOrder.filter((id) => id !== conv.id);
-    this.logStats.delete(conv.id);
     this.messageRevisions.delete(conv.id);
     for (const [key, pending] of [...this.pendingMessageEvents]) {
       if (pending.conversationId === conv.id) this.pendingMessageEvents.delete(key);
     }
     this.state.conversations = this.state.conversations.filter((c) => c.id !== conversationId);
     try {
-      unlinkSync(this.conversationLogPath(conversationId));
+      this.history.remove(conversationId);
     } catch {
       /* the log may not exist yet */
     }
@@ -4542,7 +4330,7 @@ export class Controller extends EventEmitter {
           status: conv.status,
           createdAt: conv.createdAt,
           updatedAt: conv.updatedAt,
-          messageCount: Array.isArray(conv.messages) ? conv.messages.length : 0,
+          messageCount: this.conversationMessageCount(conv) ?? 0,
         })),
       };
     }
@@ -5029,9 +4817,9 @@ export class Controller extends EventEmitter {
           pluginConnectionId: connectionId || undefined,
           pluginWorkspacePinned: false,
         };
+        if (messages?.length) this.writeConversationLog(conv, messages);
         this.attachConversationHistory(conv, messages || []);
         this.state.conversations.unshift(conv);
-        if (messages && messages.length) this.writeConversationLog(conv, messages);
         if (configOptions && configOptions.length) conv.configOptions = configOptions;
         changed = true;
         result.push({ nativeSessionId, conversationId: id, created: true });
@@ -5099,8 +4887,9 @@ export class Controller extends EventEmitter {
             /* nothing to import */
           } else if (existing.messages.length === 0 || item.replaceMessages === true) {
             const imported = preserveAttachmentMetadata(existing.messages, messages);
-            existing.messages = imported;
             this.writeConversationLog(existing, imported);
+            existing.messages = imported;
+            this.emitConversationMessagesReset(existing.id, { invalidate: true });
             setNativeSessionEntry(existing, profileId, {
               nativeSessionId,
               watermark: imported.length,
@@ -5149,17 +4938,14 @@ export class Controller extends EventEmitter {
     }
     this.runtime.delete(conv.id);
     this.endedHostSessionIds.delete(conv.id);
-    this.persistedMessages.delete(conv.id);
     this.messageCache.delete(conv.id);
-    this.historyOrder = this.historyOrder.filter((id) => id !== conv.id);
-    this.logStats.delete(conv.id);
     this.messageRevisions.delete(conv.id);
     for (const [key, pending] of [...this.pendingMessageEvents]) {
       if (pending.conversationId === conv.id) this.pendingMessageEvents.delete(key);
     }
     this.state.conversations = this.state.conversations.filter((item) => item.id !== conv.id);
     try {
-      unlinkSync(this.conversationLogPath(conv.id));
+      this.history.remove(conv.id);
     } catch {
       /* the log may not exist yet */
     }
@@ -5961,6 +5747,8 @@ export class Controller extends EventEmitter {
   }
 
   dispose() {
+    this.disposed = true;
+    clearTimeout(this.retryTimer);
     this.disposePeer();
     try {
       this.pluginManager.dispose();
