@@ -1777,7 +1777,7 @@ textarea {
 }
 .markdown a {
   color: var(--link);
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 2px;
 }
 .markdown blockquote {
@@ -3590,7 +3590,7 @@ textarea.input {
   padding: 0;
   color: var(--info);
   font-size: calc(12px * var(--ui-font-scale, 1));
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 2px;
 }
 
@@ -5622,10 +5622,10 @@ body.preview-tree-resizing {
 }
 
 /* Link affordance ----------------------------------------------------------- */
-/* Only real links (and file-opening controls) use underlines. */
+/* Links and file-opening controls underline only on hover/focus. */
 .inline-link {
   color: var(--link);
-  text-decoration: underline;
+  text-decoration: none;
   text-underline-offset: 2px;
 }
 .inline-link:hover,
@@ -5634,6 +5634,7 @@ body.preview-tree-resizing {
 .markdown a:focus-visible,
 .link-btn:hover,
 .link-btn:focus-visible {
+  text-decoration: underline;
   text-decoration-thickness: 2px;
 }
 .preview-tree-row:hover .preview-tree-name,
