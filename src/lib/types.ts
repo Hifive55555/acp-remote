@@ -283,6 +283,12 @@ export type Conversation = {
   nativeSessionId: string | null;
   agentInfo: { name?: string; version?: string } | null;
   configOptions: ConfigOption[];
+  /** A background turn finished and the user has not viewed this conversation yet. */
+  unread?: boolean;
+  /** Pinned conversations stay at the top of their workspace list. */
+  pinned?: boolean;
+  /** The last turn was interrupted by an error or lost connection and can be continued. */
+  interrupted?: boolean;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;

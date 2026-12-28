@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,14 +34,25 @@ async function localController(t, scenario, options = {}) {
   const officialPluginsDir = writeMockHarnessPlugin({ scenario, ...options });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-state-local-"));
+  const controller = createLocalController({ stateDir, officialPluginsDir });
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    controller.dispose();
+  };
+  t.after(dispose);
+  return { home, controller, stateDir, officialPluginsDir, dispose };
+}
+
+function createLocalController({ stateDir, officialPluginsDir }) {
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
     officialPluginsDir,
   });
   controller.load();
-  t.after(() => controller.dispose());
-  return { home, controller };
+  return controller;
 }
 
 test("localhost: the client runs its own host, workspace and env are the same machine", { timeout: 120000 }, async (t) => {
@@ -310,6 +321,124 @@ test("composer: setting an option lazily connects without starting a turn", { ti
   assert.equal(conv.messages.length, 0, "connecting for an option change must not add a prompt");
 });
 
+test("composer: options persist immediately and restore after reconnect", { timeout: 120000 }, async (t) => {
+  const first = await localController(t, "basic");
+  assert.ok((await first.controller.connectProfile({ mode: "local" })).ok);
+  const created = await first.controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: first.home,
+    title: "options persistence",
+  });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const savedSnapshot = () =>
+    JSON.parse(readFileSync(join(first.stateDir, "state.json"), "utf8"))
+      .conversations.find((conv) => conv.id === id);
+
+  assert.ok((await first.controller.setOption(id, "model", "mock-model-pro")).ok);
+  assert.ok((await first.controller.setOption(id, "reasoning_effort", "high")).ok);
+  // setOption commits state immediately; no shutdown/other action is needed.
+  const persisted = savedSnapshot();
+  assert.equal(persisted.configOptions.find((option) => option.id === "model").currentValue, "mock-model-pro");
+  assert.equal(
+    persisted.configOptions.find((option) => option.id === "reasoning_effort").currentValue,
+    "high",
+  );
+
+  first.dispose();
+  const controller = createLocalController({
+    stateDir: first.stateDir,
+    officialPluginsDir: first.officialPluginsDir,
+  });
+  let disposed = false;
+  t.after(() => {
+    if (disposed) return;
+    disposed = true;
+    controller.dispose();
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const resumed = await controller.connectSession(id);
+  assert.ok(resumed.ok, resumed.error);
+  const restored = controller.findConversation(id);
+  assert.equal(restored.status, "idle", restored.error);
+  assert.equal(
+    restored.configOptions.find((option) => option.id === "model").currentValue,
+    "mock-model-pro",
+    "the saved model is re-applied after native resume/recreate",
+  );
+  assert.equal(
+    restored.configOptions.find((option) => option.id === "reasoning_effort").currentValue,
+    "high",
+    "the saved reasoning effort is re-applied after native resume/recreate",
+  );
+});
+
+test("composer: stale saved option values fall back to the resumed defaults", { timeout: 120000 }, async (t) => {
+  const first = await localController(t, "basic");
+  assert.ok((await first.controller.connectProfile({ mode: "local" })).ok);
+  const created = await first.controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: first.home,
+    title: "stale options",
+  });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  assert.ok((await first.controller.setOption(id, "model", "mock-model-pro")).ok);
+  assert.ok((await first.controller.setOption(id, "reasoning_effort", "high")).ok);
+  first.dispose();
+
+  const statePath = join(first.stateDir, "state.json");
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  const stored = state.conversations.find((conv) => conv.id === id);
+  stored.configOptions = stored.configOptions.map((option) =>
+    option.id === "reasoning_effort" ? { ...option, currentValue: "retired-effort" } : option,
+  );
+  writeFileSync(statePath, JSON.stringify(state, null, 2));
+
+  const controller = createLocalController({
+    stateDir: first.stateDir,
+    officialPluginsDir: first.officialPluginsDir,
+  });
+  let disposed = false;
+  t.after(() => {
+    if (disposed) return;
+    disposed = true;
+    controller.dispose();
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const resumed = await controller.connectSession(id);
+  assert.ok(resumed.ok, resumed.error);
+  const restored = controller.findConversation(id);
+  assert.equal(
+    restored.configOptions.find((option) => option.id === "model").currentValue,
+    "mock-model-pro",
+    "valid saved choices are still restored",
+  );
+  assert.equal(
+    restored.configOptions.find((option) => option.id === "reasoning_effort").currentValue,
+    "medium",
+    "an unsupported saved choice falls back to the Harness default",
+  );
+});
+
+test("composer: config_option_update is persisted immediately", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const conv = controller.findConversation(created.id);
+  const updated = conv.configOptions.map((option) =>
+    option.id === "reasoning_effort" ? { ...option, currentValue: "low" } : option,
+  );
+  controller.applyUpdate(conv, null, { sessionUpdate: "config_option_update", configOptions: updated });
+  const disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(
+    disk.conversations.find((item) => item.id === created.id).configOptions
+      .find((option) => option.id === "reasoning_effort").currentValue,
+    "low",
+  );
+});
+
 test("composer IPC accepts attachment-only messages and rejects unsafe or oversized data", () => {
   const item = { name: "a.txt", mimeType: "text/plain", data: "YQ==" };
   const validate = (...attachments) => validatePromptPayload({ conversationId: "test", text: "", attachments });
@@ -320,4 +449,101 @@ test("composer IPC accepts attachment-only messages and rejects unsafe or oversi
     { name: "../a" }, { name: "a\\b" }, { data: "bad" }, { data: "AA==" },
     { mimeType: "application/octet-stream" }, { data: Buffer.alloc(262145, "a").toString("base64") },
   ]) assert.throws(() => validate({ ...item, ...override }), /附件/);
+});
+
+test("conversation unread: completed turns show a green dot until viewed", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  assert.equal(Boolean(conv.unread), false);
+  const renderer = () => controller.getRendererSnapshot().conversations.find((item) => item.id === id);
+
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  assert.equal(conv.unread, true, "a finished turn marks the conversation as unread");
+  assert.equal(renderer().unread, true);
+
+  const read = await controller.markConversationRead(id);
+  assert.ok(read.ok, read.error);
+  assert.equal(conv.unread, false);
+  assert.equal(renderer().unread, false);
+  const disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).unread, false);
+});
+
+test("conversation pin: pinned state persists and reaches renderer snapshots", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  assert.equal(Boolean(conv.pinned), false);
+
+  const pinned = await controller.setConversationPinned(id, true);
+  assert.ok(pinned.ok, pinned.error);
+  assert.equal(conv.pinned, true);
+  assert.equal(
+    controller.getRendererSnapshot().conversations.find((item) => item.id === id).pinned,
+    true,
+  );
+  let disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).pinned, true);
+
+  const unpinned = await controller.setConversationPinned(id, false);
+  assert.ok(unpinned.ok, unpinned.error);
+  assert.equal(conv.pinned, false);
+  disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).pinned, false);
+});
+
+test("conversation continue: reconnects and continues an interrupted turn", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  assert.ok((await controller.disconnect("localhost")).ok);
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(() => conv.status === "idle" && conv.messages.some((m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text")));
+  assert.equal(controller.getSnapshot().connection.status, "online");
+  assert.equal(conv.interrupted, false);
+  const lastUser = [...conv.messages].reverse().find((message) => message.role === "user");
+  assert.match(lastUser?.text || "", /继续|Continue/);
+});
+
+test("conversation continue: an idle disconnected conversation only reconnects", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const beforeChat = conv.messages.filter((message) => message.role !== "system").length;
+  assert.equal(conv.interrupted, false);
+  assert.ok((await controller.disconnect("localhost")).ok);
+  assert.equal(conv.status, "disconnected");
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  assert.equal(conv.status, "idle");
+  assert.equal(
+    conv.messages.filter((message) => message.role !== "system").length,
+    beforeChat,
+    "idle recovery resumes without injecting a prompt",
+  );
+  assert.equal(controller.getRendererSnapshot().conversations.find((item) => item.id === id).hostSessionActive, true);
 });

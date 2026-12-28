@@ -641,6 +641,11 @@ function AppContent({
     [snapshot.conversations, snapshot.sharedConversations, selectedId],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  const selectedUnreadId = selectedMeta?.unread ? selectedMeta.id : null;
+  useEffect(() => {
+    if (!loaded || !selectedUnreadId) return;
+    void api.markConversationRead(selectedUnreadId).catch(() => {});
+  }, [api, loaded, selectedUnreadId]);
   const previewRequested = previewOpen || fullscreenSidebar === "right";
   useEffect(() => {
     if (previewRequested && effectiveSelectedId) setPreviewMountedId(effectiveSelectedId);
@@ -903,6 +908,14 @@ function AppContent({
       }
       showToast(t("Conversation renamed"));
       return true;
+    },
+    [api, showToast],
+  );
+
+  const pinConversation = useCallback(
+    async (id: string, pinned: boolean) => {
+      const result = await api.setConversationPinned(id, pinned);
+      if (!result.ok) showToast(result.error || t("Operation failed"), true);
     },
     [api, showToast],
   );
@@ -1268,6 +1281,7 @@ function AppContent({
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
+        onPin={(id, pinned) => void pinConversation(id, pinned)}
         onReconnect={(profileId) => void reconnect(profileId)}
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
@@ -1299,6 +1313,7 @@ function AppContent({
               connections={snapshot.connections}
               api={api}
               onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
+              onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>

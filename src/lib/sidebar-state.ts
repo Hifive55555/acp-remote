@@ -96,3 +96,24 @@ export function saveSessionWatermarks(
   }
   writeRecord(storage, WORKSPACE_SESSION_WATERMARKS_STORAGE_KEY, stored);
 }
+
+/**
+ * Freeze the currently visible session count before a workspace is collapsed
+ * so expanding it again restores the same list instead of the default page.
+ * Showing every session (including auto-revealed active/selected rows) stores
+ * Infinity so later additions stay visible as well.
+ */
+export function preserveWorkspaceSessionWatermark(
+  watermarks: Record<string, number>,
+  key: string,
+  visibleCount: number,
+  totalCount: number,
+): Record<string, number> {
+  if (!key) return watermarks;
+  const preserved =
+    totalCount > 0 && visibleCount >= totalCount
+      ? Number.POSITIVE_INFINITY
+      : Math.max(1, Math.floor(visibleCount));
+  if ((watermarks[key] ?? 0) >= preserved) return watermarks;
+  return { ...watermarks, [key]: preserved };
+}

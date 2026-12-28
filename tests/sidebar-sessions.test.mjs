@@ -163,6 +163,38 @@ test("sidebar sessions: SmartRouter harnesses use the banana tone", () => {
   assert.equal(harnessTone("plugin-other"), "tone-gray");
 });
 
+test("sidebar sessions: pinned conversations stay first and bring their workspace to the top", () => {
+  const olderPinned = conversation("older-pinned", {
+    pinned: true,
+    lastUserMessageAt: "2026-01-01T00:00:00.000Z",
+  });
+  const newerNormal = conversation("newer-normal", {
+    lastUserMessageAt: "2026-02-01T00:00:00.000Z",
+  });
+  assert.deepEqual(
+    groupConversationsByWorkspace([newerNormal, olderPinned]).map((group) =>
+      group.conversations.map((conv) => conv.id),
+    ),
+    [["older-pinned", "newer-normal"]],
+  );
+
+  const pinnedOldWorkspace = conversation("pinned-old", {
+    pinned: true,
+    workspaceLocal: "/home/me/old",
+    lastUserMessageAt: "2025-01-01T00:00:00.000Z",
+  });
+  const newestWorkspace = conversation("newest", {
+    workspaceLocal: "/home/me/new",
+    lastUserMessageAt: "2026-02-01T00:00:00.000Z",
+  });
+  assert.deepEqual(
+    groupConversationsByWorkspace([newerNormal, pinnedOldWorkspace, newestWorkspace]).map(
+      (group) => group.key,
+    ),
+    ["server-1|/home/me/old", "server-1|/home/me/new", "server-1|/home/me/project"],
+  );
+});
+
 const sidebarGroupings = {
   workspace: groupConversationsByWorkspace,
   shared: (conversations) =>
