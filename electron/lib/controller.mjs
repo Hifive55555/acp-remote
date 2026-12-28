@@ -3181,6 +3181,7 @@ export class Controller extends EventEmitter {
       agentInfo: null,
       configOptions: [],
       unread: false,
+      pinned: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -4196,6 +4197,27 @@ export class Controller extends EventEmitter {
     return { ok: true };
   }
 
+  async setConversationPinned(conversationId, pinned) {
+    const next = pinned === true;
+    if (isPeerConversationId(conversationId)) {
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!conv) return { ok: false, error: t("Conversation not found") };
+      if (Boolean(conv.pinned) !== next) {
+        conv.pinned = next;
+        this.emitState();
+      }
+      return { ok: true };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (Boolean(conv.pinned) !== next) {
+      conv.pinned = next;
+      this.flush();
+      this.emitState();
+    }
+    return { ok: true };
+  }
+
   async deleteConversation(conversationId) {
     if (isPeerConversationId(conversationId)) {
       return {
@@ -4992,6 +5014,7 @@ export class Controller extends EventEmitter {
           agentInfo: null,
           configOptions: [],
           unread: false,
+          pinned: false,
           usage: null,
           currentModeId: null,
           pendingPermission: null,

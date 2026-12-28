@@ -474,3 +474,29 @@ test("conversation unread: completed turns show a green dot until viewed", { tim
   const disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
   assert.equal(disk.conversations.find((item) => item.id === id).unread, false);
 });
+
+test("conversation pin: pinned state persists and reaches renderer snapshots", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  assert.equal(Boolean(conv.pinned), false);
+
+  const pinned = await controller.setConversationPinned(id, true);
+  assert.ok(pinned.ok, pinned.error);
+  assert.equal(conv.pinned, true);
+  assert.equal(
+    controller.getRendererSnapshot().conversations.find((item) => item.id === id).pinned,
+    true,
+  );
+  let disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).pinned, true);
+
+  const unpinned = await controller.setConversationPinned(id, false);
+  assert.ok(unpinned.ok, unpinned.error);
+  assert.equal(conv.pinned, false);
+  disk = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(disk.conversations.find((item) => item.id === id).pinned, false);
+});

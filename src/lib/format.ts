@@ -200,12 +200,24 @@ function sortWorkspaceGroups<T extends { key: string; conversations: Conversatio
 ): T[] {
   const ranked = Array.from(groups.values(), (group) => {
     group.conversations.sort(
-      (a, b) => conversationActivityAt(b) - conversationActivityAt(a) || compareStableKeys(a.id, b.id),
+      (a, b) =>
+        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+        conversationActivityAt(b) - conversationActivityAt(a) ||
+        compareStableKeys(a.id, b.id),
     );
-    return { group, activityAt: workspaceActivityAt(group.conversations) };
+    return {
+      group,
+      pinned: group.conversations.some((conv) => Boolean(conv.pinned)),
+      activityAt: workspaceActivityAt(group.conversations),
+    };
   });
   return ranked
-    .sort((a, b) => b.activityAt - a.activityAt || compareStableKeys(a.group.key, b.group.key))
+    .sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        b.activityAt - a.activityAt ||
+        compareStableKeys(a.group.key, b.group.key),
+    )
     .map(({ group }) => group);
 }
 

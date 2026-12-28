@@ -321,6 +321,17 @@ export function validateRenamePayload(payload) {
   };
 }
 
+export function validateSetPinnedPayload(payload) {
+  const source = requireObject(payload, t("pin arguments"));
+  if (typeof source.pinned !== "boolean") {
+    throw new Error(t("Invalid argument: {label}", { label: "pinned" }));
+  }
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    pinned: source.pinned,
+  };
+}
+
 /** Optional paging options for conversation:getMessages. */
 export function validateConversationHistoryOptions(options) {
   if (options === undefined || options === null) return {};

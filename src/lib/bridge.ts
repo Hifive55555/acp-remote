@@ -67,6 +67,7 @@ export type AcpRemoteBridge = {
   setOption(conversationId: string, configId: string, value: string): Promise<ActionResult>;
   /** Clear the green unread dot after the conversation is viewed. */
   markConversationRead(conversationId: string): Promise<ActionResult>;
+  setConversationPinned(conversationId: string, pinned: boolean): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
@@ -868,6 +869,19 @@ export function createDemoBridge(): AcpRemoteBridge {
         ),
         sharedConversations: snapshot.sharedConversations.map((conv) =>
           conv.id === conversationId ? { ...conv, unread: false } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    setConversationPinned: async (conversationId, pinned) => {
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, pinned } : conv,
+        ),
+        sharedConversations: snapshot.sharedConversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, pinned } : conv,
         ),
       };
       emit();

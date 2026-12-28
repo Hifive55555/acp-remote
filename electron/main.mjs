@@ -27,6 +27,7 @@ import {
   validateQuestionPayload,
   validateSetOptionPayload,
   validateRenamePayload,
+  validateSetPinnedPayload,
   validateOpenExternalUrl,
   validatePeerPairPayload,
   validateConfirmPairPayload,
@@ -356,6 +357,10 @@ function registerIpc() {
   handle("conversation:markRead", (conversationId) =>
     controller.markConversationRead(validateId(conversationId, t("conversation ID"))),
   );
+  handle("conversation:setPinned", (payload) => {
+    const { conversationId, pinned } = validateSetPinnedPayload(payload);
+    return controller.setConversationPinned(conversationId, pinned);
+  });
   handle("conversation:delete", (conversationId) =>
     controller.deleteConversation(validateId(conversationId, t("conversation ID"))),
   );

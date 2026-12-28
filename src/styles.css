@@ -946,13 +946,15 @@ textarea {
     opacity: 0.65;
   }
 }
-.chat-rename:hover {
+.chat-pin:hover,
+.chat-more:hover,
+.chat-more.open {
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
   color: var(--foreground);
 }
-.chat-delete:hover {
-  background: color-mix(in oklab, var(--destructive) 14%, transparent);
-  color: var(--destructive);
+.chat-pin.pinned {
+  opacity: 1;
+  color: var(--foreground);
 }
 
 /* Workspace groups + sidebar bottom dock ----------------------------------- */
@@ -3063,6 +3065,15 @@ textarea.input {
 .context-menu .dropdown-option svg {
   flex: none;
   color: var(--muted-foreground);
+}
+.context-menu .dropdown-option.danger {
+  color: var(--destructive);
+}
+.context-menu .dropdown-option.danger svg {
+  color: var(--destructive);
+}
+.context-menu .dropdown-option.danger:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
 }
 
 /* Themed tooltip for elements carrying a data-tooltip label. ----------------- */

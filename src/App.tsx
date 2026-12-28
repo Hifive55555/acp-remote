@@ -876,6 +876,14 @@ function AppContent({
     [api, showToast],
   );
 
+  const pinConversation = useCallback(
+    async (id: string, pinned: boolean) => {
+      const result = await api.setConversationPinned(id, pinned);
+      if (!result.ok) showToast(result.error || t("Operation failed"), true);
+    },
+    [api, showToast],
+  );
+
   const reconnect = useCallback((profileId: string) => {
     const profile = snapshot.profiles.find((p) => p.id === profileId);
     if (profile) void connectProfile(profile);
@@ -1152,6 +1160,7 @@ function AppContent({
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
         onRename={requestRename}
+        onPin={(id, pinned) => void pinConversation(id, pinned)}
         onReconnect={(profileId) => void reconnect(profileId)}
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}

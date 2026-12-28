@@ -285,6 +285,8 @@ export type Conversation = {
   configOptions: ConfigOption[];
   /** A background turn finished and the user has not viewed this conversation yet. */
   unread?: boolean;
+  /** Pinned conversations stay at the top of their workspace list. */
+  pinned?: boolean;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;

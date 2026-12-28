@@ -37,6 +37,7 @@ import {
   validatePromptPayload,
   validateRenamePayload,
   validateSetOptionPayload,
+  validateSetPinnedPayload,
   validateSwitchHostPayload,
 } from "../electron/lib/ipc-input.mjs";
 
@@ -410,6 +411,11 @@ test("IPC validators accept well-formed payloads and reject bad shapes", () => {
   });
   assert.throws(() => validateSetOptionPayload({ conversationId: "c", configId: "model", value: {} }), /选项值/);
   assert.deepEqual(validateRenamePayload({ conversationId: "c", title: "" }), { conversationId: "c", title: "" });
+  assert.deepEqual(validateSetPinnedPayload({ conversationId: "c", pinned: true }), {
+    conversationId: "c",
+    pinned: true,
+  });
+  assert.throws(() => validateSetPinnedPayload({ conversationId: "c", pinned: "yes" }), /pinned/);
 
   assert.throws(() => validateOpenExternalUrl("file:///etc/passwd"), /http/);
   assert.throws(() => validateOpenExternalUrl("javascript:alert(1)"), /http/);
