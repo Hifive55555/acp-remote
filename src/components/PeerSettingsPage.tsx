@@ -37,10 +37,13 @@ function digitsOnly(value: string, max = 6): string {
 export function PeerSettingsPage({
   snapshot,
   api,
+  onDone,
 }: {
+  onDone: () => void;
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
 }) {
+  const android = api.platform === "android";
   const { peers, discoveredPeers, pendingPeerPairings, peerSettings } = snapshot;
 
   // 本机共享设置
@@ -234,32 +237,25 @@ export function PeerSettingsPage({
 
   const pendingIncoming = pendingPeerPairings.filter((pairing) => pairing.direction === "incoming");
   const pendingOutgoing = pendingPeerPairings.filter((pairing) => pairing.direction === "outgoing");
+  useEffect(() => {
+    // Once the controller has published this request, let it handle expiry and rejection.
+    if (outgoing && pendingPeerPairings.some(p => p.pairingId === outgoing.pairingId)) setOutgoing(null);
+  }, [outgoing, pendingPeerPairings]);
   const localOutgoing =
     outgoing && !pendingOutgoing.some((pairing) => pairing.pairingId === outgoing.pairingId) ? outgoing : null;
   const pairingBusy = busyKey === "scan";
+  useEffect(() => {
+    if (android && (error || notice)) document.querySelector(".settings-pane-body")?.scrollTo(0, 0);
+  }, [android, error, notice]);
   const savingSettings = busyKey === "settings";
   const activePairingId = pendingIncoming[0]?.pairingId ?? pendingOutgoing[0]?.pairingId ?? localOutgoing?.pairingId;
   useEffect(() => {
-    if (activePairingId) document.querySelector(".peer-pairing-card")?.scrollIntoView({ block: "center" });
+    if (!activePairingId) return;
+    const frame = requestAnimationFrame(() => document.querySelector(".peer-pairing-card")?.scrollIntoView({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
   }, [activePairingId]);
 
-  return (
-    <>
-      {error ? (
-        <div className="banner error" role="alert">
-          <AlertTriangle size={14} />
-          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{error}</div>
-        </div>
-      ) : null}
-      {notice ? (
-        <div className="banner info" role="status">
-          <Check size={14} />
-          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{notice}</div>
-        </div>
-      ) : null}
-
-      <GatewaySettings api={api} snapshot={snapshot} pair={beginPair} connect={connectPeer}/>
-      {/* 共享设置 ----------------------------------------------------------- */}
+  const sharing = (
       <div className="field">
         <div className="field-label">{t("Sharing settings (this computer)")}</div>
         <div className="peer-settings-box">
@@ -390,7 +386,43 @@ export function PeerSettingsPage({
           </div>
         </div>
       </div>
+  );
 
+  return (
+    <>
+      {error ? (
+        <div className="banner error" role="alert">
+          <AlertTriangle size={14} />
+          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{error}</div>
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="banner info" role="status">
+          <Check size={14} />
+          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{notice}</div>
+        </div>
+      ) : null}
+
+      {android && peers.some(p => p.outgoing.online) && (
+        <button className="btn primary" onClick={onDone}>{t("Back to conversations")}</button>
+      )}
+      {android && peers.some(p => !p.outgoing.online) && (
+        <div className="field paired-phones">
+          <div className="field-label">{t("Paired computers")}</div>
+          {peers.filter(p => !p.outgoing.online).map(p => (
+            <div key={p.id} className="toggle-row">
+              <div className="toggle-info">{p.name}
+                {p.outgoing.address.endsWith(".acp.invalid") && <div className="toggle-sub">{t("Connect the gateway first")}</div>}
+              </div>
+              <button className="btn" disabled={busyKey !== null || p.outgoing.syncing} onClick={() => void connectPeer(p.id)}>
+                {busyKey === "connect:" + p.id ? <Spinner /> : null}{t("Connect")}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <GatewaySettings api={api} snapshot={snapshot} pair={beginPair} connect={connectPeer} pending={busyKey !== null} />
+      {!android && sharing}
       {/* 扫描附近电脑 ------------------------------------------------------- */}
       <div className="field">
         <div className="field-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -472,9 +504,11 @@ export function PeerSettingsPage({
       {/* 手动连接 ----------------------------------------------------------- */}
       <div className="field">
         <div className="field-label">{t("Manual pairing")}</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 110px auto", gap: 8 }}>
+        <div className="manual-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 90px auto", gap: 8 }}>
           <input
             className="input mono"
+            autoCapitalize="none"
+            spellCheck={false}
             value={manualAddress}
             onChange={(event) => setManualAddress(event.target.value)}
             placeholder={t("Peer computer address, e.g. 192.168.1.23")}
@@ -486,6 +520,7 @@ export function PeerSettingsPage({
           />
           <input
             className="input mono"
+            inputMode="numeric"
             value={manualPort}
             onChange={(event) => setManualPort(digitsOnly(event.target.value, 5))}
             placeholder="45872"
@@ -508,8 +543,9 @@ export function PeerSettingsPage({
         </div>
       </div>
 
+      {android && <details className="phone-sharing"><summary>{t("Phone name and incoming connections")}</summary>{sharing}</details>}
       {/* 配对请求 ----------------------------------------------------------- */}
-      <div className="field">
+      {(!android || activePairingId) && <div className="field pairing-requests">
         <div className="field-label">{t("Pairing requests")}</div>
         {pendingIncoming.length === 0 && pendingOutgoing.length === 0 && !localOutgoing ? (
           <div className="hint-box">{t("No pending pairing requests.")}</div>
@@ -593,8 +629,8 @@ export function PeerSettingsPage({
                           setCodeDrafts((prev) => ({ ...prev, [pairing.pairingId]: digitsOnly(event.target.value) }))
                         }
                         placeholder={t("Enter 6-digit pairing code")}
+                        autoComplete="one-time-code"
                         inputMode="numeric"
-                        maxLength={6}
                         aria-label={t("Pairing code")}
                         disabled={busyKey !== null}
                         onKeyDown={(event) => {
@@ -627,20 +663,20 @@ export function PeerSettingsPage({
             })}
           </div>
         )}
-        <div className="field-hint">
+        {(!android || pendingIncoming.length > 0) && <div className="field-hint">
           {t(
             'When the peer starts pairing, the pairing code is displayed here. After clicking "Allow" on this computer, the peer enters this 6-digit code to finish pairing.',
           )}
-        </div>
-      </div>
+        </div>}
+      </div>}
 
-      <div className="field-hint">
+      {!android && <div className="field-hint">
         <ShieldCheck size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
         {t(
           "To configure the connection direction, tool approvals, and unpairing for each paired computer, click that computer's icon in the left connection panel to open its popover. Shared workspaces and conversations are listed there as well.",
         )}
-      </div>
-      {!peerSettings.enabled ? (
+      </div>}
+      {!android && !peerSettings.enabled ? (
         <div className="hint-box">
           {t(
             "Pairing and connections are disabled on this computer, so other computers cannot connect to it. You can still scan for and access other computers that have sharing enabled.",

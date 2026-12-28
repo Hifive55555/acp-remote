@@ -1,9 +1,11 @@
 import { Menu, PanelRight, Plus } from "lucide-react";
+import type { SharedConversation } from "../lib/types";
 import { t } from "../lib/i18n";
 
 export function MobileTopBar({
   onShare,
   title,
+  shared,
   hasConversation,
   canNewConversation,
   sidebarOpen,
@@ -15,6 +17,7 @@ export function MobileTopBar({
 }: {
   onShare: () => void;
   title: string;
+  shared?: SharedConversation["shared"];
   hasConversation: boolean;
   canNewConversation: boolean;
   sidebarOpen: boolean;
@@ -38,9 +41,13 @@ export function MobileTopBar({
       </button>
       <div className="mobile-top-title" title={title}>
         {title}
+        {shared && <small>{shared.peerName} · {shared.workspaceName}</small>}
       </div>
       <div className="mobile-top-actions">
-        <button type="button" className="icon-btn" style={{width:"auto",padding:"0 8px"}} onClick={onShare}>共享</button>
+        <button type="button" className="icon-btn mobile-sharing" onClick={onShare} aria-label={t("Connect a computer")}>
+          {shared && <span className={shared.online ? "online" : ""} />}
+          {shared ? !shared.online ? t("Offline") : shared.readOnly ? t("Read-only") : t("Online") : t("Sharing")}
+        </button>
         {hasConversation ? (
           <button
             type="button"

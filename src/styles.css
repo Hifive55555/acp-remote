@@ -3224,6 +3224,177 @@ textarea.input {
   min-width: 0;
 }
 
+.shortcut-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.shortcut-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 160px;
+}
+.shortcut-search > svg {
+  position: absolute;
+  left: 9px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.shortcut-search .input {
+  width: 100%;
+  padding-left: 28px;
+}
+.shortcut-status {
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  color: var(--info);
+}
+.shortcut-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.shortcut-group-title {
+  margin: 0;
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--muted-foreground);
+  letter-spacing: 0.02em;
+}
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.shortcut-row {
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+}
+.shortcut-row.error {
+  border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
+}
+.shortcut-row-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shortcut-label {
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+.shortcut-description {
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+.shortcut-error {
+  margin-top: 1px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  color: var(--destructive);
+}
+.shortcut-controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.shortcut-record-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 110px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+.shortcut-record-btn:hover {
+  border-color: var(--border-strong);
+}
+.shortcut-record-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.shortcut-record-btn.recording {
+  border-color: var(--info);
+  color: var(--info);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--info) 18%, transparent);
+}
+.shortcut-record-btn.unset {
+  border-style: dashed;
+}
+.shortcut-record-btn kbd {
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+}
+.shortcut-recording,
+.shortcut-unset {
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  white-space: nowrap;
+}
+.shortcut-unset {
+  color: var(--muted-foreground);
+}
+.shortcut-reset-btn {
+  flex: none;
+}
+.shortcut-fixed-section {
+  gap: 7px;
+}
+.shortcut-fixed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+.shortcut-fixed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--muted-foreground);
+}
+.shortcut-fixed-row kbd {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .shortcut-toolbar {
+    align-items: stretch;
+  }
+  .shortcut-search {
+    flex-basis: 100%;
+  }
+  .shortcut-row {
+    flex-wrap: wrap;
+  }
+  .shortcut-controls {
+    margin-left: auto;
+  }
+  .shortcut-record-btn {
+    min-width: 96px;
+  }
+}
+
 .profile-list {
   display: flex;
   flex-direction: column;
@@ -6082,3 +6253,8 @@ body.preview-tree-resizing {
     animation: none;
   }
 }
+
+.plugin-studio-nav { margin: 0 0 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border) }
+.plugin-discovery > .plugin-card:only-child { grid-column: 1 / -1; height: auto }
+.plugin-discovery .plugin-logs p { white-space: pre-wrap; overflow-wrap: anywhere }
+.plugin-studio-nav ~ .plugin-notice { margin: 10px 0 14px }

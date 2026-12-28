@@ -190,3 +190,166 @@
 .app-shell.narrow .peer-pairing-card .peer-row-actions { flex-direction: row; flex-wrap: wrap; }
 .app-shell.narrow .pairing-code-row { flex-wrap: wrap; }
 .app-shell.narrow .peer-settings-box .btn { min-height: 40px; }
+
+/* The Android app uses the shared conversation controller, including in landscape. */
+.phone-home {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  padding: 20px clamp(18px, 6vw, 40px);
+}
+.phone-home section {
+  width: min(100%, 410px);
+  margin: auto;
+  display: grid;
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+.phone-devices {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--foreground);
+}
+.phone-home h1 {
+  text-align: center;
+  margin: 0;
+  font-size: calc(22px * var(--ui-font-scale, 1));
+}
+.phone-home ol {
+  list-style: none;
+  counter-reset: steps;
+  padding: 0;
+  margin: 0 0 6px;
+  display: grid;
+  gap: 18px;
+}
+.phone-home li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  line-height: 1.6;
+}
+.phone-home li::before {
+  counter-increment: steps;
+  content: counter(steps);
+  flex: none;
+  width: 26px;
+  line-height: 26px;
+  text-align: center;
+  border-radius: 50%;
+  font-weight: 600;
+  background: var(--muted);
+}
+.mobile-top-title small {
+  display: block;
+  font-weight: 400;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mobile-top-bar .mobile-sharing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 44px;
+  padding: 0 7px;
+  gap: 5px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+}
+.mobile-sharing span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.mobile-sharing span.online { background: #21a172; }
+.android .btn,
+.android .modal .input,
+.android .settings-nav-item,
+.android .phone-sharing summary,
+.android .sidebar-settings-btn,
+.android .new-chat-btn { min-height: 44px; }
+.android .phone-home .btn {
+  min-height: 48px;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+}
+.android .sidebar .icon-btn,
+.android .modal-head .icon-btn,
+.android .preview-topbar .icon-btn,
+.android .conn-icon-btn,
+.android.narrow .composer-send {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+.app-shell.android .modal-overlay:has(> .modal.settings) { padding: 0; }
+.android .modal-overlay { padding: 0; grid-template-columns: minmax(0, 1fr); }
+.android .modal {
+  width: 100%;
+  max-height: 100dvh;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.android .modal.settings {
+  max-width: 100%;
+  border: none;
+  border-radius: 0;
+  height: 100dvh;
+}
+.android .modal-head { padding: 3px 8px 3px 16px; flex: none; align-items: center; }
+.android .settings-pane-head { display: none; }
+.android .settings-nav { overflow-x: auto; }
+.android .settings-pane-body { overflow-wrap: anywhere; }
+.android .settings-pane-body .btn { flex-shrink: 0; }
+.android .conn-bar-icons { flex-wrap: nowrap; overflow-x: auto; }
+.android .sidebar-panel { min-width: 0; }
+.android .modal :is(.select, .segmented button) { min-height: 42px; }
+.android .settings-pane-body > * { flex: none; min-width: 0; }
+.android .settings-pane-body > .banner { order: -2; }
+.android .pairing-requests { order: -1; }
+.android .settings-nav { gap: 2px; padding: 3px 6px; flex-wrap: nowrap; }
+.android .settings-nav-item { justify-content: center; flex: 1 0 auto; font-size: 14px; }
+.android .settings-nav-item svg { display: none; }
+.android .phone-sharing summary { padding: 12px 0; }
+.android .modal .input { font-size: 16px; min-width: 0; max-width: 100%; }
+.android .modal .field { min-width: 0; }
+.android :is(.field-label, .toggle-title, .toggle-sub, .field-hint, .hint-box) {
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  line-height: 1.5;
+}
+.android .manual-pair { grid-template-columns: minmax(0, 1fr) 90px !important; }
+.android .manual-pair button { grid-column: 1 / -1; }
+.android .pairing-code-row .input { flex: 1 1 130px; }
+.android .profile-item-name, .android .profile-item-sub { white-space: normal; overflow-wrap: anywhere; }
+.gateway-box .toggle-row .btn { flex: none; }
+.gateway-box { min-width: 0; overflow-wrap: anywhere; }
+.android .composer [hidden] { display: none; }
+.android.narrow .composer textarea {
+  max-height: clamp(42px, 23dvh, 170px);
+  overflow-y: auto;
+  font-size: calc(16px * var(--ui-font-scale, 1));
+}
+.android .composer-left { flex-wrap: nowrap; overflow-x: auto; }
+.android .composer-left > span { flex: none; }
+.android.narrow .composer-select { height: 42px; }
+.android .transcript-wrap { min-height: 0; }
+.android .preview-tree-row { min-height: 40px; }
+@media (min-width: 661px) {
+  .android .settings-nav-item { flex: none; justify-content: flex-start; }
+}
+@media (max-height: 380px) {
+  .android .modal.settings .modal-head { min-height: 44px; padding-block: 0; }
+  .android .settings-nav { padding-block: 0; }
+  .android.narrow .mobile-top-bar { min-height: 44px; }
+  .android.narrow .composer-wrap, .android.narrow .composer-bar { padding-block: 2px; }
+  .android.narrow .composer textarea { max-height: 52px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.narrow :is(.sidebar, .preview-shell) { transition: none; }
+}

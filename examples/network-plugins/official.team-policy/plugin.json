@@ -1,0 +1,10 @@
+{
+  "id": "official.team-policy",
+  "name": "Prototype team policy",
+  "version": "0.1.0",
+  "description": "Prototype team/role policy plugin: turns team roles into signed core grants for a shared session resource.",
+  "apiVersion": 1,
+  "engines": { "acpRemote": ">=0.1.0-beta.8" },
+  "main": "index.mjs",
+  "permissions": ["network.policy", "trust.grant"]
+}

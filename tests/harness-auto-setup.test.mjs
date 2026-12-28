@@ -274,6 +274,46 @@ test("Harness auto-setup helpers: scan commands, select plugins, plan ACP instal
     planHarnessAutoInstall(context, [{ id: "codex", pluginId: CODEX_PLUGIN_ID, available: true }]),
     [],
   );
+  // Adapter harnesses always run under Host Node; when they declare setup
+  // packages, a missing version probe means the external CLI is not installed.
+  const adapterContext = {
+    plugin: { id: "test.adapter-setup", version: "1.0.0", status: "active" },
+    harnesses: [
+      {
+        id: "adapter-harness",
+        adapter: { entry: "adapter.mjs" },
+        setup: {
+          install: [
+            {
+              id: "cli",
+              label: "Demo CLI",
+              required: true,
+              packages: ["@deepseek-ai/dsh"],
+            },
+          ],
+        },
+      },
+    ],
+  };
+  assert.deepEqual(
+    planHarnessAutoInstall(adapterContext, [
+      { id: "adapter-harness", pluginId: "test.adapter-setup", available: true, version: null },
+    ]),
+    [
+      {
+        harnessId: "adapter-harness",
+        componentId: "cli",
+        label: "Demo CLI",
+        packages: ["@deepseek-ai/dsh"],
+      },
+    ],
+  );
+  assert.deepEqual(
+    planHarnessAutoInstall(adapterContext, [
+      { id: "adapter-harness", pluginId: "test.adapter-setup", available: true, version: "0.4.0" },
+    ]),
+    [],
+  );
   assert.equal(
     autoInstallAttemptKey({
       pluginId: CODEX_PLUGIN_ID,

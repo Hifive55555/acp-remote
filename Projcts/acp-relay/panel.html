@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>附近的电脑 · 跨网络连接</title>
+<link rel="stylesheet" href="panel.css">
+<h2>连接指定网络</h2>
+<label>中转节点<input id="address"></label>
+<label>本机名称<input id="name" maxlength="32"></label>
+<label>网络密钥<input id="secret" maxlength="32" spellcheck="false"></label>
+<p>在手机上输入相同的节点和密钥。所有持有密钥的设备都可以读取共享会话。关闭本窗口会断开中转。</p>
+<label><input type="checkbox" id="write"> 允许手机发送消息（还需开启“继续会话”）</label>
+<button id="toggle" disabled>加入网络</button>
+<p id="status">等待连接</p>
+<div id="nodes"></div>
+<script src="panel.js"></script></html>

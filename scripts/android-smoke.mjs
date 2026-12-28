@@ -1,0 +1,151 @@
+// Run after the mobile Vite build. Requires playwright-core and a local Chromium.
+import { createRequire } from "node:module";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import assert from "node:assert/strict";
+import { freePort, writeMockHarnessPlugin } from "../tests/helpers.mjs";
+import { Controller } from "../electron/lib/controller.mjs";
+import { serve } from "../gateway/local.mjs";
+
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || "playwright-core");
+const dir = mkdtempSync(join(tmpdir(), "android-smoke-"));
+process.env.HOME = dir;
+const plugins = writeMockHarnessPlugin({ root: join(dir, "plugins"), scenario: "basic" });
+function controller(name) {
+  const owner = new Controller({
+    statePath: join(dir, name, "state.json"), hostScriptPath: resolve("host/host.mjs"),
+    officialPluginsDir: name === "desktop" ? plugins : undefined, locale: "zh-CN",
+  });
+  owner.load();
+  return owner;
+}
+const phone = controller("phone");
+const desktop = controller("desktop");
+let browser, page;
+const errors = [];
+const ok = result => assert.equal(result.ok, true, result.error);
+async function checkWidth() {
+  const overflow = await page.evaluate(() =>
+    [...document.querySelectorAll("html, .main, .modal, .settings-pane-body, .transcript, .phone-home")]
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className));
+  assert.deepEqual(overflow, []);
+}
+async function back() {
+  assert.equal(await page.evaluate(() => window.acpBack()), true);
+  await page.waitForTimeout(260);
+}
+async function run() {
+  ok(await desktop.connectProfile({mode: "local"}));
+  ok(await desktop.createConversation({harnessId: "mock", localWorkspace: dir, title: "电脑会话"}));
+  const port = await freePort();
+  ok(await desktop.setPeerSettings({enabled: true, discoverable: false, shareMode: "continue", name: "测试电脑", port}));
+  const url = await serve(phone, phone.stateDir, {platform: "android"});
+  browser = await chromium.launch({executablePath: process.env.CHROMIUM, headless: true});
+  page = await browser.newPage({viewport: {width: 360, height: 760}, isMobile: true, hasTouch: true});
+  page.setDefaultTimeout(6000);
+  page.on("pageerror", e => errors.push(e.message));
+  await page.addInitScript(() => {
+    window.acpPreferences = {
+      getPreference: key => sessionStorage.getItem(key),
+      setPreference: (key, value) => sessionStorage.setItem(key, value),
+    };
+  });
+  await page.goto(url);
+  const find = s => page.locator(s);
+  const size = (width, height) => page.setViewportSize({width, height});
+  await find(".phone-home").waitFor();
+  await checkWidth();
+  await find(".phone-home button").tap();
+  await find(".manual-pair").waitFor();
+  await checkWidth();
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), "BUTTON");
+  await find(".manual-pair input").first().fill("127.0.0.1");
+  await find(".manual-pair input").last().fill(String(port));
+  await find(".manual-pair button").tap();
+  const code = find(".pairing-code-input");
+  await code.waitFor();
+  const pairing = desktop.getSnapshot().pendingPeerPairings[0];
+  ok(desktop.approvePeerPairing(pairing.pairingId));
+  await size(320, 324);
+  await checkWidth();
+  await code.fill(pairing.code);
+  await find(".pairing-code-row button").tap();
+  await page.getByText("返回对话", {exact: true}).tap();
+  await size(390, 844);
+  const box = find(".composer textarea");
+  await box.waitFor();
+  assert.equal(phone.getSnapshot().peerSettings.enabled, false);
+  assert.equal(await box.isEnabled(), true);
+  await box.fill("手机输入");
+  await box.press("Enter");
+  assert.equal(await box.inputValue(), "手机输入\n");
+  await box.fill("第一行\n第二行");
+  await size(360, 300);
+  await checkWidth();
+  await find(".composer-send").tap();
+  await find(".transcript .msg.assistant").first().waitFor();
+  assert.equal(await box.inputValue(), "");
+  await size(820, 380);
+  await find(".mobile-preview-btn").tap();
+  await find(".preview-collapse-btn").waitFor();
+  await back();
+  await find(".mobile-menu-btn").tap();
+  await find(".sidebar-search-btn").tap();
+  await back();
+  await find(".show-left .sidebar-collapse-btn").waitFor();
+  await back();
+  await size(360, 720);
+  await find(".mobile-new-btn").tap();
+  await find(".modal input").fill("新手机会话");
+  await find(".modal .btn.primary").tap();
+  await find(".mobile-top-title").filter({hasText: "新手机会话"}).waitFor();
+  await box.fill("未发的草稿");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.value === "未发的草稿");
+  ok(await desktop.setPeerSettings({shareMode: "read"}));
+  await box.waitFor({state: "detached"});
+  await find(".mobile-sharing").filter({hasText: "只读"}).waitFor();
+  await find(".mobile-new-btn").tap();
+  await find(".modal").waitFor();
+  assert.equal(await find(".modal select").count(), 0);
+  await back();
+  await find(".mobile-sharing").tap();
+  await find(".modal.settings").waitFor();
+  await back();
+  assert.equal(await page.evaluate(() => window.acpBack()), false);
+  const id = phone.getSnapshot().peers[0].id;
+  ok(await phone.disconnectPeer(id));
+  await find(".mobile-sharing").filter({hasText: "离线"}).waitFor();
+  await find(".mobile-sharing").tap();
+  await find(".paired-phones button").tap();
+  await page.getByText("返回对话", {exact: true}).tap();
+  await find(".mobile-sharing").filter({hasText: "只读"}).waitFor();
+  await find(".mobile-menu-btn").tap();
+  await find(".sidebar-settings-btn").tap();
+  await find(".modal .dropdown-trigger").tap();
+  await find(".dropdown-menu").waitFor();
+  await back();
+  await find(".dropdown-menu").waitFor({state: "detached"});
+  await find(".modal").waitFor();
+  await back();
+  await find(".show-left").waitFor();
+  await back();
+  assert.equal(await page.evaluate(() => window.acpBack()), false);
+  assert.deepEqual(errors, []);
+  console.log("PASS Android UI, pairing, IME sizing, multiline send, preview, back, new conversation, draft, read-only mode, reconnect and nested back");
+}
+try {
+  await run();
+} catch (e) {
+  console.error(e, errors, (await page?.locator("body").innerText())?.slice(0, 500));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  phone.dispose();
+  desktop.dispose();
+  rmSync(dir, {recursive: true, force: true});
+  // The loopback server normally runs for the lifetime of the Android process.
+  process.exit(process.exitCode || 0);
+}

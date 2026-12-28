@@ -1,5 +1,11 @@
 // Translations for this backend area. Keys are the English source strings.
 export default {
+  "Activation failed": "激活失败",
+  "This version was withdrawn.": "该版本已撤销。",
+  "Market revoked {id} v{version}. Check the installed copy and disable it.": "市场已撤销 {id} v{version}，请核对并停用已安装的副本。",
+  "Restore failed. Backup at {path}: {error}": "恢复失败。备份保存在 {path}，错误为 {error}",
+  "Previous package restored. Update failed: {error}": "已恢复之前的插件包。更新失败，原因为 {error}",
+  "Installed but failed to activate: {error}": "插件已安装但激活失败，原因为 {error}",
   "Run {id} {version} from a local folder?": "从本地目录运行 {id} {version}？",
   "Local plugins run without a sandbox. They can read files, execute commands and run harnesses on SSH hosts. Only continue if you trust the code.":
     "本地插件没有沙箱隔离，可以读取文件、执行命令，也可以在 SSH 主机上运行 Harness。请仅在信任代码时继续。",
