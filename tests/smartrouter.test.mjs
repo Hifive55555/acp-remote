@@ -835,7 +835,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: true,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.9.2",
+    harnessLabel: "SmartRouter · 0.10.0",
     filesSide: "A",
     envAllow: "A",
     workspaceLocal: workspaceB,
@@ -1208,7 +1208,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(listed.ok, true, listed.error);
   const entry = listed.plugins.find((item) => item.id === "official.smartrouter");
   assert.ok(entry, "market index includes official.smartrouter");
-  assert.equal(entry.version, "0.9.2");
+  assert.equal(entry.version, "0.10.0");
   assert.equal(entry.installed, false);
   assert.equal(entry.compatible, true);
 
@@ -1216,7 +1216,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.version, entry.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.equal(plugin.version, "0.9.2");
+  assert.equal(plugin.version, "0.10.0");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.equal(plugin.enabled, true);
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));
@@ -1242,13 +1242,13 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.9.2`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.10.0`);
     assert.ok(
       String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.7"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.9.2`);
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.10.0`);
     assert.ok(String(rejected.error).includes(">=0.1.0-beta.7"));
   }
 });
