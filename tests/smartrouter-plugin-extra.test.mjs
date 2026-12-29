@@ -165,7 +165,7 @@ test("SmartRouter sidebar follows the selected conversation harness and uses the
   assert.equal((await saveTicket(controller, second.ticket)).ok, true);
   const firstId = parseTicket(first.ticket, { allowInsecure: true }).id;
   const secondId = parseTicket(second.ticket, { allowInsecure: true }).id;
-  const firstHarness = { id: `smartrouter-${firstId}`, kind: `smartrouter-${firstId}`, label: "SmartRouter · 0.9.2" };
+  const firstHarness = { id: `smartrouter-${firstId}`, kind: `smartrouter-${firstId}`, label: "SmartRouter · 0.10.0" };
 
   // No selected SmartRouter conversation: the card and quota panel follow the
   // connection bar's active connection (the second one saved).
@@ -284,7 +284,7 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const { controller, stateDir } = await startController(t, home, "projects");
   const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
   const pluginInfo = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.equal(pluginInfo.version, "0.9.2");
+  assert.equal(pluginInfo.version, "0.10.0");
   assert.ok(pluginInfo.panels.some((panel) => panel.id === "smartrouter"));
   assert.ok(
     pluginInfo.panels.some(
@@ -309,7 +309,7 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const syncedAlpha = controller
     .getSnapshot()
     .conversations.find((conversation) => conversation.nativeSessionId === "sess-alpha-1");
-  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.9.2", "contributed harness reports the plugin version");
+  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.10.0", "contributed harness reports the plugin version");
 
   const panel = await controller.renderPluginPanel("official.smartrouter", "new-session", {});
   assert.equal(panel.ok, true, panel.error);
@@ -587,7 +587,9 @@ test("SmartRouter new-session form and projects settings create projects and bin
   assert.equal(listedBeta.meta, "未绑定");
   assert.equal(listedBeta.action.label, "选择");
   assert.equal(
-    projectsPage.view.sections.some((section) => section.type === "form"),
+    projectsPage.view.sections.some(
+      (section) => section.type === "form" && section.id !== "save-credentials",
+    ),
     false,
     "the separate bind form is gone; the project row opens the folder picker",
   );
