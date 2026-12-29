@@ -91,8 +91,9 @@ export const Composer = memo(function Composer({
   const [continuing, setContinuing] = useState(false);
   const [error, setError] = useState("");
   const caps = conversation.promptCapabilities;
-  const unavailable = "shared" in conversation ? t("Attachments aren't supported in shared conversations")
-    : caps?.attachments === false ? t("This Host doesn't support attachments; update it first") : null;
+  const unavailable = caps?.attachments === false
+    ? t("This Host doesn't support attachments; update it first")
+    : null;
   const fileIssue = attachmentIssue(files, caps);
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";

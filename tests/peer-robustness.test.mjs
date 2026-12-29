@@ -515,3 +515,57 @@ test("peer store: corrupt state files are backed up, not overwritten", () => {
   const backup = files.find((name) => name.startsWith("peers.json.corrupt-"));
   assert.equal(readFileSync(join(dir, backup), "utf8"), "{ not valid json", "backup keeps the original content");
 });
+
+test("peer publishes the catalog before slow history and ignores a previous connection's reply", async () => {
+  const initial = {};
+  let current = initial;
+  const history = Promise.withResolvers();
+  let published = false;
+  const fake = {
+    ...peerMethods,
+    peerStore: { getPeer: () => ({ name: "owner" }) },
+    peerClient: {
+      isConnected: () => true,
+      connection: () => current,
+      request: () => history.promise,
+    },
+    sharedConversations: new Map(),
+    runtime: new Map(),
+    emitState() { published = this.sharedConversations.has("peer:p:c"); },
+  };
+  const syncing = fake.applyPeerCatalog("p", { conversations: [{id: "c"}] }, null, initial);
+  assert.ok(published);
+  current = {};
+  history.resolve({messages: [{text: "stale"}]});
+  await syncing;
+  assert.deepEqual(fake.sharedConversations.get("peer:p:c").messages, []);
+});
+
+test("unchanged idle history is reused only on the same subscribed connection", async () => {
+  let connection = {};
+  let count = 0;
+  const fake = {
+    ...peerMethods,
+    peerStore: { getPeer: () => ({ name: "owner" }) },
+    peerClient: {
+      isConnected: () => true,
+      connection: () => connection,
+      request: async () => ({ messages: [{text: String(++count)}] }),
+    },
+    sharedConversations: new Map(),
+    runtime: new Map(),
+    emitConversationMessagesReset() {},
+    emitState() {},
+  };
+  const sync = updatedAt => fake.applyPeerCatalog("p", {
+    conversations: [{id: "c", status: "idle", updatedAt, messageCount: 1}],
+  }, null, connection);
+  await sync("a");
+  await sync("a");
+  assert.equal(count, 1);
+  await sync("b");
+  assert.equal(count, 2);
+  connection = {};
+  await sync("b");
+  assert.equal(count, 3);
+});

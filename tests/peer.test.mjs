@@ -1215,3 +1215,84 @@ test("peer: inbound and outgoing directions are independent (share mode, approva
     );
   }
 });
+
+test("peer: lazy mirror fetches shared history only when a conversation is opened", { timeout: 60000 }, async (t) => {
+  const officialPluginsDir = isolateHome(t, "basic");
+  const { controller: c } = makeController("c", t, officialPluginsDir);
+  const { controller: a } = makeController("a", t, officialPluginsDir);
+  await connectLocal(c);
+  await connectLocal(a);
+  const { ws: wsC, conversationId: cConvId } = await createLocalConversation(c, { prompt: "hello from C" });
+  const cBefore = c.getSnapshot().conversations.find((item) => item.id === cConvId);
+  const cMessageCount = cBefore.messages.length;
+  a.peerLazyHistory = true;
+  const discoveryPort = await freeUdpPort();
+  const tcpPort = await freePort();
+  const { peerId } = await pairAndConnect({ a, c, discoveryPort, tcpPort });
+  const shared = await waitFor(() => {
+    const conv = sharedFor(a, peerId);
+    return conv && conv.shared.online ? conv : null;
+  });
+  assert.equal(shared.id, `peer:${peerId}:${cConvId}`);
+  assert.equal(shared.messageCount, cMessageCount, "catalog summary supplies the count before history loads");
+  assert.equal(shared.messages.length, 0, "catalog sync must not eagerly download every history");
+  const requests = [];
+  const original = a.peerClient.request.bind(a.peerClient);
+  a.peerClient.request = (peerIdArg, method, params, timeout) => {
+    requests.push(method);
+    return original(peerIdArg, method, params, timeout);
+  };
+  const result = await a.getConversationMessages(shared.id, { limit: 50 });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.messages.length, cMessageCount);
+  assert.ok(requests.includes("conversation.history"), "opening the conversation loads its history on demand");
+  assert.equal(sharedFor(a, peerId).messages.length, cMessageCount);
+});
+
+test("peer: shared conversations carry attachments and preview reads back through the peer", { timeout: 60000 }, async (t) => {
+  const officialPluginsDir = isolateHome(t, "composer");
+  const { controller: a } = makeController("a", t, officialPluginsDir);
+  const { controller: b } = makeController("b", t, officialPluginsDir);
+  await connectLocal(a);
+  await connectLocal(b);
+  await createLocalConversation(a, { title: "A 的共享会话", prompt: "hello from A" });
+  const { conversationId: bConvId } = await createLocalConversation(b, { title: "B 的共享会话", prompt: "hello from B" });
+  const [aPort, bPort] = await distinctFreePorts();
+  const { aPeer } = await pairDuplex({ a, b, aPort, bPort });
+  const bId = aPeer.id;
+  const shared = await waitFor(() => {
+    const conv = sharedFor(a, bId);
+    return conv && conv.shared.online && conv.shared.mode === "continue" ? conv : null;
+  });
+  assert.equal(shared.promptCapabilities?.attachments, true, "owner prompt capabilities reach the guest mirror");
+  const files = [
+    { name: "note.txt", mimeType: "text/plain", data: Buffer.from("hello attach").toString("base64") },
+    { name: "shot.png", mimeType: "image/png", data: Buffer.from([0, 128, 255]).toString("base64") },
+  ];
+  const sent = await a.sendPrompt(shared.id, "附件测试", files);
+  assert.equal(sent.ok, true, sent.error);
+  const owner = await waitFor(() => {
+    const conv = localById(b, bConvId);
+    const message = conv?.messages.findLast((item) => item.role === "user" && item.text?.includes("附件测试"));
+    return conv && conv.status === "idle" && message?.attachments?.length === 2 ? { conv, message } : null;
+  });
+  assert.deepEqual(
+    owner.message.attachments.map(({ name, mimeType, size }) => [name, mimeType, size]),
+    [["note.txt", "text/plain", 12], ["shot.png", "image/png", 3]],
+  );
+  const mirror = await waitFor(() => {
+    const conv = sharedFor(a, bId);
+    const message = conv?.messages.findLast((item) => item.role === "user" && item.text?.includes("附件测试"));
+    return conv && conv.status === "idle" && !conv.running && message?.attachments?.length === 2 ? { conv, message } : null;
+  });
+  const note = mirror.message.attachments.find((item) => item.name === "note.txt");
+  const image = mirror.message.attachments.find((item) => item.name === "shot.png");
+  const notePreview = await a.readMessageAttachment(shared.id, note.id);
+  assert.equal(notePreview.ok, true, notePreview.error);
+  assert.equal(notePreview.file.kind, "text");
+  assert.equal(notePreview.file.text, "hello attach");
+  const imagePreview = await a.readMessageAttachment(shared.id, image.id);
+  assert.equal(imagePreview.ok, true, imagePreview.error);
+  assert.equal(imagePreview.file.kind, "image");
+  assert.equal(imagePreview.file.base64, files[1].data);
+});

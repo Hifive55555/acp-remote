@@ -740,17 +740,19 @@ export function Sidebar({
           >
             <PanelLeftOpen size={16} />
           </button>
-          <button
-            type="button"
-            data-guide="new"
-            className="icon-btn sidebar-rail-new"
-            data-tooltip={withShortcut(t("New conversation"), shortcutHints?.newConversation)}
-            aria-label={t("New conversation")}
-            disabled={(!android && onlineCount === 0) || busy}
-            onClick={() => actions.newConversation()}
-          >
-            <Plus size={16} />
-          </button>
+          {!android && (
+            <button
+              type="button"
+              data-guide="new"
+              className="icon-btn sidebar-rail-new"
+              data-tooltip={withShortcut(t("New conversation"), shortcutHints?.newConversation)}
+              aria-label={t("New conversation")}
+              disabled={onlineCount === 0 || busy}
+              onClick={() => actions.newConversation()}
+            >
+              <Plus size={16} />
+            </button>
+          )}
           <button
             type="button"
             data-guide="search"
@@ -843,17 +845,19 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="sidebar-section">
-          <button
-            data-guide="new"
-            className="new-chat-btn"
-            onClick={() => actions.newConversation()}
-            disabled={(!android && onlineCount === 0) || busy}
-          >
-            <Plus size={15} />
-            {t("New conversation")}
-          </button>
-        </div>
+        {!android && (
+          <div className="sidebar-section">
+            <button
+              data-guide="new"
+              className="new-chat-btn"
+              onClick={() => actions.newConversation()}
+              disabled={onlineCount === 0 || busy}
+            >
+              <Plus size={15} />
+              {t("New conversation")}
+            </button>
+          </div>
+        )}
 
         <div className="conn-bar" ref={connectionBarRef}>
           <div className="conn-bar-icons">

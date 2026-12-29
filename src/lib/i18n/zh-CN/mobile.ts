@@ -1,4 +1,10 @@
 export default {
+  "Install update": "安装更新",
+  "Confirm installation in Android to finish updating.": "下载已校验，点按安装更新后请在 Android 系统界面确认。",
+  "Later": "稍后",
+  "{seconds}s left": "剩余 {seconds} 秒",
+  "Enter this code on the device that requested pairing.": "请在发起配对的设备上输入此验证码。",
+  "Only allow this request if you started pairing on the other device.": "请核对设备名称和地址。仅在你刚刚从对方设备发起配对时允许。",
   "Paired computers": "已配对的电脑",
   "Connect the gateway first": "跨网络访问请先连接下方网关",
   "Connect a computer": "连接电脑",

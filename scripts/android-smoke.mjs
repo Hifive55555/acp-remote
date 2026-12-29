@@ -42,6 +42,10 @@ async function run() {
   ok(await desktop.setPeerSettings({enabled: true, discoverable: false, shareMode: "continue", name: "测试电脑", port}));
   const url = await serve(phone, phone.stateDir, {platform: "android"});
   browser = await chromium.launch({executablePath: process.env.CHROMIUM, headless: true});
+  const computer = await browser.newPage({viewport: {width: 1152, height: 780}});
+  computer.setDefaultTimeout(6000);
+  computer.on("pageerror", e => errors.push(e.message));
+  await computer.goto(await serve(desktop, desktop.stateDir));
   page = await browser.newPage({viewport: {width: 360, height: 760}, isMobile: true, hasTouch: true});
   page.setDefaultTimeout(6000);
   page.on("pageerror", e => errors.push(e.message));
@@ -63,14 +67,18 @@ async function run() {
   await find(".manual-pair input").first().fill("127.0.0.1");
   await find(".manual-pair input").last().fill(String(port));
   await find(".manual-pair button").tap();
-  const code = find(".pairing-code-input");
+  const code = find(".pair-prompt input");
   await code.waitFor();
-  const pairing = desktop.getSnapshot().pendingPeerPairings[0];
-  ok(desktop.approvePeerPairing(pairing.pairingId));
+  const incoming = computer.locator(".pair-prompt");
+  await incoming.waitFor();
+  assert.equal(await incoming.locator(".pairing-code").count(), 0);
+  await incoming.locator(".primary").click();
+  const pairingCode = await incoming.locator(".pairing-code").innerText();
+  assert.match(pairingCode, /^\d{6}$/);
   await size(320, 324);
   await checkWidth();
-  await code.fill(pairing.code);
-  await find(".pairing-code-row button").tap();
+  await code.fill(pairingCode);
+  await find(".pair-prompt .primary").tap();
   await page.getByText("返回对话", {exact: true}).tap();
   await size(390, 844);
   const box = find(".composer textarea");
@@ -86,11 +94,31 @@ async function run() {
   await find(".composer-send").tap();
   await find(".transcript .msg.assistant").first().waitFor();
   assert.equal(await box.inputValue(), "");
+  await find('.composer input[type="file"]').setInputFiles({
+    name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello attach"),
+  });
+  await find(".composer-files").filter({hasText: "note.txt"}).waitFor();
+  await box.fill("带附件");
+  await find(".composer-send").tap();
+  await find(".msg.user .message-attachment-chip").filter({hasText: "note.txt"}).waitFor();
   await size(820, 380);
   await find(".mobile-preview-btn").tap();
   await find(".preview-collapse-btn").waitFor();
   await back();
   await find(".mobile-menu-btn").tap();
+  assert.equal(await find(".show-left .new-chat-btn").count(), 0);
+  assert.equal(await find(".show-left .sidebar-rail-new").count(), 0);
+  const serverBar = await page.evaluate(() => {
+    const icon = document.querySelector(".conn-bar .conn-icon-btn");
+    const gear = document.querySelector(".conn-bar .conn-settings-btn");
+    const icons = document.querySelector(".conn-bar-icons");
+    return {
+      icon: icon ? [Math.round(icon.getBoundingClientRect().width), Math.round(icon.getBoundingClientRect().height)] : null,
+      gear: gear ? Math.round(gear.getBoundingClientRect().width) : null,
+      wrap: icons ? getComputedStyle(icons).flexWrap : null,
+    };
+  });
+  assert.deepEqual(serverBar, { icon: [28, 28], gear: 30, wrap: "wrap" });
   await find(".sidebar-search-btn").tap();
   await back();
   await find(".show-left .sidebar-collapse-btn").waitFor();
@@ -100,6 +128,8 @@ async function run() {
   await find(".modal input").fill("新手机会话");
   await find(".modal .btn.primary").tap();
   await find(".mobile-top-title").filter({hasText: "新手机会话"}).waitFor();
+  await find(".mobile-sharing").filter({hasText: "在线"}).waitFor();
+  assert.equal(phone.getSnapshot().peers[0]?.outgoing.online, true);
   await box.fill("未发的草稿");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -133,6 +163,22 @@ async function run() {
   await find(".show-left").waitFor();
   await back();
   assert.equal(await page.evaluate(() => window.acpBack()), false);
+  await find(".mobile-sharing").tap();
+  await find(".settings-nav-item").last().tap();
+  await find(".update-actions button").waitFor();
+  await back();
+  const other = controller("other");
+  try {
+    const phonePort = await freePort();
+    ok(await phone.setPeerSettings({enabled: true, discoverable: false, shareMode: "read", port: phonePort}));
+    ok(await other.beginPeerPair({address: "127.0.0.1", port: phonePort}));
+    await find(".pair-prompt").waitFor();
+    await find(".pair-prompt").getByText("拒绝", {exact:true}).tap();
+    await find(".pair-prompt").waitFor({state:"detached"});
+    assert.equal(phone.getSnapshot().peers.length, 1);
+  } finally {
+    other.dispose();
+  }
   assert.deepEqual(errors, []);
   console.log("PASS Android UI, pairing, IME sizing, multiline send, preview, back, new conversation, draft, read-only mode, reconnect and nested back");
 }

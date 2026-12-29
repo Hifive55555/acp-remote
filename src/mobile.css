@@ -279,10 +279,9 @@
   min-height: 48px;
   font-size: calc(15px * var(--ui-font-scale, 1));
 }
-.android .sidebar .icon-btn,
+.android .sidebar .icon-btn:not(.conn-settings-btn),
 .android .modal-head .icon-btn,
 .android .preview-topbar .icon-btn,
-.android .conn-icon-btn,
 .android.narrow .composer-send {
   width: 44px;
   height: 44px;
@@ -307,7 +306,6 @@
 .android .settings-nav { overflow-x: auto; }
 .android .settings-pane-body { overflow-wrap: anywhere; }
 .android .settings-pane-body .btn { flex-shrink: 0; }
-.android .conn-bar-icons { flex-wrap: nowrap; overflow-x: auto; }
 .android .sidebar-panel { min-width: 0; }
 .android .modal :is(.select, .segmented button) { min-height: 42px; }
 .android .settings-pane-body > * { flex: none; min-width: 0; }
@@ -353,3 +351,22 @@
 @media (prefers-reduced-motion: reduce) {
   .app-shell.narrow :is(.sidebar, .preview-shell) { transition: none; }
 }
+
+.pair-prompt {
+  margin: auto;
+  width: min(400px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--card);
+  color: var(--foreground);
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.pair-prompt::backdrop { background: rgb(0 0 0 / 45%); }
+.pair-prompt h2 { font-size: 18px; margin: 0 0 14px; }
+.pair-prompt .field, .pair-prompt .pairing-code { margin-top: 16px; }
+.pair-prompt .input { font-size: 20px; letter-spacing: .25em; min-height: 46px; }
+.pair-prompt .pairing-code { display: block; text-align: center; font-size: 28px; }
+.pair-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+.pair-actions .btn { min-height: 44px; }

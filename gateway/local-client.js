@@ -36,6 +36,11 @@ const ipcRenderer={
       channel.send(JSON.stringify({method,args,id}))
     })
     if (method === "app:openExternal" && result?.ok) window.acpBars?.openLink?.(args[0])
+    if (method === "app:updateInstall" && result?.ok) {
+      if (!window.acpBars?.installUpdate) return {ok:false,error:"请在 Android 应用中安装"}
+      const error = window.acpBars.installUpdate()
+      if (error) return {ok:false,error}
+    }
     return result
   }
 }
@@ -43,7 +48,7 @@ const ipcRenderer={
 // Route Android back through the same topmost layer as Escape. The IME
 // consumes its own back event before the Activity receives one.
 window.acpBack = () => {
-  const overlay = document.querySelector(".modal-overlay, .dropdown-menu, .conn-menu")
+  const overlay = document.querySelector(".pair-prompt[open], .modal-overlay, .dropdown-menu, .conn-menu")
   const panel = document.querySelector(".show-left, .show-right")
   const suggestions = !overlay && !panel && document.querySelector(".composer-suggestions")
   const search = !overlay && document.querySelector(".show-left .sidebar-search-input")

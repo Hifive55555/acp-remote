@@ -1,3 +1,4 @@
+import { androidUpdates } from "./android-update.mjs";
 // Android and opt-in local desktop preview. Only listen on IPv4 loopback.
 // An unguessable path protects both assets and IPC. Never share it with the relay.
 import {createServer} from 'node:http'
@@ -11,11 +12,18 @@ const root=dirname(dirname(fileURLToPath(import.meta.url)))
 const text=p=>readFileSync(join(root,p),'utf8')
 const types={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png'}
 export async function serve(controller,stateDir,{platform=process.platform}={}){
+  if (platform === "android") controller.peerLazyHistory = true;
   const handlers=createBridgeHandlers({controller,stateDir,updateState:{platform,disabled:true,supported:false,status:'unsupported',currentVersion:JSON.parse(text('package.json')).version}})
   const prefix='/'+randomBytes(24).toString('hex')+'/'
   const preload='(()=>{'+text('gateway/local-client.js')+'\n'+text('electron/preload.cjs').split('\n').slice(1).join('\n').replace('process.platform',JSON.stringify(platform))+'})();'
   const html=()=>text('dist/index.html').replace('<head>','<head><script src="./bridge.js"></script>')
   const sockets=new WebSocketServer({noServer:true,maxPayload:64*1024*1024})
+  if (platform === "android") {
+    Object.assign(handlers, androidUpdates(stateDir, JSON.parse(text("package.json")).version, data => {
+      const message = JSON.stringify({key: "update-state", data});
+      for (const ws of sockets.clients) if (ws.readyState === 1) ws.send(message);
+    }));
+  }
   let host
   const http=createServer((req,res)=>{
     const path=req.url.slice(prefix.length)

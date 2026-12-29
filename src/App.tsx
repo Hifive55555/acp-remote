@@ -1,3 +1,4 @@
+import { PairingPrompt } from "./components/PairingPrompt";
 import { readPreference, savePreference } from "./lib/preferences";
 import { AndroidHome, AndroidNewConversation } from "./components/AndroidHome";
 import { applyDelta, dropPages, trimCache, type MessageCache } from "./lib/message-cache";
@@ -1520,6 +1521,7 @@ function AppContent({
         </Suspense>
       ) : null}
 
+      <PairingPrompt requests={snapshot.pendingPeerPairings} api={api} notify={showToast} />
       {toast ? (
         <div className={`toast ${toast.error ? "error" : ""}`} role={toast.error ? "alert" : "status"}>
           {toast.error ? <AlertTriangle size={14} /> : null}

@@ -1830,12 +1830,16 @@ export class Controller extends EventEmitter {
       copy[key] = conv[key];
     }
     if (shared) {
-      // Shared mirrors keep their messages in memory; count them directly.
-      copy.messageCount = Array.isArray(conv.messages)
+      // Lazy mirrors count from the owner's catalog summary until their history
+      // is fetched on demand; eager mirrors keep their messages in memory.
+      const historyLoaded = !this.peerLazyHistory || this.peerHistoryLoaded?.has(conv.id);
+      copy.messageCount = historyLoaded && Array.isArray(conv.messages)
         ? conv.messages.length
         : Number.isInteger(conv.messageCount)
           ? conv.messageCount
-          : 0;
+          : Array.isArray(conv.messages)
+            ? conv.messages.length
+            : 0;
       return copy;
     }
     const rt = this.runtime.get(conv.id);
@@ -1868,6 +1872,17 @@ export class Controller extends EventEmitter {
     }
     const conv = this.findConversationAny(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
+    // Android/gateway mirrors load histories on demand: fetching every shared
+    // conversation eagerly can saturate the single gateway link and drop it.
+    if (
+      this.isSharedConversation(conv) &&
+      this.peerLazyHistory === true &&
+      !this.peerHistoryLoaded?.has(conv.id)
+    ) {
+      return this.loadSharedConversationHistory(conversationId).then((result) =>
+        result.ok ? this.getConversationMessages(conversationId, options) : result,
+      );
+    }
     const paging = normalizeHistoryOptions(options);
     if (paging.error) return { ok: false, error: paging.error };
     const { limit, before } = paging;
@@ -3255,10 +3270,7 @@ export class Controller extends EventEmitter {
 
   async sendPrompt(conversationId, text, attachments = []) {
     if (isPeerConversationId(conversationId)) {
-      if (attachments.length) {
-        return { ok: false, error: t("Shared conversations do not support attachments yet") };
-      }
-      return this.sendSharedPrompt(conversationId, text);
+      return this.sendSharedPrompt(conversationId, text, attachments);
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
@@ -4302,6 +4314,30 @@ export class Controller extends EventEmitter {
     }
     if (typeof attachmentId !== "string" || !attachmentId) {
       return { ok: false, error: t("Missing attachment") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      const ids = parsePeerConversationId(conversationId);
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
+      if (!this.peerClient?.isConnected(ids.peerId)) {
+        return {
+          ok: false,
+          error: t("The other computer ({name}) is offline, so shared files cannot be read", {
+            name: conv.shared?.peerName || t("the other computer"),
+          }),
+        };
+      }
+      try {
+        const result = await this.peerClient.request(
+          ids.peerId,
+          "conversation.attachment",
+          { conversationId: ids.convId, attachmentId },
+          30000,
+        );
+        return result?.ok ? result : { ok: false, error: result?.error || t("Attachment not found") };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };

@@ -89,20 +89,31 @@ class Link {
         this.last=state
       }
     }
-    const heartbeat=()=>{clearTimeout(this.watch);this.watch=setTimeout(()=>ws.terminate(),45000)}
+    // Bound registration even when the HTTP upgrade succeeds but no list arrives.
+    const deadline=setTimeout(()=>ws.terminate(),12000)
+    let lastSeen=Date.now()
+    const heartbeat=()=>{lastSeen=Date.now()}
+    const probe=setInterval(()=>{
+      if(ws.readyState!==1)return
+      if(Date.now()-lastSeen>15000)return ws.terminate()
+      ws.ping()
+    },6000)
+    ws.on('pong',heartbeat)
     ws.on('ping',heartbeat)
     ws.on('message',(buf,binary)=>{
       if(this.closed)return
       try{
+        heartbeat()
         if(binary)return this.receive(buf)
         const {challenge,list}=JSON.parse(buf)
         if(challenge){
           if(!/^[0-9a-f]{64}$/.test(challenge))throw Error('网关握手失败')
           announce(signText(identityPriv,'acp-gateway/2:'+challenge))
-          heartbeat()
+          clearInterval(this.interval)
           this.interval=setInterval(()=>announce(),1500)
         }else{
           this.nodes=list.filter(n=>n.id!==peerId&&/^p_[0-9a-f]{16}$/.test(n.id))
+          clearTimeout(deadline)
           this.online=true;this.error=undefined
           for(const s of this.channels.values())if(!this.nodes.some(n=>address(n.id)===s.remoteAddress))s.drop()
         }
@@ -111,12 +122,12 @@ class Link {
     ws.on('error',e=>{this.error=e.message})
     ws.on('close',()=>{
       this.online=false
-      clearInterval(this.interval);clearTimeout(this.watch)
+      clearInterval(this.interval);clearTimeout(deadline);clearInterval(probe)
       for(const s of this.channels.values())s.drop()
       this.nodes=[]
       if(!this.closed){
         this.error ||= '连接中断，正在重试'
-        this.retry=setTimeout(()=>this.connect(),3500)
+        this.retry=setTimeout(()=>this.connect(),1200+Math.random()*1000)
       }
     })
   }
