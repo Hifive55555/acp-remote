@@ -408,21 +408,21 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 | 插件 | 版本 | `id` / `kind` | 启动命令与参数 | onlyA |
 | --- | --- | --- | --- | --- |
 | `official.harness-dsh` | `0.4.0` | `dsh` | 随插件打包的 `adapter.mjs` 启动 `dsh --profile acp --patch <bridge>`（内置增强 ACP 桥；仍可透传 `--patch`） | `supportsOnlyA: true`；`onlyA.args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"]` |
-| `official.harness-codex` | `0.2.1` | `codex` | `codex-acp` | 否（`supportsOnlyA: false`） |
-| `official.harness-claude` | `0.2.1` | `claude` | `claude-agent-acp` | 否 |
-| `official.harness-antigravity` | `0.2.1` | `antigravity` | `agy acp --app-data-dir appdata --disable-telemetry` | 否 |
-| `official.harness-gemini` | `0.2.1` | `gemini` | `gemini --acp` | 否 |
-| `official.harness-qwen` | `0.2.1` | `qwen` | `qwen --acp` | 否 |
-| `official.harness-kimi` | `0.2.1` | `kimi` | `kimi acp` | 否 |
-| `official.harness-opencode` | `0.2.1` | `opencode` | `opencode acp` | 否 |
-| `official.harness-cursor` | `0.2.1` | `cursor` | `cursor-agent acp` | 否 |
-| `official.harness-copilot` | `0.2.1` | `copilot` | `copilot --acp` | 否 |
-| `official.harness-kiro` | `0.2.1` | `kiro` | `kiro-cli acp` | 否 |
-| `official.harness-goose` | `0.2.1` | `goose` | `goose acp` | 否 |
-| `official.harness-cline` | `0.2.1` | `cline` | `cline --acp` | 否 |
-| `official.harness-auggie` | `0.2.1` | `auggie` | `auggie --acp` | 否 |
-| `official.harness-mistral-vibe` | `0.2.1` | `mistral-vibe` | `vibe-acp` | 否 |
-| `official.harness-factory-droid` | `0.2.1` | `factory-droid` | `droid exec --output-format acp-daemon` | 否 |
+| `official.harness-codex` | `0.2.2` | `codex` | `codex-acp` | 否（`supportsOnlyA: false`） |
+| `official.harness-claude` | `0.2.2` | `claude` | `claude-agent-acp` | 否 |
+| `official.harness-antigravity` | `0.2.2` | `antigravity` | `agy acp --app-data-dir appdata --disable-telemetry` | 否 |
+| `official.harness-gemini` | `0.2.2` | `gemini` | `gemini --acp` | 否 |
+| `official.harness-qwen` | `0.2.2` | `qwen` | `qwen --acp` | 否 |
+| `official.harness-kimi` | `0.2.2` | `kimi` | `kimi acp` | 否 |
+| `official.harness-opencode` | `0.2.2` | `opencode` | `opencode acp` | 否 |
+| `official.harness-cursor` | `0.2.2` | `cursor` | `cursor-agent acp` | 否 |
+| `official.harness-copilot` | `0.2.2` | `copilot` | `copilot --acp` | 否 |
+| `official.harness-kiro` | `0.2.2` | `kiro` | `kiro-cli acp` | 否 |
+| `official.harness-goose` | `0.2.2` | `goose` | `goose acp` | 否 |
+| `official.harness-cline` | `0.2.2` | `cline` | `cline --acp` | 否 |
+| `official.harness-auggie` | `0.2.2` | `auggie` | `auggie --acp` | 否 |
+| `official.harness-mistral-vibe` | `0.2.2` | `mistral-vibe` | `vibe-acp` | 否 |
+| `official.harness-factory-droid` | `0.2.2` | `factory-droid` | `droid exec --output-format acp-daemon` | 否 |
 
 - 除 `official.harness-dsh` 外，其余 15 个插件通过 `ctx.harnesses.register` 贡献命令型 Harness（不携带 ACP 适配器文件），插件只提供 Harness 描述符，**对应的可执行命令仍需在 Host 上安装并能直接运行**，否则条目会以 `available: false` 出现（例如 `未找到命令 codex-acp`）。`official.harness-dsh` 是携带 `adapter.files` 的适配器型 Harness：内置 `adapter.mjs`、`bridge.mjs`、`auth.mjs`、`dsh-loader.mjs`、`version.mjs`，由 Host 用自身 Node 启动，再以 `--patch` 把增强 ACP 桥挂到 stock `dsh --profile acp` 上，保留现有 profile、会话目录、自定义 provider、命令/权限预设与 onlyA overlay；它仍需要 Host 已安装 `dsh` CLI（缺失时 `--version` 探测为 `null`，设置页仍提供一键安装）。所有官方 Harness 插件的「Harness 设置」页可查看安装说明、触发一键安装（要求 Host 0.6.0+ 且有 npm）或按 Host 覆盖参数/环境变量（见 §4.12）。首次连接本机 Host 时，客户端还会按插件的 `detection` 元数据自动安装命中的官方插件和缺失的 npm 适配器：`plugin.json` 中 `detection: { commands: [...], autoInstall: true }` 会进入市场索引；`commands` 是用于扫描本机 PATH（POSIX 上回退登录 shell）的 Harness/基础 CLI 命令名，例如 Codex 为 `["codex-acp", "codex"]`、Claude 为 `["claude-agent-acp", "claude"]`、DSH 为 `["dsh"]`。插件安装后，Host 若有该 Harness 但命令不可用（命令型无命令；适配器型设置页依赖缺失导致版本探测为空），控制器会对 `setup.install` 中必装且带 `packages` 的组件调用 `harness.install`；每个插件版本的同一组件在 24 小时内最多自动尝试一次（记录在客户端 `state.json` 的 `harnessAutoInstall`），手动一键安装不受此限制。自动扫描只针对本机 Host。
 - 16 个插件都提供 `setup` 元数据：DSH、Codex、Claude、Gemini CLI、Qwen Code、Kimi Code、OpenCode、GitHub Copilot CLI、Cline、Auggie CLI 与 Factory Droid 给出 npm 包（支持一键安装到 Host 托管目录）；Antigravity、Goose、Mistral Vibe 给出官方安装脚本命令；Cursor 与 Kiro 提供安装文档链接与状态检测。Codex / Claude 的 ACP 适配器包自带兼容的 Codex / Claude 运行时；其余 CLI 内置 ACP。`setup.docs`、`setup.envHint` 与手动命令只用于引导，不会自动执行手动命令。
@@ -727,7 +727,7 @@ export default function activate(ctx) {
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
 - **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
-- `official.smartrouter` 0.7.0 与 `official.session-title` 0.2.0 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页模型选择）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。`official.harness-dsh` 0.4.0 要求 `>=0.1.0-beta.8`；其余 15 个官方 Harness 插件要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
+- `official.smartrouter` 0.10.0 与 `official.session-title` 0.2.0 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页模型选择）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。`official.harness-dsh` 0.4.0 要求 `>=0.1.0-beta.8`；其余 15 个官方 Harness 插件要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 
