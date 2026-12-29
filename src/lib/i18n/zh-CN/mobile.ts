@@ -1,4 +1,12 @@
 export default {
+  Confirm: "确认",
+  Update: "更新",
+  "Remove {name}?": "移除「{name}」？",
+  "Allow {name} to run with this app’s permissions?": "允许「{name}」使用本应用的权限运行？",
+  "Shared sessions use plugins on the other device. Only install trusted Android plugins. They run with this app’s permissions.": "共享会话使用对方设备上的插件。手机插件拥有本应用的权限，请只安装可信插件。",
+  "No compatible Android plugins in the catalog yet.": "市场暂时没有兼容安卓的插件。",
+  "No commands available in this session": "此会话没有可用命令",
+  "No creation options here. Create the session on the sharing device or update its plugin.": "此工作区没有可用的新建入口。请在共享设备上创建会话或更新插件。",
   "Install update": "安装更新",
   "Confirm installation in Android to finish updating.": "下载已校验，点按安装更新后请在 Android 系统界面确认。",
   "Later": "稍后",

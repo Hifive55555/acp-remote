@@ -1,3 +1,4 @@
+import { AndroidPlugins } from "./AndroidPlugins";
 import { Globe, Info, Keyboard, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -200,21 +201,19 @@ export function AppSettingsModal({
             <Laptop size={14} />
             {android ? t("Sharing") : t(SETTINGS_TITLES.peers)}
           </button>
-          {!android && (
-            <button
-              type="button"
-              data-guide="plugins"
-              className={`settings-nav-item ${tab === "plugins" ? "active" : ""}`}
-              aria-current={tab === "plugins" ? "page" : undefined}
-              onClick={() => onTabChange("plugins")}
-            >
-              <Puzzle size={14} />
-              {t(SETTINGS_TITLES.plugins)}
-              {pluginUpdateCount > 0 ? (
-                <span className="settings-nav-count update">{pluginUpdateCount}</span>
-              ) : null}
-            </button>
-          )}
+          <button
+            type="button"
+            data-guide="plugins"
+            className={`settings-nav-item ${tab === "plugins" ? "active" : ""}`}
+            aria-current={tab === "plugins" ? "page" : undefined}
+            onClick={() => onTabChange("plugins")}
+          >
+            <Puzzle size={14} />
+            {t(SETTINGS_TITLES.plugins)}
+            {pluginUpdateCount > 0 ? (
+              <span className="settings-nav-count update">{pluginUpdateCount}</span>
+            ) : null}
+          </button>
           <button
             type="button"
             className={`settings-nav-item ${tab === "about" ? "active" : ""}`}
@@ -254,7 +253,7 @@ export function AppSettingsModal({
                     {t("You can also click the moon / sun icon at the bottom right of the sidebar to switch quickly.")}
                   </div>
                 </div>
-                {!android && <>
+                {(themePacks.length > 0 || !android) && <>
                   <div className="field">
                     <div className="field-label">{t("Color theme")}</div>
                     <Dropdown
@@ -281,6 +280,8 @@ export function AppSettingsModal({
                           : t("Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.")}
                     </div>
                   </div>
+                </>}
+                {!android && <>
                   <div className="field">
                     <div className="field-label">{t("Font")}</div>
                     <FontPicker
@@ -352,7 +353,7 @@ export function AppSettingsModal({
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
             {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} onDone={onClose} /> : null}
-            {tab === "plugins" ? (
+            {tab === "plugins" && android ? <AndroidPlugins plugins={snapshot.plugins || []} api={api} /> : tab === "plugins" ? (
               <PluginSettingsPage
                 snapshot={snapshot}
                 api={api}

@@ -43,7 +43,7 @@ export function useComposerSuggestions({
   const commands = nativeCommands(conversation);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
-  const lazy = conversation.hostSessionActive === false && !("shared" in conversation);
+  const lazy = conversation.hostSessionActive === false && (!("shared" in conversation) || conversation.capabilityVersion === 1);
   const loading = connecting || conversation.status === "starting";
   const connect = async () => {
     if (loading) return;
@@ -122,7 +122,7 @@ export function useComposerSuggestions({
           {loading ? t("Loading Harness commands…") : t("Connect session and load native commands")}
           {connectError && <span>{connectError}</span>}
         </button> : <div className="composer-hint" role="status">
-          {conversation.agentInfo?.name === "deepseek-harness-acp"
+          {conversation.availableCommands?.length === 0 ? t("No commands available in this session") : conversation.agentInfo?.name === "deepseek-harness-acp"
             ? t("This DSH session doesn't provide native slash commands")
             : t("This session hasn't published native slash commands yet")}
         </div>

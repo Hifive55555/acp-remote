@@ -1296,3 +1296,52 @@ test("peer: shared conversations carry attachments and preview reads back throug
   assert.equal(imagePreview.file.kind, "image");
   assert.equal(imagePreview.file.base64, files[1].data);
 });
+
+test("peer: live capabilities while idle, command withdrawal, creation and permission fences", { timeout: 60000 }, async t => {
+  const root = isolateHome(t, "composer");
+  const { controller: a } = makeController("guest", t, root);
+  const { controller: b } = makeController("owner", t, root);
+  await connectLocal(a);
+  await connectLocal(b);
+  await createLocalConversation(a, { prompt: "" });
+  const { conversationId } = await createLocalConversation(b, { prompt: "" });
+  const [aPort, bPort] = await distinctFreePorts();
+  const { aPeer } = await pairDuplex({ a, b, aPort, bPort });
+  const peerId = aPeer.id;
+  const id = sharedFor(a, peerId).id;
+  const conv = b.findConversation(conversationId);
+  const ws = b.peerWorkspaces()[0];
+  const harnesses = b.connectionFor(conv.profileId).info.harnesses;
+  harnesses.push({ id: "private", name: "Private", kind: "private", available: true, creatable: false });
+  assert.equal(b.peerWorkspaces()[0].harnesses.find(h => h.id === "private").creatable, false);
+  for (const harnessId of ["private", "removed"]) {
+    await assert.rejects(b.peerCreateConversation({ workspaceId: ws.id, harnessId }), { code: "EINVAL" });
+  }
+  assert.equal(sharedFor(a, peerId).capabilityVersion, 1);
+  const ready = await a.connectSession(id);
+  assert.equal(ready.ok, true, ready.error);
+  await waitFor(() => b.peerAttachments.get(conversationId)?.size);
+  const publish = (version, names) => b.applyUpdate(conv, null, {
+    sessionUpdate: "available_commands_update",
+    availableCommandsVersion: version,
+    availableCommands: names.map(name => ({ name, description: name })),
+  });
+  publish(101, ["compact", "logout"]);
+  await waitFor(() => sharedFor(a, peerId).availableCommands?.[0]?.name === "compact");
+  assert.equal(sharedFor(a, peerId).availableCommands.length, 1);
+  assert.equal(sharedFor(a, peerId).running, false);
+  const ok = await a.sendPrompt(id, "/compact");
+  assert.equal(ok.ok, true, ok.error);
+  await waitFor(() => !sharedFor(a, peerId).running && conv.messages.some(m => m.text === "/compact"));
+  publish(102, []);
+  publish(101, ["compact"]);
+  await waitFor(() => sharedFor(a, peerId).availableCommands?.length === 0);
+  const before = conv.messages.length;
+  assert.equal((await a.sendPrompt(id, "/compact with focus")).ok, false);
+  await assert.rejects(b.peerSessionPrompt({ conversationId, text: "/compact" }), { code: "EUNSUPPORTED" });
+  assert.equal(conv.messages.length, before);
+  await assert.rejects(b.peerSessionSetOption({ conversationId, configId: "permission_mode", value: "bypassPermissions" }), { code: "EPERM" });
+  await assert.rejects(b.peerSessionSetOption({ conversationId, configId: "model", value: "unknown" }), { code: "EPERM" });
+  b.peerStore.setSettings({ shareMode: "read" });
+  await assert.rejects(b.peerSessionCapabilities({ conversationId }), { code: "EPERM" });
+});

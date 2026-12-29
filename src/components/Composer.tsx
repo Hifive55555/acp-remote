@@ -364,6 +364,7 @@ export const Composer = memo(function Composer({
   previous.conversation.interrupted === next.conversation.interrupted &&
   previous.conversation.harnessLabel === next.conversation.harnessLabel &&
   previous.conversation.harnessKind === next.conversation.harnessKind &&
+  previous.conversation.capabilityVersion === next.conversation.capabilityVersion &&
   previous.conversation.hostSessionActive === next.conversation.hostSessionActive &&
   previous.conversation.agentInfo?.name === next.conversation.agentInfo?.name &&
   previous.conversation.agentInfo?.version === next.conversation.agentInfo?.version &&

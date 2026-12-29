@@ -4,6 +4,7 @@
 // host process (plugin-host.mjs) so a crash or runaway handler does not take
 // down the Electron main process; the host is NOT a security sandbox.
 
+import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -1118,6 +1119,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       mainPath,
       permissions,
       category,
+      ...(Array.isArray(manifest.platforms) ? { platforms: manifest.platforms } : {}),
       tags: normalizedTags.tags,
     },
   };
@@ -1141,6 +1143,7 @@ export class PluginManager {
     userPluginsDir,
     officialPluginsDir,
     hostScriptPath,
+    android = false,
     appVersion,
     secretCodec,
     marketUrl,
@@ -1154,6 +1157,7 @@ export class PluginManager {
     this.locale = matchLocale(locale) || getLocale();
     this.userPluginsDir = userPluginsDir || join(stateDir, "plugins");
     this.officialPluginsDir = officialPluginsDir || null;
+    this.android = android;
     this.hostScriptPath = hostScriptPath || join(__dirname, "plugin-host.mjs");
     this.appVersion = appVersion || readDefaultAppVersion();
     this.marketUrl = marketUrl || DEFAULT_PLUGIN_MARKET_URL;
@@ -1361,6 +1365,7 @@ export class PluginManager {
           errors.push(...validated.errors);
         }
         const manifest = validated.manifest || {};
+        if (this.android && !manifest.platforms?.includes("android")) continue;
         // Keep a broken checkout detachable, and never let an edit change its
         // identity or move it into another plugin's storage/secret namespace.
         const id = root.session?.id || manifest.id || `${root.source}:${entry.name}`;
@@ -2385,7 +2390,8 @@ export class PluginManager {
           index.warnings.push(t("Market revoked {id} v{version}. Check the installed copy and disable it.", item));
         }
       }
-      const plugins = index.plugins.map((entry) => {
+      const plugins = index.plugins.filter(entry => !this.android ||
+        (entry.platforms?.includes("android") && this.isOfficialMarketPlugin(entry.id))).map((entry) => {
         const installed = this.plugins.find((item) => item.id === entry.id) || null;
         const installedParsed = installed ? parseSemver(installed.version) : null;
         const entryParsed = parseSemver(entry.version);
@@ -2457,6 +2463,9 @@ export class PluginManager {
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
+      if (this.android && (!entry?.platforms?.includes("android") || !this.isOfficialMarketPlugin(pluginId))) {
+        return { ok: false, error: t("Plugin not found in the plugin market") };
+      }
       if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
       if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {
         return { ok: false, error: t("This version was withdrawn.") };
@@ -2559,6 +2568,7 @@ export class PluginManager {
         );
       }
       const manifest = validated.manifest;
+      if (this.android && !manifest.platforms?.includes("android")) throw new Error("Android compatibility missing");
       if (manifest.id !== entry.id) {
         throw new Error(
           t("Plugin package id ({id}) does not match market entry ({marketId})", {
@@ -2771,6 +2781,7 @@ export class PluginManager {
     for (const plugin of active) {
       plugin.status = "failed";
       plugin.error = message;
+      plugin.peer = [];
       plugin.panels = [];
       plugin.sidebar = [];
       plugin.pets = [];
@@ -2802,6 +2813,7 @@ export class PluginManager {
         plugin.error = t("Plugin host crashed repeatedly; automatic restart stopped. {detail}", {
           detail,
         });
+        plugin.peer = [];
         plugin.panels = [];
         plugin.sidebar = [];
         plugin.pets = [];
@@ -2821,6 +2833,7 @@ export class PluginManager {
       plugin.error = t("Plugin host exited unexpectedly; restarting. {detail}", { detail });
       // Clear stale contributions without emitting: the pending restart will
       // emit once it settles (or failActive will emit on failure).
+      plugin.peer = [];
       plugin.panels = [];
       plugin.sidebar = [];
       plugin.pets = [];
@@ -2876,6 +2889,7 @@ export class PluginManager {
     this.activeIds = new Set(active.map((plugin) => plugin.id));
     for (const plugin of this.plugins) {
       if (!plugin.valid) continue;
+      plugin.peer = [];
       plugin.panels = [];
       plugin.sidebar = [];
       plugin.pets = [];
@@ -2904,7 +2918,15 @@ export class PluginManager {
     }
     let child;
     try {
-      child = spawn(process.execPath, [this.hostScriptPath], {
+      // Embedded Node cannot launch process.execPath as a standalone executable.
+      // A Worker supplies the same JSON-lines streams. Like desktop plugins it is trusted code.
+      if (this.android) {
+        child = new Worker(this.hostScriptPath, {
+          stdin: true, stdout: true, stderr: true, execArgv: [],
+          env: { ...process.env, ACP_REMOTE_LOCALE: this.locale },
+        });
+        child.kill = () => { void child.terminate(); };
+      } else child = spawn(process.execPath, [this.hostScriptPath], {
         cwd: this.stateDir,
         env: withNodeEnvProxy({
           ...process.env,
@@ -3052,6 +3074,7 @@ export class PluginManager {
         if (themeResult.error || petResult.error) {
           plugin.status = "failed";
           plugin.error = themeResult.error || petResult.error;
+          plugin.peer = [];
           plugin.panels = [];
           plugin.sidebar = [];
           plugin.pets = [];
@@ -3068,6 +3091,7 @@ export class PluginManager {
         plugin.error = null;
         plugin.themes = themeResult.themes;
         plugin.pets = petResult.pets;
+        plugin.peer = Array.isArray(result.peer) ? result.peer : [];
         plugin.panels = Array.isArray(result.panels)
           ? result.panels
               .filter((panel) => panel && typeof panel.id === "string" && panel.id)
@@ -3138,6 +3162,7 @@ export class PluginManager {
       } else {
         plugin.status = "failed";
         plugin.error = result?.error ? String(result.error) : t("Plugin host did not return a load result");
+        plugin.peer = [];
         plugin.panels = [];
         plugin.sidebar = [];
         plugin.pets = [];

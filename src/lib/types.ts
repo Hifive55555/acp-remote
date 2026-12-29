@@ -268,7 +268,24 @@ export type PromptAttachment = {
   data: string;
 };
 
+export type PeerContribution = {
+  key: string;
+  title: string;
+  placement: "create" | "conversation" | "message" | "toolbar" | "status";
+};
+export type PeerForm = {
+  revision: string;
+  description: string;
+  fields: { name: string; label: string; type: "text" | "select"; required: boolean;
+    options?: { value: string; label: string }[] }[];
+};
+export type PeerInput = {
+  peerId: string; key: string; conversationId: string; workspaceId?: string; messageId?: string;
+  revision?: string; values?: Record<string, string>;
+};
 export type Conversation = {
+  capabilityVersion?: number;
+  peerActions?: PeerContribution[];
   availableCommands?: { name: string; description: string; input?: { hint: string } }[];
   promptCapabilities?: { attachments?: boolean; image?: boolean; audio?: boolean; embeddedContext?: boolean };
   id: string;
@@ -354,9 +371,10 @@ export type PeerOutgoingInfo = {
   shareMode: "off" | "read" | "continue";
   /** 已连接时对方的 Host 主机名。 */
   hostName: string | null;
-  harnesses: { id: string; kind: string; name: string; available: boolean }[];
+  harnesses: { id: string; kind: string; name: string; available: boolean; creatable?: boolean }[];
   /** 对方的共享工作区目录（连接后由 catalog 填充；未连接时为空数组）。 */
-  workspaces: { id: string; name: string; path: string; conversationCount: number }[];
+  workspaces: { id: string; name: string; path: string; conversationCount: number;
+    harnesses?: PeerOutgoingInfo["harnesses"]; forms?: (PeerContribution & { conversationId: string })[] }[];
 };
 
 export type PeerIncomingInfo = {

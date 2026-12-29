@@ -60,10 +60,10 @@ function localizeCommands(commands: Commands): Commands {
   }));
 }
 
-export function nativeCommands(session: Pick<Conversation, "availableCommands" | "agentInfo" | "hostSessionActive">): Commands {
+export function nativeCommands(session: Pick<Conversation, "availableCommands" | "agentInfo" | "hostSessionActive" | "capabilityVersion">): Commands {
   if (session.hostSessionActive === false) return [];
   if (session.availableCommands) return session.availableCommands;
-  if (!session.hostSessionActive) return [];
+  if (!session.hostSessionActive || session.capabilityVersion === 1) return [];
   const agent = session.agentInfo;
   if (agent?.name === "@agentclientprotocol/codex-acp" && agent.version === "2.17.0") return localizeCommands(codexCommands);
   if (agent?.name === "@agentclientprotocol/claude-agent-acp" && agent.version === "0.119.2") return localizeCommands(claudeCommands);

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type { PeerInfo, SharedConversation } from "../lib/types";
 import { t } from "../lib/i18n";
+import { PeerFields } from "./PeerActions";
 import { Modal, Spinner } from "./ui";
 
 export function AndroidHome({ peers, onConnect, onNew }: {
@@ -43,14 +44,22 @@ function canCreate({outgoing}: PeerInfo) {
   return outgoing.online && outgoing.shareMode === "continue" && outgoing.workspaces.length > 0;
 }
 
-export function AndroidNewConversation({ peers, api, current, onClose, onSelect, onConnect }: {
+type SharedCreateProps = {
   peers: PeerInfo[];
   api: AcpRemoteBridge;
   current?: SharedConversation["shared"];
   onClose: () => void;
   onSelect: (id: string) => void;
   onConnect: () => void;
-}) {
+};
+
+export function AndroidNewConversation(props: SharedCreateProps) {
+  return <Modal title={t("New shared conversation")} onClose={props.onClose}>
+    <SharedCreate {...props} />
+  </Modal>;
+}
+
+export function SharedCreate({ peers, api, current, onClose, onSelect, onConnect }: SharedCreateProps) {
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -66,16 +75,25 @@ export function AndroidNewConversation({ peers, api, current, onClose, onSelect,
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const peer = available.find(p => p.id === peerId);
+  const peer = available.find(p => p.id === peerId) ?? (peerId ? undefined : available[0]);
   const workspace = peer?.outgoing.workspaces.find(w => w.id === workspaceId);
-  const harnesses = peer?.outgoing.harnesses.filter(h => h.available) ?? [];
+  const harnesses = (workspace?.harnesses ?? peer?.outgoing.harnesses ?? [])
+    .filter(h => h.available && h.creatable !== false && (h.creatable === true || !/^smartrouter(-|$)/i.test(h.kind)));
+  const forms = workspace?.forms ?? [];
+  const choices = [
+    ...forms.map((f, i) => ({ id: "form:" + f.key, name: f.title + (forms.length > 1 ? " (" + (i + 1) + ")" : "") })),
+    ...harnesses,
+  ];
+  const selected = harnessId || choices[0]?.id;
+  const form = forms.find(f => "form:" + f.key === selected);
+  const valid = harnesses.some(h => h.id === selected);
   const create = async () => {
-    if (!peer || !workspace || busy) return;
+    if (!peer || !workspace || busy || !valid) return;
     setBusy(true);
     setError("");
     try {
       const result = await api.createSharedConversation({
-        peerId: peer.id, workspaceId: workspace.id, harnessId: harnessId || undefined,
+        peerId: peer.id, workspaceId: workspace.id, harnessId: selected,
         title: title.trim() || undefined,
       });
       if (!active.current) return;
@@ -89,7 +107,7 @@ export function AndroidNewConversation({ peers, api, current, onClose, onSelect,
     }
   };
   return (
-    <Modal title={t("New shared conversation")} onClose={onClose}>
+    <>
       {available.length === 0 ? (
         <>
           <div>{t("Connect to a computer with a shared workspace set to Continue. Read-only workspaces cannot create conversations.")}</div>
@@ -97,7 +115,7 @@ export function AndroidNewConversation({ peers, api, current, onClose, onSelect,
         </>
       ) : (
         <>
-          <label className="field">{t("Peer computer")}
+          {(peers.length > 1 || !peer) && <label className="field">{t("Peer computer")}
             <select className="input" disabled={busy} value={peer?.id ?? ""} onChange={e => {
               setPeerId(e.target.value);
               setWorkspaceId(available.find(p => p.id === e.target.value)?.outgoing.workspaces[0]?.id);
@@ -107,31 +125,36 @@ export function AndroidNewConversation({ peers, api, current, onClose, onSelect,
               {!peer && <option value="" disabled>{t("Select a computer")}</option>}
               {available.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-          </label>
+          </label>}
           <label className="field">{t("Shared workspace")}
-            <select className="input" disabled={!peer || busy} value={workspace?.id ?? ""} onChange={e => setWorkspaceId(e.target.value)}>
+            <select className="input" disabled={!peer || busy} value={workspace?.id ?? ""} onChange={e => { setWorkspaceId(e.target.value); setHarnessId(""); setError(""); }}>
               {!workspace && <option value="" disabled>{t("Select a shared workspace to attach to")}</option>}
               {peer?.outgoing.workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
             </select>
             <span className="field-hint">{workspace?.path}</span>
           </label>
-          {harnesses.length > 0 && (
+          {choices.length > 0 && (
             <label className="field">Harness
-              <select className="input" disabled={busy} value={harnessId} onChange={e => setHarnessId(e.target.value)}>
-                <option value="">{t("Workspace default")}</option>
-                {harnesses.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
+              <select className="input" disabled={busy} value={selected ?? ""} onChange={e => { setHarnessId(e.target.value); setError(""); }}>
+                {!valid && !form && <option disabled value={selected}>{t("Select a Harness")}</option>}
+                {choices.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
               </select>
             </label>
           )}
-          <label className="field">{t("Conversation title (optional)")}
-            <input className="input" value={title} disabled={busy} onChange={e => setTitle(e.target.value)} />
-          </label>
-          {error && <div className="banner error" role="alert">{error}</div>}
-          <button className="btn primary" disabled={!workspace || busy} onClick={() => void create()}>
-            {busy ? <Spinner /> : <Plus size={16} />}{t("Create and open")}
-          </button>
+          {peer && workspace && form ? <PeerFields api={api} key={workspace.id + form.key}
+            input={{ key: form.key, peerId: peer.id, conversationId: form.conversationId, workspaceId: workspace.id }}
+            onBusy={setBusy} onDone={id => { if (id) { onSelect(id); onClose(); } }} />
+            : valid ? <>
+              <label className="field">{t("Conversation title (optional)")}
+                <input className="input" value={title} disabled={busy} onChange={e => setTitle(e.target.value)} />
+              </label>
+              {error && <div className="banner error" role="alert">{error}</div>}
+              <button className="btn primary" disabled={!workspace || busy} onClick={() => void create()}>
+                {busy ? <Spinner /> : <Plus size={16} />}{t("Create and open")}
+              </button>
+          </> : <p role="status">{t("No creation options here. Create the session on the sharing device or update its plugin.")}</p>}
         </>
       )}
-    </Modal>
+    </>
   );
 }

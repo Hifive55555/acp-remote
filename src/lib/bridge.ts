@@ -8,7 +8,7 @@ import type {
   DraftsResult,
   NetworkProxySettings,
   QuestionReplyAction,
-  PeerSettings,
+  PeerSettings, PeerForm, PeerInput,
   PluginMarketEntry,
   PluginConnectionView,
   PluginConversationFormView,
@@ -83,7 +83,7 @@ export type AcpRemoteBridge = {
   importLocalPlugin(kind: "folder" | "archive"): Promise<ActionResult & { pluginId?: string; cancelled?: boolean }>;
   setPluginWatch(pluginId: string, enabled: boolean): Promise<ActionResult>;
   detachLocalPlugin(pluginId: string): Promise<ActionResult>;
-  removePlugin(pluginId: string): Promise<ActionResult & { removed?: boolean; cancelled?: boolean }>;
+  removePlugin(pluginId: string, confirmVersion?: string): Promise<ActionResult & { removed?: boolean; cancelled?: boolean }>;
   getPluginLogs(pluginId: string): Promise<ActionResult & {
     logs?: { at: string; level: string; message: string }[];
   }>;
@@ -188,6 +188,7 @@ export type AcpRemoteBridge = {
   unpairPeer(peerId: string): Promise<ActionResult>;
   setPeerApprove(peerId: string, approve: "owner" | "peer"): Promise<ActionResult>;
   setPeerSettings(patch: Partial<PeerSettings>): Promise<ActionResult>;
+  sharedContribution(input: PeerInput): Promise<ActionResult & { form?: PeerForm; conversationId?: string }>;
   createSharedConversation(input: {
     peerId: string;
     workspaceId: string;
@@ -1388,6 +1389,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     },
     installPluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
     updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
+    sharedContribution: async () => ({ ok: false, error: t("Operation failed") }),
     createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),
     onState: (callback) => {
       listeners.add(callback);

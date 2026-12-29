@@ -512,6 +512,7 @@ function registerIpc() {
   handle("peer:setSettings", (patch) =>
     controller.setPeerSettings(validatePeerSettingsPatch(patch)),
   );
+  handle("peer:contribution", (input) => controller.sharedContribution(input));
   handle("peer:createConversation", (input) =>
     controller.createSharedConversation(validateCreateSharedConversationPayload(input)),
   );

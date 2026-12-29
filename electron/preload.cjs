@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   importLocalPlugin: (kind) => ipcRenderer.invoke("plugin:importLocal", kind),
   setPluginWatch: (pluginId, enabled) => ipcRenderer.invoke("plugin:setWatch", { pluginId, enabled }),
   detachLocalPlugin: (pluginId) => ipcRenderer.invoke("plugin:detachLocal", { pluginId }),
-  removePlugin: (pluginId) => ipcRenderer.invoke("plugin:remove", { pluginId }),
+  removePlugin: (pluginId, confirmVersion) => ipcRenderer.invoke("plugin:remove", { pluginId, confirmVersion }),
   getPluginLogs: (pluginId) => ipcRenderer.invoke("plugin:logs", { pluginId }),
   renderPluginPanel: (pluginId, panelId, input) =>
     ipcRenderer.invoke("plugin:panel", { pluginId, panelId, input }),
@@ -101,6 +101,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   unpairPeer: (peerId) => ipcRenderer.invoke("peer:unpair", peerId),
   setPeerApprove: (peerId, approve) => ipcRenderer.invoke("peer:setApprove", { peerId, approve }),
   setPeerSettings: (patch) => ipcRenderer.invoke("peer:setSettings", patch),
+  sharedContribution: (input) => ipcRenderer.invoke("peer:contribution", input),
   createSharedConversation: (input) => ipcRenderer.invoke("peer:createConversation", input),
   onPluginPreview: (callback) => {
     const listener = (_event, id) => callback(id);
