@@ -1,4 +1,4 @@
-import { Cpu, Loader2, Paperclip, Play, Send, Square, X } from "lucide-react";
+import { Cpu, Loader2, Mic, Paperclip, Play, Send, Square, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import {
@@ -10,6 +10,16 @@ import {
 } from "../lib/composer";
 import { isImageAttachment } from "../lib/attachments";
 import { t, useLocale } from "../lib/i18n";
+import {
+  cancelNativeSpeech,
+  clearNativeSpeechListener,
+  hasNativeSpeech,
+  insertSpeechText,
+  nativeSpeechAvailable,
+  speechErrorText,
+  startNativeSpeech,
+  stopNativeSpeech,
+} from "../lib/speech";
 import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
 import { Dropdown } from "./Dropdown";
@@ -90,6 +100,15 @@ export const Composer = memo(function Composer({
   const [sending, setSending] = useState(false);
   const [continuing, setContinuing] = useState(false);
   const [error, setError] = useState("");
+  const [speechPhase, setSpeechPhase] = useState<"idle" | "starting" | "listening" | "transcribing">("idle");
+  const speechRangeRef = useRef<{ base: string; start: number; end: number } | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  const speechBusy = speechPhase !== "idle";
+  const speechSupported = android && hasNativeSpeech();
+  const speechUsable = speechSupported && nativeSpeechAvailable();
   const caps = conversation.promptCapabilities;
   const unavailable = caps?.attachments === false
     ? t("This Host doesn't support attachments; update it first")
@@ -98,7 +117,7 @@ export const Composer = memo(function Composer({
   const running = conversation.status === "running";
   const busy = conversation.status === "starting";
   const blocked = !connected || disabled || Boolean(blockedReason);
-  const locked = blocked || reading || sending;
+  const locked = blocked || reading || sending || speechBusy;
   const canSend = !locked && !busy && !running && !fileIssue && Boolean(draft.trim() || files.length);
   const showContinue = canContinue && files.length === 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
@@ -112,6 +131,14 @@ export const Composer = memo(function Composer({
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
+
+  useEffect(() => () => {
+    const range = speechRangeRef.current;
+    if (!range) return;
+    speechRangeRef.current = null;
+    cancelNativeSpeech();
+    onDraftChangeRef.current(range.base);
+  }, []);
 
   const attach = async (incoming: FileList) => {
     if (locked || !incoming.length) return;
@@ -158,6 +185,100 @@ export const Composer = memo(function Composer({
     } finally {
       setContinuing(false);
     }
+  };
+
+  const cancelSpeech = () => {
+    const range = speechRangeRef.current;
+    speechRangeRef.current = null;
+    cancelNativeSpeech();
+    setSpeechPhase("idle");
+    if (range) onDraftChangeRef.current(range.base);
+  };
+
+  const stopSpeech = () => {
+    if (speechPhase !== "listening") return;
+    setSpeechPhase("transcribing");
+    stopNativeSpeech();
+  };
+
+  const startSpeech = () => {
+    if (!speechSupported || !nativeSpeechAvailable()) {
+      setError(speechErrorText("unavailable"));
+      return;
+    }
+    const el = textareaRef.current;
+    const base = el ? el.value : draftRef.current;
+    const rawStart = el && typeof el.selectionStart === "number" ? el.selectionStart : base.length;
+    const rawEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : rawStart;
+    const start = Math.max(0, Math.min(rawStart, base.length));
+    const end = Math.max(start, Math.min(rawEnd, base.length));
+    speechRangeRef.current = { base, start, end };
+    setError("");
+    setSpeechPhase("starting");
+    const started = startNativeSpeech((event) => {
+      const range = speechRangeRef.current;
+      if (!range) return;
+      if (event.type === "listening") {
+        setSpeechPhase("listening");
+        return;
+      }
+      if (event.type === "transcribing") {
+        setSpeechPhase("transcribing");
+        return;
+      }
+      if (event.type === "partial") {
+        setSpeechPhase("listening");
+        if (typeof event.text === "string") {
+          onDraftChangeRef.current(insertSpeechText(range.base, range.start, range.end, event.text));
+        }
+        return;
+      }
+      if (event.type === "result") {
+        speechRangeRef.current = null;
+        clearNativeSpeechListener();
+        setSpeechPhase("idle");
+        const text = typeof event.text === "string" ? event.text : "";
+        if (!text.trim()) {
+          onDraftChangeRef.current(range.base);
+          setError(t("No speech was recognized. Try again."));
+          return;
+        }
+        onDraftChangeRef.current(insertSpeechText(range.base, range.start, range.end, text));
+        const caret = range.start + text.length;
+        requestAnimationFrame(() => {
+          const textarea = textareaRef.current;
+          if (!textarea) return;
+          textarea.focus();
+          textarea.setSelectionRange(caret, caret);
+        });
+        return;
+      }
+      if (event.type === "error") {
+        speechRangeRef.current = null;
+        clearNativeSpeechListener();
+        setSpeechPhase("idle");
+        onDraftChangeRef.current(range.base);
+        setError(speechErrorText(event.code));
+        return;
+      }
+      if (event.type === "cancel") {
+        speechRangeRef.current = null;
+        clearNativeSpeechListener();
+        setSpeechPhase("idle");
+        onDraftChangeRef.current(range.base);
+      }
+    });
+    if (!started) {
+      speechRangeRef.current = null;
+      setSpeechPhase("idle");
+      setError(speechErrorText("unavailable"));
+    }
+  };
+
+  const toggleSpeech = () => {
+    if (speechPhase === "idle") startSpeech();
+    else if (speechPhase === "listening") stopSpeech();
+    else cancelSpeech();
   };
 
   // The transcript already explains how to restore access. Keep the history readable.
@@ -227,6 +348,27 @@ export const Composer = memo(function Composer({
             </>
           )}
           {reading && <div className="composer-hint" role="status">{t("Reading attachments…")}</div>}
+          {speechBusy && (
+            <div className="composer-hint composer-speech-hint" role="status">
+              <span>
+                {speechPhase === "starting"
+                  ? t("Starting voice input…")
+                  : speechPhase === "transcribing"
+                    ? t("Transcribing…")
+                    : t("Listening…")}
+                {" · "}
+                {t("Using the phone's speech service")}
+              </span>
+              <button
+                type="button"
+                className="icon-btn composer-speech-cancel"
+                aria-label={t("Cancel voice input")}
+                onClick={cancelSpeech}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
           {(fileIssue || error) && (
             <div className="composer-hint" role="alert">
               {fileIssue || error}
@@ -259,7 +401,7 @@ export const Composer = memo(function Composer({
                 : t("Not connected to a server. Connect first")
             }
             disabled={blocked}
-            readOnly={sending}
+            readOnly={sending || speechBusy}
             onKeyDown={(event) => {
               if (sending || event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (android && event.key === "Enter" && !event.ctrlKey && !event.metaKey) return;
@@ -283,6 +425,36 @@ export const Composer = memo(function Composer({
                 disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
                 <Paperclip size={15} />
               </button>
+              {speechSupported && (
+                <button
+                  type="button"
+                  className={`icon-btn composer-mic-btn ${speechBusy ? "recording" : ""}`}
+                  aria-label={
+                    speechPhase === "listening"
+                      ? t("Stop voice input")
+                      : speechPhase === "idle"
+                        ? t("Start voice input")
+                        : t("Cancel voice input")
+                  }
+                  data-tooltip={
+                    !speechUsable && !speechBusy
+                      ? speechErrorText("unavailable")
+                      : speechPhase === "listening"
+                        ? t("Stop voice input")
+                        : speechPhase === "idle"
+                          ? `${t("Start voice input")} · ${t("Using the phone's speech service")}`
+                          : t("Cancel voice input")
+                  }
+                  disabled={blocked || busy || reading || sending || (!speechUsable && !speechBusy)}
+                  onClick={toggleSpeech}
+                >
+                  {speechPhase === "starting" || speechPhase === "transcribing" ? (
+                    <Loader2 size={15} className="spin" />
+                  ) : (
+                    <Mic size={15} />
+                  )}
+                </button>
+              )}
               {conversation.configOptions.map((option) => (
                 <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
                   {option.id === "model" ? (

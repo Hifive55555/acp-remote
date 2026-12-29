@@ -223,16 +223,19 @@ A 的电脑（本机）                                      B 的电脑（对�
 | `workspace.read` | `{workspaceId, path}` | `{file:{kind,name,path,size,...}}` | `off` → `EPERM`；`read`/`continue` 可只读预览文本/PDF（PDF 返回 base64，二进制仅返回元数据），路径限制在工作区内 |
 | `conversation.attach` | `{conversationId}` | `{ok:true, conversationId, shareMode}` | `off` → `EPERM`；在监听方登记访问方 `peerId` 的附着集合，用于事件订阅过滤 |
 | `conversation.detach` | `{conversationId}` | `{ok:true}` | 清除附着登记（空集合会删除） |
-| `session.prompt` | `{conversationId, text}` | `{turnId, stopReason, error}` | 仅 `continue`；调用监听方 `sendPrompt` 并等待回合结束（最长 31 分钟）；监听方忙/运行中 → `EBUSY`；空文本或发送失败 → `EINVAL` |
+| `session.prompt` | `{conversationId, text, attachments?}` | `{turnId, stopReason, error}` | 仅 `continue`；`attachments` 与桌面端相同（最多 4 个、总计 2 MiB，文本附件 256 KiB），由监听方按本机 Host 能力校验；调用监听方 `sendPrompt` 并等待回合结束（最长 31 分钟）；监听方忙/运行中 → `EBUSY`；空文本（且无附件）或发送失败 → `EINVAL` |
 | `session.cancel` | `{conversationId}` | `{ok:true}` | 仅 `continue`；否则 `EPERM`（“对方以只读方式共享了此工作区，不能操作会话”）；调用监听方 `cancelTurn` |
 | `session.permissionReply` | `{conversationId, requestId, optionId}` | `{ok:true}` | 必须同时满足：会话存在且被共享、`shareMode === "continue"`、监听方把当前访问方的 `approve` 设为 `peer`；否则 `ENOENT`/`EPERM`；`optionId` 为 `null` 表示取消 |
 | `session.questionReply` | `{conversationId, requestId, action, content?}` | `{ok:true}` | 与 `session.permissionReply` 相同的共享模式与审批权校验；`action` 为 `accept`/`decline`/`cancel`，`accept` 时可带 `content`；调用监听方 `replyQuestion` |
 | `session.setOption` | `{conversationId, configId, value}` | `{ok:true, configOptions}` | 仅 `continue`；否则 `EPERM`（“对方以只读方式共享了此工作区，不能修改会话配置”）；调用监听方 `setOption` 并回传最新选项 |
 | `conversation.create` | `{workspaceId, harnessId?, title?}` | `{conversationId}` | 仅 `continue`；工作区须属于监听方当前 active 服务器，否则 `EUNSUPPORTED`；在监听方上调用 `createConversation`（本机工作区走本机模式；服务器工作区按同工作区兄弟会话的 `filesSide`/`envAllow` 复用，默认 `filesSide=A`、`envAllow=AB`）；`harnessId` 缺省沿用同工作区已有会话的 Harness |
+| `conversation.attachment` | `{conversationId, attachmentId}` | `{ok:true, file:{kind,name,path,size,...}}` | `off` → `EPERM`；`read`/`continue` 可只读读取该共享会话中已发送消息的附件副本（与本地 `message:readAttachment` 返回结构相同），供访问方预览 |
 
 > 表中 `peer.info`/`catalog.pull` 的 `approve` 是监听方对**当前访问者**的策略，`shareMode` 是监听方自己的共享模式：同一监听方可对不同访问者设不同 `approve`，但 `shareMode` 是全局值。
 >
 > 当前访问方流程：连接后 `peer.info` → `catalog.pull` → 并发拉取（最多 4 个并发）`conversation.history`，之后靠事件刷新，**并不强制调用** `conversation.attach`/`detach`。拉取 `conversation.history` 本身即把访问方登记为该会话的附着者；后续带 `conversationId` 的会话事件（`session.event`/`session.permission`/`session.exited`/`conversation.changed`）只广播给该会话的附着者（`broadcastEvent(method, params, {peerIds})`），未附着或已取消配对的访问方收不到，也不会看到未拉取的本地会话事件。`catalog.changed` 仍广播给所有已连入的访问方（不含会话内容）。
+>
+> Android 客户端默认按需加载共享历史：`catalog.pull` 只同步会话摘要，打开会话时才请求对应的 `conversation.history`；已加载的会话仍按摘要中的 `updatedAt`/`messageCount` 判断是否需要刷新。这样新建会话或目录变化不会经网关重复下载全部历史而撑断连接。桌面端仍保持连接后预取全部共享历史。
 
 ### 6.7 事件
 
