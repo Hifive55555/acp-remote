@@ -31,7 +31,7 @@ node --env-file=tests/test.env --test --test-concurrency=1 tests/peer*.test.mjs 
 ACP_TEST_GATEWAY=https://api.hi55555.cn/acp-peer node --env-file=tests/test.env --test --test-name-pattern='duplex pairing' tests/peer.test.mjs
 ```
 
-产物为工作树根目录下的 ACP-Remote-Android.apk。签名密钥留在 .local/android/test.jks。应用标识 cn.hi55555.acpremote，版本号 5，可以升级同一测试签名的前一版。
+产物为工作树根目录下的 ACP-Remote-Android.apk。签名密钥留在 .local/android/test.jks。应用标识 cn.hi55555.acpremote，版本号 6，可以升级同一测试签名的前一版。
 
 构建后可以用 Chromium 模拟触屏手机，运行配对、键盘缩小视口、多行发送、预览、新建共享会话、草稿恢复、只读、重连和分层返回测试。需要本机 Chromium 和 playwright-core，测试使用临时目录、回环连接和模拟 Harness。示例中的路径按安装位置调整。
 
