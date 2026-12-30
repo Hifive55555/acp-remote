@@ -4,6 +4,10 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -12,7 +16,7 @@ import { createPortal } from "react-dom";
 import { t, useLocale } from "../lib/i18n";
 import { ImagePreview } from "./ImagePreview";
 
-type GalleryImage = { id: string; src: string; name: string };
+type GalleryImage = { id: string; src: string; name: string; thumbnail: HTMLButtonElement };
 type GalleryContextValue = {
   register: (image: GalleryImage) => () => void;
   open: (id: string) => void;
@@ -28,7 +32,6 @@ export function ImageGalleryProvider({ children }: { children: ReactNode }) {
     setImages((current) => {
       const index = current.findIndex((item) => item.id === image.id);
       if (index < 0) return [...current, image];
-      if (current[index].src === image.src && current[index].name === image.name) return current;
       const next = current.slice();
       next[index] = image;
       return next;
@@ -36,25 +39,33 @@ export function ImageGalleryProvider({ children }: { children: ReactNode }) {
     return () => setImages((current) => current.filter((item) => item.id !== image.id));
   }, []);
   const open = useCallback((id: string) => setOpenId(id), []);
-  const activeIndex = openId ? images.findIndex((image) => image.id === openId) : -1;
-  const active = activeIndex >= 0 ? images[activeIndex] : null;
+  const gallery = useMemo(() => ({ register, open }), [register, open]);
+  // Photos can be registered out of order when attachments or older messages load.
+  const ordered = openId === null ? [] : images.filter(({ thumbnail }) => thumbnail.isConnected).sort((a, b) => {
+    const position = a.thumbnail.compareDocumentPosition(b.thumbnail);
+    if (position & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+    return 0;
+  });
+  const activeIndex = ordered.findIndex((image) => image.id === openId);
+  const active = ordered[activeIndex];
 
   useEffect(() => {
     if (openId && !active) setOpenId(null);
   }, [active, openId]);
 
   return (
-    <GalleryContext.Provider value={{ register, open }}>
+    <GalleryContext.Provider value={gallery}>
       {children}
       {active ? createPortal(
         <ImageLightbox
-          key={active.id}
+          imageId={active.id}
           src={active.src}
           name={active.name}
           index={activeIndex}
-          count={images.length}
-          onPrevious={() => setOpenId(images[activeIndex - 1]?.id ?? active.id)}
-          onNext={() => setOpenId(images[activeIndex + 1]?.id ?? active.id)}
+          count={ordered.length}
+          onPrevious={() => setOpenId(ordered[activeIndex - 1]?.id ?? active.id)}
+          onNext={() => setOpenId(ordered[activeIndex + 1]?.id ?? active.id)}
           onClose={() => setOpenId(null)}
         />,
         document.body,
@@ -73,17 +84,18 @@ export function ConversationImage({ src, name, className, lazy }: {
   useLocale();
   const gallery = useContext(GalleryContext);
   const [open, setOpen] = useState(false);
-  const idRef = useRef<string>(`${Math.random().toString(36).slice(2)}-${name}`);
-  const id = idRef.current;
+  const thumbnail = useRef<HTMLButtonElement>(null);
+  const id = useId();
 
   useEffect(() => {
-    if (!gallery) return;
-    return gallery.register({ id, src, name });
+    if (!gallery || !thumbnail.current) return;
+    return gallery.register({ id, src, name, thumbnail: thumbnail.current });
   }, [gallery, id, name, src]);
 
   return (
     <>
       <button
+        ref={thumbnail}
         type="button"
         className={className}
         data-tooltip={name}
@@ -94,7 +106,7 @@ export function ConversationImage({ src, name, className, lazy }: {
         <img src={src} alt={name} draggable={false} loading={lazy ? "lazy" : undefined} />
       </button>
       {!gallery && open ? createPortal(
-        <ImageLightbox src={src} name={name} index={0} count={1} onPrevious={() => {}} onNext={() => {}} onClose={() => setOpen(false)} />,
+        <ImageLightbox imageId={id} src={src} name={name} index={0} count={1} onPrevious={() => {}} onNext={() => {}} onClose={() => setOpen(false)} />,
         document.body,
       ) : null}
     </>
@@ -102,6 +114,7 @@ export function ConversationImage({ src, name, className, lazy }: {
 }
 
 function ImageLightbox({
+  imageId,
   src,
   name,
   index,
@@ -110,6 +123,7 @@ function ImageLightbox({
   onNext,
   onClose,
 }: {
+  imageId: string;
   src: string;
   name: string;
   index: number;
@@ -119,38 +133,37 @@ function ImageLightbox({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const suppressClose = useRef(false);
   const hasPrevious = index > 0;
   const hasNext = index + 1 < count;
 
-  useEffect(() => {
+  const handleKey = useEffectEvent((event: KeyboardEvent) => {
+    const element = dialog.current;
+    if (!element?.open) return;
+    const focusedDialog = document.activeElement?.closest("dialog[open]");
+    if (focusedDialog && focusedDialog !== element) return;
+    const action = event.key === "Escape" ? onClose
+      : event.key === "ArrowLeft" && hasPrevious ? onPrevious
+      : event.key === "ArrowRight" && hasNext ? onNext
+      : null;
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    action();
+  });
+
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
     element.showModal();
-    // Handle both real key presses and Android back's synthetic Escape.
-    const keyboard = (event: KeyboardEvent) => {
-      if (!element.open) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        element.close();
-      } else if (event.key === "ArrowLeft" && hasPrevious) {
-        event.preventDefault();
-        onPrevious();
-      } else if (event.key === "ArrowRight" && hasNext) {
-        event.preventDefault();
-        onNext();
-      }
-    };
+    // Android back also dispatches Escape. Keep this listener and the native
+    // dialog open while the active image or the gallery contents change.
+    const keyboard = (event: KeyboardEvent) => handleKey(event);
     window.addEventListener("keydown", keyboard, true);
     return () => {
       window.removeEventListener("keydown", keyboard, true);
-      if (element.open) {
-        suppressClose.current = true;
-        element.close();
-      }
+      element.close();
     };
-  }, [hasNext, hasPrevious, onNext, onPrevious]);
+  }, []);
 
   return (
     <dialog
@@ -158,10 +171,10 @@ function ImageLightbox({
       className="reply-image-overlay"
       aria-label={t("Image preview")}
       onClose={(event) => {
-        if (!event.currentTarget.open && !suppressClose.current) onClose();
+        if (!event.currentTarget.open) onClose();
       }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) event.currentTarget.close();
+        if (event.target === event.currentTarget) onClose();
       }}
     >
       <div className="reply-image-panel">
@@ -173,7 +186,7 @@ function ImageLightbox({
             className="icon-btn"
             title={t("Close image preview")}
             aria-label={t("Close image preview")}
-            onClick={() => dialog.current?.close()}
+            onClick={onClose}
           >
             <X size={16} />
           </button>
@@ -184,7 +197,7 @@ function ImageLightbox({
               <ChevronLeft size={22} />
             </button>
           ) : null}
-          <ImagePreview name={name} src={src} />
+          <ImagePreview key={imageId} name={name} src={src} />
           {count > 1 ? (
             <button type="button" className="reply-image-nav next" disabled={!hasNext} aria-label={t("Next image")} onClick={onNext}>
               <ChevronRight size={22} />
