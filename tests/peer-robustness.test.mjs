@@ -317,6 +317,10 @@ test("shared prompts queue offline and replay exactly once after reconnect", asy
   assert.match(pending[0].opId, /^[0-9a-f-]{36}$/);
   const opId = pending[0].opId;
 
+  const duplicate = await fake.sendSharedPrompt(id, "second offline prompt");
+  assert.equal(duplicate.ok, false, "one pending prompt keeps the conversation mutually exclusive");
+  assert.equal(fake.peerActionQueues.get(id).length, 1);
+
   connected = true;
   await fake.flushPeerActions("peer-1");
   assert.equal(fake.peerActionQueues.has(id), false);
