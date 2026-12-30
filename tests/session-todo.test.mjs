@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   conversationTodoKey,
+  DEFAULT_TODO_COLLAPSED,
   loadConversationTodoCollapsed,
   loadTodoCollapsed,
   latestSessionTodoItems,
@@ -96,35 +97,37 @@ test("session todo: empty or missing plans display nothing", () => {
   );
 });
 
-test("session todo: collapsed state is cached per conversation and scope", () => {
+test("session todo: lists start collapsed and expanded state is cached per conversation and scope", () => {
   const storage = memoryStorage();
-  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), false);
-
-  saveConversationTodoCollapsed("conv-a", true, false, storage);
-  saveConversationTodoCollapsed("conv-b", true, false, storage);
-  saveConversationTodoCollapsed("conv-a", true, true, storage);
-
+  assert.equal(DEFAULT_TODO_COLLAPSED, true);
   assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), true);
-  assert.equal(loadConversationTodoCollapsed("conv-b", false, storage), true);
-  assert.equal(loadConversationTodoCollapsed("conv-a", true, storage), true);
-  assert.equal(loadConversationTodoCollapsed("conv-c", false, storage), false);
-  assert.deepEqual(loadTodoCollapsed(storage), {
-    [conversationTodoKey("conv-a", false)]: true,
-    [conversationTodoKey("conv-b", false)]: true,
-    [conversationTodoKey("conv-a", true)]: true,
-  });
 
-  // Expanding again only clears that conversation's cached collapsed flag.
+  // Expanding records an explicit false; untouched conversations stay collapsed.
   saveConversationTodoCollapsed("conv-a", false, false, storage);
-  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), false);
-  assert.equal(loadConversationTodoCollapsed("conv-b", false, storage), true);
-  assert.equal(loadConversationTodoCollapsed("conv-a", true, storage), true);
-
-  // Clearing the last collapsed entry removes the storage key entirely.
   saveConversationTodoCollapsed("conv-b", false, false, storage);
   saveConversationTodoCollapsed("conv-a", false, true, storage);
+
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), false);
+  assert.equal(loadConversationTodoCollapsed("conv-b", false, storage), false);
+  assert.equal(loadConversationTodoCollapsed("conv-a", true, storage), false);
+  assert.equal(loadConversationTodoCollapsed("conv-c", false, storage), true);
+  assert.deepEqual(loadTodoCollapsed(storage), {
+    [conversationTodoKey("conv-a", false)]: false,
+    [conversationTodoKey("conv-b", false)]: false,
+    [conversationTodoKey("conv-a", true)]: false,
+  });
+
+  // Collapsing again removes only that conversation's expanded exception.
+  saveConversationTodoCollapsed("conv-a", true, false, storage);
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), true);
+  assert.equal(loadConversationTodoCollapsed("conv-b", false, storage), false);
+  assert.equal(loadConversationTodoCollapsed("conv-a", true, storage), false);
+
+  // Clearing the last expanded entry removes the storage key entirely.
+  saveConversationTodoCollapsed("conv-b", true, false, storage);
+  saveConversationTodoCollapsed("conv-a", true, true, storage);
   assert.equal(storage.values.has(TODO_COLLAPSED_STORAGE_KEY), false);
-  assert.equal(loadConversationTodoCollapsed("", true, storage), false);
+  assert.equal(loadConversationTodoCollapsed("", true, storage), true);
   saveConversationTodoCollapsed("", true, false, storage);
 });
 
@@ -132,7 +135,7 @@ test("session todo: malformed or unavailable collapsed-state storage falls back 
   const corrupt = memoryStorage();
   corrupt.setItem(TODO_COLLAPSED_STORAGE_KEY, "{not json");
   assert.deepEqual(loadTodoCollapsed(corrupt), {});
-  assert.equal(loadConversationTodoCollapsed("conv-a", false, corrupt), false);
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, corrupt), true);
 
   const odd = memoryStorage();
   odd.setItem(
@@ -141,10 +144,11 @@ test("session todo: malformed or unavailable collapsed-state storage falls back 
   );
   assert.deepEqual(loadTodoCollapsed(odd), {
     "local:a": true,
+    "local:b": false,
     "shared:a": true,
   });
 
   assert.deepEqual(loadTodoCollapsed(null), {});
-  saveTodoCollapsed({ "local:a": true }, null);
+  saveTodoCollapsed({ "local:a": false }, null);
   saveTodoCollapsed({}, null);
 });

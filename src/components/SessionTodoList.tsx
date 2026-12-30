@@ -11,7 +11,8 @@ import {
 /**
  * Session-level TODO list pinned above the composer. It shows the current
  * plan from the Harness (DSH todo writes / SmartRouter TodoWrite) without
- * requiring the user to expand activity groups in the transcript.
+ * requiring the user to expand activity groups in the transcript. It starts
+ * collapsed and remembers each conversation's expanded/collapsed state.
  */
 export const SessionTodoList = memo(function SessionTodoList({
   conversationId,

@@ -2,6 +2,8 @@ import type { Message } from "./types";
 import { readPreference, savePreference } from "./preferences.ts";
 
 export const TODO_COLLAPSED_STORAGE_KEY = "acp-remote-todo-collapsed";
+/** TODO lists start collapsed until the user expands them in a conversation. */
+export const DEFAULT_TODO_COLLAPSED = true;
 
 type TodoStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -65,7 +67,7 @@ function readRaw(storage?: TodoStorage | null): string | null {
   }
 }
 
-function writeRaw(value: Record<string, true>, storage?: TodoStorage | null): void {
+function writeRaw(value: Record<string, boolean>, storage?: TodoStorage | null): void {
   const serialized = Object.keys(value).length === 0 ? null : JSON.stringify(value);
   if (storage !== undefined) {
     try {
@@ -94,7 +96,7 @@ export function loadTodoCollapsed(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const collapsed: Record<string, boolean> = {};
     for (const [key, value] of Object.entries(parsed)) {
-      if (value === true) collapsed[key] = true;
+      if (typeof value === "boolean") collapsed[key] = value;
     }
     return collapsed;
   } catch {
@@ -106,21 +108,22 @@ export function saveTodoCollapsed(
   value: Record<string, boolean>,
   storage?: TodoStorage | null,
 ): void {
-  const stored: Record<string, true> = {};
+  const stored: Record<string, boolean> = {};
   for (const [key, collapsed] of Object.entries(value)) {
-    if (collapsed) stored[key] = true;
+    if (typeof collapsed === "boolean") stored[key] = collapsed;
   }
   writeRaw(stored, storage);
 }
 
-/** Whether the TODO panel of this conversation is collapsed (default expanded). */
+/** Whether the TODO panel of this conversation is collapsed (default collapsed). */
 export function loadConversationTodoCollapsed(
   conversationId: string,
   shared = false,
   storage?: TodoStorage | null,
 ): boolean {
-  if (!conversationId) return false;
-  return Boolean(loadTodoCollapsed(storage)[conversationTodoKey(conversationId, shared)]);
+  if (!conversationId) return DEFAULT_TODO_COLLAPSED;
+  const stored = loadTodoCollapsed(storage)[conversationTodoKey(conversationId, shared)];
+  return typeof stored === "boolean" ? stored : DEFAULT_TODO_COLLAPSED;
 }
 
 export function saveConversationTodoCollapsed(
@@ -132,9 +135,13 @@ export function saveConversationTodoCollapsed(
   if (!conversationId) return;
   const key = conversationTodoKey(conversationId, shared);
   const current = loadTodoCollapsed(storage);
-  if (Boolean(current[key]) === collapsed) return;
+  const existing = current[key];
   const next = { ...current };
-  if (collapsed) next[key] = true;
-  else delete next[key];
+  if (collapsed === DEFAULT_TODO_COLLAPSED) {
+    delete next[key];
+  } else {
+    next[key] = collapsed;
+  }
+  if (existing === next[key]) return;
   saveTodoCollapsed(next, storage);
 }
