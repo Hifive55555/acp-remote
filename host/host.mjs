@@ -324,7 +324,8 @@ const MCP_MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MOUNT_CMD_TIMEOUT_MS = 4000;
 const MOUNT_TIMEOUT_MS = 20_000;
 const MOUNT_POLL_INTERVAL_MS = 200;
-const PROMPT_TIMEOUT_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_TIMEOUT_MS, 30 * 60 * 1000);
+// Idle timeout for a prompt turn: reset whenever the harness reports progress.
+const PROMPT_IDLE_TIMEOUT_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_TIMEOUT_MS, 30 * 60 * 1000);
 const PROMPT_CANCEL_GRACE_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_CANCEL_GRACE_MS, 30_000);
 const CLOSE_TIMEOUT_MS = 3000;
 const KILL_GRACE_MS = 1500;
@@ -2836,6 +2837,8 @@ class AcpSession {
     this.initialCommands = new Map();
     this.availableCommandsVersion = 0;
     this.currentTurnId = null;
+    /** Reset callback for the active prompt turn's idle timer (or null). */
+    this.turnActivity = null;
     this.permissions = new Map();
     /** requestId -> { acpId, turnId } for pending ACP `elicitation/create` requests. */
     this.questions = new Map();
@@ -3023,8 +3026,14 @@ class AcpSession {
     }
   }
 
+  /** Any message from the harness counts as progress for the active turn. */
+  noteTurnActivity() {
+    this.turnActivity?.();
+  }
+
   handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
+    this.noteTurnActivity();
     if (msg.id !== undefined && msg.method === undefined) {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
@@ -3246,12 +3255,13 @@ class AcpSession {
   }
 
   /**
-   * Run one ACP prompt as the session's current turn. On timeout, send
-   * session/cancel and wait up to cancelGraceMs for the harness to confirm;
-   * a reply that arrives later still clears currentTurnId, so a new prompt
-   * cannot overlap a still-running turn.
+   * Run one ACP prompt as the session's current turn. The timeout is an idle
+   * timeout: every harness message resets it, so a long active turn is not cut
+   * off. Once idle for timeoutMs, send session/cancel and wait up to
+   * cancelGraceMs for the harness to confirm; a reply that arrives later still
+   * clears currentTurnId, so a new prompt cannot overlap a still-running turn.
    */
-  startPromptTurn(turnId, prompt, timeoutMs = PROMPT_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
+  startPromptTurn(turnId, prompt, timeoutMs = PROMPT_IDLE_TIMEOUT_MS, cancelGraceMs = PROMPT_CANCEL_GRACE_MS) {
     return new Promise((resolve, reject) => {
       if (!this.alive || this.closing) {
         reject(acpError("EACP_DISCONNECTED", t("Harness is not running")));
@@ -3264,21 +3274,26 @@ class AcpSession {
       this.currentTurnId = turnId;
       const id = this.nextId++;
       let settled = false;
+      let idleExpired = false;
+      let timer = null;
       let graceTimer = null;
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         if (graceTimer) clearTimeout(graceTimer);
+        if (this.turnActivity === touch) this.turnActivity = null;
         fn(value);
       };
-      const timer = setTimeout(() => {
+      const onIdle = () => {
+        if (settled) return;
+        idleExpired = true;
         try {
           this.notify("session/cancel", { sessionId: this.acpSessionId });
         } catch (error) {
-          log("failed to send session/cancel after prompt timeout", error?.message || error);
+          log("failed to send session/cancel after prompt idle timeout", error?.message || error);
         }
-        log(`session ${this.id}: session/prompt timed out after ${timeoutMs}ms; sent session/cancel`);
+        log(`session ${this.id}: session/prompt idle for ${timeoutMs}ms; sent session/cancel`);
         graceTimer = setTimeout(() => {
           entry.timedOut = true;
           finish(
@@ -3289,13 +3304,20 @@ class AcpSession {
             ),
           );
         }, cancelGraceMs);
-      }, timeoutMs);
-      timer.unref?.();
+      };
+      const touch = () => {
+        if (settled || idleExpired) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(onIdle, timeoutMs);
+        timer.unref?.();
+        entry.timer = timer;
+      };
       const entry = {
         id,
         turnId,
-        timer,
+        timer: null,
         timedOut: false,
+        touch,
         late: () => {
           if (this.currentTurnId === turnId) this.currentTurnId = null;
         },
@@ -3309,6 +3331,10 @@ class AcpSession {
         },
       };
       this.pending.set(id, entry);
+      this.turnActivity = touch;
+      timer = setTimeout(onIdle, timeoutMs);
+      timer.unref?.();
+      entry.timer = timer;
       try {
         this.write({
           jsonrpc: "2.0",
@@ -3319,8 +3345,9 @@ class AcpSession {
       } catch (error) {
         this.pending.delete(id);
         if (this.currentTurnId === turnId) this.currentTurnId = null;
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         if (graceTimer) clearTimeout(graceTimer);
+        if (this.turnActivity === touch) this.turnActivity = null;
         reject(error);
       }
     });
@@ -4293,7 +4320,7 @@ async function handleRequest(msg) {
           const result = await session.startPromptTurn(
             turnId,
             prompt,
-            PROMPT_TIMEOUT_MS,
+            PROMPT_IDLE_TIMEOUT_MS,
             PROMPT_CANCEL_GRACE_MS,
           );
           // Cancel any lingering approval/question prompts from this turn.
@@ -4317,6 +4344,7 @@ async function handleRequest(msg) {
         const perm = session.permissions.get(params.requestId);
         session.permissions.delete(params.requestId);
         if (!perm) throw acpError("ENOENT", t("The permission request does not exist or has already ended"));
+        session.noteTurnActivity();
         const optionId = typeof params.optionId === "string" && params.optionId ? params.optionId : null;
         session.write({
           jsonrpc: "2.0",
@@ -4339,6 +4367,7 @@ async function handleRequest(msg) {
         const result =
           action === "accept" ? { action, content: normalizeElicitationContent(params.content) } : { action };
         session.questions.delete(params.requestId);
+        session.noteTurnActivity();
         session.write({ jsonrpc: "2.0", id: question.acpId, result });
         send({ id, result: { ok: true } });
         return;

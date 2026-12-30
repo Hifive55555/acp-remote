@@ -22,6 +22,8 @@ function argValue(name, fallback = null) {
 const logFile = argValue("--log-file");
 const hangFirstPrompt = args.includes("--hang-first-prompt");
 const cancelResponseDelay = Number(argValue("--cancel-response-delay", "0")) || 0;
+const activePromptMs = Number(argValue("--active-prompt-ms", "0")) || 0;
+const activityIntervalMs = Math.max(10, Number(argValue("--activity-interval-ms", "50")) || 50);
 const oversizedFrame = args.includes("--oversized-frame");
 const permissionOnce = args.includes("--permission-once");
 const childPidFile = argValue("--spawn-child-pid-file");
@@ -91,6 +93,33 @@ function handlePrompt(msg) {
         ],
       },
     });
+    return;
+  }
+  if (activePromptMs > 0) {
+    const promptId = msg.id;
+    const startedAt = Date.now();
+    let seq = 0;
+    const tick = () => {
+      if (pendingPromptId !== promptId) return;
+      seq += 1;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "hs-session-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `tick ${seq}` },
+          },
+        },
+      });
+      if (Date.now() - startedAt >= activePromptMs) {
+        respondPrompt("end_turn");
+        return;
+      }
+      setTimeout(tick, activityIntervalMs);
+    };
+    tick();
     return;
   }
   respondPrompt("end_turn");

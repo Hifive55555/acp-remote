@@ -449,6 +449,53 @@ test("HostAgent reads frames through the bounded decoder and disconnects on over
   assert.equal(HOST_MAX_FRAME_BYTES, 16 * 1024 * 1024);
 });
 
+test("HostAgent idle request timeout resets on session activity", async () => {
+  const child = fakeHostChild();
+  const agent = new HostAgent(
+    { mode: "manual", host: "127.0.0.1", port: 3, user: "nobody" },
+    "/usr/bin/node",
+    { connection: { spawnRemote: () => child }, log: () => {} },
+  );
+  agent.start();
+  let sent = "";
+  child.stdin.on("data", (chunk) => (sent += chunk.toString("utf8")));
+  const pending = agent.request(
+    "session.prompt",
+    { sessionId: "host-session-1", text: "long turn" },
+    100,
+    { idle: true },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const request = JSON.parse(sent.trim());
+  assert.equal(request.method, "session.prompt");
+
+  // Keep reporting activity past the idle window, then finish the turn.
+  const startedAt = Date.now();
+  const interval = setInterval(() => {
+    if (Date.now() - startedAt >= 350) {
+      clearInterval(interval);
+      child.stdout.write(
+        `${JSON.stringify({ id: request.id, result: { stopReason: "end_turn" } })}\n`,
+      );
+      return;
+    }
+    child.stdout.write(
+      `${JSON.stringify({
+        method: "session.event",
+        params: {
+          sessionId: "host-session-1",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "tick" } },
+        },
+      })}\n`,
+    );
+  }, 30);
+
+  const result = await pending;
+  clearInterval(interval);
+  assert.equal(result.stopReason, "end_turn");
+  agent.stop();
+});
+
 test("ensureHostScript reports unchanged/uploaded in one remote call and throws clear errors", async () => {
   const content = "// host\n";
   const expected = hostChecksum(content);
