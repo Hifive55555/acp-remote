@@ -238,6 +238,7 @@ function normalizeEntry(item, indexUrl) {
     locales: normalizeLocalizedFields(item.locales, {
       name: 160,
       description: 2000,
+      usage: 2000,
       changelog: 10000,
     }),
     publishedAt: cleanString(item.publishedAt, 80) || null,

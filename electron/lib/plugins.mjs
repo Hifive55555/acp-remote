@@ -84,7 +84,7 @@ export {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
-const PLUGIN_LOCALE_LIMITS = { name: 160, description: 2000, changelog: 10000 };
+const PLUGIN_LOCALE_LIMITS = { name: 160, description: 2000, usage: 2000, changelog: 10000 };
 const MAX_PENDING_EVENTS = 200;
 const HOST_READY_TIMEOUT_MS = 15000;
 const HOST_REQUEST_TIMEOUT_MS = 60000;
@@ -2486,7 +2486,7 @@ export class PluginManager {
           platforms: [...(entry.platforms || [])],
           detection: this.isOfficialMarketPlugin(entry.id) ? entry.detection : null,
           publisher: entry.publisher,
-          usage: entry.usage,
+          usage: localizedField(entry.locales, "usage", this.locale, entry.usage),
           homepage: entry.homepage,
           license: entry.license,
           changelog: localizedField(entry.locales, "changelog", this.locale, entry.changelog),
