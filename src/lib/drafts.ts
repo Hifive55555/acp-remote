@@ -10,7 +10,8 @@
 const STORAGE_KEY = "acp-remote-drafts";
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-type DraftPersist = (conversationId: string, shared: boolean, value: string) => void;
+export type DraftScope = boolean | "workspace";
+type DraftPersist = (conversationId: string, scope: DraftScope, value: string) => void;
 
 let cache: Record<string, string> | null = null;
 let persist: DraftPersist | null = null;
@@ -24,8 +25,8 @@ function storageOrDefault(storage?: DraftStorage | null): DraftStorage | null {
   }
 }
 
-export function draftStorageKey(conversationId: string, shared = false): string {
-  return `${shared ? "shared" : "local"}:${conversationId}`;
+export function draftStorageKey(conversationId: string, scope: DraftScope = false): string {
+  return `${scope === "workspace" ? scope : scope ? "shared" : "local"}:${conversationId}`;
 }
 
 function readDrafts(storage: DraftStorage): Record<string, string> {
@@ -87,7 +88,7 @@ export function configureDraftPersistence(callback: DraftPersist | null): void {
 
 export function loadDraft(
   conversationId: string,
-  shared = false,
+  shared: DraftScope = false,
   storage?: DraftStorage | null,
 ): string {
   const key = draftStorageKey(conversationId, shared);
@@ -101,7 +102,7 @@ export function loadDraft(
 export function saveDraft(
   conversationId: string,
   value: string,
-  shared = false,
+  shared: DraftScope = false,
   storage?: DraftStorage | null,
 ): void {
   const key = draftStorageKey(conversationId, shared);
@@ -126,7 +127,7 @@ export function saveDraft(
 
 export function removeDraft(
   conversationId: string,
-  shared = false,
+  shared: DraftScope = false,
   storage?: DraftStorage | null,
 ): void {
   saveDraft(conversationId, "", shared, storage);

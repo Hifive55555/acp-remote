@@ -17,13 +17,12 @@ export function ImagePreview({
   name,
   mimeType,
   base64,
+  src: source,
 }: {
   name: string;
-  mimeType: string;
-  base64: string;
-}) {
+} & ({ mimeType: string; base64: string; src?: never } | { src: string; mimeType?: never; base64?: never })) {
   useLocale();
-  const src = `data:${mimeType};base64,${base64}`;
+  const src = source ?? `data:${mimeType};base64,${base64}`;
   const [natural, setNatural] = useState<ImageSize | null>(null);
   const [viewport, setViewport] = useState<ImageSize>({ width: 0, height: 0 });
   const [zoomMode, setZoomMode] = useState<"fit" | "manual">("fit");

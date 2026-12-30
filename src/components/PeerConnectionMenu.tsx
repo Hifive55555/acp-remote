@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import type { PendingConversation } from "../lib/new-conversation";
 import { groupSharedConversations } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
@@ -37,6 +38,7 @@ export function PeerConnectionMenu({
   api,
   onClose,
   onSelect,
+  onPrepare,
   onToast,
   onOpenSharingSettings,
 }: {
@@ -48,6 +50,7 @@ export function PeerConnectionMenu({
   api: AcpRemoteBridge;
   onClose: () => void;
   onSelect: (id: string) => void;
+  onPrepare?: (draft: PendingConversation) => void;
   onToast: (text: string, error?: boolean) => void;
   onOpenSharingSettings: () => void;
 }) {
@@ -255,7 +258,7 @@ export function PeerConnectionMenu({
         ) : null}
         {createOpen && out.online && out.shareMode === "continue" && (
           <div className="peer-menu-create">
-            <SharedCreate peers={[peer]} api={api} onClose={onClose} onSelect={onSelect} onConnect={onClose} />
+            <SharedCreate peers={[peer]} api={api} onClose={onClose} onSelect={onSelect} onPrepare={onPrepare} onConnect={onClose} />
           </div>
         )}
       </div>

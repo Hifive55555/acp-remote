@@ -11,6 +11,7 @@ import type { MessageAttachment, WorkspaceFilePreview } from "../lib/types";
 import { isImageAttachment, messageAttachmentsEqual } from "../lib/attachments";
 import { t } from "../lib/i18n";
 import { formatFileSize } from "../lib/preview";
+import { ConversationImage } from "./ConversationImage";
 import { Spinner } from "./ui";
 
 const MAX_PREVIEW_CACHE = 40;
@@ -94,6 +95,7 @@ function ImageAttachmentThumb({
   useEffect(() => {
     let alive = true;
     setFailed(false);
+    setFile(null);
     void loadAttachmentPreview(api, conversationId, attachment.id)
       .then((preview) => {
         if (!alive) return;
@@ -117,19 +119,11 @@ function ImageAttachmentThumb({
     );
   }
   return (
-    <button
-      type="button"
+    <ConversationImage
       className="message-attachment-thumb"
-      data-tooltip={attachment.name}
-      aria-label={t("Open attachment {name}", { name: attachment.name })}
-      onClick={() => onOpen(attachment)}
-    >
-      <img
-        src={`data:${file.mimeType};base64,${file.base64}`}
-        alt={attachment.name}
-        draggable={false}
-      />
-    </button>
+      src={`data:${file.mimeType};base64,${file.base64}`}
+      name={attachment.name}
+    />
   );
 }
 

@@ -20,10 +20,17 @@ import {
   startNativeSpeech,
   stopNativeSpeech,
 } from "../lib/speech";
-import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
+import type { ConfigOption, ConfigOptionChoice, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
-import { Dropdown } from "./Dropdown";
+import { ConversationImage } from "./ConversationImage";
+import { Dropdown, type DropdownOption } from "./Dropdown";
 import "./composer.css";
+
+type ComposerConversation = Pick<Conversation,
+  "id" | "status" | "harnessKind" | "harnessLabel" | "hostName" | "configOptions" | "agentInfo" |
+  "availableCommands" | "hostSessionActive" | "capabilityVersion" | "promptCapabilities" |
+  "cancelling" | "interrupted"
+>;
 
 function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
   if (previous === next) return true;
@@ -34,6 +41,7 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
     if (
       a.id !== b.id ||
       a.name !== b.name ||
+      a.category !== b.category ||
       a.currentValue !== b.currentValue ||
       a.choices.length !== b.choices.length
     ) {
@@ -42,13 +50,41 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
     for (let choice = 0; choice < a.choices.length; choice++) {
       if (
         a.choices[choice].value !== b.choices[choice].value ||
-        a.choices[choice].name !== b.choices[choice].name
+        a.choices[choice].name !== b.choices[choice].name ||
+        a.choices[choice].group?.id !== b.choices[choice].group?.id ||
+        a.choices[choice].group?.name !== b.choices[choice].group?.name
       ) {
         return false;
       }
     }
   }
   return true;
+}
+
+function isModelOption(option: ConfigOption) {
+  return option.category === "model" || /(^|[._-])model($|[._-])/i.test(option.id) || /^(model|模型)$/i.test(option.name);
+}
+
+function dropdownChoice(choice: ConfigOptionChoice, legacyDshModel: boolean): DropdownOption {
+  const option = { value: choice.value, label: choice.name, group: choice.group };
+  // Older Hosts cached DSH's group in the label. Rediscover it from the
+  // original route ID and the cached caption until the live catalog arrives.
+  if (choice.group || !legacyDshModel) return option;
+  const separator = choice.name.indexOf(" · ");
+  if (separator <= 0) return option;
+  try {
+    const route = choice.value.startsWith("[") ? JSON.parse(choice.value) : null;
+    const colon = choice.value.indexOf(":");
+    const id = Array.isArray(route) && route.length === 2
+      ? route[0]
+      : colon > 0 && colon < choice.value.length - 1 ? decodeURIComponent(choice.value.slice(0, colon)) : null;
+    if (typeof id !== "string" || !id) return option;
+    const label = choice.name.slice(separator + 3);
+    if (label) return { ...option, label, group: { id, name: choice.name.slice(0, separator) } };
+  } catch {
+    // IDs are opaque. Unrecognized values keep their original labels.
+  }
+  return option;
 }
 
 /**
@@ -59,6 +95,7 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
 export const Composer = memo(function Composer({
   api,
   conversation,
+  pending = false,
   disabled,
   draft,
   onDraftChange,
@@ -71,7 +108,9 @@ export const Composer = memo(function Composer({
   blockedReason,
 }: {
   api: AcpRemoteBridge;
-  conversation: Conversation | SharedConversation;
+  conversation: ComposerConversation | (ComposerConversation & Pick<SharedConversation, "shared">);
+  /** Before creation there is no session to query and the parent owns draft handoff. */
+  pending?: boolean;
   disabled: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -122,8 +161,12 @@ export const Composer = memo(function Composer({
   const showContinue = canContinue && files.length === 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
-    api, conversation, textarea: textareaRef, draft, onDraftChange,
+    api, conversation, textarea: textareaRef, draft, onDraftChange, pending,
   });
+
+  useEffect(() => {
+    if (pending && !android) textareaRef.current?.focus({ preventScroll: true });
+  }, [pending, android]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -160,7 +203,7 @@ export const Composer = memo(function Composer({
     setError("");
     try {
       const attachments = files.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
-      if (await onSend(draft.trim(), attachments.length ? attachments : undefined)) {
+      if (await onSend(draft.trim(), attachments.length ? attachments : undefined) && !pending) {
         onDraftChange("");
         updateFiles([]);
       }
@@ -307,24 +350,23 @@ export const Composer = memo(function Composer({
                   };
                   if (isImageAttachment({ mimeType })) {
                     return (
-                      <button
-                        type="button"
-                        key={index}
-                        className="composer-file-thumb"
-                        data-tooltip={t("Remove {name}", { name })}
-                        aria-label={t("Remove {name}", { name })}
-                        disabled={reading || sending}
-                        onClick={remove}
-                      >
-                        <img
-                          src={`data:${mimeType};base64,${data}`}
-                          alt={name}
-                          draggable={false}
+                      <div className="composer-file-image" key={index}>
+                        <ConversationImage
+                          className="composer-file-thumb"
+                          src={"data:" + mimeType + ";base64," + data}
+                          name={name}
                         />
-                        <span className="composer-file-remove" aria-hidden="true">
-                          <X size={11} />
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          className="composer-file-remove"
+                          data-tooltip={t("Remove {name}", { name })}
+                          aria-label={t("Remove {name}", { name })}
+                          disabled={reading || sending}
+                          onClick={remove}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
                     );
                   }
                   return (
@@ -397,7 +439,9 @@ export const Composer = memo(function Composer({
                 ? blockedReason || t("This conversation can't continue right now")
                 : connected
                 ? android ? t("Message {harness}…", { harness: harnessName })
-                  : t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
+                  : pending
+                    ? t("Message {harness}…", { harness: harnessName })
+                    : t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
                 : t("Not connected to a server. Connect first")
             }
             disabled={blocked}
@@ -455,25 +499,30 @@ export const Composer = memo(function Composer({
                   )}
                 </button>
               )}
-              {conversation.configOptions.map((option) => (
-                <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-                  {option.id === "model" ? (
-                    <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
-                  ) : null}
-                  <Dropdown
-                    className="composer-select"
-                    value={option.currentValue ?? ""}
-                    disabled={running || busy || sending || blocked}
-                    ariaLabel={option.name}
-                    options={
-                      option.choices.length === 0 && option.currentValue != null
-                        ? [{ value: String(option.currentValue), label: String(option.currentValue) }]
-                        : option.choices.map((choice) => ({ value: choice.value, label: choice.name }))
-                    }
-                    onChange={(value) => onSetOption(option.id, value)}
-                  />
-                </span>
-              ))}
+              {conversation.configOptions.map((option) => {
+                const model = isModelOption(option);
+                return (
+                  <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                    {model ? (
+                      <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
+                    ) : null}
+                    <Dropdown
+                      className="composer-select"
+                      value={option.currentValue ?? ""}
+                      disabled={running || busy || sending || blocked}
+                      ariaLabel={option.name}
+                      searchLabel={model ? t("Search models…") : undefined}
+                      emptyLabel={model ? t("No matching models") : undefined}
+                      options={
+                        option.choices.length === 0 && option.currentValue != null
+                          ? [{ value: String(option.currentValue), label: String(option.currentValue) }]
+                          : option.choices.map((choice) => dropdownChoice(choice, model && conversation.harnessKind === "dsh"))
+                      }
+                      onChange={(value) => onSetOption(option.id, value)}
+                    />
+                  </span>
+                );
+              })}
             </div>
             {running ? (
               <button
@@ -521,6 +570,7 @@ export const Composer = memo(function Composer({
   );
 }, (previous, next) =>
   previous.api === next.api &&
+  previous.pending === next.pending &&
   previous.disabled === next.disabled &&
   previous.draft === next.draft &&
   previous.canContinue === next.canContinue &&

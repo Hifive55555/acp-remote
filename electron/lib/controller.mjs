@@ -50,6 +50,7 @@ import {
   resolveWorkspaceFilePath,
 } from "./workspace-files.mjs";
 import {
+  copyConversationAttachments,
   readStoredAttachment,
   removeConversationAttachments,
   saveMessageAttachments,
@@ -97,6 +98,7 @@ const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
 function modelConfigOption(configOptions) {
   const list = Array.isArray(configOptions) ? configOptions : [];
   return (
+    list.find((option) => option?.category === "model") ||
     list.find(
       (option) =>
         option &&
@@ -106,6 +108,35 @@ function modelConfigOption(configOptions) {
           /^(model|模型)$/i.test(String(option.name || ""))),
     ) || null
   );
+}
+
+function reasoningConfigOption(configOptions) {
+  const list = Array.isArray(configOptions) ? configOptions : [];
+  return (
+    list.find((option) => option?.category === "thought_level") ||
+    list.find((option) => /(^|[._-])(?:effort|thought[._-]level|reasoning(?:[._-]effort)?)$/i.test(option?.id || "")) ||
+    null
+  );
+}
+
+// The same Harness may be configured with a different provider catalog on
+// each Host. Preserve its exact option IDs and route values in that scope.
+function newConversationDefaultsKey(profileId, harnessId) {
+  return JSON.stringify([profileId, harnessId]);
+}
+
+function sanitizeNewConversationDefaults(input) {
+  const defaults = Object.create(null);
+  if (!input || typeof input !== "object" || Array.isArray(input)) return defaults;
+  for (const [key, options] of Object.entries(input)) {
+    if (!Array.isArray(options)) continue;
+    const selections = options.slice(0, 2).filter((option) =>
+      typeof option?.id === "string" && option.id &&
+      typeof option.currentValue === "string" && option.currentValue,
+    ).map(({ id, currentValue }) => ({ id, currentValue }));
+    if (selections.length) defaults[key] = selections;
+  }
+  return defaults;
 }
 
 function configOptionChoices(option) {
@@ -586,7 +617,13 @@ function normalizeImportedMessages(input) {
       }
     }
     if (!blocks.length) continue;
-    out.push({ id, role, blocks, at });
+    const turnUsage = normalizeTurnUsage(raw.turnUsage);
+    const turnTiming = normalizeTurnTiming(raw.turnTiming);
+    out.push({
+      id, role, blocks, at,
+      ...(turnUsage ? { turnUsage } : {}),
+      ...(turnTiming ? { turnTiming } : {}),
+    });
   }
   return out;
 }
@@ -622,7 +659,19 @@ function normalizePluginConfigOptions(input) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.id !== "string" || !raw.id) continue;
     const choices = [];
     const rawChoices = Array.isArray(raw.choices) ? raw.choices : Array.isArray(raw.options) ? raw.options : [];
+    const flattenedChoices = [];
     for (const choice of rawChoices) {
+      if (typeof choice?.group === "string" && Array.isArray(choice.options)) {
+        const group = {
+          id: choice.group,
+          name: typeof choice.name === "string" && choice.name ? choice.name : choice.group,
+        };
+        for (const nested of choice.options) flattenedChoices.push({ nested, group });
+      } else {
+        flattenedChoices.push({ nested: choice, group: null });
+      }
+    }
+    for (const { nested: choice, group: outerGroup } of flattenedChoices) {
       if (!choice || typeof choice !== "object") continue;
       const value = typeof choice.value === "string" ? choice.value : typeof choice.id === "string" ? choice.id : null;
       if (value === null) continue;
@@ -630,12 +679,18 @@ function normalizePluginConfigOptions(input) {
         value,
         name: typeof choice.name === "string" && choice.name ? choice.name : value,
         description: typeof choice.description === "string" ? choice.description : null,
+        ...(outerGroup
+          ? { group: outerGroup }
+          : typeof choice.group?.id === "string" && typeof choice.group.name === "string"
+            ? { group: { id: choice.group.id, name: choice.group.name } }
+          : {}),
       });
     }
     out.push({
       id: raw.id,
       name: typeof raw.name === "string" && raw.name ? raw.name : raw.id,
       type: typeof raw.type === "string" ? raw.type : "select",
+      ...(typeof raw.category === "string" ? { category: raw.category } : {}),
       currentValue: raw.currentValue ?? null,
       choices,
     });
@@ -681,7 +736,7 @@ function configValueAllowed(option, value) {
  * and push it back through session.setOption. Unsupported/stale choices are
  * dropped and the Harness default remains.
  */
-async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput) {
+async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput, { onlyModelAndReasoning = false } = {}) {
   const saved = cloneConfigOptions(savedInput);
   const fresh = cloneConfigOptions(freshInput);
   if (!saved.length) return fresh;
@@ -706,6 +761,7 @@ async function restoreConversationConfigOptions(agent, sessionId, savedInput, fr
     if (value === null || value === undefined) continue;
     const target = current.find((option) => option.id === previous.id);
     if (!target) continue;
+    if (onlyModelAndReasoning && target !== modelConfigOption(current) && target !== reasoningConfigOption(current)) continue;
     if (hasFresh && !configValueAllowed(target, value)) continue;
     // An adapter that omitted options on resume did not report its current
     // state, so push every saved value; otherwise only changed values.
@@ -1217,6 +1273,50 @@ export function sanitizePermissionToolCall(toolCall) {
   return copy;
 }
 
+/** Normalize the token usage counters from an ACP PromptResponse.usage. */
+export function normalizeTurnUsage(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const out = {};
+  const fields = [
+    ["totalTokens", "totalTokens"],
+    ["inputTokens", "inputTokens"],
+    ["outputTokens", "outputTokens"],
+    ["thoughtTokens", "thoughtTokens"],
+    ["cachedReadTokens", "cachedReadTokens"],
+    ["cachedWriteTokens", "cachedWriteTokens"],
+    ["cacheReadTokens", "cachedReadTokens"],
+    ["cacheWriteTokens", "cachedWriteTokens"],
+  ];
+  for (const [source, target] of fields) {
+    if (out[target] !== undefined) continue;
+    const value = usage[source];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      out[target] = Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** Normalize the completion time and elapsed duration of one prompt turn. */
+export function normalizeTurnTiming(timing) {
+  if (!timing || typeof timing !== "object" || Array.isArray(timing)) return null;
+  const completedAt =
+    typeof timing.completedAt === "string" && Number.isFinite(Date.parse(timing.completedAt))
+      ? timing.completedAt
+      : null;
+  const durationMs =
+    typeof timing.durationMs === "number" &&
+    Number.isFinite(timing.durationMs) &&
+    timing.durationMs >= 0
+      ? Math.floor(timing.durationMs)
+      : null;
+  if (!completedAt && durationMs === null) return null;
+  return {
+    ...(completedAt ? { completedAt } : {}),
+    ...(durationMs !== null ? { durationMs } : {}),
+  };
+}
+
 /** Append streamed text while keeping the block bounded. */
 function appendBoundedText(block, field, chunk, limit) {
   const current = typeof block[field] === "string" ? block[field] : "";
@@ -1336,6 +1436,8 @@ export class Controller extends EventEmitter {
       harnessSettings: {},
       /** key -> ISO timestamp of the last automatic npm install attempt. */
       harnessAutoInstall: {},
+      /** [profileId, harnessId] -> model and thought level last chosen in a chat. */
+      newConversationDefaults: Object.create(null),
       /** Network proxy for the plugin host and the local Host/adapters. */
       networkProxy: { ...DEFAULT_NETWORK_PROXY },
     };
@@ -1391,6 +1493,7 @@ export class Controller extends EventEmitter {
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
           harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
+          newConversationDefaults: sanitizeNewConversationDefaults(parsed.newConversationDefaults),
           networkProxy: normalizeNetworkProxy(parsed.networkProxy),
         };
       }
@@ -1404,6 +1507,7 @@ export class Controller extends EventEmitter {
         conversations: [],
         harnessSettings: {},
         harnessAutoInstall: {},
+        newConversationDefaults: Object.create(null),
         networkProxy: { ...DEFAULT_NETWORK_PROXY },
       };
       this.lastLoadError = t("Cannot read the conversation index. Saving is disabled: {error}", { error: errorMessage(error) });
@@ -2882,6 +2986,7 @@ export class Controller extends EventEmitter {
         ),
       };
     }
+    const defaults = this.state.newConversationDefaults[newConversationDefaultsKey(rt.profile.id, harnessId)];
     const local = isLocalProfile(rt.profile);
     // Localhost: workspace and environment are the same machine. Files and
     // env are stored as A/A and the host runs the harness directly here.
@@ -3045,6 +3150,15 @@ export class Controller extends EventEmitter {
       });
       conv.agentInfo = result.agentInfo || null;
       conv.configOptions = Array.isArray(result.configOptions) ? result.configOptions : [];
+      if (defaults?.length && conv.configOptions.length) {
+        conv.configOptions = await restoreConversationConfigOptions(
+          rt.agent,
+          result.sessionId,
+          defaults,
+          conv.configOptions,
+          { onlyModelAndReasoning: true },
+        );
+      }
       conv.status = "idle";
       conv.statusText = null;
       conv.updatedAt = nowIso();
@@ -3432,7 +3546,7 @@ export class Controller extends EventEmitter {
         { sessionId: hostSessionId, text: agentPrompt, turnId, ...(attachments.length > 0 && { attachments }) },
         PROMPT_TIMEOUT_MS,
       );
-      this.runTurn(conv.id, turnId, promptPromise, profile, agent).catch(() => {});
+      this.runTurn(conv.id, turnId, promptPromise, profile, agent, assistant.id).catch(() => {});
       return { ok: true, turnId };
     } catch (error) {
       // Release the startup claim so the conversation is not stuck "starting".
@@ -3449,13 +3563,15 @@ export class Controller extends EventEmitter {
     }
   }
 
-  async runTurn(convId, turnId, promptPromise, profile, agent) {
+  async runTurn(convId, turnId, promptPromise, profile, agent, assistantMessageId = null) {
     let promptError = null;
     let promptErrorCode = null;
     let stopReason = null;
+    let turnUsage = null;
     try {
       const result = await promptPromise;
       stopReason = result?.stopReason ?? null;
+      turnUsage = normalizeTurnUsage(result?.usage);
     } catch (error) {
       promptError = errorMessage(error);
       promptErrorCode = errorCodeOf(error);
@@ -3482,7 +3598,31 @@ export class Controller extends EventEmitter {
     conv.pendingPermission = null;
     clearPendingQuestions(conv);
     conv.cancelling = false;
-    conv.updatedAt = nowIso();
+    const completedAt = nowIso();
+    conv.updatedAt = completedAt;
+    const assistant =
+      (assistantMessageId
+        ? conv.messages.find((message) => message?.id === assistantMessageId)
+        : null) ||
+      conv.messages.findLast((message) => message?.role === "assistant");
+    if (assistant && assistant.role === "assistant") {
+      if (turnUsage) assistant.turnUsage = turnUsage;
+      const assistantIndex = conv.messages.indexOf(assistant);
+      let startedAt = null;
+      for (let index = assistantIndex - 1; index >= 0; index -= 1) {
+        if (conv.messages[index]?.role === "user") {
+          startedAt = conv.messages[index].at;
+          break;
+        }
+      }
+      const startMs = Date.parse(startedAt || assistant.at || "");
+      const endMs = Date.parse(completedAt);
+      const durationMs =
+        Number.isFinite(startMs) && Number.isFinite(endMs)
+          ? Math.max(0, Math.round(endMs - startMs))
+          : 0;
+      assistant.turnTiming = { completedAt, durationMs };
+    }
     this.persistLatestAssistant(conv);
     if (cancelled) {
       this.pushSystemMessage(conv, t("Generation stopped for this turn."));
@@ -4040,6 +4180,17 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      const model = modelConfigOption(conv.configOptions);
+      const reasoning = reasoningConfigOption(conv.configOptions);
+      if (configId === model?.id || configId === reasoning?.id) {
+        const preferences = [model, reasoning].filter((option) =>
+          typeof option?.currentValue === "string" && option.currentValue,
+        ).map(({ id, currentValue }) => ({ id, currentValue }));
+        if (preferences.length) {
+          const key = newConversationDefaultsKey(conv.profileId, conv.harnessId);
+          this.state.newConversationDefaults[key] = preferences;
+        }
+      }
       this.publishPeerCapabilities(conv);
       conv.updatedAt = nowIso();
       this.flush();
@@ -4190,6 +4341,117 @@ export class Controller extends EventEmitter {
       titleSource: conv.titleSource,
     });
     return { ok: true };
+  }
+
+  /**
+   * Fork a local conversation at a completed turn: create a new conversation
+   * with the same harness/workspace/options and copy the transcript up to and
+   * including the turn containing `messageId`. The new conversation starts
+   * with a fresh native session so the next prompt receives the copied history
+   * as background context instead of branching the old native session.
+   */
+  async forkConversation(conversationId, messageId) {
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be forked here"),
+      };
+    }
+    const source = this.findConversation(conversationId);
+    if (!source) return { ok: false, error: t("Conversation not found") };
+    if (this.isSharedConversation(source)) {
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be forked here"),
+      };
+    }
+    if (this.deletingConversations.has(source)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    if (typeof messageId !== "string" || !messageId) {
+      return { ok: false, error: t("The selected turn was not found") };
+    }
+    const messages = this.messageArrayFor(source);
+    const anchorIndex = messages.findIndex((message) => message?.id === messageId);
+    if (anchorIndex < 0) return { ok: false, error: t("The selected turn was not found") };
+    let endIndex = messages.length;
+    for (let index = anchorIndex + 1; index < messages.length; index += 1) {
+      if (messages[index]?.role === "user") {
+        endIndex = index;
+        break;
+      }
+    }
+    if (endIndex <= 0) return { ok: false, error: t("The selected turn was not found") };
+    const live = this.runtime.get(source.id);
+    if (live?.starting || source.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    if (live?.running || source.status === "running") {
+      const lastUserIndex = messages.findLastIndex((message) => message?.role === "user");
+      if (endIndex > lastUserIndex) {
+        return { ok: false, error: t("The current turn is still running") };
+      }
+    }
+    const baseTitle =
+      (typeof source.title === "string" && source.title.trim()) || t("New conversation");
+    const title = t("{title} (fork)", { title: baseTitle }).slice(0, 120);
+    const created = await this.createConversation({
+      harnessId: source.harnessId,
+      profileId: source.profileId,
+      localWorkspace: source.workspaceLocal,
+      remoteWorkspace: source.workspaceRemote,
+      filesSide: source.filesSide,
+      envAllow: source.envAllow,
+      title,
+    });
+    if (!created.ok) return created;
+    const conv = this.findConversation(created.id);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    try {
+      const forkedMessages = messages.slice(0, endIndex).map((message) => structuredClone(message));
+      const attachmentIds = [];
+      for (const message of forkedMessages) {
+        for (const attachment of message.attachments || []) {
+          if (attachment?.id) attachmentIds.push(attachment.id);
+        }
+        for (const block of message.blocks || []) {
+          if (block?.attachmentId) attachmentIds.push(block.attachmentId);
+        }
+      }
+      copyConversationAttachments(this.attachmentsDir, source.id, conv.id, attachmentIds);
+      this.writeConversationLog(conv, forkedMessages);
+      this.setConversationHistory(conv, forkedMessages);
+      const lastUser = [...forkedMessages].reverse().find((message) => message.role === "user");
+      if (lastUser?.at) conv.lastUserMessageAt = lastUser.at;
+      conv.updatedAt = nowIso();
+      if (typeof source.pluginId === "string" && source.pluginId) conv.pluginId = source.pluginId;
+      if (typeof source.pluginConnectionId === "string" && source.pluginConnectionId) {
+        conv.pluginConnectionId = source.pluginConnectionId;
+      }
+      if (source.pluginWorkspacePinned) conv.pluginWorkspacePinned = true;
+      const rt = this.connectionFor(conv.profileId);
+      const entry = this.runtime.get(conv.id);
+      if (
+        entry?.hostSessionId &&
+        rt?.agent &&
+        Array.isArray(source.configOptions) &&
+        source.configOptions.length
+      ) {
+        conv.configOptions = await restoreConversationConfigOptions(
+          rt.agent,
+          entry.hostSessionId,
+          source.configOptions,
+          conv.configOptions,
+        );
+      }
+    } catch (error) {
+      await this.deleteConversation(conv.id).catch(() => {});
+      return { ok: false, error: errorMessage(error) };
+    }
+    this.flush();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    return { ok: true, id: conv.id };
   }
 
   /** Where a conversation's workspace files can be read from right now. */

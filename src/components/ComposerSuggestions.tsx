@@ -26,19 +26,23 @@ function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
 }
 
 export function useComposerSuggestions({
-  api, conversation, textarea, draft, onDraftChange,
+  api, conversation, textarea, draft, onDraftChange, pending = false,
 }: {
   api: AcpRemoteBridge;
-  conversation: Conversation;
+  conversation: Pick<Conversation,
+    "id" | "status" | "harnessKind" | "agentInfo" | "availableCommands" |
+    "hostSessionActive" | "capabilityVersion"
+  >;
   textarea: RefObject<HTMLTextAreaElement | null>;
   draft: string;
   onDraftChange: (text: string) => void;
+  pending?: boolean;
 }) {
   const id = useId();
   const nextCaret = useRef<number | null>(null);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
-  const completion = caret == null ? null : completionAt(draft, caret);
+  const completion = pending || caret == null ? null : completionAt(draft, caret);
   const listing = useDirectory(api, conversation.id, completion?.kind === "path" ? completion.directory : undefined);
   const commands = nativeCommands(conversation);
   const [connecting, setConnecting] = useState(false);

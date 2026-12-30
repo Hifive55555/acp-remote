@@ -166,6 +166,24 @@ export type MessageAttachment = {
   size: number;
 };
 
+/** Token counters reported by the harness for one completed prompt turn. */
+export type TurnUsage = {
+  totalTokens?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  thoughtTokens?: number | null;
+  cachedReadTokens?: number | null;
+  cachedWriteTokens?: number | null;
+};
+
+/** Completion time and elapsed duration reported for one prompt turn. */
+export type TurnTiming = {
+  /** ISO timestamp when the turn finished. */
+  completedAt?: string | null;
+  /** Elapsed wall-clock time from prompt submission to completion. */
+  durationMs?: number | null;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -173,6 +191,10 @@ export type Message = {
   blocks?: Block[];
   /** Files attached to a user prompt (bytes stay in the local attachment store). */
   attachments?: MessageAttachment[];
+  /** Per-turn token usage reported by the harness on the assistant message. */
+  turnUsage?: TurnUsage | null;
+  /** Per-turn completion timestamp and elapsed duration on the assistant message. */
+  turnTiming?: TurnTiming | null;
   at: string;
 };
 
@@ -219,12 +241,14 @@ export type ConfigOptionChoice = {
   value: string;
   name: string;
   description?: string | null;
+  group?: { id: string; name: string };
 };
 
 export type ConfigOption = {
   id: string;
   name: string;
   type: string;
+  category?: string;
   currentValue: string | null;
   choices: ConfigOptionChoice[];
 };

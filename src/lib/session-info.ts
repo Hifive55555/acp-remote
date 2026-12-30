@@ -57,6 +57,18 @@ function formatDateTime(iso: string | null | undefined): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** Prefer the last prompt timestamp so viewing or editing a chat doesn't
+ * change its displayed time. Older histories may only have updatedAt. */
+export function sidebarConversationTime(
+  input: Pick<SessionInfoInput, "updatedAt" | "messageCount"> & { lastUserMessageAt?: string },
+  now = Date.now(),
+) {
+  const dateTime =
+    [input.lastUserMessageAt, input.messageCount === 0 ? null : input.updatedAt]
+      .find((value) => Boolean(value && formatDateTime(value))) || "";
+  return { dateTime, relative: formatRelativeTime(dateTime, now), detail: formatDateTime(dateTime) };
+}
+
 /**
  * Build the per-session info line and tooltip from metadata the renderer
  * already receives. ACP only reports context occupancy (used/size); token

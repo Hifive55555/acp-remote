@@ -8,6 +8,13 @@ import { t } from "./i18n.ts";
 
 export const FONT_FAMILY_STORAGE_KEY = "acp-remote-font-family";
 export const FONT_SIZE_STORAGE_KEY = "acp-remote-font-size";
+export const HARNESS_MARKER_STORAGE_KEY = "acp-remote-harness-marker";
+export type HarnessMarkerStyle = "color" | "icon";
+
+export function normalizeHarnessMarker(value: unknown): HarnessMarkerStyle {
+  return value === "icon" ? "icon" : "color";
+}
+
 export const DEFAULT_FONT_FAMILY = "inter";
 export const SYSTEM_FONT_PREFIX = "font:";
 export const DEFAULT_FONT_SIZE = 14;

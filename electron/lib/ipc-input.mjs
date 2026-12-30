@@ -186,6 +186,15 @@ export function validateSwitchHostPayload(payload) {
   };
 }
 
+/** Payload for conversation:fork (the source conversation and a turn message). */
+export function validateForkConversationPayload(payload) {
+  const source = requireObject(payload, t("fork conversation arguments"));
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    messageId: validateId(source.messageId, t("message ID")),
+  };
+}
+
 const ATTACHMENT_TYPES = new Set([
   "text/plain", "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp",
   "audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4",
@@ -233,12 +242,15 @@ export function validatePromptPayload(payload) {
   return attachments.length ? { conversationId, text, attachments } : { conversationId, text };
 }
 
-/** Payload for drafts:set (one conversation's composer draft). */
+/** Payload for drafts:set (a conversation or workspace composer draft). */
 export function validateDraftPayload(payload) {
   const source = requireObject(payload, t("draft arguments"));
+  const workspace = source.shared === "workspace";
   return {
-    conversationId: validateId(source.conversationId, t("conversation ID")),
-    shared: source.shared === true,
+    conversationId: workspace
+      ? requireString(source.conversationId, t("draft arguments"), { maxLength: MAX_PATH * 6 + MAX_ID * 2 + 64 })
+      : validateId(source.conversationId, t("conversation ID")),
+    shared: workspace ? "workspace" : source.shared === true,
     text: requireString(source.text, t("draft content"), {
       maxLength: MAX_DRAFT_CHARS,
       allowEmpty: true,

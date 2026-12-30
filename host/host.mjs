@@ -3522,6 +3522,30 @@ function summarizeToolContentForClient(content) {
   return text || null;
 }
 
+/** Keep only bounded numeric token counters from an ACP PromptResponse.usage. */
+export function normalizePromptUsage(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const out = {};
+  const fields = [
+    ["totalTokens", "totalTokens"],
+    ["inputTokens", "inputTokens"],
+    ["outputTokens", "outputTokens"],
+    ["thoughtTokens", "thoughtTokens"],
+    ["cachedReadTokens", "cachedReadTokens"],
+    ["cachedWriteTokens", "cachedWriteTokens"],
+    ["cacheReadTokens", "cachedReadTokens"],
+    ["cacheWriteTokens", "cachedWriteTokens"],
+  ];
+  for (const [source, target] of fields) {
+    if (out[target] !== undefined) continue;
+    const value = usage[source];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      out[target] = Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** Bound a harness session/update before forwarding it to the desktop client. */
 export function sanitizeUpdateForClient(update) {
   if (!update || typeof update !== "object") return update;
@@ -3555,35 +3579,34 @@ export function normalizeConfigOptions(options) {
     .filter((option) => option && typeof option === "object" && typeof option.id === "string")
     .map((option) => {
       const raw = Array.isArray(option.options) ? option.options : [];
-      let choices = [];
-      if (raw.length && raw[0] && raw[0].group !== undefined && raw[0].options) {
-        for (const group of raw) {
-          for (const item of Array.isArray(group.options) ? group.options : []) {
-            if (item && typeof item.value === "string") {
-              choices.push({
-                value: item.value,
-                name: `${group.name || group.group || ""}${group.name || group.group ? " · " : ""}${item.name || item.value}`,
-                description: item.description ?? null,
-              });
-            }
-          }
-        }
-      } else {
-        for (const item of raw) {
-          if (!item || typeof item !== "object") continue;
-          const value = typeof item.value === "string" ? item.value : typeof item.id === "string" ? item.id : null;
-          if (value === null) continue;
-          choices.push({
-            value,
-            name: item.name || value,
-            description: item.description ?? null,
-          });
+      const choices = [];
+      const addChoice = (item, group) => {
+        if (!item || typeof item !== "object") return;
+        const value = typeof item.value === "string" ? item.value : typeof item.id === "string" ? item.id : null;
+        if (value === null) return;
+        choices.push({
+          value,
+          name: typeof item.name === "string" && item.name ? item.name : value,
+          description: typeof item.description === "string" ? item.description : null,
+          ...(group ? { group } : {}),
+        });
+      };
+      for (const item of raw) {
+        if (typeof item?.group === "string" && Array.isArray(item.options)) {
+          const group = {
+            id: item.group,
+            name: typeof item.name === "string" && item.name ? item.name : item.group,
+          };
+          for (const choice of item.options) addChoice(choice, group);
+        } else {
+          addChoice(item);
         }
       }
       return {
         id: option.id,
         name: typeof option.name === "string" ? option.name : option.id,
         type: typeof option.type === "string" ? option.type : "select",
+        ...(typeof option.category === "string" ? { category: option.category } : {}),
         currentValue: option.currentValue ?? null,
         choices,
       };
@@ -4298,7 +4321,15 @@ async function handleRequest(msg) {
           );
           // Cancel any lingering approval/question prompts from this turn.
           session.clearTurnInteractions(turnId);
-          send({ id, result: { turnId, stopReason: result?.stopReason ?? null } });
+          const usage = normalizePromptUsage(result?.usage);
+          send({
+            id,
+            result: {
+              turnId,
+              stopReason: result?.stopReason ?? null,
+              ...(usage ? { usage } : {}),
+            },
+          });
         } catch (error) {
           session.clearTurnInteractions(turnId);
           send({ id, error: { code: error?.code || "EACP", message: error?.message || String(error) } });

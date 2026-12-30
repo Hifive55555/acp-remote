@@ -1,6 +1,7 @@
 import { Laptop, Plus, Smartphone, ArrowRight, Link2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { peerWorkspaceDraftKey, type PendingConversation } from "../lib/new-conversation";
 import type { PeerInfo, SharedConversation } from "../lib/types";
 import { t } from "../lib/i18n";
 import { PeerFields } from "./PeerActions";
@@ -50,6 +51,7 @@ type SharedCreateProps = {
   current?: SharedConversation["shared"];
   onClose: () => void;
   onSelect: (id: string) => void;
+  onPrepare?: (draft: PendingConversation) => void;
   onConnect: () => void;
 };
 
@@ -59,7 +61,7 @@ export function AndroidNewConversation(props: SharedCreateProps) {
   </Modal>;
 }
 
-export function SharedCreate({ peers, api, current, onClose, onSelect, onConnect }: SharedCreateProps) {
+export function SharedCreate({ peers, api, current, onClose, onSelect, onPrepare, onConnect }: SharedCreateProps) {
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -86,16 +88,38 @@ export function SharedCreate({ peers, api, current, onClose, onSelect, onConnect
   ];
   const selected = harnessId || choices[0]?.id;
   const form = forms.find(f => "form:" + f.key === selected);
-  const valid = harnesses.some(h => h.id === selected);
+  const harness = harnesses.find(h => h.id === selected);
+  const valid = Boolean(harness);
+  function prepare(create: PendingConversation["create"], name: string, kind: string) {
+    if (!onPrepare || !peer || !workspace) return;
+    onPrepare({
+      key: peerWorkspaceDraftKey(peer.id, workspace.id),
+      title: title.trim() || t("New conversation"),
+      workspaceName: workspace.name,
+      workspacePath: workspace.path,
+      peerId: peer.id,
+      workspaceId: workspace.id,
+      hostName: peer.name,
+      harnessName: name,
+      harnessKind: kind,
+      create,
+    });
+    onClose();
+  }
   const create = async () => {
-    if (!peer || !workspace || busy || !valid) return;
+    if (!peer || !workspace || busy || !harness) return;
+    const input = { peerId: peer.id, workspaceId: workspace.id, harnessId: harness.id, title: title.trim() || undefined };
+    if (onPrepare) {
+      prepare(async () => {
+        const result = await api.createSharedConversation(input);
+        return { ...result, id: result.conversationId };
+      }, harness.name, harness.kind);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      const result = await api.createSharedConversation({
-        peerId: peer.id, workspaceId: workspace.id, harnessId: selected,
-        title: title.trim() || undefined,
-      });
+      const result = await api.createSharedConversation(input);
       if (!active.current) return;
       if (!result.ok || !result.conversationId) return setError(result.error || t("Operation failed"));
       onSelect(result.conversationId);
@@ -150,7 +174,7 @@ export function SharedCreate({ peers, api, current, onClose, onSelect, onConnect
               </label>
               {error && <div className="banner error" role="alert">{error}</div>}
               <button className="btn primary" disabled={!workspace || busy} onClick={() => void create()}>
-                {busy ? <Spinner /> : <Plus size={16} />}{t("Create and open")}
+                {busy ? <Spinner /> : <Plus size={16} />}{t(onPrepare ? "Open draft" : "Create and open")}
               </button>
           </> : <p role="status">{t("No creation options here. Create the session on the sharing device or update its plugin.")}</p>}
         </>

@@ -36,7 +36,7 @@ export type AcpRemoteBridge = {
   setLocale(locale: string): Promise<ActionResult & { locale?: string }>;
   setNetworkProxy(settings: NetworkProxySettings): Promise<ActionResult & { networkProxy?: NetworkProxySettings }>;
   getDrafts(): Promise<DraftsResult>;
-  saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
+  saveDraft(conversationId: string, scope: import("./drafts").DraftScope, text: string): Promise<ActionResult>;
   getSystemFonts(): Promise<SystemFontsResult>;
   getConversationMessages(
     conversationId: string,
@@ -72,6 +72,8 @@ export type AcpRemoteBridge = {
   continueConversation(conversationId: string, text?: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
+  /** Copy a conversation up to and including the turn containing messageId. */
+  forkConversation(conversationId: string, messageId: string): Promise<ActionResult & { id?: string }>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
   /** Read a stored attachment of a sent user message for preview. */
@@ -367,6 +369,14 @@ export function createDemoBridge(): AcpRemoteBridge {
             id: "m2",
             role: "assistant",
             at: now,
+            turnTiming: { completedAt: now, durationMs: 12400 },
+            turnUsage: {
+              totalTokens: 12840,
+              inputTokens: 2140,
+              outputTokens: 860,
+              thoughtTokens: 1800,
+              cachedReadTokens: 9840,
+            },
             blocks: [
               {
                 type: "tool",
@@ -483,6 +493,13 @@ export function createDemoBridge(): AcpRemoteBridge {
             id: "sm2",
             role: "assistant",
             at: now,
+            turnTiming: { completedAt: now, durationMs: 6800 },
+            turnUsage: {
+              totalTokens: 5320,
+              inputTokens: 1280,
+              outputTokens: 440,
+              cachedReadTokens: 3600,
+            },
             blocks: [
               {
                 type: "text",
@@ -928,6 +945,40 @@ export function createDemoBridge(): AcpRemoteBridge {
       };
       emit();
       return { ok: true };
+    },
+    forkConversation: async (conversationId, messageId) => {
+      const source = snapshot.conversations.find((conv) => conv.id === conversationId);
+      if (!source) return { ok: false, error: t("Conversation not found") };
+      const messages = Array.isArray(source.messages) ? source.messages : [];
+      const anchor = messages.findIndex((message) => message.id === messageId);
+      if (anchor < 0) return { ok: false, error: t("The selected turn was not found") };
+      let end = messages.length;
+      for (let index = anchor + 1; index < messages.length; index += 1) {
+        if (messages[index].role === "user") {
+          end = index;
+          break;
+        }
+      }
+      const id = `demo-fork-${Date.now().toString(36)}`;
+      const at = new Date().toISOString();
+      const fork = {
+        ...source,
+        id,
+        title: t("{title} (fork)", { title: source.title }).slice(0, 120),
+        createdAt: at,
+        updatedAt: at,
+        nativeSessionId: null,
+        nativeSessions: {},
+        usage: null,
+        interrupted: false,
+        error: null,
+        status: "idle" as const,
+        statusText: null,
+        messages: JSON.parse(JSON.stringify(messages.slice(0, end))),
+      };
+      snapshot = { ...snapshot, conversations: [fork, ...snapshot.conversations] };
+      emit();
+      return { ok: true, id };
     },
     listWorkspaceFiles: async (_conversationId, path = "") => {
       const normalized = String(path || "")

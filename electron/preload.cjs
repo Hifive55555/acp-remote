@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
   renameConversation: (conversationId, title) =>
     ipcRenderer.invoke("conversation:rename", { conversationId, title }),
+  forkConversation: (conversationId, messageId) =>
+    ipcRenderer.invoke("conversation:fork", { conversationId, messageId }),
   listWorkspaceFiles: (conversationId, path) =>
     ipcRenderer.invoke("workspace:list", { conversationId, path }),
   readWorkspaceFile: (conversationId, path) =>

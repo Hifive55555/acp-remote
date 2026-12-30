@@ -146,6 +146,10 @@ export default {
     "共享会话由对方电脑管理，不能在这里删除；可在「附近电脑」里取消配对",
   "Shared conversations are managed by the other computer and cannot be renamed here":
     "共享会话由对方电脑管理，不能在这里重命名",
+  "Shared conversations are managed by the other computer and cannot be forked here":
+    "共享会话由对方电脑管理，不能在这里 Fork",
+  "The selected turn was not found": "未找到所选的回合",
+  "{title} (fork)": "{title}（副本）",
   "Conversation title cannot be empty": "会话标题不能为空",
   "Conversation title cannot exceed 120 characters": "会话标题不能超过 120 个字符",
   'This conversation\'s workspace is on server "{origin}", which is currently disconnected; reconnect before viewing files':
