@@ -9,8 +9,11 @@ export function shortenPath(path: string, max = 42): string {
 }
 
 export function baseName(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  const idx = trimmed.lastIndexOf("/");
+  // Workspace paths can originate from a Windows host even when ACP Remote
+  // renders them on Linux or macOS. Treat both separators as path delimiters,
+  // including UNC paths and mixed-separator paths.
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
 }
 

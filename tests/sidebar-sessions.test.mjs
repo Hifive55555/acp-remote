@@ -74,6 +74,18 @@ test("sidebar sessions: shows one page by default and reveals active or selected
   );
 });
 
+test("sidebar workspace names parse Windows drive and UNC paths", () => {
+  assert.equal(groupConversationsByWorkspace([conversation("drive", { workspaceLocal: "D:\\work\\demo" })])[0].name, "demo");
+  assert.equal(
+    groupConversationsByWorkspace([conversation("unc", { workspaceLocal: "\\\\server\\share\\demo\\" })])[0].name,
+    "demo",
+  );
+  assert.equal(
+    groupConversationsByWorkspace([conversation("mixed", { workspaceLocal: "C:\\work/demo/" })])[0].name,
+    "demo",
+  );
+});
+
 test("sidebar sessions: workspace groups carry the host and file side for the add button", () => {
   const remote = groupConversationsByWorkspace(
     [conversation("remote", { filesSide: "B", workspaceRemote: "/srv/project" })],
