@@ -4,7 +4,8 @@ import {
   collectTurnPickerItems,
   nearestTurnIndex,
   placeTurnPicker,
-  turnPickerAppearance,
+  stepTurnIndex,
+  turnPickerBrightness,
 } from "../src/lib/turn-picker.ts";
 
 test("turn picker: collects user prompts in order and strips attachment lines", () => {
@@ -27,20 +28,28 @@ test("turn picker: collects user prompts in order and strips attachment lines", 
   ]);
 });
 
-test("turn picker: focused text is largest and brightest, fading both ways", () => {
-  const focused = turnPickerAppearance(0);
-  assert.equal(focused.fontSize, 16);
-  assert.equal(focused.opacity, 1);
+test("turn picker: focused text is brightest and brightness fades both ways", () => {
+  const focused = turnPickerBrightness(0);
+  assert.equal(focused, 1);
   let previous = focused;
   for (let distance = 1; distance <= 8; distance += 1) {
-    const current = turnPickerAppearance(distance);
-    assert.ok(current.fontSize <= previous.fontSize);
-    assert.ok(current.opacity <= previous.opacity);
+    const current = turnPickerBrightness(distance);
+    assert.ok(current <= previous);
     previous = current;
   }
-  assert.deepEqual(turnPickerAppearance(-2), turnPickerAppearance(2));
-  assert.deepEqual(turnPickerAppearance(Number.NaN), focused);
-  assert.deepEqual(turnPickerAppearance(99), turnPickerAppearance(5));
+  assert.equal(turnPickerBrightness(-2), turnPickerBrightness(2));
+  assert.equal(turnPickerBrightness(Number.NaN), focused);
+  assert.equal(turnPickerBrightness(99), turnPickerBrightness(5));
+});
+
+test("turn picker: one wheel gesture moves exactly one turn and clamps at the ends", () => {
+  assert.equal(stepTurnIndex(2, 1, 5), 3);
+  assert.equal(stepTurnIndex(2, 120, 5), 3);
+  assert.equal(stepTurnIndex(2, -120, 5), 1);
+  assert.equal(stepTurnIndex(2, 0, 5), 2);
+  assert.equal(stepTurnIndex(0, -1, 5), 0);
+  assert.equal(stepTurnIndex(4, 1, 5), 4);
+  assert.equal(stepTurnIndex(0, 1, 0), 0);
 });
 
 test("turn picker: highlight follows the item nearest the viewport center", () => {

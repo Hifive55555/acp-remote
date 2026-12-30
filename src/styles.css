@@ -1747,17 +1747,14 @@ textarea {
   background: transparent;
   color: var(--foreground);
   font-family: inherit;
+  font-size: calc(14px * var(--ui-font-scale, 1));
   font-weight: 500;
   line-height: 1.35;
   text-align: right;
   cursor: pointer;
   scroll-snap-align: center;
-  transition:
-    font-size 170ms ease,
-    opacity 170ms ease;
-}
-.turn-picker-item.focused {
-  font-weight: 650;
+  scroll-snap-stop: always;
+  transition: opacity 170ms ease;
 }
 .turn-picker-text {
   min-width: 0;
