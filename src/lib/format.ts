@@ -221,10 +221,14 @@ function sortWorkspaceGroups<T extends { key: string; conversations: Conversatio
     .map(({ group }) => group);
 }
 
-/** Stable grouping key for a conversation: local chats stay on this machine. */
-function workspaceGroupKey(conv: Conversation): string {
-  if (conv.local) return `local|${conv.workspaceLocal || ""}`;
-  return `${conv.profileId || ""}|${filesPathOf(conv)}`;
+/** Match directory selections with stored paths that include a trailing separator. */
+export function workspaceGroupKey(local: boolean, profileId: string | null | undefined, path = ""): string {
+  const trimmed = path.trim();
+  const slashPath = /^[a-z]:[\\/]|^\\\\/i.test(trimmed) ? trimmed.replace(/\\/g, "/") : trimmed;
+  const normalized = /^[a-z]:\/+$/i.test(slashPath)
+    ? slashPath.slice(0, 3)
+    : slashPath.replace(/\/+$/, "") || (slashPath.startsWith("/") ? "/" : "");
+  return `${local ? "local" : profileId || ""}|${normalized}`;
 }
 
 /**
@@ -241,7 +245,7 @@ export function groupConversationsByWorkspace(
   for (const conv of conversations) {
     const local = Boolean(conv.local);
     const workspacePath = local ? conv.workspaceLocal || "" : filesPathOf(conv);
-    const key = workspaceGroupKey(conv);
+    const key = workspaceGroupKey(local, conv.profileId, workspacePath);
     let group = groups.get(key);
     if (!group) {
       const profile = profiles.find((p) => p.id === conv.profileId);
@@ -301,7 +305,7 @@ export function groupSharedConversations(sharedConversations: SharedConversation
   const groups = new Map<string, SharedWorkspaceGroup>();
   for (const conv of sharedConversations) {
     const shared = conv.shared;
-    const key = `${shared.peerId}|${shared.workspaceId}`;
+    const key = sharedWorkspaceGroupKey(shared.peerId, shared.workspaceId);
     let group = groups.get(key);
     if (!group) {
       group = {
@@ -325,4 +329,8 @@ export function groupSharedConversations(sharedConversations: SharedConversation
     group.readOnly = group.readOnly && shared.readOnly;
   }
   return sortWorkspaceGroups(groups);
+}
+
+export function sharedWorkspaceGroupKey(peerId: string, workspaceId: string): string {
+  return `${peerId}|${workspaceId}`;
 }

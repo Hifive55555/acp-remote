@@ -909,14 +909,18 @@ function AppContent({
 
   const prepareConversation = useCallback(
     (opts: CreateConversationOptions) => {
-      const connection = snapshot.connections.find((item) => item.profileId === opts.profileId);
+      const connection = snapshot.connections.find((item) => item.profileId === opts.profileId) ?? snapshot.connection;
       const harness = connection?.info?.harnesses.find((item) => item.id === opts.harnessId);
-      const workspacePath = opts.filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
+      const local = Boolean(connection.local);
+      const filesSide = !local && opts.filesSide === "B" ? "B" : "A";
+      const workspacePath = filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
       showPendingConversation({
         key: hostWorkspaceDraftKey(opts),
         title: opts.title || t("New conversation"),
-        profileId: opts.profileId,
-        filesSide: opts.filesSide,
+        profileId: opts.profileId ?? connection.profileId ?? undefined,
+        local,
+        filesSide,
+        envAllow: local ? "A" : opts.envAllow,
         workspacePath,
         workspaceName: baseName(workspacePath || "") || t("Untitled workspace"),
         hostName: connection?.info?.hostname || connection?.label || "",
@@ -925,7 +929,7 @@ function AppContent({
         create: () => api.createConversation(opts),
       });
     },
-    [api, showPendingConversation, snapshot.connections],
+    [api, showPendingConversation, snapshot.connection, snapshot.connections],
   );
 
   const sendPendingPrompt = useCallback(async (text: string, attachments?: PromptAttachment[]) => {

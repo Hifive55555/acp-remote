@@ -1,4 +1,5 @@
-import type { ActionResult, CreateConversationOptions, PromptAttachment } from "./types";
+import { sharedWorkspaceGroupKey, workspaceGroupKey } from "./format";
+import type { ActionResult, CreateConversationOptions, EnvAllow, PromptAttachment } from "./types";
 
 export type PendingConversation = {
   key: string;
@@ -6,7 +7,9 @@ export type PendingConversation = {
   workspaceName: string;
   workspacePath?: string;
   profileId?: string;
+  local?: boolean;
   filesSide?: "A" | "B";
+  envAllow?: EnvAllow;
   peerId?: string;
   workspaceId?: string;
   hostName: string;
@@ -29,6 +32,16 @@ export function hostWorkspaceDraftKey(options: CreateConversationOptions): strin
 
 export function peerWorkspaceDraftKey(peerId: string, workspaceId: string): string {
   return JSON.stringify(["peer", peerId, workspaceId]);
+}
+
+/** The sidebar follows the session's host grouping, separately from the draft storage key. */
+export function pendingWorkspaceGroupKey(pending: PendingConversation): string | null {
+  if (pending.peerId && pending.workspaceId) {
+    return `peer:${sharedWorkspaceGroupKey(pending.peerId, pending.workspaceId)}`;
+  }
+  // Leaving a remote path blank creates an isolated workspace for this session.
+  if (!pending.workspacePath) return null;
+  return `local:${workspaceGroupKey(Boolean(pending.local), pending.profileId, pending.workspacePath)}`;
 }
 
 type Send = (id: string, text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
