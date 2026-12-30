@@ -10,7 +10,7 @@
 //   A (guest): runs PeerClient, keeps a read-only mirror of C's catalog and
 //              messages, forwards prompt/cancel/permission/option requests.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { peerContributions, runPeerContribution, publicForm } from "./contributions.mjs";
 import { PeerStore } from "./peer-store.mjs";
@@ -95,6 +95,50 @@ function peerHistoryUserMessageAt(conv, history) {
     ? history.messages.findLast((message) => message?.role === "user")
     : null;
   return latestPeerUserMessageAt(fromSummary, lastUserMessage?.at);
+}
+
+/**
+ * Merge a history snapshot with chunks that arrived while the request was in
+ * flight. A peer can stream the first update before conversation.history
+ * returns, so replacing the snapshot would regress the live assistant block.
+ * Preserve message order from history, keep local-only optimistic messages,
+ * and prefer the richer version when both sides have the same message id.
+ */
+function mergePeerHistoryMessages(current, incoming) {
+  const live = Array.isArray(current) ? current : [];
+  const snapshot = Array.isArray(incoming) ? incoming : [];
+  if (!live.length) return snapshot;
+  if (!snapshot.length) return live;
+  // Very old peers may omit message IDs. Keep a richer live snapshot in that
+  // case so a short history response cannot erase already streamed output.
+  const hasLiveIds = live.some((message) => typeof message?.id === "string");
+  const hasSnapshotIds = snapshot.some((message) => typeof message?.id === "string");
+  if ((!hasLiveIds || !hasSnapshotIds) && live.length >= snapshot.length) return live;
+  const currentById = new Map(
+    live
+      .filter((message) => typeof message?.id === "string")
+      .map((message) => [message.id, message]),
+  );
+  const seen = new Set();
+  const merged = snapshot.map((message) => {
+    if (!message || typeof message.id !== "string") return message;
+    seen.add(message.id);
+    const existing = currentById.get(message.id);
+    if (!existing) return message;
+    let existingSize = 0;
+    let snapshotSize = 0;
+    try {
+      existingSize = JSON.stringify(existing).length;
+      snapshotSize = JSON.stringify(message).length;
+    } catch {
+      /* fall through to the snapshot */
+    }
+    return existingSize >= snapshotSize ? existing : message;
+  });
+  for (const message of live) {
+    if (message && typeof message.id === "string" && !seen.has(message.id)) merged.push(message);
+  }
+  return merged;
 }
 
 /** Normalize an owner's forwarded `session.question` payload for the mirror. */
@@ -239,6 +283,12 @@ const peerMethods = {
      * this set, so a peer cannot observe conversations it never pulled.
      */
     this.peerAttachments = new Map();
+    /** Guest-side operations waiting for a peer connection. Each operation
+     * carries a stable id so replay after reconnect is idempotent. */
+    this.peerActionQueues = new Map();
+    this.peerActionFlushes = new Set();
+    /** Owner-side replay journal, keyed by peer identity and operation id. */
+    this.peerOperationResults = new Map();
     /** peerId -> { attempt, timer } for outgoing reconnect with backoff. */
     this.peerReconnectStates = new Map();
     this.peerDisposed = false;
@@ -277,6 +327,9 @@ const peerMethods = {
     this.peerReconnectStates?.clear();
     this.peerPausedOutgoing?.clear();
     this.peerReverseAttempts?.clear();
+    this.peerActionQueues?.clear();
+    this.peerActionFlushes?.clear();
+    this.peerOperationResults?.clear();
     try {
       this.peerClient.stop();
     } catch {
@@ -534,6 +587,25 @@ const peerMethods = {
   },
 
   async peerSessionPrompt(params = {}, ctx = {}) {
+    const opId = typeof params.opId === "string" && params.opId ? params.opId : null;
+    if (!opId || !ctx?.peerId) return this.peerSessionPromptOnce(params, ctx);
+    const key = `${ctx.peerId}:prompt:${opId}`;
+    const existing = this.peerOperationResults.get(key);
+    if (existing) return existing;
+    const promise = this.peerSessionPromptOnce(params, ctx);
+    this.peerOperationResults.set(key, promise);
+    promise.catch(() => {
+      this.peerOperationResults.delete(key);
+    }).finally(() => {
+      if (this.peerOperationResults.size > 512) {
+        const first = this.peerOperationResults.keys().next().value;
+        this.peerOperationResults.delete(first);
+      }
+    });
+    return promise;
+  },
+
+  async peerSessionPromptOnce(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
     let attachments;
     try {
@@ -559,7 +631,21 @@ const peerMethods = {
     return { turnId: result.turnId, stopReason: outcome.stopReason ?? null, error: outcome.error || null };
   },
 
-  async peerSessionCancel(params = {}) {
+  async peerSessionCancel(params = {}, ctx = {}) {
+    const opId = typeof params.opId === "string" && params.opId ? params.opId : null;
+    if (opId) {
+      const key = `${ctx?.peerId || ""}:cancel:${opId}`;
+      const existing = this.peerOperationResults.get(key);
+      if (existing) return existing;
+      const promise = this.peerSessionCancelOnce(params);
+      this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
+      return promise;
+    }
+    return this.peerSessionCancelOnce(params);
+  },
+
+  async peerSessionCancelOnce(params = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
     const result = await this.cancelTurn(conv.id);
     if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to cancel"));
@@ -567,6 +653,20 @@ const peerMethods = {
   },
 
   async peerSessionPermissionReply(params = {}, ctx = {}) {
+    const opId = typeof params.opId === "string" && params.opId ? params.opId : null;
+    if (opId && ctx?.peerId) {
+      const key = `${ctx.peerId}:permission:${opId}`;
+      const existing = this.peerOperationResults.get(key);
+      if (existing) return existing;
+      const promise = this.peerSessionPermissionReplyOnce(params, ctx);
+      this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
+      return promise;
+    }
+    return this.peerSessionPermissionReplyOnce(params, ctx);
+  },
+
+  async peerSessionPermissionReplyOnce(params = {}, ctx = {}) {
     // Approval requires the conversation to still be shared for continuation
     // and the peer to be the delegated approver; read-only shares cannot
     // approve tool calls even if approval was delegated earlier.
@@ -586,6 +686,20 @@ const peerMethods = {
   },
 
   async peerSessionQuestionReply(params = {}, ctx = {}) {
+    const opId = typeof params.opId === "string" && params.opId ? params.opId : null;
+    if (opId && ctx?.peerId) {
+      const key = `${ctx.peerId}:question:${opId}`;
+      const existing = this.peerOperationResults.get(key);
+      if (existing) return existing;
+      const promise = this.peerSessionQuestionReplyOnce(params, ctx);
+      this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
+      return promise;
+    }
+    return this.peerSessionQuestionReplyOnce(params, ctx);
+  },
+
+  async peerSessionQuestionReplyOnce(params = {}, ctx = {}) {
     // Answers require the conversation to still be shared for continuation and
     // the peer to be the delegated approver, same policy as tool approval.
     const conv = this.peerSharedConversation(params, { write: true });
@@ -608,7 +722,21 @@ const peerMethods = {
     return { ok: true };
   },
 
-  async peerSessionSetOption(params = {}) {
+  async peerSessionSetOption(params = {}, ctx = {}) {
+    const opId = typeof params.opId === "string" && params.opId ? params.opId : null;
+    if (opId) {
+      const key = `${ctx?.peerId || ""}:option:${opId}`;
+      const existing = this.peerOperationResults.get(key);
+      if (existing) return existing;
+      const promise = this.peerSessionSetOptionOnce(params, ctx);
+      this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
+      return promise;
+    }
+    return this.peerSessionSetOptionOnce(params, ctx);
+  },
+
+  async peerSessionSetOptionOnce(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
     const allowed = () => remoteOptions(conv).some(o => o.id === params.configId && o.choices?.some(c => c.value === params.value));
     if (!allowed()) throw new PeerError("EPERM", t("This setting is managed by the session owner"));
@@ -1718,6 +1846,17 @@ const peerMethods = {
         ? [item.updatedAt, item.messageCount].join(":") : null;
       const id = `peer:${peerId}:${item.id}`;
       if (lazy) {
+        const running = Boolean(item.running || item.status === "running");
+        // A newly created session can already be streaming when an Android
+        // mirror first sees the catalog. It has no loaded-history marker yet,
+        // but skipping the first history read would leave the mirror with only
+        // the running status and no assistant content to extend. Running
+        // sessions are few and short-lived, so eagerly catch up this one
+        // active conversation while keeping idle conversations lazy.
+        if (running) {
+          queue.push({ item, revision });
+          continue;
+        }
         // Only refresh histories that are already loaded and changed; new or
         // background conversations load when the user opens them.
         if (this.peerHistoryLoaded?.has(id)) {
@@ -1763,17 +1902,22 @@ const peerMethods = {
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
           if (!conv) continue;
           const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
-          if (this.runtime.get(conv.id)?.running) {
-            conv.lastUserMessageAt = lastUserMessageAt;
-            continue;
-          }
+          const running = Boolean(this.runtime.get(conv.id)?.running);
+          // Merge the owner snapshot with streamed blocks that arrived first.
           let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
           }
           conv.lastUserMessageAt = lastUserMessageAt;
           if (Array.isArray(result?.messages)) {
-            conv.messages = result.messages;
+            // If a live session event arrived before this response, merge the
+            // snapshot instead of dropping the streamed assistant block. For
+            // an active runtime the local message is usually newer, while a
+            // first sync with an empty mirror takes the complete snapshot.
+            const snapshot = running
+              ? mergePeerHistoryMessages(conv.messages, result.messages)
+              : result.messages;
+            conv.messages = this.mergeQueuedPeerMessages(conv.id, conv.messages, snapshot);
             if (this.peerLazyHistory === true) {
               this.peerHistoryLoaded?.set(conv.id, revision ?? null);
             }
@@ -1808,13 +1952,10 @@ const peerMethods = {
       if (!conv) return;
       const revision = this.peerHistoryRevision(result?.conversation || conv);
       const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
-      if (skipIfRunning && this.runtime.get(id)?.running) {
-        if (lastUserMessageAt !== conv.lastUserMessageAt) {
-          conv.lastUserMessageAt = lastUserMessageAt;
-          this.emitState();
-        }
-        return;
-      }
+      const running = Boolean(this.runtime.get(id)?.running);
+      // Do not skip a history snapshot merely because this mirror is marked
+      // running. The owner history is the replay source after a reconnect and
+      // contains the latest partial assistant message.
       const previousStatus = conv.status;
       let messagesReplaced = false;
       if (result?.conversation) {
@@ -1823,7 +1964,9 @@ const peerMethods = {
       if (previousStatus === "running" && conv.status === "idle") conv.unread = true;
       conv.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
-        conv.messages = result.messages;
+        conv.messages = running
+          ? mergePeerHistoryMessages(conv.messages, result.messages)
+          : this.mergeQueuedPeerMessages(id, conv.messages, result.messages);
         if (this.peerLazyHistory === true) this.peerHistoryLoaded?.set(id, revision ?? null);
         messagesReplaced = true;
       }
@@ -1877,7 +2020,7 @@ const peerMethods = {
       }
       live.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
-        live.messages = result.messages;
+        live.messages = this.mergeQueuedPeerMessages(conversationId, live.messages, result.messages);
         changed = true;
       }
       if (result?.workspace) {
@@ -2077,6 +2220,7 @@ const peerMethods = {
     // Connecting equals "sync the owner's workspaces and conversations".
     // refreshPeer coalesces with a caller that is already awaiting it.
     void this.refreshPeer(peerId).finally(() => {
+      void this.flushPeerActions(peerId);
       const current = this.peerState.get(peerId);
       if (current && current.status === "syncing") {
         current.status = this.peerClient.isConnected(peerId) ? "online" : "offline";
@@ -2165,6 +2309,108 @@ const peerMethods = {
   // A side: request forwarding for shared conversations
   // -------------------------------------------------------------------------
 
+  peerActionQueueFor(conversationId) {
+    let queue = this.peerActionQueues.get(conversationId);
+    if (!queue) {
+      queue = [];
+      this.peerActionQueues.set(conversationId, queue);
+    }
+    return queue;
+  },
+
+  mergeQueuedPeerMessages(conversationId, currentMessages, incomingMessages) {
+    if (incomingMessages === currentMessages) return currentMessages;
+    const pendingIds = new Set(
+      (this.peerActionQueues?.get(conversationId) || []).flatMap((action) =>
+        [action.userMessageId, action.assistantMessageId].filter(Boolean),
+      ),
+    );
+    if (!pendingIds.size) return incomingMessages;
+    const incoming = Array.isArray(incomingMessages) ? incomingMessages.slice() : [];
+    const known = new Set(incoming.map((message) => message?.id).filter(Boolean));
+    for (const message of Array.isArray(currentMessages) ? currentMessages : []) {
+      if (pendingIds.has(message?.id) && !known.has(message.id)) {
+        incoming.push(message);
+        known.add(message.id);
+      }
+    }
+    return incoming;
+  },
+
+  enqueuePeerAction(conversationId, action) {
+    const queue = this.peerActionQueueFor(conversationId);
+    if (queue.length >= 32) {
+      return { ok: false, error: t("Too many pending offline actions. Reconnect before sending more.") };
+    }
+    queue.push({ ...action, opId: action.opId || randomUUID(), queuedAt: nowIso() });
+    return { ok: true, action: queue.at(-1) };
+  },
+
+  isPeerDisconnectedError(error) {
+    return error?.code === "EDISCONNECTED" || /connection was lost|Not connected to the other computer|连接已断开|尚未连接/.test(errorMessage(error));
+  },
+
+  async flushPeerActions(peerId) {
+    if (!peerId || !this.peerClient.isConnected(peerId) || this.peerActionFlushes.has(peerId)) return;
+    this.peerActionFlushes.add(peerId);
+    try {
+      for (const [conversationId, queue] of [...this.peerActionQueues]) {
+        const ids = parsePeerConversationId(conversationId);
+        if (!ids || ids.peerId !== peerId || !queue.length) continue;
+        const conv = this.sharedConversations.get(conversationId);
+        if (!conv) {
+          this.peerActionQueues.delete(conversationId);
+          continue;
+        }
+        while (queue.length && this.peerClient.isConnected(peerId)) {
+          const action = queue[0];
+          try {
+            if (action.kind === "prompt") {
+              const entry = this.runtime.get(conversationId) || { hostSessionId: `peer:${ids.convId}`, turnId: null, bridgeId: null };
+              entry.running = true;
+              entry.queued = true;
+              this.runtime.set(conversationId, entry);
+              conv.running = true;
+              conv.status = "running";
+              conv.statusText = t("Running…");
+              this.emitState();
+              const result = await this.runSharedTurn(conversationId, ids, conv, action.text, action.attachments || [], action.opId);
+              if (result?.retry) break;
+              if (result?.conflict || result?.failed) {
+                queue.shift();
+                continue;
+              }
+            } else if (action.kind === "cancel") {
+              await this.peerClient.request(peerId, "session.cancel", { conversationId: ids.convId, opId: action.opId }, 10000);
+            } else if (action.kind === "permission") {
+              await this.peerClient.request(peerId, "session.permissionReply", { ...action.params, opId: action.opId }, 15000);
+            } else if (action.kind === "question") {
+              await this.peerClient.request(peerId, "session.questionReply", { ...action.params, opId: action.opId }, 15000);
+            } else if (action.kind === "option") {
+              const result = await this.peerClient.request(peerId, "session.setOption", { ...action.params, opId: action.opId }, 30000);
+              if (Array.isArray(result?.configOptions)) conv.configOptions = result.configOptions;
+            }
+            queue.shift();
+          } catch (error) {
+            if (this.isPeerDisconnectedError(error)) break;
+            if (error?.code === "EBUSY" || error?.code === "ECONFLICT") {
+              queue.shift();
+              conv.error = t("Offline action conflicted with a change on the other computer.");
+              conv.status = "error";
+              conv.statusText = null;
+              this.emitState();
+              continue;
+            }
+            break;
+          }
+        }
+        if (!queue.length) this.peerActionQueues.delete(conversationId);
+      }
+    } finally {
+      this.peerActionFlushes.delete(peerId);
+    }
+  },
+
   async sendSharedPrompt(conversationId, text, attachments = []) {
     const list = Array.isArray(attachments) ? attachments : [];
     if (typeof text !== "string" || (!text.trim() && !list.length)) {
@@ -2173,9 +2419,6 @@ const peerMethods = {
     let conv = this.sharedConversations.get(conversationId);
     const ids = parsePeerConversationId(conversationId);
     if (!conv || !ids) return { ok: false, error: t("The shared conversation does not exist") };
-    if (!this.peerClient.isConnected(ids.peerId)) {
-      return { ok: false, error: t("The other computer is not connected, so messages cannot be sent") };
-    }
     if (conv.shared?.mode !== "continue") {
       return {
         ok: false,
@@ -2199,6 +2442,12 @@ const peerMethods = {
         error: t("A turn in this conversation is still running on the other computer. Wait for it to finish before sending."),
       };
     }
+    if (this.peerActionQueues.get(conversationId)?.some((action) => action.kind === "prompt")) {
+      return {
+        ok: false,
+        error: t("A prompt is already waiting for reconnection in this conversation."),
+      };
+    }
     const assistant = {
       id: `a-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       role: "assistant",
@@ -2219,29 +2468,39 @@ const peerMethods = {
       at: nowIso(),
       ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}),
     };
+    const queued = !this.peerClient.isConnected(ids.peerId);
+    const operation = this.enqueuePeerAction(conversationId, {
+      kind: "prompt",
+      text,
+      attachments: list,
+    });
+    if (!operation.ok) return operation;
+    operation.action.userMessageId = userMessage.id;
+    operation.action.assistantMessageId = assistant.id;
     conv.messages.push(userMessage, assistant);
     conv.lastUserMessageAt = latestPeerUserMessageAt(conv.lastUserMessageAt, userMessage.at);
     this.emitConversationMessages(conversationId, [userMessage, assistant]);
     conv.error = null;
     conv.cancelling = false;
     conv.unread = false;
-    conv.status = "running";
-    conv.statusText = t("Running…");
+    conv.status = queued ? "disconnected" : "running";
+    conv.statusText = queued ? t("Waiting for connection…") : t("Running…");
     conv.updatedAt = nowIso();
     this.runtime.set(conversationId, {
       hostSessionId: `peer:${ids.convId}`,
       turnId: null,
-      running: true,
+      running: !queued,
+      queued: true,
       bridgeId: null,
     });
     this.emitState();
     // Like the local sendPrompt, return immediately; the turn runs in the
     // background so the UI can receive streamed events and permission prompts.
-    this.runSharedTurn(conversationId, ids, conv, text, list).catch(() => {});
-    return { ok: true, turnId: null };
+    if (!queued) void this.flushPeerActions(ids.peerId);
+    return { ok: true, turnId: null, queued };
   },
 
-  async runSharedTurn(conversationId, ids, conv, text = "", attachments = []) {
+  async runSharedTurn(conversationId, ids, conv, text = "", attachments = [], opId = null) {
     try {
       const result = await this.peerClient.request(
         ids.peerId,
@@ -2249,6 +2508,7 @@ const peerMethods = {
         {
           conversationId: ids.convId,
           text,
+          ...(opId ? { opId } : {}),
           ...(attachments.length ? { attachments } : {}),
         },
         31 * 60 * 1000,
@@ -2257,6 +2517,7 @@ const peerMethods = {
       if (entry) {
         entry.running = false;
         entry.turnId = null;
+        entry.queued = false;
       }
       conv.running = false;
       conv.pendingPermission = null;
@@ -2292,11 +2553,30 @@ const peerMethods = {
       conv.statusText = null;
       conv.updatedAt = nowIso();
       await this.refreshSharedConversation(ids.peerId, ids.convId, { skipIfRunning: false });
+      return { ok: true };
     } catch (error) {
       const entry = this.runtime.get(conversationId);
       if (entry) {
         entry.running = false;
         entry.turnId = null;
+      }
+      if (this.isPeerDisconnectedError(error)) {
+        if (entry) entry.queued = true;
+        conv.running = false;
+        conv.status = "disconnected";
+        conv.statusText = t("Waiting for connection…");
+        conv.updatedAt = nowIso();
+        this.emitState();
+        return { retry: true };
+      }
+      if (error?.code === "EBUSY" || error?.code === "ECONFLICT") {
+        conv.running = false;
+        conv.status = "error";
+        conv.statusText = null;
+        conv.error = t("Offline action conflicted with a change on the other computer.");
+        conv.updatedAt = nowIso();
+        this.emitState();
+        return { conflict: true };
       }
       conv.running = false;
       conv.status = "error";
@@ -2310,6 +2590,7 @@ const peerMethods = {
       // not leave an optimistic user/assistant message in the local cache.
       void this.refreshSharedConversation(ids.peerId, ids.convId, { skipIfRunning: false });
       this.emitState();
+      return { failed: true };
     }
   },
 
@@ -2317,13 +2598,62 @@ const peerMethods = {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
     if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
+    if (!this.peerClient.isConnected(ids.peerId)) {
+      const queue = this.peerActionQueues.get(conversationId);
+      const queuedPrompt = queue?.findIndex((action) => action.kind === "prompt");
+      if (queuedPrompt !== undefined && queuedPrompt >= 0) {
+        queue.splice(queuedPrompt, 1);
+        if (!queue.length) this.peerActionQueues.delete(conversationId);
+        const entry = this.runtime.get(conversationId);
+        if (entry) {
+          entry.running = false;
+          entry.queued = false;
+        }
+        conv.running = false;
+        conv.status = "idle";
+        conv.statusText = null;
+        const last = conv.messages.at(-1);
+        const previous = conv.messages.at(-2);
+        if (last?.role === "assistant" && previous?.role === "user") {
+          conv.messages.splice(-2, 2);
+          this.emitConversationMessagesReset(conversationId);
+        }
+        this.emitState();
+        return { ok: true, cancelledQueued: true };
+      }
+    }
+    if (!this.peerClient.isConnected(ids.peerId)) {
+      const operation = this.enqueuePeerAction(conversationId, {
+        kind: "cancel",
+        params: { conversationId: ids.convId },
+      });
+      if (!operation.ok) return operation;
+      conv.cancelling = true;
+      conv.statusText = t("Waiting for connection…");
+      this.emitState();
+      return { ok: true, queued: true };
+    }
     try {
-      await this.peerClient.request(ids.peerId, "session.cancel", { conversationId: ids.convId }, 10000);
+      await this.peerClient.request(ids.peerId, "session.cancel", {
+        conversationId: ids.convId,
+        opId: randomUUID(),
+      }, 10000);
       conv.cancelling = true;
       conv.statusText = t("Stopping…");
       this.emitState();
       return { ok: true };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, {
+          kind: "cancel",
+          params: { conversationId: ids.convId },
+        });
+        if (!operation.ok) return operation;
+        conv.cancelling = true;
+        conv.statusText = t("Waiting for connection…");
+        this.emitState();
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -2341,18 +2671,24 @@ const peerMethods = {
         ),
       };
     }
+    const params = { conversationId: ids.convId, requestId, optionId: optionId || null };
     try {
-      await this.peerClient.request(
-        ids.peerId,
-        "session.permissionReply",
-        { conversationId: ids.convId, requestId, optionId: optionId || null },
-        15000,
-      );
+      if (!this.peerClient.isConnected(ids.peerId)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "permission", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
+      await this.peerClient.request(ids.peerId, "session.permissionReply", { ...params, opId: randomUUID() }, 15000);
       if (conv.pendingPermission?.requestId === requestId) conv.pendingPermission = null;
       conv.updatedAt = nowIso();
       this.emitState();
       return { ok: true };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "permission", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -2370,18 +2706,19 @@ const peerMethods = {
         ),
       };
     }
+    const params = {
+      conversationId: ids.convId,
+      requestId,
+      action,
+      ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
+    };
     try {
-      await this.peerClient.request(
-        ids.peerId,
-        "session.questionReply",
-        {
-          conversationId: ids.convId,
-          requestId,
-          action,
-          ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
-        },
-        15000,
-      );
+      if (!this.peerClient.isConnected(ids.peerId)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "question", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
+      await this.peerClient.request(ids.peerId, "session.questionReply", { ...params, opId: randomUUID() }, 15000);
       if (Array.isArray(conv.pendingQuestions)) {
         conv.pendingQuestions = conv.pendingQuestions.filter((q) => q.requestId !== requestId);
       }
@@ -2389,6 +2726,11 @@ const peerMethods = {
       this.emitState();
       return { ok: true };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "question", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -2397,17 +2739,23 @@ const peerMethods = {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
     if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
+    const params = { conversationId: ids.convId, configId, value };
     try {
-      const result = await this.peerClient.request(
-        ids.peerId,
-        "session.setOption",
-        { conversationId: ids.convId, configId, value },
-        30000,
-      );
+      if (!this.peerClient.isConnected(ids.peerId)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "option", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
+      const result = await this.peerClient.request(ids.peerId, "session.setOption", { ...params, opId: randomUUID() }, 30000);
       if (Array.isArray(result?.configOptions)) conv.configOptions = result.configOptions;
       this.emitState();
-      return { ok: true };
+      return { ok: true, configOptions: Array.isArray(conv.configOptions) ? conv.configOptions : [] };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "option", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
