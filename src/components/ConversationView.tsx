@@ -24,6 +24,8 @@ import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { loadDraft, saveDraft } from "../lib/drafts";
 import { t } from "../lib/i18n";
 import { BlockList, blocksEqual } from "./Blocks";
+import { Fragment } from "react";
+import { PeerActions } from "./PeerActions";
 import { Composer } from "./Composer";
 import { ConversationMetrics } from "./ConversationMetrics";
 import { Dropdown } from "./Dropdown";
@@ -254,6 +256,8 @@ export function ConversationView({
   onLoadOlder?: () => Promise<void> | void;
 }) {
   const shared = "shared" in conversation ? conversation.shared : null;
+  const actions = conversation.peerActions || [];
+  const messageActions = actions.filter(a => a.placement === "message");
   const conversationId = conversation.id;
   const sharedDraft = Boolean(shared);
   const [draft, setDraft] = useState(() => loadDraft(conversationId, sharedDraft));
@@ -676,13 +680,16 @@ export function ConversationView({
           ) : null}
 
           {conversation.messages.map((message) => (
-            <MessageRow
-              key={message.id}
-              message={message}
-              conversationId={conversationId}
-              api={api}
-              onOpenAttachment={handleOpenAttachment}
-            />
+            <Fragment key={message.id}>
+              <MessageRow
+                message={message}
+                conversationId={conversationId}
+                api={api}
+                onOpenAttachment={handleOpenAttachment}
+              />
+              {shared && messageActions.length > 0 && <PeerActions api={api} actions={messageActions}
+                peerId={shared.peerId} conversationId={conversationId} messageId={message.id} />}
+            </Fragment>
           ))}
 
           {running && lastAssistantEmpty && !conversation.pendingPermission && pendingQuestions.length === 0 ? (
@@ -819,6 +826,9 @@ export function ConversationView({
       </div>
 
       <div className="conversation-composer">
+        {shared && actions.length > 0 && <PeerActions api={api}
+          actions={actions.filter(a => ["toolbar", "conversation", "status"].includes(a.placement))}
+          peerId={shared.peerId} conversationId={conversationId} />}
         <Composer
           key={conversation.profileId}
           api={api}

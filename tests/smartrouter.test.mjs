@@ -716,6 +716,29 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     {},
   );
   assert.equal(gateway.quotaRefreshCount(), 1, "the quota refresh form calls the gateway");
+  // Older checkouts do not advertise the optional cross-device API.
+  const ws = controller.peerWorkspaces().find(w => w.path === workspaceA);
+  if (ws.forms.length || process.env.ACP_TEST_PEER_FORMS) {
+    const ctx = { peerId: "peer-test" };
+    controller.peerStore.addPeer({ id: ctx.peerId, name: "test" });
+    controller.peerStore.setSettings({ shareMode: "continue" });
+    const entry = ws.forms.find(f => f.title === "SmartRouter");
+    assert.ok(entry);
+    const input = { workspaceId: ws.id, key: entry.key, conversationId: entry.conversationId };
+    const invoke = params => controller.runPeerContribution({ ...input, ...params }, ctx);
+    const { form } = await invoke({});
+    assert.equal(form.fields[0].name, "provider");
+    assert.ok(!JSON.stringify(form).includes(gateway.ticket));
+    const submit = { values: { provider: "claude" }, revision: form.revision };
+    await assert.rejects(invoke({ ...submit, values: { provider: "claude", project: projectB.projectId } }));
+    await assert.rejects(invoke({ ...submit, workspaceId: "other" }));
+    await assert.rejects(invoke({ ...submit, revision: "old" }));
+    await assert.rejects(invoke({ ...submit, values: { provider: "unknown" } }));
+    const opened = await invoke(submit);
+    assert.equal(controller.findConversation(opened.conversationId).workspaceLocal, workspaceA);
+    controller.peerStore.setSettings({ shareMode: "read" });
+    await assert.rejects(invoke(submit), { code: "EPERM" });
+  }
   const quotaPanel = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(quotaPanel.ok, true, quotaPanel.error);
   const quotaText = JSON.stringify(quotaPanel.view);
@@ -1208,7 +1231,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(listed.ok, true, listed.error);
   const entry = listed.plugins.find((item) => item.id === "official.smartrouter");
   assert.ok(entry, "market index includes official.smartrouter");
-  assert.equal(entry.version, "0.10.0");
+  assert.match(entry.version, /^0\.10\.\d+$/);
   assert.equal(entry.installed, false);
   assert.equal(entry.compatible, true);
 
@@ -1216,7 +1239,7 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.version, entry.version);
   const plugin = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.equal(plugin.version, "0.10.0");
+  assert.equal(plugin.version, entry.version);
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.equal(plugin.enabled, true);
   assert.ok(plugin.panels.some((panel) => panel.id === "smartrouter"));

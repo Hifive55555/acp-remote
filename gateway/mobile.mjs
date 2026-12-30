@@ -11,7 +11,7 @@ const ready=join(root,'ready')
 try{
   const {Controller}=await import('../electron/lib/controller.mjs')
   const {serve}=await import('./local.mjs')
-  const owner=new Controller({statePath:join(stateDir,'state.json'),locale:'zh-CN',hostScriptPath:join(root,'host/host.mjs')})
+  const owner=new Controller({androidPlugins:true,statePath:join(stateDir,'state.json'),locale:'zh-CN',hostScriptPath:join(root,'host/host.mjs')})
   owner.load()
   if(owner.peerStore.settings.name===(await import("node:os")).hostname())owner.peerStore.setSettings({name:'Android'})
   const url=await serve(owner,stateDir,{platform:'android'})

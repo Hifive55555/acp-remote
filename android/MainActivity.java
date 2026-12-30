@@ -1,6 +1,7 @@
 package cn.hi55555.acpremote;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -24,6 +25,8 @@ public final class MainActivity extends Activity {
     private static boolean started;
     private FrameLayout root;
     private WebView view;
+    private static final int FILE_CHOOSER_REQUEST = 1001;
+    private ValueCallback<Uri[]> filePathCallback;
     private void applyBarColor(int color) {
         if (isDestroyed()) return;
         root.setBackgroundColor(color);
@@ -61,6 +64,10 @@ public final class MainActivity extends Activity {
     }
 
     private final class WebActions {
+        @JavascriptInterface public String installUpdate() {
+            return UpdateProvider.install(MainActivity.this);
+        }
+
         @JavascriptInterface public void ready() {
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
@@ -140,12 +147,45 @@ public final class MainActivity extends Activity {
         view.setBackgroundColor(background);
         view.addJavascriptInterface(new WebActions(), "acpBars");
         view.addJavascriptInterface(new Preferences(this), "acpPreferences");
-        view.setWebChromeClient(new WebChromeClient());
+        view.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }
+                filePathCallback = callback;
+                Intent intent;
+                try {
+                    intent = params.createIntent();
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    }
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception e) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*")
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                try {
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    callback.onReceiveValue(null);
+                    Toast.makeText(MainActivity.this, "无法选择文件", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+            }
+        });
         WebSettings prefs = view.getSettings();
         prefs.setJavaScriptEnabled(true);
         prefs.setDomStorageEnabled(true);
         prefs.setAllowFileAccess(false);
-        prefs.setAllowContentAccess(false);
+        // The system file picker returns content:// URIs for attachment uploads.
+        prefs.setAllowContentAccess(true);
         prefs.setSupportMultipleWindows(false);
         prefs.setUseWideViewPort(true);
         prefs.setLoadWithOverviewMode(false);
@@ -261,6 +301,26 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() { handleBack(); }
 
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != FILE_CHOOSER_REQUEST) return;
+        ValueCallback<Uri[]> callback = filePathCallback;
+        filePathCallback = null;
+        if (callback == null) return;
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                int count = Math.min(clip.getItemCount(), 32);
+                results = new Uri[count];
+                for (int i = 0; i < count; i++) results[i] = clip.getItemAt(i).getUri();
+            } else if (data.getData() != null) {
+                results = new Uri[]{data.getData()};
+            }
+        }
+        callback.onReceiveValue(results);
+    }
+
     private void handleBack() {
         if (view == null || loading.getVisibility() == View.VISIBLE) {
             moveTaskToBack(true);
@@ -274,6 +334,10 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy(){
         stopped = true;
         loading.removeCallbacks(pageTimeout);
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         if (view != null) {
             root.removeView(view);
             view.destroy();

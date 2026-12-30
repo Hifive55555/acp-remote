@@ -14,7 +14,7 @@ import { groupSharedConversations } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
 import { sessionInfo } from "../lib/session-info";
 import type { ActionResult, PeerInfo, PeerSettings, SharedConversation } from "../lib/types";
-import { Dropdown } from "./Dropdown";
+import { SharedCreate } from "./AndroidHome";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { Spinner } from "./ui";
 
@@ -53,14 +53,9 @@ export function PeerConnectionMenu({
 }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-  const [createWorkspace, setCreateWorkspace] = useState("");
-  const [createHarness, setCreateHarness] = useState("");
-  const [createTitle, setCreateTitle] = useState("");
-
   const out = peer.outgoing;
   const inc = peer.incoming;
   const locale = useLocale();
-  const availableHarnesses = out.harnesses.filter((h) => h.available);
   const groups = useMemo(
     () =>
       groupSharedConversations(
@@ -161,30 +156,6 @@ export function PeerConnectionMenu({
       return;
     }
     setCreateOpen(true);
-    setCreateWorkspace(out.workspaces[0]?.id || "");
-    setCreateHarness(availableHarnesses[0]?.id || "");
-    setCreateTitle("");
-  };
-
-  const createShared = async () => {
-    if (!createWorkspace) {
-      onToast(t("Select a shared workspace to attach to"), true);
-      return;
-    }
-    const res = await run(`create:${peer.id}`, () =>
-      api.createSharedConversation({
-        peerId: peer.id,
-        workspaceId: createWorkspace,
-        harnessId: createHarness || undefined,
-        title: createTitle.trim() || undefined,
-      }),
-    );
-    if (res?.ok && res.conversationId) {
-      onToast(t("Created a shared conversation on {name}", { name: peer.name }));
-      setCreateOpen(false);
-      onSelect(res.conversationId);
-      onClose();
-    }
   };
 
   const localShareLabel =
@@ -270,7 +241,7 @@ export function PeerConnectionMenu({
             </div>
           ))
         )}
-        {out.online && (api.platform !== "android" || out.shareMode === "continue") ? (
+        {out.online && out.shareMode === "continue" ? (
           <button
             type="button"
             role="menuitem"
@@ -282,73 +253,11 @@ export function PeerConnectionMenu({
             {t("New shared conversation")}
           </button>
         ) : null}
-        {createOpen ? (
+        {createOpen && out.online && out.shareMode === "continue" && (
           <div className="peer-menu-create">
-            {out.workspaces.length === 0 ? (
-              <div className="peer-menu-note">
-                {t(
-                  "The other computer has no shared workspaces, so a shared conversation cannot be created.",
-                )}
-              </div>
-            ) : (
-              <>
-                <div className="field">
-                  <div className="field-label">{t("Shared workspace")}</div>
-                  <Dropdown
-                    className="select"
-                    value={createWorkspace}
-                    onChange={setCreateWorkspace}
-                    disabled={busyKey !== null}
-                    ariaLabel={t("Shared workspace")}
-                    options={out.workspaces.map((workspace) => ({
-                      value: workspace.id,
-                      label: workspace.name,
-                    }))}
-                  />
-                </div>
-                {availableHarnesses.length > 0 ? (
-                  <div className="field">
-                    <div className="field-label">Harness</div>
-                    <Dropdown
-                      className="select"
-                      value={createHarness}
-                      onChange={setCreateHarness}
-                      disabled={busyKey !== null}
-                      ariaLabel="Harness"
-                      options={availableHarnesses.map((harness) => ({
-                        value: harness.id,
-                        label: harness.name,
-                      }))}
-                    />
-                  </div>
-                ) : null}
-                <div className="field">
-                  <div className="field-label">{t("Conversation title (optional)")}</div>
-                  <input
-                    className="input"
-                    value={createTitle}
-                    onChange={(event) => setCreateTitle(event.target.value)}
-                    placeholder={t("Defaults to the workspace name")}
-                    disabled={busyKey !== null}
-                  />
-                </div>
-                <div className="peer-menu-create-actions">
-                  <button className="btn sm" disabled={busyKey !== null} onClick={() => setCreateOpen(false)}>
-                    {t("Cancel")}
-                  </button>
-                  <button
-                    className="btn sm primary"
-                    disabled={busyKey !== null || !createWorkspace}
-                    onClick={() => void createShared()}
-                  >
-                    {busyKey === `create:${peer.id}` ? <Spinner size={12} /> : <Plus size={12} />}
-                    {t("Create and open")}
-                  </button>
-                </div>
-              </>
-            )}
+            <SharedCreate peers={[peer]} api={api} onClose={onClose} onSelect={onSelect} onConnect={onClose} />
           </div>
-        ) : null}
+        )}
       </div>
 
       {/* 连接方向 ----------------------------------------------------------- */}

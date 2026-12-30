@@ -1,5 +1,10 @@
 // Translations for this backend area. Keys are the English source strings.
 export default {
+  "Created on the other device. Refresh the shared catalog to open it.": "对方已创建会话，请刷新共享目录后打开，无需重复创建。",
+  "Session commands are not available yet": "当前会话还未发布命令，请稍后重试",
+  "This shared session does not support /{name}": "此共享会话不支持 /{name}，已保留草稿",
+  "This setting is managed by the session owner": "此设置由会话所属设备管理",
+  "This shared action is unavailable. Refresh and try again.": "共享操作不可用或选项已改变，请刷新后重试。",
   "A turn in this conversation is still running on the other computer. Wait for it to finish before sending.":
     "对方电脑上此会话的回合仍在运行，请等它结束后再发送",
   "Cannot connect to the other computer first: {error}": "无法先连到对方电脑：{error}",

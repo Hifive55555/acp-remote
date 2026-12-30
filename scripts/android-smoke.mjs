@@ -1,6 +1,6 @@
 // Run after the mobile Vite build. Requires playwright-core and a local Chromium.
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
@@ -12,6 +12,25 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE 
 const dir = mkdtempSync(join(tmpdir(), "android-smoke-"));
 process.env.HOME = dir;
 const plugins = writeMockHarnessPlugin({ root: join(dir, "plugins"), scenario: "basic" });
+const entry = join(plugins, "mock-harness", "index.mjs");
+writeFileSync(entry, readFileSync(entry, "utf8").replace("function activate(ctx) {", `function activate(ctx) {
+  ctx.peer.register({
+    id: "create", placement: "create", title: "Mobile test",
+    render: () => ({ fields: [
+      { type: "select", name: "provider", label: "Provider", required: true,
+        options: [{ value: "test", label: "Test" }, { value: "second", label: "Second" }] },
+    ] }),
+    async action({ values }, input) {
+      const result = await ctx.conversations.sync({
+        workspace: input.workspace, harnessId: "mock",
+        sessions: [{ nativeSessionId: "mobile-" + values.provider, title: "远程表单 " + values.provider }],
+      });
+      return { ok: result.ok, conversationId: result.conversations[0].conversationId };
+    },
+  });
+  ctx.peer.register({ id: "source", placement: "status", title: "Test source",
+    render: () => ({ description: "Owner plugin", fields: [] }) });
+`));
 function controller(name) {
   const owner = new Controller({
     statePath: join(dir, name, "state.json"), hostScriptPath: resolve("host/host.mjs"),
@@ -22,6 +41,7 @@ function controller(name) {
 }
 const phone = controller("phone");
 const desktop = controller("desktop");
+phone.listPluginMarket = async () => ({ ok: true, plugins: [] });
 let browser, page;
 const errors = [];
 const ok = result => assert.equal(result.ok, true, result.error);
@@ -42,6 +62,10 @@ async function run() {
   ok(await desktop.setPeerSettings({enabled: true, discoverable: false, shareMode: "continue", name: "测试电脑", port}));
   const url = await serve(phone, phone.stateDir, {platform: "android"});
   browser = await chromium.launch({executablePath: process.env.CHROMIUM, headless: true});
+  const computer = await browser.newPage({viewport: {width: 1152, height: 780}});
+  computer.setDefaultTimeout(6000);
+  computer.on("pageerror", e => errors.push(e.message));
+  await computer.goto(await serve(desktop, desktop.stateDir));
   page = await browser.newPage({viewport: {width: 360, height: 760}, isMobile: true, hasTouch: true});
   page.setDefaultTimeout(6000);
   page.on("pageerror", e => errors.push(e.message));
@@ -63,14 +87,18 @@ async function run() {
   await find(".manual-pair input").first().fill("127.0.0.1");
   await find(".manual-pair input").last().fill(String(port));
   await find(".manual-pair button").tap();
-  const code = find(".pairing-code-input");
+  const code = find(".pair-prompt input");
   await code.waitFor();
-  const pairing = desktop.getSnapshot().pendingPeerPairings[0];
-  ok(desktop.approvePeerPairing(pairing.pairingId));
+  const incoming = computer.locator(".pair-prompt");
+  await incoming.waitFor();
+  assert.equal(await incoming.locator(".pairing-code").count(), 0);
+  await incoming.locator(".primary").click();
+  const pairingCode = await incoming.locator(".pairing-code").innerText();
+  assert.match(pairingCode, /^\d{6}$/);
   await size(320, 324);
   await checkWidth();
-  await code.fill(pairing.code);
-  await find(".pairing-code-row button").tap();
+  await code.fill(pairingCode);
+  await find(".pair-prompt .primary").tap();
   await page.getByText("返回对话", {exact: true}).tap();
   await size(390, 844);
   const box = find(".composer textarea");
@@ -86,20 +114,58 @@ async function run() {
   await find(".composer-send").tap();
   await find(".transcript .msg.assistant").first().waitFor();
   assert.equal(await box.inputValue(), "");
+  await find('.composer input[type="file"]').setInputFiles({
+    name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello attach"),
+  });
+  await find(".composer-files").filter({hasText: "note.txt"}).waitFor();
+  await box.fill("带附件");
+  await find(".composer-send").tap();
+  await find(".msg.user .message-attachment-chip").filter({hasText: "note.txt"}).waitFor();
+  await find(".composer-send:not(.stop)").waitFor();
+  const source = desktop.state.conversations[0];
+  const commands = (version, names) => desktop.applyUpdate(source, null, {
+    sessionUpdate: "available_commands_update", availableCommandsVersion: version,
+    availableCommands: names.map(name => ({ name, description: "Test command" })),
+  });
+  commands(30, ["compact"]);
+  await box.fill("/");
+  await find(".composer-suggestions").getByText("/compact", { exact: true }).tap();
+  assert.equal((await box.inputValue()).trim(), "/compact");
+  commands(31, []);
+  await find(".composer-send").tap();
+  await page.getByText(/不支持 \/compact/).first().waitFor();
+  assert.equal((await box.inputValue()).trim(), "/compact");
+  await box.fill("");
   await size(820, 380);
   await find(".mobile-preview-btn").tap();
   await find(".preview-collapse-btn").waitFor();
   await back();
   await find(".mobile-menu-btn").tap();
+  assert.equal(await find(".show-left .new-chat-btn").count(), 0);
+  assert.equal(await find(".show-left .sidebar-rail-new").count(), 0);
+  const serverBar = await page.evaluate(() => {
+    const icon = document.querySelector(".conn-bar .conn-icon-btn");
+    const gear = document.querySelector(".conn-bar .conn-settings-btn");
+    const icons = document.querySelector(".conn-bar-icons");
+    return {
+      icon: icon ? [Math.round(icon.getBoundingClientRect().width), Math.round(icon.getBoundingClientRect().height)] : null,
+      gear: gear ? Math.round(gear.getBoundingClientRect().width) : null,
+      wrap: icons ? getComputedStyle(icons).flexWrap : null,
+    };
+  });
+  assert.deepEqual(serverBar, { icon: [28, 28], gear: 30, wrap: "wrap" });
   await find(".sidebar-search-btn").tap();
   await back();
   await find(".show-left .sidebar-collapse-btn").waitFor();
   await back();
   await size(360, 720);
   await find(".mobile-new-btn").tap();
+  await find(".modal select").nth(1).selectOption("mock");
   await find(".modal input").fill("新手机会话");
   await find(".modal .btn.primary").tap();
   await find(".mobile-top-title").filter({hasText: "新手机会话"}).waitFor();
+  await find(".mobile-sharing").filter({hasText: "在线"}).waitFor();
+  assert.equal(phone.getSnapshot().peers[0]?.outgoing.online, true);
   await box.fill("未发的草稿");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
@@ -133,8 +199,43 @@ async function run() {
   await find(".show-left").waitFor();
   await back();
   assert.equal(await page.evaluate(() => window.acpBack()), false);
+  await find(".mobile-sharing").tap();
+  await find('[data-guide="plugins"]').tap();
+  await page.getByText("市场暂时没有兼容安卓的插件。", { exact: true }).waitFor();
+  await checkWidth();
+  await find(".settings-nav-item").last().tap();
+  await find(".update-actions button").waitFor();
+  await back();
+  const other = controller("other");
+  try {
+    const phonePort = await freePort();
+    ok(await phone.setPeerSettings({enabled: true, discoverable: false, shareMode: "read", port: phonePort}));
+    ok(await other.beginPeerPair({address: "127.0.0.1", port: phonePort}));
+    await find(".pair-prompt").waitFor();
+    await find(".pair-prompt").getByText("拒绝", {exact:true}).tap();
+    await find(".pair-prompt").waitFor({state:"detached"});
+    assert.equal(phone.getSnapshot().peers.length, 1);
+  } finally {
+    other.dispose();
+  }
+  ok(await desktop.setPeerSettings({shareMode: "continue"}));
+  ok(await desktop.syncPluginConversations("official.mock-harness", {
+    harnessId: "mock", workspace: dir, sessions: [{ nativeSessionId: "mobile-base", title: "表单来源" }],
+  }));
+  await phone.refreshPeer(phone.getSnapshot().peers[0].id);
+  await size(320, 520);
+  await find(".mobile-new-btn").tap();
+  await find(".modal select").last().locator("option[value=second]").waitFor({ state: "attached" });
+  await find(".modal select").last().selectOption("second");
+  await checkWidth();
+  await find(".modal .btn.primary").tap();
+  await find(".mobile-top-title").filter({hasText: "远程表单 second"}).waitFor();
+  await page.getByText("Test source", { exact: true }).tap();
+  await find(".modal").filter({ hasText: "Owner plugin" }).waitFor();
+  await checkWidth();
+  await back();
   assert.deepEqual(errors, []);
-  console.log("PASS Android UI, pairing, IME sizing, multiline send, preview, back, new conversation, draft, read-only mode, reconnect and nested back");
+  console.log("PASS Android UI, pairing, IME sizing, multiline send, preview, back, new conversation, draft, read-only mode, reconnect, nested back, remote plugin form, status, command withdrawal and plugin settings");
 }
 try {
   await run();

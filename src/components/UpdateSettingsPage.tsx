@@ -17,6 +17,8 @@ const DOWNLOADS_URL = "https://api.hi55555.cn/dl/acp-remote/";
 
 function platformLabel(platform: string): string {
   switch ((platform || "").toLowerCase()) {
+    case "android":
+      return "Android";
     case "win32":
     case "windows":
       return "Windows";
@@ -275,7 +277,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
             <span className={`update-icon ${statusTone(state)}`}>{statusIcon(state)}</span>
             <div className="update-info">
               <div className="update-title">{statusTitle(state)}</div>
-              <div className="update-sub">{statusDetail(state)}</div>
+              <div className="update-sub">{api.platform === "android" && state.status === "downloaded" ? t("Confirm installation in Android to finish updating.") : statusDetail(state)}</div>
             </div>
           </div>
 
@@ -299,7 +301,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
             <div className="banner error update-error" role="alert">
               <AlertTriangle size={14} />
               <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
-                {errorPrefix(state.status)}
+                {state.status !== "downloaded" && errorPrefix(state.status)}
                 {error}
               </div>
             </div>
@@ -337,7 +339,7 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
                   disabled={working}
                 >
                   {pendingAction === "install" ? <Spinner size={13} /> : <RotateCcw size={13} />}
-                  {t("Restart and install now")}
+                  {api.platform === "android" ? t("Install update") : t("Restart and install now")}
                 </button>
               ) : null}
               {state.status === "checking" || state.status === "downloading" || state.status === "installing" ? (

@@ -36,8 +36,8 @@ import {
   verifyText,
 } from "./peer-protocol.mjs";
 
-const PAIR_TIMEOUT_MS = 15000;
-const HELLO_TIMEOUT_MS = 10000;
+const PAIR_TIMEOUT_MS = 8000;
+const HELLO_TIMEOUT_MS = 8000;
 const HEARTBEAT_INTERVAL_MS = 15000;
 const HEARTBEAT_TIMEOUT_MS = 45000;
 
@@ -423,6 +423,7 @@ export class PeerClient extends EventEmitter {
   // -----------------------------------------------------------------------
 
   async beginPair({ address, port, timeoutMs = PAIR_TIMEOUT_MS } = {}) {
+    const deadline = Date.now() + timeoutMs;
     const host = String(address || "").trim();
     const tcpPort = Number(port) || 0;
     if (!host) throw new PeerError("EINVAL", t("Enter the other computer's address"));
@@ -435,7 +436,8 @@ export class PeerClient extends EventEmitter {
     const socket = dial(this.store, host, tcpPort);
     socket.setEncoding("utf8");
     socket.setNoDelay?.(true);
-    socket.setTimeout(Math.max(timeoutMs * 2, PAIR_TIMEOUT_MS));
+    // Keep the socket alive for the full code entry period after the challenge.
+    socket.setTimeout(120000);
     const session = {
       pairingId,
       socket,
@@ -559,13 +561,13 @@ export class PeerClient extends EventEmitter {
       });
     });
     // Wait for the challenge so the caller can show the peer's name.
-    const challenge = await new Promise((resolve, reject) => {
+    const challenge = session.challenge || await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const error = new PeerError("ETIMEDOUT", t("Timed out waiting for the peer to respond"));
         this.rejectPairWaiters(session, error);
         this.finishPair(session);
         reject(error);
-      }, timeoutMs);
+      }, Math.max(1, deadline - Date.now()));
       session.challengeWaiter = {
         timer,
         resolve: (msg) => resolve(msg),

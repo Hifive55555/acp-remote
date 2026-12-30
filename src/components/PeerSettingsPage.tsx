@@ -163,11 +163,7 @@ export function PeerSettingsPage({
       setOutgoing({ pairingId, peerName, address: trimmed, port });
       setCodeDrafts((prev) => ({ ...prev, [pairingId]: prev[pairingId] || "" }));
       setManualAddress("");
-      setNotice(
-        t("Pairing with {name}. Enter the 6-digit pairing code displayed on the other computer's screen.", {
-          name: peerName,
-        }),
-      );
+
     }
   };
 
@@ -570,7 +566,7 @@ export function PeerSettingsPage({
                   </div>
                   <div className="pairing-code-row">
                     <span className="pairing-code-label">{t("Pairing code")}</span>
-                    <span className="pairing-code">{pairing.code || "------"}</span>
+                    <span className="pairing-code">{pairing.approved ? pairing.code : "------"}</span>
                     <span className="field-hint">
                       {t("Tell the peer this 6-digit pairing code; they enter it on their computer.")}
                     </span>

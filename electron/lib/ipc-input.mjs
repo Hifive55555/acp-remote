@@ -193,7 +193,7 @@ const ATTACHMENT_TYPES = new Set([
 
 // The renderer supplies File bytes, never an absolute path for the main
 // process to open. Strip extra fields before handing the payload to the Host.
-function validateAttachments(items) {
+export function validateAttachments(items) {
   if (items === undefined) return [];
   if (!Array.isArray(items) || items.length > 4) throw new Error(t("At most 4 attachments can be sent"));
   let remaining = 2 * 1024 * 1024;

@@ -1279,6 +1279,7 @@ export class Controller extends EventEmitter {
     hostScriptPath,
     officialPluginsDir,
     pluginHostScriptPath,
+    androidPlugins = false,
     pluginMarketUrl,
     appVersion,
     pluginSecretCodec,
@@ -1297,12 +1298,13 @@ export class Controller extends EventEmitter {
     this.pluginManager = new PluginManager({
       stateDir: this.stateDir,
       officialPluginsDir: officialPluginsDir || null,
+      android: androidPlugins,
       hostScriptPath: pluginHostScriptPath || null,
       marketUrl: pluginMarketUrl || undefined,
       appVersion: appVersion || undefined,
       secretCodec: pluginSecretCodec || null,
       locale: this.locale,
-      onChange: () => this.emitState(),
+      onChange: () => { this.emitState(); this.broadcastPeerCatalog(); },
     });
     this.pluginManager.setCoreCall((pluginId, method, params) =>
       this.handlePluginCall(pluginId, method, params),
@@ -1830,12 +1832,16 @@ export class Controller extends EventEmitter {
       copy[key] = conv[key];
     }
     if (shared) {
-      // Shared mirrors keep their messages in memory; count them directly.
-      copy.messageCount = Array.isArray(conv.messages)
+      // Lazy mirrors count from the owner's catalog summary until their history
+      // is fetched on demand; eager mirrors keep their messages in memory.
+      const historyLoaded = !this.peerLazyHistory || this.peerHistoryLoaded?.has(conv.id);
+      copy.messageCount = historyLoaded && Array.isArray(conv.messages)
         ? conv.messages.length
         : Number.isInteger(conv.messageCount)
           ? conv.messageCount
-          : 0;
+          : Array.isArray(conv.messages)
+            ? conv.messages.length
+            : 0;
       return copy;
     }
     const rt = this.runtime.get(conv.id);
@@ -1868,6 +1874,17 @@ export class Controller extends EventEmitter {
     }
     const conv = this.findConversationAny(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
+    // Android/gateway mirrors load histories on demand: fetching every shared
+    // conversation eagerly can saturate the single gateway link and drop it.
+    if (
+      this.isSharedConversation(conv) &&
+      this.peerLazyHistory === true &&
+      !this.peerHistoryLoaded?.has(conv.id)
+    ) {
+      return this.loadSharedConversationHistory(conversationId).then((result) =>
+        result.ok ? this.getConversationMessages(conversationId, options) : result,
+      );
+    }
     const paging = normalizeHistoryOptions(options);
     if (paging.error) return { ok: false, error: paging.error };
     const { limit, before } = paging;
@@ -2527,6 +2544,7 @@ export class Controller extends EventEmitter {
       const result = await target.agent.request("harness.list", {}, 20000);
       target.info = { ...target.info, harnesses: result.harnesses, warnings: result.warnings || [] };
       this.syncServerConversations(target);
+      this.broadcastPeerCatalog();
       this.emitState();
       return { ok: true };
     } catch (error) {
@@ -2586,6 +2604,7 @@ export class Controller extends EventEmitter {
       rt.info = { ...rt.info, harnesses: listed.harnesses || [], warnings: listed.warnings || [] };
       rt.harnessSyncError = errors.length ? errors.join("; ") : null;
       this.syncServerConversations(rt);
+      this.broadcastPeerCatalog();
       this.emitState();
       return { ok: true };
     } catch (error) {
@@ -3182,6 +3201,7 @@ export class Controller extends EventEmitter {
         profileId,
       });
       this.runtime.set(conv.id, entry);
+      this.publishPeerCapabilities(conv);
       this.flush();
       this.emitState();
       return result.sessionId;
@@ -3206,7 +3226,7 @@ export class Controller extends EventEmitter {
 
   async connectSession(conversationId) {
     if (isPeerConversationId(conversationId)) {
-      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+      return this.connectSharedSession(conversationId);
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
@@ -3255,10 +3275,7 @@ export class Controller extends EventEmitter {
 
   async sendPrompt(conversationId, text, attachments = []) {
     if (isPeerConversationId(conversationId)) {
-      if (attachments.length) {
-        return { ok: false, error: t("Shared conversations do not support attachments yet") };
-      }
-      return this.sendSharedPrompt(conversationId, text);
+      return this.sendSharedPrompt(conversationId, text, attachments);
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
@@ -3560,6 +3577,7 @@ export class Controller extends EventEmitter {
       const commands = commandSnapshot(update);
       if (commands.availableCommandsVersion < (session.availableCommandsVersion || 0)) return;
       Object.assign(session, commands);
+      this.publishPeerCapabilities(conv);
       this.emitState();
       return;
     }
@@ -3572,7 +3590,7 @@ export class Controller extends EventEmitter {
       conv.updatedAt = nowIso();
       this.flush();
       this.emitState();
-      this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId: turnId || null, update });
+      this.publishPeerCapabilities(conv);
       return;
     }
     if (update.sessionUpdate === "current_mode_update") {
@@ -4022,6 +4040,7 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      this.publishPeerCapabilities(conv);
       conv.updatedAt = nowIso();
       this.flush();
       this.emitState();
@@ -4302,6 +4321,30 @@ export class Controller extends EventEmitter {
     }
     if (typeof attachmentId !== "string" || !attachmentId) {
       return { ok: false, error: t("Missing attachment") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      const ids = parsePeerConversationId(conversationId);
+      const conv = this.sharedConversations?.get?.(conversationId);
+      if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
+      if (!this.peerClient?.isConnected(ids.peerId)) {
+        return {
+          ok: false,
+          error: t("The other computer ({name}) is offline, so shared files cannot be read", {
+            name: conv.shared?.peerName || t("the other computer"),
+          }),
+        };
+      }
+      try {
+        const result = await this.peerClient.request(
+          ids.peerId,
+          "conversation.attachment",
+          { conversationId: ids.convId, attachmentId },
+          30000,
+        );
+        return result?.ok ? result : { ok: false, error: result?.error || t("Attachment not found") };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };

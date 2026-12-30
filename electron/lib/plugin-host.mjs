@@ -484,6 +484,7 @@ function makeContext(state) {
       description:
         typeof contribution.description === "string" ? contribution.description : "",
       newConversation: kind === "panels" && contribution.newConversation === true,
+      placement: kind === "peer" ? contribution.placement : undefined,
       form: kind === "panels" && options.form === true,
       render: contribution.render.bind(contribution),
       action:
@@ -631,6 +632,15 @@ function makeContext(state) {
     }),
     panels: Object.freeze({
       register: (panel) => registerContribution("panels", panel),
+    }),
+    peer: Object.freeze({
+      register: (item) => {
+        if (!["create", "conversation", "toolbar", "message", "status"].includes(item?.placement)
+            || (item.placement !== "status" && typeof item.action !== "function") || state.peer.size >= 24) {
+          throw new Error("Invalid peer contribution");
+        }
+        return registerContribution("peer", item);
+      },
     }),
     newConversations: Object.freeze({
       register: (contribution) =>
@@ -785,6 +795,7 @@ async function disposeState(state) {
     }
   }
   state.handlers.clear();
+  state.peer.clear();
   state.panels.clear();
   state.sidebar.clear();
   state.pets.clear();
@@ -809,6 +820,7 @@ async function loadPlugin(entry) {
   const state = {
     entry,
     handlers: new Map(),
+    peer: new Map(),
     panels: new Map(),
     sidebar: new Map(),
     pets: new Map(),
@@ -869,6 +881,7 @@ async function handleInit(msg) {
       results.push({
         id,
         ok: true,
+        peer: loaded ? [...loaded.peer.values()].map(({ id, title, placement }) => ({ id, title: title.slice(0, 100), placement })) : [],
         panels: loaded ? summarize(loaded.panels) : [],
         sidebar: loaded ? summarize(loaded.sidebar) : [],
         pets: loaded ? summarize(loaded.pets) : [],
@@ -1044,7 +1057,7 @@ async function handleRequest(msg) {
       send({ op: "response", id, ok: true, result: result === undefined ? null : result });
       return;
     }
-    const kind =
+    const kind = msg.method === "peer.render" || msg.method === "peer.action" ? "peer" :
       msg.method === "sidebar.render" || msg.method === "sidebar.action"
         ? "sidebar"
         : msg.method === "pet.render" || msg.method === "pet.action"
@@ -1087,6 +1100,7 @@ async function handleRequest(msg) {
     }
     let result;
     if (
+      msg.method === "peer.render" ||
       msg.method === "panel.render" ||
       msg.method === "sidebar.render" ||
       msg.method === "pet.render" ||
@@ -1095,6 +1109,7 @@ async function handleRequest(msg) {
     ) {
       result = await item.render(payload.input && typeof payload.input === "object" ? payload.input : {});
     } else if (
+      msg.method === "peer.action" ||
       msg.method === "panel.action" ||
       msg.method === "sidebar.action" ||
       msg.method === "pet.action" ||

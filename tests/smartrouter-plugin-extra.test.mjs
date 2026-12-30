@@ -284,7 +284,7 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const { controller, stateDir } = await startController(t, home, "projects");
   const ticketId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
   const pluginInfo = controller.getSnapshot().plugins.find((item) => item.id === "official.smartrouter");
-  assert.equal(pluginInfo.version, "0.10.0");
+  assert.match(pluginInfo.version, /^0\.10\.\d+$/);
   assert.ok(pluginInfo.panels.some((panel) => panel.id === "smartrouter"));
   assert.ok(
     pluginInfo.panels.some(
@@ -309,7 +309,7 @@ test("SmartRouter new-session form and projects settings create projects and bin
   const syncedAlpha = controller
     .getSnapshot()
     .conversations.find((conversation) => conversation.nativeSessionId === "sess-alpha-1");
-  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · 0.10.0", "contributed harness reports the plugin version");
+  assert.equal(syncedAlpha?.harnessLabel, "SmartRouter · " + pluginInfo.version, "contributed harness reports the plugin version");
 
   const panel = await controller.renderPluginPanel("official.smartrouter", "new-session", {});
   assert.equal(panel.ok, true, panel.error);

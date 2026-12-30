@@ -223,6 +223,11 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
       });
       return controller.pluginSettingsAction(pluginId, settingsId, action, input);
     }),
+    ...(controller.pluginManager?.android ? {
+      "plugin:remove": handle(payload => controller.removePlugin(validatePluginMarketPayload(payload), {
+        confirm: ({ id, version }) => payload.confirmVersion === version && payload.pluginId === id,
+      })),
+    } : {}),
     "plugin:marketList": handle(() => controller.listPluginMarket()),
     "plugin:marketInstall": handle((payload) =>
       controller.installPluginFromMarket(validatePluginMarketPayload(payload)),
@@ -254,6 +259,7 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
       return controller.setPeerApprove(peerId, approve);
     }),
     "peer:setSettings": handle((patch) => controller.setPeerSettings(validatePeerSettingsPatch(patch))),
+    "peer:contribution": handle((input) => controller.sharedContribution(input)),
     "peer:createConversation": handle((input) =>
       controller.createSharedConversation(validateCreateSharedConversationPayload(input)),
     ),

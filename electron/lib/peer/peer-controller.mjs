@@ -12,11 +12,13 @@
 
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
+import { peerContributions, runPeerContribution, publicForm } from "./contributions.mjs";
 import { PeerStore } from "./peer-store.mjs";
 import { PeerServer } from "./peer-gateway.mjs";
 import { PeerClient } from "./peer-client.mjs";
 import { scanPeers, verifyAnnounceSignature } from "./peer-discovery.mjs";
 import { t } from "../i18n.mjs";
+import { validateAttachments } from "../ipc-input.mjs";
 import {
   PEER_DEFAULT_PORT,
   PEER_HISTORY_MAX_BYTES,
@@ -25,12 +27,31 @@ import {
 } from "./peer-protocol.mjs";
 import { LOCAL_PROFILE_ID } from "../ssh.mjs";
 
+// Keep host access, approval and sandbox policies on the owner.
+function remoteOptions(conv) {
+  return (conv.configOptions || []).filter(o => ["model", "effort", "reasoning_effort", "thought_level"].includes(o.id));
+}
+
+function commandName(text) {
+  return /^\/([^\s/]+)(?=\s|$)/u.exec(text)?.[1];
+}
+
+function checkCommand(name, caps) {
+  if (!Array.isArray(caps.availableCommands)) throw new PeerError("EUNSUPPORTED", t("Session commands are not available yet"));
+  if (!caps.availableCommands.some(item => item.name === name)) {
+    throw new PeerError("EUNSUPPORTED", t("This shared session does not support /{name}", { name }));
+  }
+}
+
 const PEER_PREFIX = "peer:";
 const PEER_SCAN_COOLDOWN_MS = 3000;
 const PEER_REVERSE_COOLDOWN_MS = 5000;
 const PEER_RECONNECT_BASE_MS = 2000;
-const PEER_RECONNECT_MAX_MS = 30000;
+const PEER_RECONNECT_MAX_MS = 12000;
 const PEER_HISTORY_CONCURRENCY = 4;
+// Reading history subscribes to events on that connection. Never skip the
+// first read after a reconnect, even if the conversation has not changed.
+const syncedHistories = new WeakMap();
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
@@ -170,6 +191,8 @@ export function boundConversationHistory(messages, maxBytes = PEER_HISTORY_MAX_B
 }
 
 const peerMethods = {
+  peerContributions,
+  runPeerContribution,
   initPeer() {
     const log = (message, ...rest) => {
       try {
@@ -202,6 +225,14 @@ const peerMethods = {
     this.peerRefreshTimers = new Map();
     /** A side: peerId -> in-flight refresh promise (coalesces concurrent syncs) */
     this.peerRefreshPromises = new Map();
+    /** A side: conversations whose full mirrored history is already loaded. */
+    this.peerHistoryLoaded = new Map();
+    /**
+     * Android/gateway mirrors fetch shared histories on demand. Eagerly
+     * fetching every conversation history over the single gateway link can
+     * exceed its buffers and drop the connection during catalog sync.
+     */
+    this.peerLazyHistory = false;
     /**
      * C side: conversationId -> Set<peerId> of peers that attached (explicitly
      * or by fetching history). Session events are only broadcast to peers in
@@ -282,21 +313,48 @@ const peerMethods = {
       const path = conversationWorkspacePath(conv);
       let ws = map.get(key);
       if (!ws) {
+        const host = this.connectionFor(conv.profileId);
         ws = {
           id: workspaceIdForKey(key),
           name: basename(path) || conv.title || t("Workspace"),
           path,
           machine: conv.local ? t("This computer") : conv.hostName || t("Server"),
           profileId: conv.profileId,
+          harnesses: (host?.status === "online" ? host.info?.harnesses || [] : []).map(({id, kind, name, available, creatable}) =>
+            ({ id, kind, name, available: Boolean(available), creatable: creatable !== false })),
+          forms: [],
           conversationCount: 0,
           updatedAt: conv.updatedAt || nowIso(),
         };
         map.set(key, ws);
       }
+      for (const form of this.peerContributions(conv, "create")) {
+        if (!ws.forms.some(f => f.key === form.key)) ws.forms.push({ ...form, conversationId: conv.id });
+      }
       ws.conversationCount += 1;
       if ((conv.updatedAt || "") > ws.updatedAt) ws.updatedAt = conv.updatedAt;
     }
     return [...map.values()];
+  },
+
+  peerCapabilities(conv) {
+    const rt = this.runtime.get(conv.id);
+    const active = Boolean(rt?.hostSessionId);
+    const commands = active ? rt.availableCommands : null;
+    return {
+      capabilityVersion: 1,
+      hostSessionActive: active,
+      availableCommands: Array.isArray(commands)
+        ? commands.filter(c => !/^(logout|login|permissions|sandbox|approvals)$/i.test(c.name)) : null,
+      promptCapabilities: active ? rt.promptCapabilities ?? null : null,
+      configOptions: remoteOptions(conv),
+      peerActions: this.peerContributions(conv, "session"),
+    };
+  },
+
+  publishPeerCapabilities(conv) {
+    if (!this.peerServer || conv.shared || !this.peerAttachments.get(conv.id)?.size) return;
+    this.broadcastPeerEvent("session.capabilities", { conversationId: conv.id, capabilities: this.peerCapabilities(conv) });
   },
 
   peerConversationSummary(conv) {
@@ -309,12 +367,14 @@ const peerMethods = {
       if (key === "messages" || key === "unread" || key === "pinned") continue;
       meta[key] = conv[key];
     }
+    const rt = this.runtime.get(conv.id);
     return {
       ...meta,
       workspaceId: workspaceIdForKey(workspaceKeyForConversation(conv)),
-      running: Boolean(this.runtime.get(conv.id)?.running),
+      running: Boolean(rt?.running),
       blockedReason: this.conversationBlockedReason(conv),
       messageCount: peerConversationMessageCount(this, conv),
+      ...this.peerCapabilities(conv),
     };
   },
 
@@ -325,6 +385,7 @@ const peerMethods = {
     const harnesses = [];
     for (const rt of online) {
       for (const h of rt.info?.harnesses || []) {
+        if (h.creatable === false) continue;
         const key = `${h.id}\u0000${h.kind}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -351,7 +412,7 @@ const peerMethods = {
       shareMode: this.peerStore.settings.shareMode,
       approve: peer?.approve === "peer" ? "peer" : "owner",
       ...this.peerActiveInfo(),
-      workspaces: this.peerWorkspaces(),
+      workspaces: this.peerStore.settings.shareMode === "off" ? [] : this.peerWorkspaces(),
     };
   },
 
@@ -422,7 +483,7 @@ const peerMethods = {
   peerAttach(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params);
     this.attachPeerConversation(conv.id, ctx?.peerId);
-    return { ok: true, conversationId: conv.id, shareMode: this.peerStore.settings.shareMode };
+    return { ok: true, conversationId: conv.id, shareMode: this.peerStore.settings.shareMode, capabilities: this.peerCapabilities(conv) };
   },
 
   peerDetach(params = {}, ctx = {}) {
@@ -434,12 +495,62 @@ const peerMethods = {
     return { ok: true };
   },
 
+  async peerSessionCapabilities(params, ctx) {
+    const conv = this.peerSharedConversation(params, { write: true });
+    if (!this.runtime.get(conv.id)?.hostSessionId) {
+      const result = await this.connectSession(conv.id);
+      if (!result.ok) throw new PeerError("EINVAL", result.error);
+    }
+    this.peerSharedConversation(params, { write: true });
+    this.attachPeerConversation(conv.id, ctx?.peerId);
+    return this.peerCapabilities(conv);
+  },
+
+  async connectSharedSession(id) {
+    const conv = this.sharedConversations.get(id);
+    const ids = parsePeerConversationId(id);
+    if (!ids || conv?.capabilityVersion !== 1 || conv.shared.mode !== "continue") {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    try {
+      const connection = this.peerClient.connection(ids.peerId);
+      const caps = await this.peerClient.request(ids.peerId, "session.capabilities", { conversationId: ids.convId }, 60000);
+      if (!connection || this.peerClient.connection(ids.peerId) !== connection || !this.sharedConversations.has(id)) {
+        throw new Error(t("Conversation disconnected"));
+      }
+      this.applySharedCapabilities(this.sharedConversations.get(id), caps);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  },
+
+  applySharedCapabilities(conv, caps) {
+    if (caps?.capabilityVersion !== 1) return;
+    for (const key of ["hostSessionActive", "availableCommands", "promptCapabilities", "configOptions", "peerActions"]) {
+      conv[key] = caps[key];
+    }
+    this.emitState();
+  },
+
   async peerSessionPrompt(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
-    if (typeof params.text !== "string" || !params.text.trim()) {
+    let attachments;
+    try {
+      attachments = validateAttachments(params.attachments);
+    } catch (error) {
+      throw new PeerError("EINVAL", errorMessage(error));
+    }
+    if (typeof params.text !== "string" || (!params.text.trim() && !attachments.length)) {
       throw new PeerError("EINVAL", t("Message cannot be empty"));
     }
-    const result = await this.sendPrompt(conv.id, params.text);
+    const name = commandName(params.text.trimStart());
+    if (name) {
+      await this.peerSessionCapabilities(params, ctx);
+      this.peerSharedConversation(params, { write: true });
+      checkCommand(name, this.peerCapabilities(conv));
+    }
+    const result = await this.sendPrompt(conv.id, params.text, attachments);
     if (!result.ok) {
       const code = /运行|busy|running/i.test(result.error || "") ? "EBUSY" : "EINVAL";
       throw new PeerError(code, result.error || t("Failed to send"));
@@ -499,9 +610,24 @@ const peerMethods = {
 
   async peerSessionSetOption(params = {}) {
     const conv = this.peerSharedConversation(params, { write: true });
+    const allowed = () => remoteOptions(conv).some(o => o.id === params.configId && o.choices?.some(c => c.value === params.value));
+    if (!allowed()) throw new PeerError("EPERM", t("This setting is managed by the session owner"));
+    await this.peerSessionCapabilities(params);
+    this.peerSharedConversation(params, { write: true });
+    if (!allowed()) throw new PeerError("EPERM", t("This setting is managed by the session owner"));
     const result = await this.setOption(conv.id, params.configId, params.value);
     if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to apply the setting"));
-    return { ok: true, configOptions: conv?.configOptions || [] };
+    return { ok: true, configOptions: remoteOptions(conv) };
+  },
+
+  async peerReadAttachment(params = {}, ctx = {}) {
+    const conv = this.peerSharedConversation(params);
+    if (typeof params.attachmentId !== "string" || !params.attachmentId) {
+      throw new PeerError("EINVAL", t("Missing attachment"));
+    }
+    const result = await this.readMessageAttachment(conv.id, params.attachmentId);
+    if (!result?.ok) throw new PeerError("ENOENT", result?.error || t("Attachment not found"));
+    return result;
   },
 
   async peerCreateConversation(params = {}, ctx = {}) {
@@ -521,10 +647,10 @@ const peerMethods = {
       (conv) => workspaceIdForKey(workspaceKeyForConversation(conv)) === ws.id,
     );
     const targetHarnesses = targetRt.info?.harnesses || [];
-    const harnessId =
-      [params.harnessId, sibling?.harnessId].find(
-        (id) => id && targetHarnesses.some((h) => h.id === id && h.available),
-      ) || targetHarnesses.find((h) => h.available)?.id;
+    const available = targetHarnesses.filter(h => h.available && h.creatable !== false);
+    const harnessId = params.harnessId
+      ? available.find(h => h.id === params.harnessId)?.id
+      : (available.find(h => h.id === sibling?.harnessId) || available[0])?.id;
     if (!harnessId) throw new PeerError("EINVAL", t("Select a Harness"));
     const local = ws.profileId === LOCAL_PROFILE_ID;
     let result;
@@ -569,11 +695,14 @@ const peerMethods = {
       "conversation.history": (params, ctx) => this.peerConversationHistory(params, ctx),
       "conversation.attach": (params, ctx) => this.peerAttach(params, ctx),
       "conversation.detach": (params, ctx) => this.peerDetach(params, ctx),
+      "contribution.invoke": (params, ctx) => this.runPeerContribution(params, ctx),
+      "session.capabilities": (params, ctx) => this.peerSessionCapabilities(params, ctx),
       "session.prompt": (params, ctx) => this.peerSessionPrompt(params, ctx),
       "session.cancel": (params, ctx) => this.peerSessionCancel(params, ctx),
       "session.permissionReply": (params, ctx) => this.peerSessionPermissionReply(params, ctx),
       "session.questionReply": (params, ctx) => this.peerSessionQuestionReply(params, ctx),
       "session.setOption": (params, ctx) => this.peerSessionSetOption(params, ctx),
+      "conversation.attachment": (params, ctx) => this.peerReadAttachment(params, ctx),
       "conversation.create": (params, ctx) => this.peerCreateConversation(params, ctx),
       "workspace.list": (params) => this.peerWorkspaceList(params),
       "workspace.read": (params) => this.peerWorkspaceRead(params),
@@ -888,6 +1017,7 @@ const peerMethods = {
     for (const [id, conv] of [...(this.sharedConversations || [])]) {
       if (conv.shared?.peerId !== peerId) continue;
       this.sharedConversations.delete(id);
+      this.peerHistoryLoaded?.delete(id);
       this.runtime?.delete(id);
     }
     // Drop this peer from every conversation's attachment set.
@@ -1042,14 +1172,18 @@ const peerMethods = {
         ? t(
             "The other computer shared this workspace as read-only, so only history is available. To continue the conversation, ask it to change the sharing mode to “Can continue”.",
           )
-        : null;
+        : conv.blockedReason || null;
     return {
       ...conv,
       shared: publicShared,
       // The owner's summary carries running=true while its turn is active; the
       // local runtime flag covers a turn this guest started.
       running: Boolean(this.runtime.get(conv.id)?.running || conv.running),
-      hostSessionActive: Boolean(this.runtime.get(conv.id)?.hostSessionId || conv.running),
+      hostSessionActive: online && (conv.capabilityVersion === 1 ? conv.hostSessionActive : Boolean(conv.running)),
+      availableCommands: blockedReason ? [] : conv.availableCommands ?? undefined,
+      promptCapabilities: conv.promptCapabilities ?? undefined,
+      peerActions: blockedReason ? [] : conv.peerActions,
+      configOptions: blockedReason ? [] : remoteOptions(conv),
       blockedReason,
     };
   },
@@ -1165,7 +1299,7 @@ const peerMethods = {
       let connectError = null;
       try {
         await this.peerClient.connect(peer.id);
-        await this.refreshPeer(peer.id);
+        await this.waitForInitialSync(peer.id);
         connected = this.peerClient.isConnected(peer.id);
       } catch (error) {
         connectError = errorMessage(error);
@@ -1213,7 +1347,7 @@ const peerMethods = {
       // announcement said it was not listening (it may have turned sharing on
       // since, with no connection open to tell us).
       await this.peerClient.connect(peerId, { fallbackPort });
-      await this.refreshPeer(peerId);
+      await this.waitForInitialSync(peerId);
       this.emitState();
       return { ok: true };
     } catch (error) {
@@ -1389,6 +1523,36 @@ const peerMethods = {
     return { ok: true };
   },
 
+  async sharedContribution(input) {
+    try {
+      const { peerId, key, conversationId, workspaceId, messageId, revision, values } = input;
+      if (typeof peerId !== "string" || !this.peerClient.isConnected(peerId) ||
+          typeof conversationId !== "string" || typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key) ||
+          JSON.stringify(input).length > 12000) throw new Error(t("Invalid argument"));
+      const result = await this.peerClient.request(peerId, "contribution.invoke",
+        { key, conversationId, workspaceId, messageId, revision, values }, 95000);
+      if (result.conversationId && workspaceId) {
+        return await this.openCreatedMirror(peerId, result.conversationId);
+      }
+      if (revision !== undefined && result.done === true) return { ok: true };
+      if (!/^[a-f0-9]{64}$/.test(result.form?.revision)) throw new Error(t("Invalid argument"));
+      return { ok: true, form: { ...publicForm(result.form), revision: result.form.revision } };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  },
+
+  async openCreatedMirror(peerId, id) {
+    const conversationId = `peer:${peerId}:${id}`;
+    // A pre-existing pull may predate creation. Never retry the operation itself.
+    await this.refreshPeer(peerId);
+    if (!this.sharedConversations.has(conversationId)) await this.refreshPeer(peerId);
+    if (!this.sharedConversations.has(conversationId)) {
+      return { ok: false, error: t("Created on the other device. Refresh the shared catalog to open it.") };
+    }
+    return { ok: true, conversationId };
+  },
+
   async createSharedConversation(input = {}) {
     const peerId = input.peerId;
     if (!peerId || !this.peerClient.isConnected(peerId)) {
@@ -1401,8 +1565,7 @@ const peerMethods = {
         { workspaceId: input.workspaceId, harnessId: input.harnessId, title: input.title },
         120000,
       );
-      await this.refreshPeer(peerId);
-      return { ok: true, conversationId: `peer:${peerId}:${result.conversationId}` };
+      return await this.openCreatedMirror(peerId, result.conversationId);
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
@@ -1418,6 +1581,19 @@ const peerMethods = {
    * the connected hook calls it, pairing auto-connect awaits it, and
    * catalog.changed / manual refreshes reuse the same in-flight promise.
    */
+  // Keep syncing in the background when histories are slow.
+  async waitForInitialSync(peerId) {
+    let timer;
+    try {
+      await Promise.race([
+        this.refreshPeer(peerId),
+        new Promise(resolve => { timer = setTimeout(resolve, 1500); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
   refreshPeer(peerId) {
     if (!this.peerClient.isConnected(peerId)) return Promise.resolve();
     const inflight = this.peerRefreshPromises?.get(peerId);
@@ -1431,8 +1607,13 @@ const peerMethods = {
 
   async performPeerRefresh(peerId) {
     if (!this.peerClient.isConnected(peerId)) return;
+    const connection = this.peerClient.connection(peerId);
     try {
-      const info = await this.peerClient.request(peerId, "peer.info", {}, 10000);
+      const [info, catalog] = await Promise.all([
+        this.peerClient.request(peerId, "peer.info", {}, 10000),
+        this.peerClient.request(peerId, "catalog.pull", {}, 15000),
+      ]);
+      if (connection !== this.peerClient.connection(peerId)) return;
       const state = this.peerState.get(peerId) || {};
       Object.assign(state, {
         status: "online",
@@ -1447,10 +1628,10 @@ const peerMethods = {
         lastSeenAt: nowIso(),
       });
       this.peerState.set(peerId, state);
-      const catalog = await this.peerClient.request(peerId, "catalog.pull", {}, 15000);
-      await this.applyPeerCatalog(peerId, catalog, state);
+      await this.applyPeerCatalog(peerId, catalog, state, connection);
       this.emitState();
     } catch (error) {
+      if (connection !== this.peerClient.connection(peerId)) return;
       this.peerLog("refresh failed", peerId, errorMessage(error));
       const state = this.peerState.get(peerId) || {};
       const stillConnected = this.peerClient.isConnected(peerId);
@@ -1467,7 +1648,7 @@ const peerMethods = {
     }
   },
 
-  async applyPeerCatalog(peerId, catalog = {}, live = null) {
+  async applyPeerCatalog(peerId, catalog = {}, live = null, connection = null) {
     const record = this.peerStore.getPeer(peerId);
     // Unpaired while a refresh was in flight (or a stale catalog arrived):
     // never resurrect mirrors for a peer we no longer trust.
@@ -1490,7 +1671,11 @@ const peerMethods = {
       let conv = this.sharedConversations.get(id);
       const messages = conv?.messages || [];
       const lastUserMessageAt = latestPeerUserMessageAt(conv?.lastUserMessageAt, item.lastUserMessageAt);
-      const next = { ...(conv || {}), ...item, id, messages, lastUserMessageAt };
+      const next = {
+        ...(conv || {}),
+        capabilityVersion: undefined, availableCommands: null, promptCapabilities: null, peerActions: [],
+        ...item, id, messages, lastUserMessageAt,
+      };
       next.hostName = live?.hostName || peerName;
       next.profileId = `peer:${peerId}`;
       next.local = false;
@@ -1513,21 +1698,66 @@ const peerMethods = {
     }
     for (const [id, conv] of [...this.sharedConversations]) {
       if (conv.shared?.peerId !== peerId) continue;
-      if (!seen.has(id) && !this.runtime.get(id)?.running) this.sharedConversations.delete(id);
+      if (!seen.has(id) && !this.runtime.get(id)?.running) {
+        this.sharedConversations.delete(id);
+        this.peerHistoryLoaded?.delete(id);
+      }
     }
+    // Publish the catalog before fetching history, newest conversations first.
+    this.emitState?.();
+    const lazy = this.peerLazyHistory === true;
+    const revisions = connection && syncedHistories.get(connection);
+    const nextRevisions = new Map();
+    if (connection) syncedHistories.set(connection, nextRevisions);
+    const queue = [];
+    for (const item of conversations) {
+      if (!item?.id) continue;
+      const revision = item.updatedAt && Number.isInteger(item.messageCount) && !item.running && item.status === "idle"
+        ? [item.updatedAt, item.messageCount].join(":") : null;
+      const id = `peer:${peerId}:${item.id}`;
+      if (lazy) {
+        // Only refresh histories that are already loaded and changed; new or
+        // background conversations load when the user opens them.
+        if (this.peerHistoryLoaded?.has(id)) {
+          const loadedRevision = this.peerHistoryLoaded.get(id);
+          if (!revision || loadedRevision === revision) {
+            // A new connection has no subscriptions even if its history is unchanged.
+            if (connection && !revisions) queue.push({ item, revision, attachOnly: true });
+            continue;
+          }
+          queue.push({ item, revision });
+        }
+        continue;
+      }
+      if (revision && revisions?.get(item.id) === revision) {
+        nextRevisions.set(item.id, revision);
+      } else {
+        queue.push({ item, revision });
+      }
+    }
+    queue.sort((a, b) => String(b.item.updatedAt || "").localeCompare(String(a.item.updatedAt || "")));
     // Limit how many history requests/bytes are in flight at once; a peer with
     // many shared conversations must not flood the single encrypted stream.
     let cursor = 0;
     const worker = async () => {
-      while (cursor < conversations.length) {
-        const item = conversations[cursor++];
+      while (cursor < queue.length) {
+        if (connection && connection !== this.peerClient.connection(peerId)) return;
+        const { item, revision, attachOnly } = queue[cursor++];
         try {
+          if (attachOnly) {
+            const attached = await this.peerClient.request(peerId, "conversation.attach", { conversationId: item.id }, 10000);
+            if (connection !== this.peerClient.connection(peerId)) return;
+            const live = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
+            if (live) this.applySharedCapabilities(live, attached?.capabilities);
+            continue;
+          }
           const result = await this.peerClient.request(
             peerId,
             "conversation.history",
             { conversationId: item.id },
             15000,
           );
+          if (connection && connection !== this.peerClient.connection(peerId)) return;
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
           if (!conv) continue;
           const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
@@ -1542,6 +1772,10 @@ const peerMethods = {
           conv.lastUserMessageAt = lastUserMessageAt;
           if (Array.isArray(result?.messages)) {
             conv.messages = result.messages;
+            if (this.peerLazyHistory === true) {
+              this.peerHistoryLoaded?.set(conv.id, revision ?? null);
+            }
+            if (revision) nextRevisions.set(item.id, revision);
             messagesReplaced = true;
           }
           if (result?.workspace) {
@@ -1557,7 +1791,7 @@ const peerMethods = {
       }
     };
     await Promise.all(
-      Array.from({ length: Math.min(PEER_HISTORY_CONCURRENCY, conversations.length) }, worker),
+      Array.from({ length: Math.min(PEER_HISTORY_CONCURRENCY, queue.length) }, worker),
     );
   },
 
@@ -1565,10 +1799,12 @@ const peerMethods = {
     if (!this.peerClient.isConnected(peerId)) return;
     if (!this.peerStore.getPeer(peerId)) return;
     const id = `peer:${peerId}:${convId}`;
+    if (this.peerLazyHistory === true && !this.peerHistoryLoaded?.has(id)) return;
     try {
       const result = await this.peerClient.request(peerId, "conversation.history", { conversationId: convId }, 15000);
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
+      const revision = this.peerHistoryRevision(result?.conversation || conv);
       const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
       if (skipIfRunning && this.runtime.get(id)?.running) {
         if (lastUserMessageAt !== conv.lastUserMessageAt) {
@@ -1586,6 +1822,7 @@ const peerMethods = {
       conv.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
         conv.messages = result.messages;
+        if (this.peerLazyHistory === true) this.peerHistoryLoaded?.set(id, revision ?? null);
         messagesReplaced = true;
       }
       if (result?.workspace) {
@@ -1603,12 +1840,78 @@ const peerMethods = {
     }
   },
 
+  /** Revision key used to avoid refetching an unchanged idle history. */
+  peerHistoryRevision(item) {
+    return item?.updatedAt && Number.isInteger(item.messageCount) && !item.running && item.status === "idle"
+      ? [item.updatedAt, item.messageCount].join(":")
+      : null;
+  },
+
+  /** Fetch one shared conversation's history on demand (lazy mirror mode). */
+  async loadSharedConversationHistory(conversationId) {
+    const ids = parsePeerConversationId(conversationId);
+    const conv = this.sharedConversations.get(conversationId);
+    if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
+    if (!this.peerClient.isConnected(ids.peerId)) {
+      return {
+        ok: false,
+        error: t("The other computer is offline; only cached history is available. Reconnect to continue."),
+      };
+    }
+    try {
+      const result = await this.peerClient.request(
+        ids.peerId,
+        "conversation.history",
+        { conversationId: ids.convId },
+        60000,
+      );
+      const live = this.sharedConversations.get(conversationId);
+      if (!live) return { ok: false, error: t("The shared conversation does not exist") };
+      const lastUserMessageAt = peerHistoryUserMessageAt(live, result);
+      let changed = false;
+      if (result?.conversation) {
+        Object.assign(live, result.conversation, { id: live.id, messages: live.messages });
+        changed = true;
+      }
+      live.lastUserMessageAt = lastUserMessageAt;
+      if (Array.isArray(result?.messages)) {
+        live.messages = result.messages;
+        changed = true;
+      }
+      if (result?.workspace) {
+        live.shared.workspaceId = result.workspace.id;
+        live.shared.workspaceName = result.workspace.name;
+        live.shared.workspacePath = result.workspace.path;
+      }
+      live.shared.historyTruncated = Boolean(result?.truncated);
+      live.shared.online = true;
+      this.peerHistoryLoaded?.set(conversationId, this.peerHistoryRevision(result?.conversation || live));
+      if (changed) {
+        this.emitConversationMessagesReset(conversationId);
+        this.emitState();
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  },
+
   schedulePeerRefresh(peerId, fn) {
     const key = `${peerId}:${fn}`;
     if (this.peerRefreshTimers.has(key)) return;
     const timer = setTimeout(() => {
       this.peerRefreshTimers.delete(key);
-      if (fn === "catalog") void this.refreshPeer(peerId);
+      if (fn !== "catalog") return;
+      const pending = this.peerRefreshPromises?.get(peerId);
+      if (pending) {
+        // A catalog change during history loading needs one trailing refresh.
+        this.peerRefreshTimers.set(key, timer);
+        void pending.finally(() => {
+          if (this.peerRefreshTimers.get(key) !== timer) return;
+          this.peerRefreshTimers.delete(key);
+          void this.refreshPeer(peerId);
+        });
+      } else void this.refreshPeer(peerId);
     }, 60);
     timer.unref?.();
     this.peerRefreshTimers.set(key, timer);
@@ -1661,10 +1964,21 @@ const peerMethods = {
       }
       return;
     }
+    if (method === "session.capabilities") {
+      const conv = this.sharedConversations.get(`peer:${peerId}:${params.conversationId}`);
+      if (conv) this.applySharedCapabilities(conv, params.capabilities);
+      return;
+    }
     if (method === "session.event") {
       const id = `peer:${peerId}:${params.conversationId}`;
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
+      if (["config_option_update", "current_mode_update"].includes(params.update?.sessionUpdate)) {
+        if (Array.isArray(params.update.configOptions)) conv.configOptions = params.update.configOptions;
+        if (typeof params.update.currentModeId === "string") conv.currentModeId = params.update.currentModeId;
+        this.emitState();
+        return;
+      }
       let entry = this.runtime.get(id);
       if (!entry) {
         entry = {
@@ -1731,6 +2045,9 @@ const peerMethods = {
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
       this.runtime.delete(id);
+      conv.hostSessionActive = false;
+      conv.availableCommands = null;
+      conv.promptCapabilities = null;
       conv.pendingPermission = null;
       conv.pendingQuestions = [];
       if (conv.status === "running") conv.error = t("The Harness process has exited");
@@ -1767,6 +2084,7 @@ const peerMethods = {
   },
 
   onPeerDisconnected({ peerId, error } = {}) {
+    this.peerRefreshPromises?.delete(peerId);
     const state = this.peerState.get(peerId);
     if (state) {
       state.status = "offline";
@@ -1776,6 +2094,10 @@ const peerMethods = {
     }
     for (const [id, conv] of this.sharedConversations) {
       if (conv.shared?.peerId !== peerId) continue;
+      conv.hostSessionActive = false;
+      conv.promptCapabilities = null;
+      conv.availableCommands = null;
+      conv.peerActions = [];
       if (this.runtime.get(id)?.running) {
         this.runtime.delete(id);
         conv.running = false;
@@ -1841,9 +2163,12 @@ const peerMethods = {
   // A side: request forwarding for shared conversations
   // -------------------------------------------------------------------------
 
-  async sendSharedPrompt(conversationId, text) {
-    if (typeof text !== "string" || !text.trim()) return { ok: false, error: t("Message cannot be empty") };
-    const conv = this.sharedConversations.get(conversationId);
+  async sendSharedPrompt(conversationId, text, attachments = []) {
+    const list = Array.isArray(attachments) ? attachments : [];
+    if (typeof text !== "string" || (!text.trim() && !list.length)) {
+      return { ok: false, error: t("Message cannot be empty") };
+    }
+    let conv = this.sharedConversations.get(conversationId);
     const ids = parsePeerConversationId(conversationId);
     if (!conv || !ids) return { ok: false, error: t("The shared conversation does not exist") };
     if (!this.peerClient.isConnected(ids.peerId)) {
@@ -1854,6 +2179,17 @@ const peerMethods = {
         ok: false,
         error: t("The other computer shared this workspace as read-only, so messages cannot be sent"),
       };
+    }
+    const name = commandName(text.trimStart());
+    if (name && conv.capabilityVersion === 1) {
+      const result = await this.connectSharedSession(conversationId);
+      if (!result.ok) return result;
+      conv = this.sharedConversations.get(conversationId);
+      try {
+        checkCommand(name, conv);
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
     }
     if (this.runtime.get(conversationId)?.running || conv.running) {
       return {
@@ -1867,11 +2203,19 @@ const peerMethods = {
       blocks: [],
       at: nowIso(),
     };
+    const displayText = [text, ...list.map(({ name }) => "📎 " + name)].filter(Boolean).join("\n");
+    const pendingAttachments = list.map(({ name, mimeType, data }, index) => ({
+      id: `pending-${Date.now()}-${index}`,
+      name,
+      mimeType,
+      size: Buffer.from(typeof data === "string" ? data : "", "base64").length,
+    }));
     const userMessage = {
       id: `u-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       role: "user",
-      text,
+      text: displayText,
       at: nowIso(),
+      ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}),
     };
     conv.messages.push(userMessage, assistant);
     conv.lastUserMessageAt = latestPeerUserMessageAt(conv.lastUserMessageAt, userMessage.at);
@@ -1891,16 +2235,20 @@ const peerMethods = {
     this.emitState();
     // Like the local sendPrompt, return immediately; the turn runs in the
     // background so the UI can receive streamed events and permission prompts.
-    this.runSharedTurn(conversationId, ids, conv).catch(() => {});
+    this.runSharedTurn(conversationId, ids, conv, text, list).catch(() => {});
     return { ok: true, turnId: null };
   },
 
-  async runSharedTurn(conversationId, ids, conv) {
+  async runSharedTurn(conversationId, ids, conv, text = "", attachments = []) {
     try {
       const result = await this.peerClient.request(
         ids.peerId,
         "session.prompt",
-        { conversationId: ids.convId, text: conv.messages[conv.messages.length - 2]?.text || "" },
+        {
+          conversationId: ids.convId,
+          text,
+          ...(attachments.length ? { attachments } : {}),
+        },
         31 * 60 * 1000,
       );
       const entry = this.runtime.get(conversationId);

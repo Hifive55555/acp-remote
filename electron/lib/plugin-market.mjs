@@ -179,6 +179,7 @@ function normalizeEntry(item, indexUrl) {
     description: cleanString(item.description, 2000),
     usage: cleanString(item.usage, 2000),
     apiVersion,
+    ...(Array.isArray(item.platforms) ? { platforms: item.platforms } : {}),
     main: cleanString(item.main, 300) || "index.mjs",
     engines,
     permissions,

@@ -515,3 +515,94 @@ test("peer store: corrupt state files are backed up, not overwritten", () => {
   const backup = files.find((name) => name.startsWith("peers.json.corrupt-"));
   assert.equal(readFileSync(join(dir, backup), "utf8"), "{ not valid json", "backup keeps the original content");
 });
+
+test("peer publishes the catalog before slow history and ignores a previous connection's reply", async () => {
+  const initial = {};
+  let current = initial;
+  const history = Promise.withResolvers();
+  let published = false;
+  const fake = {
+    ...peerMethods,
+    peerStore: { getPeer: () => ({ name: "owner" }) },
+    peerClient: {
+      isConnected: () => true,
+      connection: () => current,
+      request: () => history.promise,
+    },
+    sharedConversations: new Map(),
+    runtime: new Map(),
+    emitState() { published = this.sharedConversations.has("peer:p:c"); },
+  };
+  const syncing = fake.applyPeerCatalog("p", { conversations: [{id: "c"}] }, null, initial);
+  assert.ok(published);
+  current = {};
+  history.resolve({messages: [{text: "stale"}]});
+  await syncing;
+  assert.deepEqual(fake.sharedConversations.get("peer:p:c").messages, []);
+});
+
+test("unchanged idle history is reused only on the same subscribed connection", async () => {
+  let connection = {};
+  let count = 0;
+  const fake = {
+    ...peerMethods,
+    peerStore: { getPeer: () => ({ name: "owner" }) },
+    peerClient: {
+      isConnected: () => true,
+      connection: () => connection,
+      request: async () => ({ messages: [{text: String(++count)}] }),
+    },
+    sharedConversations: new Map(),
+    runtime: new Map(),
+    emitConversationMessagesReset() {},
+    emitState() {},
+  };
+  const sync = updatedAt => fake.applyPeerCatalog("p", {
+    conversations: [{id: "c", status: "idle", updatedAt, messageCount: 1}],
+  }, null, connection);
+  await sync("a");
+  await sync("a");
+  assert.equal(count, 1);
+  await sync("b");
+  assert.equal(count, 2);
+  connection = {};
+  await sync("b");
+  assert.equal(count, 3);
+});
+
+test("lazy peer reconnect restores command updates without downloading unchanged messages", async () => {
+  const { fake, id } = makeSharedMirror();
+  const requests = [];
+  let connection = {};
+  fake.peerLazyHistory = true;
+  fake.peerHistoryLoaded = new Map([[id, "same:1"]]);
+  fake.peerClient.connection = () => connection;
+  fake.peerClient.request = async (_, method) => {
+    requests.push(method);
+    return { capabilities: { capabilityVersion: 1, hostSessionActive: true, availableCommands: [{ name: "compact" }] } };
+  };
+  const sync = () => fake.applyPeerCatalog("peer-1", {
+    shareMode: "continue",
+    conversations: [{ id: "conv-1", status: "idle", updatedAt: "same", messageCount: 1, capabilityVersion: 1 }],
+  }, null, connection);
+  await sync();
+  assert.equal(fake.sharedConversations.get(id).availableCommands[0].name, "compact");
+  await sync();
+  connection = {};
+  await sync();
+  assert.deepEqual(requests, ["conversation.attach", "conversation.attach"]);
+  await fake.applyPeerCatalog("peer-1", { shareMode: "continue", conversations: [{ id: "conv-1" }] });
+  assert.equal(fake.sharedConversations.get(id).availableCommands, null, "legacy catalogs clear stale capabilities");
+});
+
+test("newly created peer session catches up with a catalog pull started before creation", async () => {
+  const { fake, id } = makeSharedMirror();
+  let pulls = 0;
+  fake.refreshPeer = async () => {
+    if (++pulls === 2) fake.sharedConversations.set(id, {});
+  };
+  assert.deepEqual(await fake.openCreatedMirror("peer-1", "conv-1"), { ok: true, conversationId: id });
+  assert.equal(pulls, 2);
+  assert.equal((await fake.openCreatedMirror("peer-1", "removed")).ok, false);
+  assert.equal(pulls, 4);
+});
