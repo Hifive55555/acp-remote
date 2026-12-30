@@ -372,7 +372,10 @@ export function ConversationView({
   }, [conversation.messages]);
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
-  const turns = useMemo(() => groupTranscriptTurns(conversation.messages), [conversation.messages]);
+  const turns = useMemo(
+    () => groupTranscriptTurns(conversation.messages, { running }),
+    [conversation.messages, running],
+  );
   const liveUsageTurn = usageTurn
     ? turns.find((turn) => turn.anchorMessageId === usageTurn.anchorMessageId) ?? usageTurn
     : null;

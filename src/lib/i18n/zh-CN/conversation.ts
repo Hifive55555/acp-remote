@@ -164,6 +164,11 @@ const messages: Record<string, string> = {
   " ({count} reasoning)": "（其中推理 {count}）",
   "{count} tok": "{count} tok",
   "Usage {total}": "用量 {total}",
+  "Completed {time}": "完成于 {time}",
+  "Took {duration}": "耗时 {duration}",
+  "{seconds}s": "{seconds}秒",
+  "{minutes}m {seconds}s": "{minutes}分{seconds}秒",
+  "{hours}h {minutes}m {seconds}s": "{hours}小时{minutes}分{seconds}秒",
   "No usage was reported for this turn.": "本轮未上报消耗数据。",
   "This turn is still running; usage will appear when it finishes.":
     "本轮仍在运行，结束后会显示消耗情况。",

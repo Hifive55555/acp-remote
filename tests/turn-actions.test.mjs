@@ -4,11 +4,17 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Controller, normalizeTurnUsage } from "../electron/lib/controller.mjs";
+import { Controller, normalizeTurnTiming, normalizeTurnUsage } from "../electron/lib/controller.mjs";
 import { normalizePromptUsage } from "../host/host.mjs";
 import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { copyConversationAttachments, saveMessageAttachments, readStoredAttachment } from "../electron/lib/message-attachments.mjs";
-import { formatTurnUsage, groupTranscriptTurns, turnCopyText } from "../src/lib/turn.ts";
+import {
+  formatTurnCompletedAt,
+  formatTurnDuration,
+  formatTurnUsage,
+  groupTranscriptTurns,
+  turnCopyText,
+} from "../src/lib/turn.ts";
 import { setLocale } from "../src/lib/i18n.ts";
 import { setLocale as setBackendLocale } from "../electron/lib/i18n.mjs";
 
@@ -51,6 +57,13 @@ test("turn usage normalization keeps bounded token counters and aliases", () => 
     normalizeTurnUsage({ cacheReadTokens: 4, cacheWriteTokens: 2, totalTokens: -1 }),
     { cachedReadTokens: 4, cachedWriteTokens: 2 },
   );
+
+  assert.equal(normalizeTurnTiming(null), null);
+  assert.equal(normalizeTurnTiming({ completedAt: "not-a-date", durationMs: -1 }), null);
+  assert.deepEqual(
+    normalizeTurnTiming({ completedAt: "2026-01-01T00:00:02.000Z", durationMs: 1999.9 }),
+    { completedAt: "2026-01-01T00:00:02.000Z", durationMs: 1999 },
+  );
 });
 
 test("turn grouping, copy text and usage formatting", () => {
@@ -61,6 +74,7 @@ test("turn grouping, copy text and usage formatting", () => {
       id: "a1",
       role: "assistant",
       at: "2026-01-01T00:00:01.000Z",
+      turnTiming: { completedAt: "2026-01-01T00:00:02.000Z", durationMs: 2000 },
       turnUsage: {
         totalTokens: 12000,
         inputTokens: 3000,
@@ -83,8 +97,26 @@ test("turn grouping, copy text and usage formatting", () => {
   assert.equal(turns[0].userMessage?.id, "u1");
   assert.equal(turns[0].usage?.totalTokens, 12000);
   assert.equal(turns[1].usage, null);
+  assert.equal(turns[0].completedAt, "2026-01-01T00:00:02.000Z");
+  assert.equal(turns[0].durationMs, 2000);
+  assert.equal(turns[1].completedAt, "2026-01-01T00:00:03.000Z");
+  assert.equal(turns[1].durationMs, 1000);
   assert.equal(turnCopyText(turns[0]), "第一个回答");
   assert.equal(turnCopyText(turns[1]), "第二个回答");
+
+  const runningTurns = groupTranscriptTurns(messages, { running: true });
+  assert.equal(runningTurns[0].completedAt, "2026-01-01T00:00:02.000Z");
+  assert.equal(runningTurns[0].durationMs, 2000);
+  assert.equal(runningTurns[1].completedAt, null);
+  assert.equal(runningTurns[1].durationMs, null);
+
+  const completedAt = new Date(2026, 0, 1, 8, 5).toISOString();
+  assert.equal(formatTurnCompletedAt(completedAt), "2026-01-01 08:05");
+  assert.equal(formatTurnCompletedAt("bad"), "");
+  assert.equal(formatTurnDuration(200), "1秒");
+  assert.equal(formatTurnDuration(65000), "1分5秒");
+  assert.equal(formatTurnDuration(3665000), "1小时1分5秒");
+  assert.equal(formatTurnDuration(null), "");
 
   const usage = formatTurnUsage(turns[0].usage);
   assert.deepEqual(
@@ -166,8 +198,18 @@ test("local controller records turn usage and forks at a selected turn", { timeo
   assert.equal(conv.messages[1].turnUsage.totalTokens, 12000);
   assert.equal(conv.messages[1].turnUsage.cachedReadTokens, 8500);
   assert.equal(conv.messages[3].turnUsage.totalTokens, 12000);
+  for (const message of [conv.messages[1], conv.messages[3]]) {
+    assert.ok(Number.isFinite(Date.parse(message.turnTiming.completedAt)));
+    assert.equal(Number.isInteger(message.turnTiming.durationMs), true);
+    assert.ok(message.turnTiming.durationMs >= 0);
+  }
+  assert.ok(
+    Date.parse(conv.messages[1].turnTiming.completedAt) <=
+      Date.parse(conv.messages[3].turnTiming.completedAt),
+  );
   const log = readFileSync(controller.conversationLogPath(created.id), "utf8");
   assert.match(log, /"turnUsage":\{"totalTokens":12000/);
+  assert.match(log, /"turnTiming":\{"completedAt":"[^"]+","durationMs":\d+\}/);
 
   const forkFirst = await controller.forkConversation(created.id, conv.messages[0].id);
   assert.equal(forkFirst.ok, true, forkFirst.error);
@@ -176,6 +218,7 @@ test("local controller records turn usage and forks at a selected turn", { timeo
   assert.equal(first.messages.length, 2);
   assert.deepEqual(first.messages.map((m) => m.id), conv.messages.slice(0, 2).map((m) => m.id));
   assert.equal(first.messages[1].turnUsage.totalTokens, 12000);
+  assert.deepEqual(first.messages[1].turnTiming, conv.messages[1].turnTiming);
   assert.equal(first.workspaceLocal, workspace);
   assert.equal(first.harnessId, "mock");
   assert.equal(first.nativeSessions.localhost.watermark, 0);

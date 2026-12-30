@@ -618,7 +618,12 @@ function normalizeImportedMessages(input) {
     }
     if (!blocks.length) continue;
     const turnUsage = normalizeTurnUsage(raw.turnUsage);
-    out.push({ id, role, blocks, at, ...(turnUsage ? { turnUsage } : {}) });
+    const turnTiming = normalizeTurnTiming(raw.turnTiming);
+    out.push({
+      id, role, blocks, at,
+      ...(turnUsage ? { turnUsage } : {}),
+      ...(turnTiming ? { turnTiming } : {}),
+    });
   }
   return out;
 }
@@ -1290,6 +1295,26 @@ export function normalizeTurnUsage(usage) {
     }
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** Normalize the completion time and elapsed duration of one prompt turn. */
+export function normalizeTurnTiming(timing) {
+  if (!timing || typeof timing !== "object" || Array.isArray(timing)) return null;
+  const completedAt =
+    typeof timing.completedAt === "string" && Number.isFinite(Date.parse(timing.completedAt))
+      ? timing.completedAt
+      : null;
+  const durationMs =
+    typeof timing.durationMs === "number" &&
+    Number.isFinite(timing.durationMs) &&
+    timing.durationMs >= 0
+      ? Math.floor(timing.durationMs)
+      : null;
+  if (!completedAt && durationMs === null) return null;
+  return {
+    ...(completedAt ? { completedAt } : {}),
+    ...(durationMs !== null ? { durationMs } : {}),
+  };
 }
 
 /** Append streamed text while keeping the block bounded. */
@@ -3573,14 +3598,30 @@ export class Controller extends EventEmitter {
     conv.pendingPermission = null;
     clearPendingQuestions(conv);
     conv.cancelling = false;
-    conv.updatedAt = nowIso();
-    if (turnUsage) {
-      const assistant =
-        (assistantMessageId
-          ? conv.messages.find((message) => message?.id === assistantMessageId)
-          : null) ||
-        conv.messages.findLast((message) => message?.role === "assistant");
-      if (assistant && assistant.role === "assistant") assistant.turnUsage = turnUsage;
+    const completedAt = nowIso();
+    conv.updatedAt = completedAt;
+    const assistant =
+      (assistantMessageId
+        ? conv.messages.find((message) => message?.id === assistantMessageId)
+        : null) ||
+      conv.messages.findLast((message) => message?.role === "assistant");
+    if (assistant && assistant.role === "assistant") {
+      if (turnUsage) assistant.turnUsage = turnUsage;
+      const assistantIndex = conv.messages.indexOf(assistant);
+      let startedAt = null;
+      for (let index = assistantIndex - 1; index >= 0; index -= 1) {
+        if (conv.messages[index]?.role === "user") {
+          startedAt = conv.messages[index].at;
+          break;
+        }
+      }
+      const startMs = Date.parse(startedAt || assistant.at || "");
+      const endMs = Date.parse(completedAt);
+      const durationMs =
+        Number.isFinite(startMs) && Number.isFinite(endMs)
+          ? Math.max(0, Math.round(endMs - startMs))
+          : 0;
+      assistant.turnTiming = { completedAt, durationMs };
     }
     this.persistLatestAssistant(conv);
     if (cancelled) {

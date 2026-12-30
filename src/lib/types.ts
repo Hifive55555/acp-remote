@@ -176,6 +176,14 @@ export type TurnUsage = {
   cachedWriteTokens?: number | null;
 };
 
+/** Completion time and elapsed duration reported for one prompt turn. */
+export type TurnTiming = {
+  /** ISO timestamp when the turn finished. */
+  completedAt?: string | null;
+  /** Elapsed wall-clock time from prompt submission to completion. */
+  durationMs?: number | null;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -185,6 +193,8 @@ export type Message = {
   attachments?: MessageAttachment[];
   /** Per-turn token usage reported by the harness on the assistant message. */
   turnUsage?: TurnUsage | null;
+  /** Per-turn completion timestamp and elapsed duration on the assistant message. */
+  turnTiming?: TurnTiming | null;
   at: string;
 };
 

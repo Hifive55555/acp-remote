@@ -6177,6 +6177,7 @@ body.preview-tree-resizing {
 /* Per-turn copy / fork / usage actions under the last message of a turn. */
 .turn-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-start;
   align-items: center;
   gap: 2px;
@@ -6230,6 +6231,19 @@ body.preview-tree-resizing {
   font-size: calc(11.5px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.turn-timing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.turn-timing-sep {
+  opacity: 0.7;
 }
 
 /* Per-turn usage dialog (inside the shared modal shell). */

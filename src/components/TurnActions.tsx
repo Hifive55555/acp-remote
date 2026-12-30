@@ -2,7 +2,13 @@ import { Check, Coins, Copy, GitFork } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { t } from "../lib/i18n";
-import { formatTurnUsage, turnCopyText, type TranscriptTurn } from "../lib/turn";
+import {
+  formatTurnCompletedAt,
+  formatTurnDuration,
+  formatTurnUsage,
+  turnCopyText,
+  type TranscriptTurn,
+} from "../lib/turn";
 import { Spinner } from "./ui";
 
 export function TurnActions({
@@ -29,6 +35,8 @@ export function TurnActions({
     [],
   );
   const { summary } = formatTurnUsage(turn.usage);
+  const completedAt = formatTurnCompletedAt(turn.completedAt);
+  const duration = formatTurnDuration(turn.durationMs);
   const forkDisabled = Boolean(forking || forkDisabledReason || !onFork);
 
   const copyTurn = async () => {
@@ -84,6 +92,15 @@ export function TurnActions({
           <span className="turn-usage-summary">{t("Usage {total}", { total: summary })}</span>
         ) : null}
       </button>
+      {completedAt || duration ? (
+        <span className="turn-timing">
+          {completedAt ? (
+            <span className="turn-completed-at">{t("Completed {time}", { time: completedAt })}</span>
+          ) : null}
+          {completedAt && duration ? <span className="turn-timing-sep" aria-hidden>·</span> : null}
+          {duration ? <span className="turn-duration">{t("Took {duration}", { duration })}</span> : null}
+        </span>
+      ) : null}
     </div>
   );
 }

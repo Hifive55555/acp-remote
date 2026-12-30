@@ -8,6 +8,10 @@ export type TranscriptTurn = {
   userMessage: Message | null;
   messages: Message[];
   usage: TurnUsage | null;
+  /** ISO timestamp when the turn completed (absent while running / unknown). */
+  completedAt: string | null;
+  /** Elapsed duration from prompt submission to completion, in milliseconds. */
+  durationMs: number | null;
 };
 
 function usageValue(value: unknown): number | null {
@@ -45,7 +49,10 @@ function turnUsageTotal(usage: TurnUsage): number | null {
  * includes the messages up to the next user message; an initial non-user
  * fragment (from a paginated history window) forms its own partial turn.
  */
-export function groupTranscriptTurns(messages: Message[]): TranscriptTurn[] {
+export function groupTranscriptTurns(
+  messages: Message[],
+  { running = false }: { running?: boolean } = {},
+): TranscriptTurn[] {
   const groups: Array<{ anchorMessageId: string; userMessage: Message | null; messages: Message[] }> = [];
   let current: { anchorMessageId: string; userMessage: Message | null; messages: Message[] } | null = null;
   for (const message of messages) {
@@ -68,14 +75,81 @@ export function groupTranscriptTurns(messages: Message[]): TranscriptTurn[] {
         break;
       }
     }
+    let completedAt: string | null = null;
+    let durationMs: number | null = null;
+    let hasTiming = false;
+    for (let i = group.messages.length - 1; i >= 0; i -= 1) {
+      const message = group.messages[i];
+      if (message.role !== "assistant") continue;
+      const timing = message.turnTiming;
+      if (!timing || typeof timing !== "object" || Array.isArray(timing)) continue;
+      if (
+        typeof timing.completedAt === "string" &&
+        Number.isFinite(Date.parse(timing.completedAt))
+      ) {
+        completedAt = timing.completedAt;
+      }
+      if (
+        typeof timing.durationMs === "number" &&
+        Number.isFinite(timing.durationMs) &&
+        timing.durationMs >= 0
+      ) {
+        durationMs = Math.floor(timing.durationMs);
+      }
+      if (completedAt || durationMs !== null) {
+        hasTiming = true;
+        break;
+      }
+    }
+    // Older histories only carry message timestamps. Fall back to the last
+    // assistant timestamp once the turn is no longer running; while a turn is
+    // streaming, its placeholder timestamp is a start time, not a completion.
+    const isRunningTurn = running && index === groups.length - 1;
+    if (!hasTiming && !isRunningTurn) {
+      const lastAssistant = group.messages.findLast((message) => message.role === "assistant");
+      if (lastAssistant && typeof lastAssistant.at === "string") {
+        const endMs = Date.parse(lastAssistant.at);
+        if (Number.isFinite(endMs)) {
+          completedAt = lastAssistant.at;
+          const startAt = group.userMessage?.at;
+          const startMs = typeof startAt === "string" ? Date.parse(startAt) : Number.NaN;
+          if (Number.isFinite(startMs) && endMs >= startMs) {
+            durationMs = Math.max(0, Math.round(endMs - startMs));
+          }
+        }
+      }
+    }
     return {
       key: `${group.anchorMessageId}:${index}`,
       anchorMessageId: group.anchorMessageId,
       userMessage: group.userMessage,
       messages: group.messages,
       usage,
+      completedAt,
+      durationMs,
     };
   });
+}
+
+/** Format a turn completion timestamp as local `YYYY-MM-DD HH:mm`. */
+export function formatTurnCompletedAt(iso: string | null | undefined): string {
+  if (typeof iso !== "string" || !iso) return "";
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Format elapsed turn duration, mirroring the DSH run-duration units. */
+export function formatTurnDuration(durationMs: number | null | undefined): string {
+  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return "";
+  const total = Math.max(1, Math.floor(durationMs / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const seconds = total % 60;
+  if (hours > 0) return t("{hours}h {minutes}m {seconds}s", { hours, minutes, seconds });
+  if (total >= 60) return t("{minutes}m {seconds}s", { minutes, seconds });
+  return t("{seconds}s", { seconds });
 }
 
 function assistantText(message: Message): string {

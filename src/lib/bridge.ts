@@ -369,6 +369,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             id: "m2",
             role: "assistant",
             at: now,
+            turnTiming: { completedAt: now, durationMs: 12400 },
             turnUsage: {
               totalTokens: 12840,
               inputTokens: 2140,
@@ -492,6 +493,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             id: "sm2",
             role: "assistant",
             at: now,
+            turnTiming: { completedAt: now, durationMs: 6800 },
             turnUsage: {
               totalTokens: 5320,
               inputTokens: 1280,
