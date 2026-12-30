@@ -148,6 +148,25 @@ export function validateMessageAttachmentPayload(payload) {
   };
 }
 
+export function validateDraftOptionSelection(input) {
+  const source = requireObject(input, t("set option arguments"));
+  return {
+    id: requireString(source.id, t("config option ID"), { maxLength: 256 }),
+    currentValue: requireString(source.currentValue, t("option value"), { maxLength: 1024, allowEmpty: true }),
+  };
+}
+
+export function validateDraftOptionSelections(input) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > 16) {
+    throw new Error(t("Invalid argument: option value"));
+  }
+  return [...new Map(input.map((entry) => {
+    const selection = validateDraftOptionSelection(entry);
+    return [selection.id, selection];
+  })).values()];
+}
+
 /** Options for conversation:create. */
 export function validateCreateConversation(input) {
   const source = requireObject(input, t("create conversation arguments"));
@@ -175,7 +194,17 @@ export function validateCreateConversation(input) {
   if (source.title !== undefined && source.title !== null) {
     out.title = requireString(source.title, t("conversation title"), { maxLength: MAX_TITLE, allowEmpty: true });
   }
+  if (source.initialOptions !== undefined) out.initialOptions = validateDraftOptionSelections(source.initialOptions);
   return out;
+}
+
+export function validateConfigureNewConversationPayload(input) {
+  const source = requireObject(input, t("set option arguments"));
+  return {
+    options: validateCreateConversation(source.options),
+    selections: validateDraftOptionSelections(source.selections),
+    change: source.change === undefined ? undefined : validateDraftOptionSelection(source.change),
+  };
 }
 
 export function validateSwitchHostPayload(payload) {
@@ -464,7 +493,19 @@ export function validateCreateSharedConversationPayload(input) {
   if (source.title !== undefined && source.title !== null) {
     out.title = requireString(source.title, t("conversation title"), { maxLength: MAX_TITLE, allowEmpty: true });
   }
+  if (source.initialOptions !== undefined) out.initialOptions = validateDraftOptionSelections(source.initialOptions);
   return out;
+}
+
+export function validateConfigureSharedConversationPayload(input) {
+  const source = requireObject(input, t("create shared conversation arguments"));
+  return {
+    peerId: validateId(source.peerId, t("computer ID")),
+    workspaceId: validateId(source.workspaceId, t("workspace ID")),
+    harnessId: optionalString(source.harnessId, "Harness ID", { maxLength: MAX_NAME }),
+    selections: validateDraftOptionSelections(source.selections),
+    change: source.change === undefined ? undefined : validateDraftOptionSelection(source.change),
+  };
 }
 
 /** Toggle for a trusted plugin: enable/disable by plugin id. */

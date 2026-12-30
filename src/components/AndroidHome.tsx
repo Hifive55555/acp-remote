@@ -90,7 +90,7 @@ export function SharedCreate({ peers, api, current, onClose, onSelect, onPrepare
   const form = forms.find(f => "form:" + f.key === selected);
   const harness = harnesses.find(h => h.id === selected);
   const valid = Boolean(harness);
-  function prepare(create: PendingConversation["create"], name: string, kind: string) {
+  function prepare(create: PendingConversation["create"], configure: PendingConversation["configure"], name: string, kind: string) {
     if (!onPrepare || !peer || !workspace) return;
     onPrepare({
       key: peerWorkspaceDraftKey(peer.id, workspace.id),
@@ -102,6 +102,7 @@ export function SharedCreate({ peers, api, current, onClose, onSelect, onPrepare
       hostName: peer.name,
       harnessName: name,
       harnessKind: kind,
+      configure,
       create,
     });
     onClose();
@@ -110,10 +111,17 @@ export function SharedCreate({ peers, api, current, onClose, onSelect, onPrepare
     if (!peer || !workspace || busy || !harness) return;
     const input = { peerId: peer.id, workspaceId: workspace.id, harnessId: harness.id, title: title.trim() || undefined };
     if (onPrepare) {
-      prepare(async () => {
-        const result = await api.createSharedConversation(input);
-        return { ...result, id: result.conversationId };
-      }, harness.name, harness.kind);
+      prepare(
+        async (initialOptions) => {
+          const result = await api.createSharedConversation({ ...input, initialOptions });
+          return { ...result, id: result.conversationId };
+        },
+        api.configureSharedConversation
+          ? (selections, change) => api.configureSharedConversation({ ...input, selections, change })
+          : undefined,
+        harness.name,
+        harness.kind,
+      );
       return;
     }
     setBusy(true);

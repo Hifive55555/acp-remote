@@ -13,6 +13,9 @@ export default {
   "Paging parameters are missing limit": "分页参数缺少 limit",
   Tool: "工具",
   "Your answer is required": "需要你的回答",
+  "The Host did not report its home directory": "Host 未提供主目录",
+  "Too many Harness option requests. Try again in a moment.": "Harness 选项请求过多，请稍后重试。",
+  "This Harness option is no longer available. Check your settings and try again.": "此 Harness 选项已不可用，请检查设置后重试。",
 
   "The Windows client does not yet support sharing computer A's workspace with server B (this requires computer A to provide an SSH/SFTP service); choose \"Only A environment\", or put the workspace on server B.":
     "Windows 客户端暂不支持把电脑 A 的工作区共享给服务器 B（需要电脑 A 提供 SSH/SFTP 服务）；请选择“仅 A 环境”，或把工作区放到服务器 B。",

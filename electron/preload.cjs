@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   disconnect: (profileId) => ipcRenderer.invoke("host:disconnect", profileId),
   refreshHarnesses: (profileId) => ipcRenderer.invoke("host:refresh", profileId),
   createConversation: (opts) => ipcRenderer.invoke("conversation:create", opts),
+  configureNewConversation: (options, selections, change) =>
+    ipcRenderer.invoke("conversation:configureNew", { options, selections, change }),
   switchConversationHost: (conversationId, profileId) =>
     ipcRenderer.invoke("conversation:switchHost", { conversationId, profileId }),
   connectSession: (conversationId) => ipcRenderer.invoke("conversation:connect", conversationId),
@@ -102,6 +104,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPeerApprove: (peerId, approve) => ipcRenderer.invoke("peer:setApprove", { peerId, approve }),
   setPeerSettings: (patch) => ipcRenderer.invoke("peer:setSettings", patch),
   sharedContribution: (input) => ipcRenderer.invoke("peer:contribution", input),
+  configureSharedConversation: (input) => ipcRenderer.invoke("peer:configureConversation", input),
   createSharedConversation: (input) => ipcRenderer.invoke("peer:createConversation", input),
   onPluginPreview: (callback) => {
     const listener = (_event, id) => callback(id);

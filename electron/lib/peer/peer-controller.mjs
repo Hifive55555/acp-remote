@@ -18,7 +18,7 @@ import { PeerServer } from "./peer-gateway.mjs";
 import { PeerClient } from "./peer-client.mjs";
 import { scanPeers, verifyAnnounceSignature } from "./peer-discovery.mjs";
 import { t } from "../i18n.mjs";
-import { validateAttachments } from "../ipc-input.mjs";
+import { validateAttachments, validateDraftOptionSelection, validateDraftOptionSelections } from "../ipc-input.mjs";
 import {
   PEER_DEFAULT_PORT,
   PEER_HISTORY_MAX_BYTES,
@@ -28,8 +28,25 @@ import {
 import { LOCAL_PROFILE_ID } from "../ssh.mjs";
 
 // Keep host access, approval and sandbox policies on the owner.
+const remoteOptionIds = new Set(["model", "effort", "reasoning_effort", "thought_level"]);
+
 function remoteOptions(conv) {
-  return (conv.configOptions || []).filter(o => ["model", "effort", "reasoning_effort", "thought_level"].includes(o.id));
+  return (conv.configOptions || []).filter(o => remoteOptionIds.has(o.id));
+}
+
+function validateRemoteDraftOptions(input, change) {
+  let selections;
+  let next;
+  try {
+    selections = validateDraftOptionSelections(input);
+    if (change !== undefined) next = validateDraftOptionSelection(change);
+  } catch (error) {
+    throw new PeerError("EINVAL", errorMessage(error));
+  }
+  if (selections.some(o => !remoteOptionIds.has(o.id)) || (next && !remoteOptionIds.has(next.id))) {
+    throw new PeerError("EPERM", t("This setting is managed by the session owner"));
+  }
+  return { selections, change: next };
 }
 
 function commandName(text) {
@@ -49,9 +66,11 @@ const PEER_REVERSE_COOLDOWN_MS = 5000;
 const PEER_RECONNECT_BASE_MS = 2000;
 const PEER_RECONNECT_MAX_MS = 12000;
 const PEER_HISTORY_CONCURRENCY = 4;
+const PEER_DRAFT_OPTIONS_TIMEOUT_MS = 30000;
 // Reading history subscribes to events on that connection. Never skip the
 // first read after a reconnect, even if the conversation has not changed.
 const syncedHistories = new WeakMap();
+const peerDraftOptionProbes = new WeakMap();
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
@@ -630,7 +649,7 @@ const peerMethods = {
     return result;
   },
 
-  async peerCreateConversation(params = {}, ctx = {}) {
+  peerConversationCreateTarget(params) {
     if (this.peerStore.settings.shareMode !== "continue") {
       throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so a new conversation cannot be created"));
     }
@@ -652,36 +671,44 @@ const peerMethods = {
       ? available.find(h => h.id === params.harnessId)?.id
       : (available.find(h => h.id === sibling?.harnessId) || available[0])?.id;
     if (!harnessId) throw new PeerError("EINVAL", t("Select a Harness"));
-    const local = ws.profileId === LOCAL_PROFILE_ID;
-    let result;
-    if (local) {
-      result = await this.createConversation({
-        harnessId,
-        profileId: ws.profileId,
-        localWorkspace: ws.path,
-        filesSide: "A",
-        envAllow: "A",
-        title: params.title,
-      });
-    } else if (sibling && normalizeFilesSide(sibling.filesSide) === "B") {
-      result = await this.createConversation({
-        harnessId,
-        profileId: ws.profileId,
+    const target = { harnessId, profileId: ws.profileId, title: params.title };
+    if (ws.profileId === LOCAL_PROFILE_ID) {
+      return { ...target, localWorkspace: ws.path, filesSide: "A", envAllow: "A" };
+    }
+    if (sibling && normalizeFilesSide(sibling.filesSide) === "B") {
+      return {
+        ...target,
         remoteWorkspace: ws.path,
         filesSide: "B",
         envAllow: "B",
-        title: params.title,
-      });
-    } else {
-      result = await this.createConversation({
-        harnessId,
-        profileId: ws.profileId,
-        localWorkspace: ws.path,
-        filesSide: normalizeFilesSide(sibling?.filesSide),
-        envAllow: sibling?.envAllow || "AB",
-        title: params.title,
-      });
+      };
     }
+    return { ...target, localWorkspace: ws.path, filesSide: "A", envAllow: sibling?.envAllow || "AB" };
+  },
+
+  async peerConfigureConversation(params = {}, ctx = {}) {
+    const target = this.peerConversationCreateTarget(params);
+    const { selections, change } = validateRemoteDraftOptions(params.selections, params.change);
+    let probes = peerDraftOptionProbes.get(this);
+    if (!probes) peerDraftOptionProbes.set(this, probes = new Set());
+    if (probes.has(ctx.peerId)) {
+      throw new PeerError("EBUSY", t("Too many Harness option requests. Try again in a moment."));
+    }
+    probes.add(ctx.peerId);
+    try {
+      const result = await this.configureNewConversation(target, selections, change);
+      this.peerConversationCreateTarget(params);
+      if (!result.ok) throw new PeerError("EINTERNAL", result.error || t("Failed to apply the setting"));
+      return { ok: true, configOptions: remoteOptions(result) };
+    } finally {
+      probes.delete(ctx.peerId);
+    }
+  },
+
+  async peerCreateConversation(params = {}) {
+    const target = this.peerConversationCreateTarget(params);
+    const { selections } = validateRemoteDraftOptions(params.initialOptions);
+    const result = await this.createConversation({ ...target, initialOptions: selections });
     if (!result.ok) throw new PeerError("EINTERNAL", result.error || t("Failed to create the conversation"));
     return { conversationId: result.id };
   },
@@ -703,6 +730,7 @@ const peerMethods = {
       "session.questionReply": (params, ctx) => this.peerSessionQuestionReply(params, ctx),
       "session.setOption": (params, ctx) => this.peerSessionSetOption(params, ctx),
       "conversation.attachment": (params, ctx) => this.peerReadAttachment(params, ctx),
+      "conversation.configure": (params, ctx) => this.peerConfigureConversation(params, ctx),
       "conversation.create": (params, ctx) => this.peerCreateConversation(params, ctx),
       "workspace.list": (params) => this.peerWorkspaceList(params),
       "workspace.read": (params) => this.peerWorkspaceRead(params),
@@ -1555,6 +1583,29 @@ const peerMethods = {
     return { ok: true, conversationId };
   },
 
+  async configureSharedConversation(input = {}) {
+    const { peerId, workspaceId, harnessId, selections, change } = input;
+    if (!peerId || !this.peerClient.isConnected(peerId)) {
+      return { ok: false, error: t("Connect to the other computer first") };
+    }
+    try {
+      const result = await this.peerClient.request(
+        peerId,
+        "conversation.configure",
+        { workspaceId, harnessId, selections, change },
+        PEER_DRAFT_OPTIONS_TIMEOUT_MS,
+      );
+      if (!Array.isArray(result?.configOptions)) {
+        return { ok: false, error: t("Failed to apply the setting") };
+      }
+      return { ok: true, configOptions: remoteOptions(result) };
+    } catch (error) {
+      // Older peers have no draft configuration RPC. The draft can still send.
+      if (error?.code === "ENOTFOUND") return { ok: true, configOptions: [] };
+      return { ok: false, error: errorMessage(error) };
+    }
+  },
+
   async createSharedConversation(input = {}) {
     const peerId = input.peerId;
     if (!peerId || !this.peerClient.isConnected(peerId)) {
@@ -1564,7 +1615,7 @@ const peerMethods = {
       const result = await this.peerClient.request(
         peerId,
         "conversation.create",
-        { workspaceId: input.workspaceId, harnessId: input.harnessId, title: input.title },
+        { workspaceId: input.workspaceId, harnessId: input.harnessId, title: input.title, initialOptions: input.initialOptions },
         120000,
       );
       return await this.openCreatedMirror(peerId, result.conversationId);

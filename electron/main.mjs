@@ -21,6 +21,7 @@ import {
   validateId,
   validateOptionalId,
   validateCreateConversation,
+  validateConfigureNewConversationPayload,
   validateSwitchHostPayload,
   validatePromptPayload,
   validatePermissionPayload,
@@ -35,6 +36,7 @@ import {
   validatePeerApprovePayload,
   validatePeerSettingsPatch,
   validateCreateSharedConversationPayload,
+  validateConfigureSharedConversationPayload,
   validatePluginTogglePayload,
   validatePluginViewPayload,
   validatePluginActionPayload,
@@ -336,6 +338,10 @@ function registerIpc() {
   handle("conversation:create", (opts) =>
     controller.createConversation(validateCreateConversation(opts)),
   );
+  handle("conversation:configureNew", (input) => {
+    const { options, selections, change } = validateConfigureNewConversationPayload(input);
+    return controller.configureNewConversation(options, selections, change);
+  });
   handle("workspace:list", (payload) => {
     const { conversationId, path } = validateWorkspaceListPayload(payload);
     return controller.listWorkspaceFiles(conversationId, path);
@@ -513,6 +519,9 @@ function registerIpc() {
     controller.setPeerSettings(validatePeerSettingsPatch(patch)),
   );
   handle("peer:contribution", (input) => controller.sharedContribution(input));
+  handle("peer:configureConversation", (input) =>
+    controller.configureSharedConversation(validateConfigureSharedConversationPayload(input)),
+  );
   handle("peer:createConversation", (input) =>
     controller.createSharedConversation(validateCreateSharedConversationPayload(input)),
   );

@@ -231,6 +231,8 @@ export type ConfigOption = {
   choices: ConfigOptionChoice[];
 };
 
+export type DraftOptionSelection = { id: string; currentValue: string };
+
 export type Usage = {
   contextUsed: number | null;
   contextSize: number | null;
@@ -261,6 +263,7 @@ export type CreateConversationOptions = {
   filesSide?: FilesSide;
   envAllow?: EnvAllow;
   title?: string;
+  initialOptions?: DraftOptionSelection[];
 };
 
 export type PromptAttachment = {
@@ -862,6 +865,8 @@ export type ActionResult = {
   id?: string;
   conversationId?: string;
 };
+
+export type DraftOptionsResult = ActionResult & { configOptions?: ConfigOption[] };
 
 /** Per-conversation composer drafts loaded from the main process. */
 export type DraftsResult = ActionResult & { drafts?: Record<string, string> };

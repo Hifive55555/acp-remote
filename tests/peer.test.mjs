@@ -1297,6 +1297,50 @@ test("peer: shared conversations carry attachments and preview reads back throug
   assert.equal(imagePreview.file.base64, files[1].data);
 });
 
+test("peer: shared drafts load and apply owner-approved options before the first prompt", { timeout: 60000 }, async t => {
+  const root = isolateHome(t, "composer");
+  const { controller: guest } = makeController("guest", t, root);
+  const { controller: owner } = makeController("owner", t, root);
+  await connectLocal(guest);
+  await connectLocal(owner);
+  await createLocalConversation(guest, { prompt: "" });
+  await createLocalConversation(owner, { prompt: "" });
+  const [aPort, bPort] = await distinctFreePorts();
+  const { aPeer } = await pairDuplex({ a: guest, b: owner, aPort, bPort });
+  const input = { peerId: aPeer.id, workspaceId: owner.peerWorkspaces()[0].id, harnessId: "mock" };
+  const config = (result) => Object.fromEntries(result.configOptions.map(o => [o.id, o.currentValue]));
+
+  const loaded = await guest.configureSharedConversation(input);
+  assert.equal(loaded.ok, true, loaded.error);
+  assert.deepEqual(config(loaded), { model: "mock-model", reasoning_effort: "medium" });
+
+  const selections = [{ id: "model", currentValue: "mock-model-pro" }, { id: "reasoning_effort", currentValue: "high" }];
+  const preview = await guest.configureSharedConversation({ ...input, selections });
+  assert.equal(preview.ok, true, preview.error);
+  assert.deepEqual(config(preview), { model: "mock-model-pro", reasoning_effort: "high" });
+  assert.equal(owner.state.conversations.length, 1, "the option probe does not add a conversation");
+
+  const managed = [{ id: "permission_mode", currentValue: "default" }];
+  await assert.rejects(owner.peerConfigureConversation({ ...input, selections: managed }), { code: "EPERM" });
+  await assert.rejects(owner.peerCreateConversation({ ...input, initialOptions: managed }), { code: "EPERM" });
+  await assert.rejects(owner.peerConfigureConversation({ ...input, selections: Array(17).fill(selections[0]) }), { code: "EINVAL" });
+
+  const created = await guest.createSharedConversation({ ...input, initialOptions: selections });
+  assert.equal(created.ok, true, created.error);
+  const mirror = guest.getSnapshot().sharedConversations.find(c => c.id === created.conversationId);
+  assert.deepEqual(config(mirror), { model: "mock-model-pro", reasoning_effort: "high" });
+  assert.equal(owner.state.conversations.length, 2);
+
+  delete owner.peerServer.handlers["conversation.configure"];
+  assert.deepEqual(await guest.configureSharedConversation(input), { ok: true, configOptions: [] });
+  const sent = await guest.sendPrompt(created.conversationId, "hello from the draft");
+  assert.equal(sent.ok, true, sent.error);
+
+  owner.peerStore.setSettings({ shareMode: "read" });
+  await assert.rejects(owner.peerConfigureConversation(input), { code: "EPERM" });
+  await assert.rejects(owner.peerCreateConversation(input), { code: "EPERM" });
+});
+
 test("peer: live capabilities while idle, command withdrawal, creation and permission fences", { timeout: 60000 }, async t => {
   const root = isolateHome(t, "composer");
   const { controller: a } = makeController("guest", t, root);

@@ -1,5 +1,5 @@
 import { sharedWorkspaceGroupKey, workspaceGroupKey } from "./format";
-import type { ActionResult, CreateConversationOptions, EnvAllow, PromptAttachment } from "./types";
+import type { ActionResult, CreateConversationOptions, DraftOptionSelection, DraftOptionsResult, EnvAllow, PromptAttachment } from "./types";
 
 export type PendingConversation = {
   key: string;
@@ -15,7 +15,8 @@ export type PendingConversation = {
   hostName: string;
   harnessKind: string;
   harnessName: string;
-  create: () => Promise<ActionResult>;
+  configure?: (selections: DraftOptionSelection[], change?: DraftOptionSelection) => Promise<DraftOptionsResult>;
+  create: (selections?: DraftOptionSelection[]) => Promise<ActionResult>;
 };
 
 /** A-side files are the same workspace across Harnesses/Hosts. B-side paths
