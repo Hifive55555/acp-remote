@@ -39,6 +39,7 @@ import { Spinner } from "./ui";
 import { TurnActions } from "./TurnActions";
 import { TurnUsageModal } from "./TurnUsageModal";
 import { UserMessageAttachments } from "./UserMessageAttachments";
+import { ImageGalleryProvider } from "./ConversationImage";
 import {
   messageAttachmentsEqual,
   messageTextWithoutAttachmentLines,
@@ -657,7 +658,7 @@ export function ConversationView({
   };
 
   return (
-    <>
+    <ImageGalleryProvider>
       <header className="main-header">
         <div className="header-left">
           <div style={{ minWidth: 0 }}>
@@ -973,7 +974,12 @@ export function ConversationView({
       <div className="conversation-composer">
         {todoEntries.length > 0 ? (
           <div className="session-todo-wrap">
-            <SessionTodoList entries={todoEntries} />
+            <SessionTodoList
+              key={`${sharedDraft ? "shared" : "local"}:${conversationId}`}
+              conversationId={conversationId}
+              shared={sharedDraft}
+              entries={todoEntries}
+            />
           </div>
         ) : null}
         {shared && actions.length > 0 && <PeerActions api={api}
@@ -1000,6 +1006,7 @@ export function ConversationView({
           partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
         />
       </div>
+<<<<<<< HEAD
       {liveUsageTurn ? (
         <TurnUsageModal
           turn={liveUsageTurn}
@@ -1008,5 +1015,8 @@ export function ConversationView({
         />
       ) : null}
     </>
+=======
+    </ImageGalleryProvider>
+>>>>>>> feat/beta-chat-feedback
   );
 }

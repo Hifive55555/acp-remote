@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { PendingConversation } from "../lib/new-conversation";
+import { pendingWorkspaceGroupKey, type PendingConversation } from "../lib/new-conversation";
 import type {
   AppSnapshot,
   Connection,
@@ -723,7 +723,27 @@ export function Sidebar({
     [pluginScope, sharedConversations, searchQuery, locale],
   );
   const groups = [...localGroups, ...sharedGroups];
-  const sharedOnly = localGroups.length === 0 && sharedGroups.length > 0;
+  const visiblePending = !searching ? pendingConversation : null;
+  const pendingGroupKey = visiblePending ? pendingWorkspaceGroupKey(visiblePending) : null;
+  const standaloneDraft = visiblePending && !groups.some((group) =>
+    pendingGroupKey === `${"peerId" in group ? "peer" : "local"}:${group.key}`,
+  ) ? visiblePending : null;
+  const sharedOnly = localGroups.length === 0 && (!visiblePending || Boolean(visiblePending.peerId)) &&
+    (sharedGroups.length > 0 || Boolean(visiblePending?.peerId));
+  const pendingRow = visiblePending && (
+    <div className="chat-item active">
+      <div className="chat-item-main" aria-current="true">
+        <HarnessMarker
+          kind={visiblePending.harnessKind}
+          name={visiblePending.harnessName}
+          style={harnessMarker}
+        />
+        <span className="chat-item-text">
+          <span className="chat-item-title"><span className="chat-item-title-text">{visiblePending.title}</span></span>
+        </span>
+      </div>
+    </div>
+  );
   const withShortcut = (label: string, shortcut?: string) =>
     shortcut ? `${label} · ${shortcut}` : label;
 
@@ -1017,28 +1037,17 @@ export function Sidebar({
         ) : null}
 
         <div className="chat-list">
-          {pendingConversation && !searching && (
+          {standaloneDraft && (
             <div className="ws-group">
-              <div className="ws-group-head" data-tooltip={pendingConversation.workspacePath}>
+              <div className="ws-group-head" data-tooltip={standaloneDraft.workspacePath}>
                 <span className="ws-group-toggle">
-                  <span className="ws-group-name">{pendingConversation.workspaceName}</span>
+                  <span className="ws-group-name">{standaloneDraft.workspaceName}</span>
                 </span>
               </div>
-              <div className="chat-item active">
-                <div className="chat-item-main" aria-current="true">
-                  <HarnessMarker
-                    kind={pendingConversation.harnessKind}
-                    name={pendingConversation.harnessName}
-                    style={harnessMarker}
-                  />
-                  <span className="chat-item-text">
-                    <span className="chat-item-title"><span className="chat-item-title-text">{pendingConversation.title}</span></span>
-                  </span>
-                </div>
-              </div>
+              {pendingRow}
             </div>
           )}
-          {groups.length === 0 && !(pendingConversation && !searching) ? (
+          {groups.length === 0 && !visiblePending ? (
             searching ? (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
                 <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
@@ -1126,6 +1135,7 @@ export function Sidebar({
                       </button>
                     )}
                   </div>
+                  {pendingGroupKey === key ? pendingRow : null}
                   {isCollapsed
                     ? null
                     : visibleConversations.map((conv) => {

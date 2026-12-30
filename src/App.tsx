@@ -909,14 +909,18 @@ function AppContent({
 
   const prepareConversation = useCallback(
     (opts: CreateConversationOptions) => {
-      const connection = snapshot.connections.find((item) => item.profileId === opts.profileId);
+      const connection = snapshot.connections.find((item) => item.profileId === opts.profileId) ?? snapshot.connection;
       const harness = connection?.info?.harnesses.find((item) => item.id === opts.harnessId);
-      const workspacePath = opts.filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
+      const local = Boolean(connection.local);
+      const filesSide = !local && opts.filesSide === "B" ? "B" : "A";
+      const workspacePath = filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
       showPendingConversation({
         key: hostWorkspaceDraftKey(opts),
         title: opts.title || t("New conversation"),
-        profileId: opts.profileId,
-        filesSide: opts.filesSide,
+        profileId: opts.profileId ?? connection.profileId ?? undefined,
+        local,
+        filesSide,
+        envAllow: local ? "A" : opts.envAllow,
         workspacePath,
         workspaceName: baseName(workspacePath || "") || t("Untitled workspace"),
         hostName: connection?.info?.hostname || connection?.label || "",
@@ -925,7 +929,7 @@ function AppContent({
         create: () => api.createConversation(opts),
       });
     },
-    [api, showPendingConversation, snapshot.connections],
+    [api, showPendingConversation, snapshot.connection, snapshot.connections],
   );
 
   const sendPendingPrompt = useCallback(async (text: string, attachments?: PromptAttachment[]) => {
@@ -933,7 +937,18 @@ function AppContent({
     if (!pending || firstPrompts.current.has(pending.key)) return false;
     firstPrompts.current.set(pending.key, pending);
     setSendingDrafts((keys) => new Set(keys).add(pending.key));
-    const result = await sendFirstPrompt(pending.create, (id, body, files) => api.sendPrompt(id, body, files), text, attachments);
+    const result = await sendFirstPrompt(
+      pending.create,
+      (id, body, files) => api.sendPrompt(id, body, files),
+      text,
+      attachments,
+      (id) => {
+        // Switch to the real conversation as soon as it exists. This lets the
+        // user see the submitted message and streaming state while the first
+        // turn is running instead of staying on the empty pending screen.
+        if (pendingConversationRef.current === pending) selectConversation(id);
+      },
+    );
     if (result.id) {
       const attachmentKey = draftStorageKey(pending.key, "workspace");
       if (!result.ok) {

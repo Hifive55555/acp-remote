@@ -1,4 +1,9 @@
 import type { Message } from "./types";
+import { readPreference, savePreference } from "./preferences.ts";
+
+export const TODO_COLLAPSED_STORAGE_KEY = "acp-remote-todo-collapsed";
+
+type TodoStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 export type SessionTodoEntry = {
   content: string;
@@ -37,4 +42,99 @@ export function sessionTodoProgress(entries: readonly SessionTodoEntry[]): {
     done: entries.filter((entry) => entry.status === "completed").length,
     total: entries.length,
   };
+}
+
+/** Namespace local and shared conversations so identical ids never collide. */
+export function conversationTodoKey(conversationId: string, shared = false): string {
+  return `${shared ? "shared" : "local"}:${conversationId}`;
+}
+
+function readRaw(storage?: TodoStorage | null): string | null {
+  if (storage !== undefined) {
+    try {
+      return storage?.getItem(TODO_COLLAPSED_STORAGE_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof window === "undefined") return null;
+  try {
+    return readPreference(TODO_COLLAPSED_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeRaw(value: Record<string, true>, storage?: TodoStorage | null): void {
+  const serialized = Object.keys(value).length === 0 ? null : JSON.stringify(value);
+  if (storage !== undefined) {
+    try {
+      if (serialized === null) storage?.removeItem(TODO_COLLAPSED_STORAGE_KEY);
+      else storage?.setItem(TODO_COLLAPSED_STORAGE_KEY, serialized);
+    } catch {
+      // Keep the in-memory toggle working when storage is unavailable.
+    }
+    return;
+  }
+  if (typeof window === "undefined") return;
+  try {
+    savePreference(TODO_COLLAPSED_STORAGE_KEY, serialized);
+  } catch {
+    // Keep the in-memory toggle working when storage is unavailable.
+  }
+}
+
+export function loadTodoCollapsed(
+  storage?: TodoStorage | null,
+): Record<string, boolean> {
+  const raw = readRaw(storage);
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const collapsed: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value === true) collapsed[key] = true;
+    }
+    return collapsed;
+  } catch {
+    return {};
+  }
+}
+
+export function saveTodoCollapsed(
+  value: Record<string, boolean>,
+  storage?: TodoStorage | null,
+): void {
+  const stored: Record<string, true> = {};
+  for (const [key, collapsed] of Object.entries(value)) {
+    if (collapsed) stored[key] = true;
+  }
+  writeRaw(stored, storage);
+}
+
+/** Whether the TODO panel of this conversation is collapsed (default expanded). */
+export function loadConversationTodoCollapsed(
+  conversationId: string,
+  shared = false,
+  storage?: TodoStorage | null,
+): boolean {
+  if (!conversationId) return false;
+  return Boolean(loadTodoCollapsed(storage)[conversationTodoKey(conversationId, shared)]);
+}
+
+export function saveConversationTodoCollapsed(
+  conversationId: string,
+  collapsed: boolean,
+  shared = false,
+  storage?: TodoStorage | null,
+): void {
+  if (!conversationId) return;
+  const key = conversationTodoKey(conversationId, shared);
+  const current = loadTodoCollapsed(storage);
+  if (Boolean(current[key]) === collapsed) return;
+  const next = { ...current };
+  if (collapsed) next[key] = true;
+  else delete next[key];
+  saveTodoCollapsed(next, storage);
 }
