@@ -109,6 +109,11 @@ function mergePeerHistoryMessages(current, incoming) {
   const snapshot = Array.isArray(incoming) ? incoming : [];
   if (!live.length) return snapshot;
   if (!snapshot.length) return live;
+  // Very old peers may omit message IDs. Keep a richer live snapshot in that
+  // case so a short history response cannot erase already streamed output.
+  const hasLiveIds = live.some((message) => typeof message?.id === "string");
+  const hasSnapshotIds = snapshot.some((message) => typeof message?.id === "string");
+  if ((!hasLiveIds || !hasSnapshotIds) && live.length >= snapshot.length) return live;
   const currentById = new Map(
     live
       .filter((message) => typeof message?.id === "string")
@@ -1903,9 +1908,10 @@ const peerMethods = {
             // snapshot instead of dropping the streamed assistant block. For
             // an active runtime the local message is usually newer, while a
             // first sync with an empty mirror takes the complete snapshot.
-            conv.messages = running
+            const snapshot = running
               ? mergePeerHistoryMessages(conv.messages, result.messages)
               : result.messages;
+            conv.messages = this.mergeQueuedPeerMessages(conv.id, conv.messages, snapshot);
             if (this.peerLazyHistory === true) {
               this.peerHistoryLoaded?.set(conv.id, revision ?? null);
             }
@@ -1954,7 +1960,7 @@ const peerMethods = {
       if (Array.isArray(result?.messages)) {
         conv.messages = running
           ? mergePeerHistoryMessages(conv.messages, result.messages)
-          : result.messages;
+          : this.mergeQueuedPeerMessages(id, conv.messages, result.messages);
         if (this.peerLazyHistory === true) this.peerHistoryLoaded?.set(id, revision ?? null);
         messagesReplaced = true;
       }
@@ -2008,7 +2014,7 @@ const peerMethods = {
       }
       live.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
-        live.messages = result.messages;
+        live.messages = this.mergeQueuedPeerMessages(conversationId, live.messages, result.messages);
         changed = true;
       }
       if (result?.workspace) {
@@ -2306,6 +2312,25 @@ const peerMethods = {
     return queue;
   },
 
+  mergeQueuedPeerMessages(conversationId, currentMessages, incomingMessages) {
+    if (incomingMessages === currentMessages) return currentMessages;
+    const pendingIds = new Set(
+      (this.peerActionQueues?.get(conversationId) || []).flatMap((action) =>
+        [action.userMessageId, action.assistantMessageId].filter(Boolean),
+      ),
+    );
+    if (!pendingIds.size) return incomingMessages;
+    const incoming = Array.isArray(incomingMessages) ? incomingMessages.slice() : [];
+    const known = new Set(incoming.map((message) => message?.id).filter(Boolean));
+    for (const message of Array.isArray(currentMessages) ? currentMessages : []) {
+      if (pendingIds.has(message?.id) && !known.has(message.id)) {
+        incoming.push(message);
+        known.add(message.id);
+      }
+    }
+    return incoming;
+  },
+
   enqueuePeerAction(conversationId, action) {
     const queue = this.peerActionQueueFor(conversationId);
     if (queue.length >= 32) {
@@ -2444,6 +2469,8 @@ const peerMethods = {
       attachments: list,
     });
     if (!operation.ok) return operation;
+    operation.action.userMessageId = userMessage.id;
+    operation.action.assistantMessageId = assistant.id;
     conv.messages.push(userMessage, assistant);
     conv.lastUserMessageAt = latestPeerUserMessageAt(conv.lastUserMessageAt, userMessage.at);
     this.emitConversationMessages(conversationId, [userMessage, assistant]);
