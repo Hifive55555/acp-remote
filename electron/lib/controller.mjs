@@ -4658,25 +4658,42 @@ export class Controller extends EventEmitter {
           typeof modelOption.currentValue === "string" ? modelOption.currentValue : "";
         if (wantedModel && wantedModel !== current) {
           const match = findModelChoice(modelOption, wantedModel);
-          try {
-            const result = await agent.request(
-              "session.setOption",
-              {
-                sessionId: hostSessionId,
-                configId: modelOption.id,
-                value: match ? match.value : wantedModel,
-              },
-              30_000,
-            );
-            if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
-          } catch {
-            // Unknown model values are a configuration mismatch, not a reason
-            // to lose the title: continue with the Harness default.
+          const hasChoices = configOptionChoices(modelOption).some(
+            (choice) => choice && typeof choice.value === "string" && choice.value,
+          );
+          if (hasChoices && !match) {
+            // Some Harnesses accept unknown model IDs in setOption and only
+            // fail later during the prompt (e.g. "Internal error"), so never
+            // send a value that is not one of the Harness's exposed choices.
+            // Keep the temporary session's default model instead.
             if (explicitModel) {
               warning = t(
                 'The selected Harness does not support model "{model}"; using its default model',
                 { model: explicitModel },
               );
+            }
+          } else {
+            try {
+              const result = await agent.request(
+                "session.setOption",
+                {
+                  sessionId: hostSessionId,
+                  configId: modelOption.id,
+                  value: match ? match.value : wantedModel,
+                },
+                30_000,
+              );
+              if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
+            } catch {
+              // Model values that the Harness rejects are a configuration
+              // mismatch, not a reason to lose the title: continue with the
+              // Harness default.
+              if (explicitModel) {
+                warning = t(
+                  'The selected Harness does not support model "{model}"; using its default model',
+                  { model: explicitModel },
+                );
+              }
             }
           }
         }
@@ -4836,6 +4853,11 @@ export class Controller extends EventEmitter {
       if (!nativeSessionId || nativeSessionId.length > 200 || /[\0\r\n]/.test(nativeSessionId)) continue;
       const rawTitle = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
       const title = rawTitle || t("Untitled conversation");
+      // A plugin-synced conversation with a placeholder/new-session title can
+      // opt into the same auto-title lifecycle as a regular default title by
+      // passing titleSource: "default". It still cannot overwrite user or
+      // other-plugin titles, and explicit manual renames remain authoritative.
+      const syncedTitleSource = item.titleSource === "default" ? "default" : source;
       const hasMessages = Array.isArray(item.messages);
       const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
       const configOptions = normalizePluginConfigOptions(item.configOptions);
@@ -4848,7 +4870,7 @@ export class Controller extends EventEmitter {
         const conv = {
           id,
           title,
-          titleSource: source,
+          titleSource: syncedTitleSource,
           createdAt: nowIso(),
           updatedAt: nowIso(),
           profileId,
@@ -4905,10 +4927,19 @@ export class Controller extends EventEmitter {
         (!existing.titleSource || existing.titleSource === "default" || existing.titleSource === source)
       ) {
         existing.title = title;
-        existing.titleSource = source;
+        existing.titleSource = syncedTitleSource;
+        updated = true;
+      } else if (
+        item.titleSource === "default" &&
+        existing.title === title &&
+        existing.titleSource === source
+      ) {
+        // Existing plugin-created placeholder conversations become eligible
+        // for auto-title generation without touching user/other-plugin titles.
+        existing.titleSource = "default";
         updated = true;
       }
-      if (existing.titleSource === undefined) existing.titleSource = source;
+      if (existing.titleSource === undefined) existing.titleSource = syncedTitleSource;
       // Adopting a conversation the user created keeps their Host and
       // workspace choices: the workspace is pinned so later syncs only update
       // the plugin/connection scope.

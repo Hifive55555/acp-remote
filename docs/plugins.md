@@ -130,7 +130,7 @@ export default async function activate(ctx) {
 | `ctx.effect(fn)` | 立即执行 `fn`（可返回清理函数），清理函数在停用时调用 |
 | `ctx.conversations.rename(id, title)` | 显式动作：请求核心修改会话标题，核心负责校验和持久化 |
 | `ctx.conversations.list()` | 列出会话的只读摘要（标题、Harness、原生会话 ID、宿主、工作区、插件作用域 `pluginId`/`pluginConnectionId`、是否固定工作区 `pluginWorkspacePinned`、状态等），用于插件查找已关联会话 |
-| `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；控制台/界面通过 `conversationId` 打开对应会话 |
+| `ctx.conversations.sync({ harnessId, profileId?, workspace?, connectionId?, sessions })` | 将会话描述批量创建/更新为**关联会话**（本机 Host），可按原生会话 ID 去重、同步标题、连接作用域（`connectionId`）、模型/思考强度等会话选项（`configOptions`）并导入/刷新历史消息；`sessions[]` 传入 `titleSource: "default"` 可把插件生成的占位/新会话标题标记为初始标题，使自动标题插件可以接管（用户手动标题不会被覆盖）；控制台/界面通过 `conversationId` 打开对应会话 |
 | `ctx.conversations.remove(id)` | 显式动作：移除本插件自动创建的关联会话（例如删除外部会话后清掉被并发同步重新创建的镜像）。用户创建/固定工作区的会话和正在运行的会话不能由插件移除 |
 | `ctx.conversations.create({ templateConversationId, title? })` | 按现有会话的 Host、Harness、工作区与文件/环境设置创建一个新会话，走正常创建校验并启动 Harness；返回 `{ ok, conversationId?, error? }`，用于定时任务等自动化场景 |
 | `ctx.conversations.send(conversationId, text)` | 通过正常的发送流程向已有会话发送一条用户指令；等待会话启动完成并受理提示后返回 `{ ok, turnId?, error? }`，不等待整个回合结束（回合结果仍通过插件事件观察） |
@@ -173,6 +173,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 - `default`：初始标题（工作区目录名等，尚未手动命名）；
 - `manual`：用户手动重命名；
 - `plugin:<插件 id>`：由某个插件设置。
+- 插件通过 `ctx.conversations.sync` 同步会话时，可以为生成的新会话或占位标题传入 `titleSource: "default"`，使该会话像普通初始标题一样允许自动标题插件接管；手动标题和其他插件的标题仍不可覆盖。
 
 规则由核心强制执行：
 
@@ -223,7 +224,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 ### 4.6 插件市场上维护的示例插件：`official.session-title`
 
-`official.session-title` 0.2.0 在收到用户消息的 `message.completed` 后，如果会话 `titleSource` 为 `default`，通过 `ctx.models.complete` 让会话所在工作区的 Harness 总结第一条消息并生成标题，再调用核心的 `conversations.rename`。默认使用会话当前模型（新会话即工作区默认 Harness 的默认模型）；插件设置页可以指定已有会话暴露的其他模型，或填写自定义模型 ID。模型调用失败或设置失配时退回本地规则（取消息第一行、压缩空白、截断到 40 个字符），失败只记日志，不影响会话；不会覆盖用户手动设置的标题。
+`official.session-title` 0.2.0 在收到用户消息的 `message.completed` 后，如果会话 `titleSource` 为 `default`，通过 `ctx.models.complete` 让会话所在工作区的 Harness 总结第一条消息并生成标题，再调用核心的 `conversations.rename`。默认使用会话当前模型（新会话即工作区默认 Harness 的默认模型）；插件设置页可以指定已有会话暴露的其他模型，或填写自定义模型 ID。模型调用失败或设置失配时退回本地规则（取消息第一行、压缩空白、截断到 40 个字符），失败只记日志，不影响会话；不会覆盖用户手动设置的标题。插件指定的模型若不在会话所用 Harness 暴露的选项内，核心会保留该 Harness 的默认模型生成标题并通过 `warning` 说明，不会把不兼容的模型 ID 发给 Harness。
 
 这回答了之前关于“自动命名是否需要调用模型”的问题：插件现在使用模型总结标题，但模型能力由核心提供（见 §4.16），插件自己仍不持有 API Key，也不直接访问供应商。
 
@@ -560,7 +561,7 @@ export default function activate(ctx) {
 
 核心为需要模型能力的插件提供受控调用。调用 `ctx.models.complete({ conversationId, prompt, model? })` 时，核心在原会话的 Host 上用同一 Harness 启动一次性 ACP 会话，发送 `prompt`，收集助手文本后关闭会话。工作目录优先使用 Host 用户目录下的 `.acp-remote/title-session`，Host 未报告用户目录时沿用原会话工作目录。临时会话不会加入会话列表，也不会向原对话追加消息。A 侧工具桥接不启用，权限请求会被拒绝，提问会被取消。
 
-- 默认模型：未传 `model` 时优先使用原会话 `configOptions` 中的当前模型；新会话的该值就是工作区默认 Harness 的默认模型。`model` 可传 Harness 暴露的模型选项值或名称，设置失败时继续使用默认模型并通过返回值的 `warning` 说明。
+- 默认模型：未传 `model` 时优先使用原会话 `configOptions` 中的当前模型；新会话的该值就是工作区默认 Harness 的默认模型。`model` 可传 Harness 暴露的模型选项值或名称；若 Harness 暴露了可选模型列表但其中没有该值，核心不会调用 `session.setOption` 写入不兼容的模型，而是继续使用临时会话的默认模型并通过返回值的 `warning` 说明（避免某些 Harness 接受未知模型 ID 后在 `session.prompt` 才报 `Internal error`）。设置失败时同样继续使用默认模型并返回 `warning`。
 - 返回值：`{ ok: true, text, model?, warning?, harnessId, harnessKind }`；输入无效、Harness 不可用、会话不可见、超时或模型未返回文本时返回 `{ ok: false, error }`。提示词上限 120000 字符、模型 ID 上限 1000 字符、返回文本上限 100000 字符；单次等待模型回复最多 120 秒，插件宿主的核心调用上限为 300 秒。
 - 边界：这是基于 Harness 的模型调用，不是统一的供应商/凭据服务；核心不保存供应商 Key，模型、提供方凭据与计费仍由 Harness 及 Host 的环境配置决定。临时调用目前没有单独的并发上限、费用统计或按插件授权，进入统一供应商阶段前仍需补上成本控制（§10）。
 
