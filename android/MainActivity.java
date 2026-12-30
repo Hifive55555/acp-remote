@@ -2,6 +2,9 @@ package cn.hi55555.acpremote;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -80,6 +83,8 @@ public final class MainActivity extends Activity {
     }
 
     private final class WebActions {
+        private static final String NOTIFICATION_CHANNEL = "session-status";
+
         @JavascriptInterface public String installUpdate() {
             return UpdateProvider.install(MainActivity.this);
         }
@@ -109,6 +114,40 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void setColor(int rgb) {
             runOnUiThread(() -> applyBarColor(0xff000000 | rgb));
+        }
+
+        @JavascriptInterface public void notify(String title, String message, int count) {
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                Toast.makeText(MainActivity.this, message == null ? "" : message, Toast.LENGTH_LONG).show();
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) return;
+                NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (manager == null) return;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    NotificationChannel channel = new NotificationChannel(
+                            NOTIFICATION_CHANNEL, "会话状态", NotificationManager.IMPORTANCE_DEFAULT);
+                    manager.createNotificationChannel(channel);
+                }
+                Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                        ? new Notification.Builder(MainActivity.this, NOTIFICATION_CHANNEL)
+                        : new Notification.Builder(MainActivity.this);
+                builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setContentTitle(title == null || title.isEmpty() ? "ACP Remote" : title)
+                        .setContentText(message == null ? "" : message)
+                        .setAutoCancel(true)
+                        .setNumber(Math.max(0, count))
+                        .setShowWhen(true);
+                manager.notify(1001, builder.build());
+            });
+        }
+
+        @JavascriptInterface public void clearNotifications() {
+            runOnUiThread(() -> {
+                NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (manager != null) manager.cancel(1001);
+            });
         }
     }
 

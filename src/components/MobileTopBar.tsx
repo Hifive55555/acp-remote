@@ -48,6 +48,16 @@ export function MobileTopBar({
           {shared && <span className={shared.online ? "online" : ""} />}
           {shared ? !shared.online ? t("Offline") : shared.readOnly ? t("Read-only") : t("Online") : t("Sharing")}
         </button>
+        <button
+          type="button"
+          className="icon-btn mobile-new-btn"
+          onClick={onNewConversation}
+          disabled={!canNewConversation}
+          aria-label={t("New conversation")}
+          title={t("New conversation")}
+        >
+          <Plus size={21} />
+        </button>
         {hasConversation ? (
           <button
             type="button"
@@ -65,16 +75,6 @@ export function MobileTopBar({
             <PanelRight size={19} />
           </button>
         ) : null}
-        <button
-          type="button"
-          className="icon-btn mobile-new-btn"
-          onClick={onNewConversation}
-          disabled={!canNewConversation}
-          aria-label={t("New conversation")}
-          title={t("New conversation")}
-        >
-          <Plus size={21} />
-        </button>
       </div>
     </header>
   );
