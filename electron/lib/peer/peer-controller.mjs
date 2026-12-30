@@ -1891,14 +1891,8 @@ const peerMethods = {
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
           if (!conv) continue;
           const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
-<<<<<<< electron/lib/peer/peer-controller.mjs
           const running = Boolean(this.runtime.get(conv.id)?.running);
-=======
-          // A mirror may have started receiving live events before its history
-          // request completed. Always apply the owner's current snapshot here
-          // so a late-joining Android client can catch up from "thinking" to
-          // the already generated text and tool blocks.
->>>>>>> /tmp/theirs-controller.mjs
+          // Merge the owner snapshot with streamed blocks that arrived first.
           let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
@@ -2348,6 +2342,10 @@ const peerMethods = {
               this.emitState();
               const result = await this.runSharedTurn(conversationId, ids, conv, action.text, action.attachments || [], action.opId);
               if (result?.retry) break;
+              if (result?.conflict || result?.failed) {
+                queue.shift();
+                continue;
+              }
             } else if (action.kind === "cancel") {
               await this.peerClient.request(peerId, "session.cancel", { conversationId: ids.convId, opId: action.opId }, 10000);
             } else if (action.kind === "permission") {
@@ -2535,6 +2533,15 @@ const peerMethods = {
         this.emitState();
         return { retry: true };
       }
+      if (error?.code === "EBUSY" || error?.code === "ECONFLICT") {
+        conv.running = false;
+        conv.status = "error";
+        conv.statusText = null;
+        conv.error = t("Offline action conflicted with a change on the other computer.");
+        conv.updatedAt = nowIso();
+        this.emitState();
+        return { conflict: true };
+      }
       conv.running = false;
       conv.status = "error";
       conv.statusText = null;
@@ -2547,6 +2554,7 @@ const peerMethods = {
       // not leave an optimistic user/assistant message in the local cache.
       void this.refreshSharedConversation(ids.peerId, ids.convId, { skipIfRunning: false });
       this.emitState();
+      return { failed: true };
     }
   },
 
@@ -2568,28 +2576,48 @@ const peerMethods = {
         conv.running = false;
         conv.status = "idle";
         conv.statusText = null;
+        const last = conv.messages.at(-1);
+        const previous = conv.messages.at(-2);
+        if (last?.role === "assistant" && previous?.role === "user") {
+          conv.messages.splice(-2, 2);
+          this.emitConversationMessagesReset(conversationId);
+        }
         this.emitState();
         return { ok: true, cancelledQueued: true };
       }
     }
-    const operation = this.enqueuePeerAction(conversationId, {
-      kind: "cancel",
-      params: { conversationId: ids.convId },
-    });
-    if (!operation.ok) return operation;
     if (!this.peerClient.isConnected(ids.peerId)) {
+      const operation = this.enqueuePeerAction(conversationId, {
+        kind: "cancel",
+        params: { conversationId: ids.convId },
+      });
+      if (!operation.ok) return operation;
       conv.cancelling = true;
       conv.statusText = t("Waiting for connection…");
       this.emitState();
       return { ok: true, queued: true };
     }
     try {
-      await this.flushPeerActions(ids.peerId);
+      await this.peerClient.request(ids.peerId, "session.cancel", {
+        conversationId: ids.convId,
+        opId: randomUUID(),
+      }, 10000);
       conv.cancelling = true;
       conv.statusText = t("Stopping…");
       this.emitState();
       return { ok: true };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, {
+          kind: "cancel",
+          params: { conversationId: ids.convId },
+        });
+        if (!operation.ok) return operation;
+        conv.cancelling = true;
+        conv.statusText = t("Waiting for connection…");
+        this.emitState();
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -2607,19 +2635,24 @@ const peerMethods = {
         ),
       };
     }
-    const operation = this.enqueuePeerAction(conversationId, {
-      kind: "permission",
-      params: { conversationId: ids.convId, requestId, optionId: optionId || null },
-    });
-    if (!operation.ok) return operation;
+    const params = { conversationId: ids.convId, requestId, optionId: optionId || null };
     try {
-      if (this.peerClient.isConnected(ids.peerId)) await this.flushPeerActions(ids.peerId);
-      else return { ok: true, queued: true };
+      if (!this.peerClient.isConnected(ids.peerId)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "permission", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
+      await this.peerClient.request(ids.peerId, "session.permissionReply", { ...params, opId: randomUUID() }, 15000);
       if (conv.pendingPermission?.requestId === requestId) conv.pendingPermission = null;
       conv.updatedAt = nowIso();
       this.emitState();
       return { ok: true };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "permission", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -2637,19 +2670,19 @@ const peerMethods = {
         ),
       };
     }
-    const operation = this.enqueuePeerAction(conversationId, {
-      kind: "question",
-      params: {
-        conversationId: ids.convId,
-        requestId,
-        action,
-        ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
-      },
-    });
-    if (!operation.ok) return operation;
+    const params = {
+      conversationId: ids.convId,
+      requestId,
+      action,
+      ...(action === "accept" ? { content: content && typeof content === "object" ? content : {} } : {}),
+    };
     try {
-      if (this.peerClient.isConnected(ids.peerId)) await this.flushPeerActions(ids.peerId);
-      else return { ok: true, queued: true };
+      if (!this.peerClient.isConnected(ids.peerId)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "question", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
+      await this.peerClient.request(ids.peerId, "session.questionReply", { ...params, opId: randomUUID() }, 15000);
       if (Array.isArray(conv.pendingQuestions)) {
         conv.pendingQuestions = conv.pendingQuestions.filter((q) => q.requestId !== requestId);
       }
@@ -2657,6 +2690,11 @@ const peerMethods = {
       this.emitState();
       return { ok: true };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "question", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
@@ -2665,17 +2703,23 @@ const peerMethods = {
     const ids = parsePeerConversationId(conversationId);
     const conv = this.sharedConversations.get(conversationId);
     if (!ids || !conv) return { ok: false, error: t("The shared conversation does not exist") };
-    const operation = this.enqueuePeerAction(conversationId, {
-      kind: "option",
-      params: { conversationId: ids.convId, configId, value },
-    });
-    if (!operation.ok) return operation;
+    const params = { conversationId: ids.convId, configId, value };
     try {
-      if (!this.peerClient.isConnected(ids.peerId)) return { ok: true, queued: true };
-      await this.flushPeerActions(ids.peerId);
+      if (!this.peerClient.isConnected(ids.peerId)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "option", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
+      const result = await this.peerClient.request(ids.peerId, "session.setOption", { ...params, opId: randomUUID() }, 30000);
+      if (Array.isArray(result?.configOptions)) conv.configOptions = result.configOptions;
       this.emitState();
       return { ok: true, configOptions: Array.isArray(conv.configOptions) ? conv.configOptions : [] };
     } catch (error) {
+      if (this.isPeerDisconnectedError(error)) {
+        const operation = this.enqueuePeerAction(conversationId, { kind: "option", params });
+        if (!operation.ok) return operation;
+        return { ok: true, queued: true };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   },
