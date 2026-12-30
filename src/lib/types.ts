@@ -184,6 +184,9 @@ export type TurnTiming = {
   durationMs?: number | null;
 };
 
+/** Terminal state of a prompt turn recorded on its assistant message. */
+export type TurnStatus = "completed" | "cancelled" | "error" | "interrupted";
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -195,6 +198,8 @@ export type Message = {
   turnUsage?: TurnUsage | null;
   /** Per-turn completion timestamp and elapsed duration on the assistant message. */
   turnTiming?: TurnTiming | null;
+  /** Whether the turn completed normally; absent on legacy logs and while running. */
+  turnStatus?: TurnStatus | null;
   at: string;
 };
 

@@ -1,5 +1,7 @@
 import { intlLocaleFor, t } from "./i18n.ts";
-import type { Message, TurnUsage } from "./types.ts";
+import type { Message, TurnStatus, TurnUsage } from "./types.ts";
+
+export type TurnDisplayStatus = TurnStatus | "running" | "empty";
 
 export type TranscriptTurn = {
   key: string;
@@ -8,6 +10,10 @@ export type TranscriptTurn = {
   userMessage: Message | null;
   messages: Message[];
   usage: TurnUsage | null;
+  /** Effective terminal state; only `completed` turns expose footer actions. */
+  status: TurnDisplayStatus;
+  /** True only for normally completed, non-empty turns with footer actions. */
+  completed: boolean;
   /** ISO timestamp when the turn completed (absent while running / unknown). */
   completedAt: string | null;
   /** Elapsed duration from prompt submission to completion, in milliseconds. */
@@ -44,6 +50,42 @@ function turnUsageTotal(usage: TurnUsage): number | null {
   return parts.length ? parts.reduce((sum, value) => sum + value, 0) : null;
 }
 
+function normalizeTurnStatus(value: unknown): TurnStatus | null {
+  return value === "completed" || value === "cancelled" || value === "error" || value === "interrupted"
+    ? value
+    : null;
+}
+
+function assistantHasContent(message: Message): boolean {
+  if (Array.isArray(message.blocks) && message.blocks.length > 0) {
+    return message.blocks.some((block) => {
+      if (!block || typeof block !== "object") return false;
+      if (block.type === "text" || block.type === "thought") {
+        return typeof block.text === "string" && block.text.trim().length > 0;
+      }
+      if (block.type === "plan") return Array.isArray(block.entries) && block.entries.length > 0;
+      return true;
+    });
+  }
+  return typeof message.text === "string" && message.text.trim().length > 0;
+}
+
+/** Recognize cancelled / failed turn notices written before `turnStatus` existed. */
+function legacySystemFailure(message: Message): TurnStatus | null {
+  if (message.role !== "system") return null;
+  const text = typeof message.text === "string" ? message.text.trim() : "";
+  if (!text) return null;
+  if (text === "Generation stopped for this turn." || text === "已停止本轮生成。") return "cancelled";
+  if (
+    text.startsWith("Remote execution failed:") ||
+    text.startsWith("远程执行失败：") ||
+    text.startsWith("远程执行失败:")
+  ) {
+    return "error";
+  }
+  return null;
+}
+
 /**
  * Group a transcript into user turns. A turn starts at a user message and
  * includes the messages up to the next user message; an initial non-user
@@ -51,7 +93,7 @@ function turnUsageTotal(usage: TurnUsage): number | null {
  */
 export function groupTranscriptTurns(
   messages: Message[],
-  { running = false }: { running?: boolean } = {},
+  { running = false, interrupted = false }: { running?: boolean; interrupted?: boolean } = {},
 ): TranscriptTurn[] {
   const groups: Array<{ anchorMessageId: string; userMessage: Message | null; messages: Message[] }> = [];
   let current: { anchorMessageId: string; userMessage: Message | null; messages: Message[] } | null = null;
@@ -68,46 +110,65 @@ export function groupTranscriptTurns(
   }
   return groups.map((group, index) => {
     let usage: TurnUsage | null = null;
-    for (let i = group.messages.length - 1; i >= 0; i -= 1) {
-      const message = group.messages[i];
-      if (message.role === "assistant" && hasTurnUsage(message.turnUsage)) {
-        usage = message.turnUsage ?? null;
-        break;
-      }
-    }
-    let completedAt: string | null = null;
-    let durationMs: number | null = null;
-    let hasTiming = false;
+    let lastAssistant: Message | null = null;
     for (let i = group.messages.length - 1; i >= 0; i -= 1) {
       const message = group.messages[i];
       if (message.role !== "assistant") continue;
-      const timing = message.turnTiming;
-      if (!timing || typeof timing !== "object" || Array.isArray(timing)) continue;
-      if (
-        typeof timing.completedAt === "string" &&
-        Number.isFinite(Date.parse(timing.completedAt))
-      ) {
-        completedAt = timing.completedAt;
-      }
-      if (
-        typeof timing.durationMs === "number" &&
-        Number.isFinite(timing.durationMs) &&
-        timing.durationMs >= 0
-      ) {
-        durationMs = Math.floor(timing.durationMs);
-      }
-      if (completedAt || durationMs !== null) {
-        hasTiming = true;
-        break;
-      }
+      if (!lastAssistant) lastAssistant = message;
+      if (!usage && hasTurnUsage(message.turnUsage)) usage = message.turnUsage ?? null;
     }
-    // Older histories only carry message timestamps. Fall back to the last
-    // assistant timestamp once the turn is no longer running; while a turn is
-    // streaming, its placeholder timestamp is a start time, not a completion.
-    const isRunningTurn = running && index === groups.length - 1;
-    if (!hasTiming && !isRunningTurn) {
-      const lastAssistant = group.messages.findLast((message) => message.role === "assistant");
-      if (lastAssistant && typeof lastAssistant.at === "string") {
+    const isLastTurn = index === groups.length - 1;
+    const explicitStatus = normalizeTurnStatus(lastAssistant?.turnStatus);
+    const legacyFailure =
+      lastAssistant && !explicitStatus
+        ? group.messages.map(legacySystemFailure).find((status) => status !== null) ?? null
+        : null;
+    let status: TurnDisplayStatus;
+    if (isLastTurn && running) {
+      status = "running";
+    } else if (isLastTurn && interrupted) {
+      status = "interrupted";
+    } else if (explicitStatus === "completed") {
+      status = lastAssistant && assistantHasContent(lastAssistant) ? "completed" : "empty";
+    } else if (explicitStatus) {
+      status = explicitStatus;
+    } else if (legacyFailure) {
+      status = legacyFailure;
+    } else if (!lastAssistant || !assistantHasContent(lastAssistant)) {
+      status = "empty";
+    } else {
+      status = "completed";
+    }
+    const completed = status === "completed";
+    let completedAt: string | null = null;
+    let durationMs: number | null = null;
+    if (completed) {
+      let hasTiming = false;
+      for (let i = group.messages.length - 1; i >= 0; i -= 1) {
+        const message = group.messages[i];
+        if (message.role !== "assistant") continue;
+        const timing = message.turnTiming;
+        if (!timing || typeof timing !== "object" || Array.isArray(timing)) continue;
+        if (
+          typeof timing.completedAt === "string" &&
+          Number.isFinite(Date.parse(timing.completedAt))
+        ) {
+          completedAt = timing.completedAt;
+        }
+        if (
+          typeof timing.durationMs === "number" &&
+          Number.isFinite(timing.durationMs) &&
+          timing.durationMs >= 0
+        ) {
+          durationMs = Math.floor(timing.durationMs);
+        }
+        if (completedAt || durationMs !== null) {
+          hasTiming = true;
+          break;
+        }
+      }
+      // Older completed histories only carry message timestamps.
+      if (!hasTiming && lastAssistant && typeof lastAssistant.at === "string") {
         const endMs = Date.parse(lastAssistant.at);
         if (Number.isFinite(endMs)) {
           completedAt = lastAssistant.at;
@@ -125,6 +186,8 @@ export function groupTranscriptTurns(
       userMessage: group.userMessage,
       messages: group.messages,
       usage,
+      status,
+      completed,
       completedAt,
       durationMs,
     };
