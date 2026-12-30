@@ -458,6 +458,11 @@ test("peer: continue mode forwards prompts and permission replies after the owne
     return conv?.shared?.canApprove === true ? conv : null;
   });
   assert.equal(canApprove.pendingPermission.requestId, requestId, "catalog refresh keeps the pending request");
+  assert.deepEqual(
+    canApprove.messages.map((m) => m.role),
+    ["user", "assistant"],
+    "the active mirror shows the submitted turn once during approval",
+  );
 
   // Now A's approval is forwarded to C's authoritative controller and the turn completes.
   const replied = await a.replyPermission(shared.id, requestId, allowOption.optionId);
@@ -1111,9 +1116,14 @@ test("peer: inbound and outgoing directions are independent (share mode, approva
   });
   assert.equal(sharedFor(b, aId).shared.online, true, "B still reaches A while A's outgoing is paused");
   assert.equal(peerOf(a).online, true, "A still counts as online because B→A is up");
-  const pausedSend = await a.sendPrompt(aSharedOfB.id, "outgoing paused while incoming up");
-  assert.equal(pausedSend.ok, false);
-  assert.match(String(pausedSend.error), /未连接/);
+  const pausedText = "outgoing paused while incoming up";
+  const pausedSend = await a.sendPrompt(aSharedOfB.id, pausedText);
+  assert.equal(pausedSend.ok, true, pausedSend.error);
+  assert.equal(pausedSend.queued, true, "the reverse connection must not bypass A's outgoing pause");
+  const pausedPrompts = (conv) => conv.messages.filter((m) => m.role === "user" && m.text === pausedText);
+  assert.equal(pausedPrompts(sharedFor(a, bId)).length, 1);
+  assert.equal(pausedPrompts(localById(b, bConvId)).length, 0, "B receives nothing while A is paused");
+  assert.equal(peerOf(a).outgoing.paused, true);
 
   const restoredOutgoing = await a.connectPeer(bId);
   assert.equal(restoredOutgoing.ok, true, restoredOutgoing.error);
@@ -1129,6 +1139,16 @@ test("peer: inbound and outgoing directions are independent (share mode, approva
       : false;
   });
   await waitFor(() => sharedFor(a, bId)?.shared.online === true);
+  const replayPermission = await waitFor(() => localById(b, bConvId)?.pendingPermission);
+  assert.equal(pausedPrompts(localById(b, bConvId)).length, 1, "explicit reconnect delivers the prompt once");
+  const replayApproval = await b.replyPermission(bConvId, replayPermission.requestId, allowA.optionId);
+  assert.equal(replayApproval.ok, true, replayApproval.error);
+  await waitFor(() => {
+    const mirror = sharedFor(a, bId);
+    return mirror?.status === "idle" && !mirror.running && !mirror.pendingPermission;
+  });
+  assert.equal(pausedPrompts(sharedFor(a, bId)).length, 1);
+  assert.deepEqual(messageTranscript(sharedFor(a, bId).messages), messageTranscript(localById(b, bConvId).messages));
 
   // ---- 4. disconnectIncomingPeer on A cuts only B→A; A→B keeps working. ----
   assert.equal(a.disconnectIncomingPeer(bId).ok, true);

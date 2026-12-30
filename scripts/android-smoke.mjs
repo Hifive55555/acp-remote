@@ -201,6 +201,10 @@ async function run() {
   await find(".modal input").fill("新手机会话");
   await find(".modal .btn.primary").tap();
   await find(".mobile-top-title").filter({hasText: "新手机会话"}).waitFor();
+  assert.equal(desktop.state.conversations.some(item => item.title === "新手机会话"), false);
+  await box.fill("手机会话的第一条消息");
+  await find(".composer-send").tap();
+  await find(".msg.user").filter({hasText: "手机会话的第一条消息"}).waitFor();
   await find(".mobile-sharing").filter({hasText: "在线"}).waitFor();
   assert.equal(phone.getSnapshot().peers[0]?.outgoing.online, true);
   await box.fill("未发的草稿");
@@ -227,7 +231,7 @@ async function run() {
   await find(".mobile-sharing").filter({hasText: "只读"}).waitFor();
   await find(".mobile-menu-btn").tap();
   await find(".sidebar-settings-btn").tap();
-  await find(".modal .dropdown-trigger").tap();
+  await find('.modal .dropdown-trigger[aria-label="界面字号"]').tap();
   await find(".dropdown-menu").waitFor();
   await back();
   await find(".dropdown-menu").waitFor({state: "detached"});

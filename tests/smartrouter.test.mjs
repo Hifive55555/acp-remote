@@ -603,7 +603,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(sidebar.view.title, "SmartRouter");
   assert.ok(sidebar.view.subtitle.includes("test-gw"), "sidebar shows the gateway name");
   assert.equal(sidebar.view.metrics, undefined, "sidebar does not show session/run/queue counts");
-  assert.equal(sidebar.view.accent, "oklch(0.82 0.17 96)", "SmartRouter uses banana yellow");
+  assert.equal(sidebar.view.accent, "#c96442", "SmartRouter uses its terracotta sidebar accent");
   assert.deepEqual(
     sidebar.view.actions,
     undefined,
@@ -751,7 +751,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.ok(quotaPanel.view.sections.some((section) => section.type === "bars"), "quota panel shows quota bars");
   assert.ok(!quotaText.includes("sess-demo-0001"), "quota panel does not list sessions");
   assert.ok(!quotaText.includes("运行") && !quotaText.includes("排队"), "quota panel does not show run/queue counts");
-  assert.equal(quotaPanel.view.accent, "oklch(0.82 0.17 96)");
+  assert.equal(quotaPanel.view.accent, undefined, "quota panel titles keep the neutral theme color");
   const refreshedSidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(refreshedSidebar.ok, true, refreshedSidebar.error);
   assert.ok(Array.isArray(refreshedSidebar.view.bars) && refreshedSidebar.view.bars.length >= 1, "sidebar shows quota bars");
@@ -1080,7 +1080,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
   );
 });
 
-test("SmartRouter supports multiple saved servers with one active connection and banana theme", { timeout: 120000 }, async (t) => {
+test("SmartRouter supports multiple saved servers with one active connection and terracotta icons", { timeout: 120000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sr-multi-home-"));
   const previousHome = process.env.HOME;
@@ -1142,13 +1142,13 @@ test("SmartRouter supports multiple saved servers with one active connection and
   const bar = await controller.renderPluginConnections("official.smartrouter", "smartrouter", {});
   assert.equal(bar.ok, true, bar.error);
   assert.equal(bar.view.items.length, 2, "both SmartRouter servers appear in the connection bar");
-  assert.equal(bar.view.accent, "oklch(0.82 0.17 96)");
+  assert.equal(bar.view.accent, undefined, "the connection bar itself stays neutral");
   const firstId = parseTicket(first.ticket, { allowInsecure: true }).id;
   const secondId = parseTicket(second.ticket, { allowInsecure: true }).id;
   assert.equal(bar.view.items.find((item) => item.id === secondId)?.active, true, "last added connection is active");
   assert.equal(bar.view.items.find((item) => item.id === firstId)?.active, false);
   assert.ok(bar.view.items.every((item) => item.status === "online"));
-  assert.ok(bar.view.items.every((item) => item.accent === "oklch(0.82 0.17 96)"));
+  assert.ok(bar.view.items.every((item) => item.accent === "#c96442"));
 
   const conversations = controller.getSnapshot().conversations;
   const convA = conversations.find((conv) => conv.nativeSessionId === "sess-main-a1");
@@ -1177,7 +1177,7 @@ test("SmartRouter supports multiple saved servers with one active connection and
   const sidebar = await controller.renderPluginSidebar("official.smartrouter", "smartrouter", {});
   assert.equal(sidebar.ok, true, sidebar.error);
   assert.ok(sidebar.view.subtitle.includes("first-gw"), "sidebar shows the active connection");
-  assert.equal(sidebar.view.accent, "oklch(0.82 0.17 96)");
+  assert.equal(sidebar.view.accent, "#c96442");
   const quota = await controller.renderPluginPanel("official.smartrouter", "smartrouter", {});
   assert.equal(quota.ok, true, quota.error);
   assert.ok(quota.view.description.includes(first.origin), "quota panel follows the active connection");

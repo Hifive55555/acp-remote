@@ -1974,22 +1974,13 @@ const peerMethods = {
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
           if (!conv) continue;
           const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
-          const running = Boolean(this.runtime.get(conv.id)?.running);
-          // Merge the owner snapshot with streamed blocks that arrived first.
           let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
           }
           conv.lastUserMessageAt = lastUserMessageAt;
           if (Array.isArray(result?.messages)) {
-            // If a live session event arrived before this response, merge the
-            // snapshot instead of dropping the streamed assistant block. For
-            // an active runtime the local message is usually newer, while a
-            // first sync with an empty mirror takes the complete snapshot.
-            const snapshot = running
-              ? mergePeerHistoryMessages(conv.messages, result.messages)
-              : result.messages;
-            conv.messages = this.mergeQueuedPeerMessages(conv.id, conv.messages, snapshot);
+            conv.messages = this.mergeQueuedPeerMessages(conv.id, conv.messages, result.messages);
             if (this.peerLazyHistory === true) {
               this.peerHistoryLoaded?.set(conv.id, revision ?? null);
             }
@@ -2013,21 +2004,17 @@ const peerMethods = {
     );
   },
 
-  async refreshSharedConversation(peerId, convId, { skipIfRunning = true } = {}) {
+  async refreshSharedConversation(peerId, convId, { force = false } = {}) {
     if (!this.peerClient.isConnected(peerId)) return;
     if (!this.peerStore.getPeer(peerId)) return;
     const id = `peer:${peerId}:${convId}`;
-    if (this.peerLazyHistory === true && !this.peerHistoryLoaded?.has(id)) return;
+    if (!force && this.peerLazyHistory === true && !this.peerHistoryLoaded?.has(id)) return;
     try {
       const result = await this.peerClient.request(peerId, "conversation.history", { conversationId: convId }, 15000);
       const conv = this.sharedConversations.get(id);
       if (!conv) return;
       const revision = this.peerHistoryRevision(result?.conversation || conv);
       const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
-      const running = Boolean(this.runtime.get(id)?.running);
-      // Do not skip a history snapshot merely because this mirror is marked
-      // running. The owner history is the replay source after a reconnect and
-      // contains the latest partial assistant message.
       const previousStatus = conv.status;
       let messagesReplaced = false;
       if (result?.conversation) {
@@ -2036,9 +2023,7 @@ const peerMethods = {
       if (previousStatus === "running" && conv.status === "idle") conv.unread = true;
       conv.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
-        conv.messages = running
-          ? mergePeerHistoryMessages(conv.messages, result.messages)
-          : this.mergeQueuedPeerMessages(id, conv.messages, result.messages);
+        conv.messages = this.mergeQueuedPeerMessages(id, conv.messages, result.messages);
         if (this.peerLazyHistory === true) this.peerHistoryLoaded?.set(id, revision ?? null);
         messagesReplaced = true;
       }
@@ -2391,6 +2376,12 @@ const peerMethods = {
   },
 
   mergeQueuedPeerMessages(conversationId, currentMessages, incomingMessages) {
+    const entry = this.runtime.get(conversationId);
+    // A guest-started turn streams into optimistic IDs until session.prompt
+    // resolves. Merging its owner's different IDs would show the turn twice.
+    // Passive mirrors still need to replay owner history and keep live chunks.
+    if (entry?.running && entry.queued) return currentMessages;
+    if (entry?.running) incomingMessages = mergePeerHistoryMessages(currentMessages, incomingMessages);
     if (incomingMessages === currentMessages) return currentMessages;
     const pendingIds = new Set(
       (this.peerActionQueues?.get(conversationId) || []).flatMap((action) =>
@@ -2448,10 +2439,11 @@ const peerMethods = {
               this.emitState();
               const result = await this.runSharedTurn(conversationId, ids, conv, action.text, action.attachments || [], action.opId);
               if (result?.retry) break;
-              if (result?.conflict || result?.failed) {
-                queue.shift();
-                continue;
-              }
+              // The owner assigns its own message and attachment IDs. Retire
+              // the optimistic pair before fetching the acknowledged history.
+              queue.shift();
+              if (!result?.conflict) await this.refreshSharedConversation(peerId, ids.convId, { force: true });
+              continue;
             } else if (action.kind === "cancel") {
               await this.peerClient.request(peerId, "session.cancel", { conversationId: ids.convId, opId: action.opId }, 10000);
             } else if (action.kind === "permission") {
@@ -2624,7 +2616,6 @@ const peerMethods = {
       }
       conv.statusText = null;
       conv.updatedAt = nowIso();
-      await this.refreshSharedConversation(ids.peerId, ids.convId, { skipIfRunning: false });
       return { ok: true };
     } catch (error) {
       const entry = this.runtime.get(conversationId);
@@ -2658,9 +2649,6 @@ const peerMethods = {
       conv.pendingQuestions = [];
       conv.cancelling = false;
       conv.updatedAt = nowIso();
-      // Resync the mirror with the owner's history so a failed/raced send does
-      // not leave an optimistic user/assistant message in the local cache.
-      void this.refreshSharedConversation(ids.peerId, ids.convId, { skipIfRunning: false });
       this.emitState();
       return { failed: true };
     }

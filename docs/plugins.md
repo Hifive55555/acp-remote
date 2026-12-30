@@ -390,7 +390,7 @@ export default async function activate(ctx) {
 该插件由独立市场仓库维护（源在 `acp-remote-extensions/plugins/official-smartrouter`），把 SmartRouter（本地参考版本 2.5.0，AGPL-3.0）作为另一种 Harness 与会话来源接入 ACP Remote。SmartRouter 0.7.0 要求 ACP Remote `>=0.1.0-beta.7`（表单型“新对话”来源 `ctx.newConversations.registerForm`、统一表单壳与底部主操作依赖 0.1.0-beta.5；「项目」设置页的行内系统目录选择动作依赖 0.1.0-beta.7；旧内核会在插件市场中看到它不兼容并被拒绝安装）：
 
 - 在「设置 → 插件 → SmartRouter → 设置」中添加/校验 `cf2.` Key（`GET /v1/me`），Key 存在插件密钥存储中；额度面板只展示额度，不包含 Key 表单；项目、会话、可用对话类型与额度自动拉取；
-- 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的香蕉黄图标，点击切换当前连接；工作区随当前连接切换。设置页列出已保存的连接并支持移除连接（删除 Key、从连接列表移除、active 回退、注销该连接 Harness、清理删除标记）；已有会话在重新添加同一 Key 前不可继续；
+- 支持保存多个 SmartRouter 服务器 Key，但同一时间只连接一个（与 SmartRouter 桌面客户端一致）。插件通过 `ctx.connections.register` 在左侧服务器连接栏显示每个 SmartRouter 服务器的陶土色图标，点击切换当前连接；工作区随当前连接切换。设置页列出已保存的连接并支持移除连接（删除 Key、从连接列表移除、active 回退、注销该连接 Harness、清理删除标记）；已有会话在重新添加同一 Key 前不可继续；
 - 侧栏卡片、标题栏与面板跟随选中会话：侧栏 `render` 与 `action` 都读取 `input.context.selectedHarness`——选中 SmartRouter 会话时，卡片额度、标题栏「额度详情」、额度面板与「项目」设置页都针对该会话所属连接；没有选中 SmartRouter 会话时跟随连接栏当前连接。「额度详情」与「配置」都移到标题栏小图标（`headerActions`，`info` 与 `settings`），卡片底部不再显示“新建会话”或“配置”按钮；
 - 每个连接通过 `ctx.harnesses.register` 贡献独立 Harness（`kind: smartrouter-<id>`，带 `pluginConnectionId: <连接 id>` 与 `creatable: false`），适配器文件与密钥映射由核心随 `harness.sync` 同步到 Host；该 Harness 不出现在通用「新对话」的 Harness 选择器里，只用于已有会话恢复与发送。适配器只从环境变量 `ACP_SMARTROUTER_TICKET` 读取 Key；
 - 插件通过 `ctx.conversations.list/sync` 把 SmartRouter 会话自动镜像为 ACP Remote 关联会话（工作区取 SmartRouter 项目绑定的本机文件夹：网关 `project.localFolder` 或 Linux 客户端 `linux-folders.json`；未绑定时回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器>/<项目>/`，同一连接下不同项目可对应不同工作区），导入历史、标题、模型/思考强度/权限模式选项；0.3.5 起的历史转换会把 `TodoWrite` 转成任务计划、`text.compact`/`isCompactSummary` 转成压缩提示/摘要、用户消息里的附件在文本末尾追加「📎 名称」；
@@ -402,7 +402,7 @@ export default async function activate(ctx) {
 - 回合派发与重连修复（0.3.6）：首次派发后迟到的空闲 `chat_subscribed` 快照不再把回合提前结束（只有已派发回合的重订阅快照才用于判断掉线期间是否已完成）；`chat.subscribe` 只在尚未订阅时发送，重连后不重复订阅；
 - 适配器能力（0.3.6）：`AskUserQuestion` → ACP `elicitation/create` 表单（`QuestionCard`，单选/多选，回答写回 `chat.permission-response` 的 `updatedInput.answers`；跳过/取消对应 `decline`/`cancel`，客户端无表单能力时降级为审批卡片）；`ExitPlanMode` → 「计划，等你确认」审批卡片（批准并执行 / 继续修改计划）；`TodoWrite` → ACP `plan`（实时与历史，不再显示普通工具卡）；每轮结束前发 `usage_update`（读取网关 messages 页 `tokenUsage`）；`availableCommands` 提供 `/compact`（Claude/Antigravity，Codex 为空）；`promptCapabilities` 全为 `true`，图片/音频/PDF/文本资源经 `POST /v1/assets` 上传后进入 `options.images`/`options.files`；
 - 左侧栏卡片只展示所选连接的额度，额度面板只展示额度；标题栏齿轮（`headerActions` 的 `settings` 图标，`openSettings: true`）打开设置页，SmartRouter 表单来源（`new-session`）在统一「新对话」中与 Host 共用表单和底部主操作，选择连接/对话类型/项目并新建会话；会话的模型、思考强度、权限模式选项会随 `chat.send` 发送；`/compact` 由适配器在 `session/new`/`session/resume`/`session/load` 的结果中返回；
-- 主题色为香蕉黄（连接栏图标、侧栏卡片与面板 `accent`）。
+- 主题色为陶土色（连接栏图标、侧栏卡片与面板 `accent`）。
 
 关联会话不会立即启动 Harness，首次发送消息或切换会话选项时才按需恢复 SmartRouter 原生会话。限制（同一时间只连接一个 SmartRouter 网关、自动镜像/新建关联会话仅本机 Host、旧版本在其他 Host 手动新建的会话可被收编、外部新消息按刷新/轮询/回合结束同步、已归档会话无法查看/恢复、ACP 模式与 A 侧 bridge MCP 不适用、协议版本依赖、`supportsOnlyA: false`、`creatable: false`、`engines` 为 `>=0.1.0-beta.7` 等）、已接入与仍不支持的接口清单、验收步骤见 [smartrouter.md](smartrouter.md)。
 

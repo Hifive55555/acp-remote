@@ -13,6 +13,11 @@
 //   Data payload: 4 bytes uint32 BE channel id + raw bytes
 
 import { pathToFileURL } from "node:url";
+import { parentPort } from "node:worker_threads";
+
+// Worker stdio alone may not keep Node 22 alive while awaiting a core reply.
+// Hold the worker until shutdown or EOF. Desktop child processes have no port.
+parentPort?.ref();
 
 const FRAME_JSON = 1;
 const FRAME_DATA = 2;

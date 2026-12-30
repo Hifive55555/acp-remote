@@ -722,6 +722,10 @@ test("SmartRouter adapter converts compact/summary/attachment/TodoWrite history 
 test("SmartRouter adapter emits usage_update before completing turns and tolerates usage read failures", { timeout: 60000 }, async (t) => {
   if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
 
+  // The usage timeout is unref'ed. Keep the gateway listening while testing it.
+  const gateway = await startFakeSmartRouter();
+  t.after(() => gateway.close());
+
   // Unit checks for the 3s bounded usage read.
   assert.deepEqual(
     await readTokenUsage(
@@ -748,8 +752,6 @@ test("SmartRouter adapter emits usage_update before completing turns and tolerat
   await assert.rejects(readTokenUsage({ messages: async () => { throw new Error("boom"); } }, "s", { timeoutMs: 40 }), /boom/);
 
   // Success: normal completion.
-  const gateway = await startFakeSmartRouter();
-  t.after(() => gateway.close());
   const client = new FakeAcpClient(process.execPath, [adapterPath], {
     env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
   });

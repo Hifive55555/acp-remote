@@ -183,7 +183,7 @@ test("SmartRouter sidebar follows the selected conversation harness and uses the
   });
   assert.equal(selectedSidebar.ok, true, selectedSidebar.error);
   assert.ok(selectedSidebar.view.subtitle.includes("first-gw"), "sidebar card follows the selected harness");
-  assert.equal(selectedSidebar.view.accent, "oklch(0.82 0.17 96)");
+  assert.equal(selectedSidebar.view.accent, "#c96442");
   const details = selectedSidebar.view.headerActions?.find((action) => action.id === "details");
   assert.deepEqual(details, { id: "details", label: "额度详情", icon: "info", openPanel: "smartrouter" });
   assert.deepEqual(
