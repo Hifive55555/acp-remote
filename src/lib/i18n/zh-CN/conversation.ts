@@ -99,6 +99,8 @@ const messages: Record<string, string> = {
   "This Host doesn't support attachments; update it first": "当前 Host 不支持附件，请先升级",
   "Failed to read attachments": "读取附件失败",
   "Remove {name}": "移除 {name}",
+  "Mermaid flowchart": "Mermaid 流程图",
+  "Unable to render this flowchart": "无法渲染此流程图",
   "Attachments will be sent to {target}": "附件内容将发给 {target}",
   "; text files are sent as regular messages": "，文本文件将作为普通消息发送",
   "; when embedded resources are unsupported, text files are sent as regular messages":

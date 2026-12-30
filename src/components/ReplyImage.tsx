@@ -1,12 +1,10 @@
-import { X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t, useLocale } from "../lib/i18n";
 import type { ImageBlock } from "../lib/types";
 import { loadAttachmentPreview } from "./UserMessageAttachments";
 import { Spinner } from "./ui";
-import { ImagePreview } from "./ImagePreview";
+import { ConversationImage } from "./ConversationImage";
 
 type LoadedImage = {
   name: string;
@@ -36,7 +34,6 @@ export function ReplyImageBlock({
       : null,
   );
   const [failed, setFailed] = useState(false);
-  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     if (block.data) {
@@ -72,18 +69,6 @@ export function ReplyImageBlock({
     };
   }, [api, conversationId, block.attachmentId, block.data, block.mimeType, fallbackName]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open]);
-
   if (failed) {
     return <div className="reply-image-missing">{t("Unable to load image")}</div>;
   }
@@ -98,55 +83,11 @@ export function ReplyImageBlock({
   const src = `data:${image.mimeType};base64,${image.base64}`;
   return (
     <div className="reply-image-block">
-      <button
-        type="button"
+      <ConversationImage
         className="reply-image-button"
-        data-tooltip={image.name}
-        aria-label={t("Open image: {name}", { name: image.name })}
-        onClick={() => setOpen(true)}
-      >
-        <img src={src} alt={image.name} draggable={false} />
-      </button>
-      {open
-        ? createPortal(
-            <div
-              className="reply-image-overlay"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) setOpen(false);
-              }}
-            >
-              <div
-                className="reply-image-panel"
-                role="dialog"
-                aria-modal="true"
-                aria-label={t("Image preview")}
-              >
-                <div className="reply-image-panel-head">
-                  <span className="reply-image-panel-title" data-tooltip={image.name}>
-                    {image.name}
-                  </span>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    data-tooltip={t("Close image preview")}
-                    aria-label={t("Close image preview")}
-                    onClick={() => setOpen(false)}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <div className="reply-image-panel-body">
-                  <ImagePreview
-                    name={image.name}
-                    mimeType={image.mimeType}
-                    base64={image.base64}
-                  />
-                </div>
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+        src={src}
+        name={image.name}
+      />
     </div>
   );
 }

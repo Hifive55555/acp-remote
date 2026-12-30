@@ -104,8 +104,11 @@
   flex: none;
 }
 
-.composer-files .composer-file-thumb {
+.composer-file-image {
   position: relative;
+  flex: none;
+}
+.composer-files .composer-file-thumb {
   display: block;
   width: 58px;
   height: 58px;
@@ -116,6 +119,7 @@
   border-radius: 9px;
   background: var(--muted);
   overflow: hidden;
+  cursor: zoom-in;
 }
 .composer-files .composer-file-thumb:hover {
   background: var(--muted);
@@ -127,15 +131,15 @@
   height: 100%;
   object-fit: cover;
 }
-.composer-files .composer-file-thumb .composer-file-remove {
+.composer-files .composer-file-remove {
   position: absolute;
   top: 3px;
   right: 3px;
   display: grid;
   place-items: center;
-  width: 17px;
-  height: 17px;
-  overflow: visible;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 50%;
   background: var(--card);
@@ -143,6 +147,6 @@
   box-shadow: var(--shadow-sm);
   line-height: 0;
 }
-.composer-files .composer-file-thumb .composer-file-remove svg {
-  color: var(--foreground);
+.composer-files .composer-file-remove:hover:not(:disabled) {
+  color: var(--destructive);
 }

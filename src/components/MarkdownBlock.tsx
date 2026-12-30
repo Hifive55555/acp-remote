@@ -1,6 +1,12 @@
-import { createContext, memo, useContext, type ReactElement, type ReactNode } from "react";
+import { createContext, memo, useContext, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import Markdown, { type Components, type Options } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import "katex/dist/katex.min.css";
+import { t, useLocale } from "../lib/i18n";
+import { ConversationImage } from "./ConversationImage";
+import { MermaidDiagram } from "./MermaidDiagram";
 
 /** Handler for relative Markdown links; provided by the surrounding view. */
 export const MarkdownFileLinkContext = createContext<((href: string) => void) | null>(null);
@@ -11,6 +17,7 @@ export const MarkdownFileLinkTargetContext = createContext<
 
 const PROTOCOL_LINK = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
+const InsideMarkdownAnchor = createContext(false);
 
 function MarkdownAnchor({ href, children }: { href?: string; children?: ReactNode }) {
   const openFile = useContext(MarkdownFileLinkContext);
@@ -32,15 +39,42 @@ function MarkdownAnchor({ href, children }: { href?: string; children?: ReactNod
         openFile?.(href);
       }}
     >
-      {children}
+      <InsideMarkdownAnchor.Provider value>{children}</InsideMarkdownAnchor.Provider>
     </a>
   );
 }
 
+function MarkdownImage({ src, alt, title }: ComponentProps<"img">) {
+  useLocale();
+  const linked = useContext(InsideMarkdownAnchor);
+  // Preserve image links without nesting a button in their interactive anchor.
+  if (typeof src !== "string" || !src || linked) {
+    return <img src={src} alt={alt ?? ""} title={title} loading="lazy" />;
+  }
+  return <ConversationImage src={src} name={alt || title || t("Image")} className="markdown-image" lazy />;
+}
+
+const MarkdownPre: NonNullable<Components["pre"]> = ({ node, children, ...props }) => {
+  const code = node?.children[0];
+  if (code?.type === "element" && code.tagName === "code" &&
+    Array.isArray(code.properties.className) && code.properties.className.includes("language-mermaid")) {
+    const source = code.children.map((part) => part.type === "text" ? part.value : "").join("");
+    return <MermaidDiagram source={source.trim()} />;
+  }
+  return <pre {...props}>{children}</pre>;
+};
+
 // Kept at module scope: react-markdown rebuilds its processor when these
 // references change, so inline arrays/objects would defeat any memoization.
-const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm];
-const COMPONENTS: Components = { a: MarkdownAnchor };
+const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
+  [rehypeKatex, { trust: false, maxExpand: 500, maxSize: 24, strict: "ignore" }],
+];
+const COMPONENTS: Components = { a: MarkdownAnchor, img: MarkdownImage, pre: MarkdownPre };
+
+/** Keep ordinary user prompts in their existing plain-text presentation. */
+export const hasRichMarkdown = (text: string) =>
+  /(?<!\\)[$](?![\s$])[^$\r\n]+[$](?!\d)|^[ \t]*([$]{2,}|(?:`{3,}|~{3,})(?:mermaid|math)\b)/m.test(text);
 
 /**
  * Small content-addressed cache of rendered Markdown trees. Finished messages
@@ -63,7 +97,12 @@ function renderMarkdown(text: string): ReactElement {
   }
   // `Markdown` is a plain synchronous function component (no hooks), so it is
   // safe to call directly and cache the resulting element tree.
-  const element = Markdown({ children: text, remarkPlugins: REMARK_PLUGINS, components: COMPONENTS });
+  const element = Markdown({
+    children: text,
+    remarkPlugins: REMARK_PLUGINS,
+    rehypePlugins: REHYPE_PLUGINS,
+    components: COMPONENTS,
+  });
   if (text.length <= MAX_CACHE_CHARS) {
     cache.set(text, { element, chars: text.length });
     cachedChars += text.length;
