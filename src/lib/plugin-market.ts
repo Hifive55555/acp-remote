@@ -267,6 +267,31 @@ export function availablePluginUpdates(entries: PluginMarketEntry[]): PluginMark
   return entries.filter((entry) => entry.installed && entry.updateAvailable && entry.compatible);
 }
 
+/** One-click update target: compatible installed entries from the resolved update map. */
+export function batchPluginUpdateTargets(
+  entries: Iterable<PluginMarketEntry>,
+): PluginMarketEntry[] {
+  return [...entries].filter(
+    (entry) => entry.installed && entry.updateAvailable && entry.compatible,
+  );
+}
+
+export type PluginUpdateOutcomeStatus = "updated" | "skipped" | "failed";
+
+export function pluginUpdateBatchSummary(
+  outcomes: readonly { status: PluginUpdateOutcomeStatus }[],
+): { updated: number; skipped: number; failed: number; total: number } {
+  let updated = 0;
+  let skipped = 0;
+  let failed = 0;
+  for (const outcome of outcomes) {
+    if (outcome.status === "updated") updated += 1;
+    else if (outcome.status === "skipped") skipped += 1;
+    else failed += 1;
+  }
+  return { updated, skipped, failed, total: outcomes.length };
+}
+
 export function organizePluginMarket(plugins: PluginInfo[], entries: PluginMarketEntry[]) {
   const installed = new Map(plugins.map((plugin) => [plugin.id, plugin]));
   const updates = new Map<string, PluginMarketEntry>();

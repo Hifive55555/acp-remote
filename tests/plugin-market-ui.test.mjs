@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  batchPluginUpdateTargets,
   countInstalledPluginCategories,
   countPluginMarketCategories,
   filterInstalledPlugins,
@@ -8,6 +9,7 @@ import {
   getPluginCategory,
   getPluginMarketTags,
   organizePluginMarket,
+  pluginUpdateBatchSummary,
   PLUGIN_CATEGORIES,
   pluginCategoryLabel,
   resolveInstalledPlugins,
@@ -80,6 +82,34 @@ test("plugin market: pending updates belong to installed rows and keep compatibi
   const lists = organizePluginMarket(plugins, [compatible, stale, incompatible]);
   assert.deepEqual(lists.available, []);
   assert.deepEqual([...lists.updates.values()], [compatible, incompatible]);
+});
+
+test("plugin market: batch update targets skip incompatible and non-update entries", () => {
+  const entries = [
+    marketEntry({ id: "one", installed: true, updateAvailable: true, compatible: true }),
+    marketEntry({ id: "incompatible", installed: true, updateAvailable: true, compatible: false }),
+    marketEntry({ id: "current", installed: true, updateAvailable: false, compatible: true }),
+    marketEntry({ id: "new", installed: false, updateAvailable: false, compatible: true }),
+  ];
+  assert.deepEqual(
+    batchPluginUpdateTargets(entries).map((entry) => entry.id),
+    ["one"],
+  );
+  assert.deepEqual(pluginUpdateBatchSummary([]), {
+    updated: 0,
+    skipped: 0,
+    failed: 0,
+    total: 0,
+  });
+  assert.deepEqual(
+    pluginUpdateBatchSummary([
+      { status: "updated" },
+      { status: "failed" },
+      { status: "updated" },
+      { status: "skipped" },
+    ]),
+    { updated: 2, skipped: 1, failed: 1, total: 4 },
+  );
 });
 
 test("plugin market: category order is stable", () => {
