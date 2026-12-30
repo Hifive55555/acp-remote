@@ -11,13 +11,15 @@ import { t, useLocale } from "../lib/i18n";
 import {
   nearestTurnIndex,
   placeTurnPicker,
-  turnPickerAppearance,
+  stepTurnIndex,
+  turnPickerBrightness,
   type TurnPickerAnchor,
   type TurnPickerItem,
 } from "../lib/turn-picker";
 
 const TURN_PICKER_MARGIN = 12;
 const TURN_PICKER_ITEM_HEIGHT = 56;
+const TURN_PICKER_WHEEL_GESTURE_MS = 140;
 export const TURN_PICKER_CLOSE_MS = 210;
 
 type PickerLayout = {
@@ -90,10 +92,13 @@ export function TurnPicker({
     return found >= 0 ? found : Math.max(0, items.length - 1);
   });
   const listRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const itemCountRef = useRef(items.length);
   const scrollFrameRef = useRef<number | null>(null);
+  const focusIndexRef = useRef(focusIndex);
   itemCountRef.current = items.length;
+  focusIndexRef.current = focusIndex;
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -107,6 +112,7 @@ export function TurnPicker({
       list.scrollTop = Math.max(0, top);
     }
     setFocusIndex(index);
+    focusIndexRef.current = index;
     // Only the initial open should position the list; streamed transcript
     // updates must not reset the user's scroll position.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -134,6 +140,19 @@ export function TurnPicker({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [onClose]);
+
+  useEffect(() => {
+    if (closing) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const panel = panelRef.current;
+      if (!panel || (event.target instanceof Node && panel.contains(event.target))) {
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [closing, onClose]);
 
   useEffect(
     () => () => {
@@ -165,20 +184,76 @@ export function TurnPicker({
         list.scrollTop + list.clientHeight / 2,
       );
       if (next >= 0) {
+        focusIndexRef.current = next;
         setFocusIndex((previous) => (previous === next ? previous : next));
       }
     });
   }, []);
 
-  const handleItemClick = (index: number, id: string) => {
-    setFocusIndex(index);
-    const list = listRef.current;
-    const target = itemRefs.current[index];
-    if (list && target) {
+  const scrollItemIntoCenter = useCallback(
+    (index: number, behavior: ScrollBehavior) => {
+      const list = listRef.current;
+      const target = itemRefs.current[index];
+      if (!list || !target) return;
       const top =
         target.offsetTop + target.offsetHeight / 2 - list.clientHeight / 2;
-      list.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
-    }
+      list.scrollTo({ top: Math.max(0, top), behavior });
+    },
+    [],
+  );
+
+  const stepFocus = useCallback(
+    (direction: number) => {
+      const current = focusIndexRef.current;
+      const next = stepTurnIndex(
+        current,
+        direction,
+        itemCountRef.current,
+      );
+      if (next === current) return;
+      focusIndexRef.current = next;
+      setFocusIndex(next);
+      scrollItemIntoCenter(next, "smooth");
+    },
+    [scrollItemIntoCenter],
+  );
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    let gestureActive = false;
+    let resetTimer: number | null = null;
+    const releaseGesture = () => {
+      gestureActive = false;
+      resetTimer = null;
+    };
+    const holdGesture = () => {
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(releaseGesture, TURN_PICKER_WHEEL_GESTURE_MS);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (closing || event.deltaY === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (gestureActive) {
+        holdGesture();
+        return;
+      }
+      gestureActive = true;
+      stepFocus(event.deltaY);
+      holdGesture();
+    };
+    list.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      list.removeEventListener("wheel", onWheel);
+      if (resetTimer !== null) window.clearTimeout(resetTimer);
+    };
+  }, [closing, stepFocus]);
+
+  const handleItemClick = (index: number, id: string) => {
+    focusIndexRef.current = index;
+    setFocusIndex(index);
+    scrollItemIntoCenter(index, "smooth");
     onSelect(id);
   };
 
@@ -199,6 +274,7 @@ export function TurnPicker({
 
   return createPortal(
     <div
+      ref={panelRef}
       className={`turn-picker${entered ? " open" : ""}${closing ? " closing" : ""}`}
       style={style}
       role="dialog"
@@ -217,7 +293,7 @@ export function TurnPicker({
       >
         {items.map((item, index) => {
           const distance = Math.abs(index - activeFocus);
-          const { fontSize, opacity } = turnPickerAppearance(distance);
+          const opacity = turnPickerBrightness(distance);
           const focused = index === activeFocus;
           const displayText =
             item.text || (item.attachments > 0 ? t("Attachment") : "");
@@ -231,10 +307,7 @@ export function TurnPicker({
               className={`turn-picker-item${focused ? " focused" : ""}`}
               aria-current={focused ? "true" : undefined}
               title={item.text || undefined}
-              style={{
-                fontSize: `calc(${fontSize}px * var(--ui-font-scale, 1))`,
-                opacity,
-              }}
+              style={{ opacity }}
               onClick={() => handleItemClick(index, item.id)}
             >
               <span className="turn-picker-text">{displayText}</span>

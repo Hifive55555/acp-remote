@@ -16,15 +16,8 @@ export type TurnPickerAnchor = {
   height: number;
 };
 
-/** Smallest-to-largest visual weights for items around the focused turn. */
-const TURN_PICKER_APPEARANCES = [
-  { fontSize: 16, opacity: 1 },
-  { fontSize: 14.5, opacity: 0.74 },
-  { fontSize: 13, opacity: 0.54 },
-  { fontSize: 11.5, opacity: 0.38 },
-  { fontSize: 10.5, opacity: 0.27 },
-  { fontSize: 10, opacity: 0.18 },
-] as const;
+/** Brightness weights for items around the focused turn. */
+const TURN_PICKER_BRIGHTNESS = [1, 0.74, 0.54, 0.38, 0.27, 0.18] as const;
 
 /** User prompts shown by the post-click turn scroller, oldest first. */
 export function collectTurnPickerItems(messages: readonly Message[]): TurnPickerItem[] {
@@ -39,20 +32,27 @@ export function collectTurnPickerItems(messages: readonly Message[]): TurnPicker
 }
 
 /**
- * Font size and brightness shrink as a turn moves away from the focused turn,
- * both above and below it. Values are unscaled px; the view scales by the UI
- * font-size preference.
+ * Brightness fades as a turn moves away from the focused turn, both above and
+ * below it. Font metrics stay constant so changing focus never reflows rows.
  */
-export function turnPickerAppearance(distance: number): {
-  fontSize: number;
-  opacity: number;
-} {
-  if (!Number.isFinite(distance)) return TURN_PICKER_APPEARANCES[0];
+export function turnPickerBrightness(distance: number): number {
+  if (!Number.isFinite(distance)) return TURN_PICKER_BRIGHTNESS[0];
   const index = Math.min(
     Math.abs(Math.trunc(distance)),
-    TURN_PICKER_APPEARANCES.length - 1,
+    TURN_PICKER_BRIGHTNESS.length - 1,
   );
-  return TURN_PICKER_APPEARANCES[index];
+  return TURN_PICKER_BRIGHTNESS[index];
+}
+
+/** A wheel gesture moves exactly one turn and stops at either end. */
+export function stepTurnIndex(
+  current: number,
+  wheelDeltaY: number,
+  total: number,
+): number {
+  if (total <= 0) return 0;
+  const step = wheelDeltaY > 0 ? 1 : wheelDeltaY < 0 ? -1 : 0;
+  return Math.min(total - 1, Math.max(0, current + step));
 }
 
 /** Index of the item whose center is closest to the viewport center. */
