@@ -3555,35 +3555,34 @@ export function normalizeConfigOptions(options) {
     .filter((option) => option && typeof option === "object" && typeof option.id === "string")
     .map((option) => {
       const raw = Array.isArray(option.options) ? option.options : [];
-      let choices = [];
-      if (raw.length && raw[0] && raw[0].group !== undefined && raw[0].options) {
-        for (const group of raw) {
-          for (const item of Array.isArray(group.options) ? group.options : []) {
-            if (item && typeof item.value === "string") {
-              choices.push({
-                value: item.value,
-                name: `${group.name || group.group || ""}${group.name || group.group ? " · " : ""}${item.name || item.value}`,
-                description: item.description ?? null,
-              });
-            }
-          }
-        }
-      } else {
-        for (const item of raw) {
-          if (!item || typeof item !== "object") continue;
-          const value = typeof item.value === "string" ? item.value : typeof item.id === "string" ? item.id : null;
-          if (value === null) continue;
-          choices.push({
-            value,
-            name: item.name || value,
-            description: item.description ?? null,
-          });
+      const choices = [];
+      const addChoice = (item, group) => {
+        if (!item || typeof item !== "object") return;
+        const value = typeof item.value === "string" ? item.value : typeof item.id === "string" ? item.id : null;
+        if (value === null) return;
+        choices.push({
+          value,
+          name: typeof item.name === "string" && item.name ? item.name : value,
+          description: typeof item.description === "string" ? item.description : null,
+          ...(group ? { group } : {}),
+        });
+      };
+      for (const item of raw) {
+        if (typeof item?.group === "string" && Array.isArray(item.options)) {
+          const group = {
+            id: item.group,
+            name: typeof item.name === "string" && item.name ? item.name : item.group,
+          };
+          for (const choice of item.options) addChoice(choice, group);
+        } else {
+          addChoice(item);
         }
       }
       return {
         id: option.id,
         name: typeof option.name === "string" ? option.name : option.id,
         type: typeof option.type === "string" ? option.type : "select",
+        ...(typeof option.category === "string" ? { category: option.category } : {}),
         currentValue: option.currentValue ?? null,
         choices,
       };

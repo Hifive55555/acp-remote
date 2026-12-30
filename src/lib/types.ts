@@ -219,12 +219,14 @@ export type ConfigOptionChoice = {
   value: string;
   name: string;
   description?: string | null;
+  group?: { id: string; name: string };
 };
 
 export type ConfigOption = {
   id: string;
   name: string;
   type: string;
+  category?: string;
   currentValue: string | null;
   choices: ConfigOptionChoice[];
 };

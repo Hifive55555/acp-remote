@@ -119,6 +119,8 @@ const messages: Record<string, string> = {
   "Stop generating": "停止生成",
   "Send": "发送",
   "Send message": "发送消息",
+  "Search models…": "搜索模型…",
+  "No matching models": "没有匹配的模型",
   "Continue conversation": "继续会话",
 
   // ComposerSuggestions

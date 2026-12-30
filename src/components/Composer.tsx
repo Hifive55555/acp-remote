@@ -20,9 +20,9 @@ import {
   startNativeSpeech,
   stopNativeSpeech,
 } from "../lib/speech";
-import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
+import type { ConfigOption, ConfigOptionChoice, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
-import { Dropdown } from "./Dropdown";
+import { Dropdown, type DropdownOption } from "./Dropdown";
 import "./composer.css";
 
 type ComposerConversation = Pick<Conversation,
@@ -40,6 +40,7 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
     if (
       a.id !== b.id ||
       a.name !== b.name ||
+      a.category !== b.category ||
       a.currentValue !== b.currentValue ||
       a.choices.length !== b.choices.length
     ) {
@@ -48,13 +49,41 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
     for (let choice = 0; choice < a.choices.length; choice++) {
       if (
         a.choices[choice].value !== b.choices[choice].value ||
-        a.choices[choice].name !== b.choices[choice].name
+        a.choices[choice].name !== b.choices[choice].name ||
+        a.choices[choice].group?.id !== b.choices[choice].group?.id ||
+        a.choices[choice].group?.name !== b.choices[choice].group?.name
       ) {
         return false;
       }
     }
   }
   return true;
+}
+
+function isModelOption(option: ConfigOption) {
+  return option.category === "model" || /(^|[._-])model($|[._-])/i.test(option.id) || /^(model|模型)$/i.test(option.name);
+}
+
+function dropdownChoice(choice: ConfigOptionChoice, legacyDshModel: boolean): DropdownOption {
+  const option = { value: choice.value, label: choice.name, group: choice.group };
+  // Older Hosts cached DSH's group in the label. Rediscover it from the
+  // original route ID and the cached caption until the live catalog arrives.
+  if (choice.group || !legacyDshModel) return option;
+  const separator = choice.name.indexOf(" · ");
+  if (separator <= 0) return option;
+  try {
+    const route = choice.value.startsWith("[") ? JSON.parse(choice.value) : null;
+    const colon = choice.value.indexOf(":");
+    const id = Array.isArray(route) && route.length === 2
+      ? route[0]
+      : colon > 0 && colon < choice.value.length - 1 ? decodeURIComponent(choice.value.slice(0, colon)) : null;
+    if (typeof id !== "string" || !id) return option;
+    const label = choice.name.slice(separator + 3);
+    if (label) return { ...option, label, group: { id, name: choice.name.slice(0, separator) } };
+  } catch {
+    // IDs are opaque. Unrecognized values keep their original labels.
+  }
+  return option;
 }
 
 /**
@@ -470,25 +499,30 @@ export const Composer = memo(function Composer({
                   )}
                 </button>
               )}
-              {conversation.configOptions.map((option) => (
-                <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-                  {option.id === "model" ? (
-                    <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
-                  ) : null}
-                  <Dropdown
-                    className="composer-select"
-                    value={option.currentValue ?? ""}
-                    disabled={running || busy || sending || blocked}
-                    ariaLabel={option.name}
-                    options={
-                      option.choices.length === 0 && option.currentValue != null
-                        ? [{ value: String(option.currentValue), label: String(option.currentValue) }]
-                        : option.choices.map((choice) => ({ value: choice.value, label: choice.name }))
-                    }
-                    onChange={(value) => onSetOption(option.id, value)}
-                  />
-                </span>
-              ))}
+              {conversation.configOptions.map((option) => {
+                const model = isModelOption(option);
+                return (
+                  <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                    {model ? (
+                      <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
+                    ) : null}
+                    <Dropdown
+                      className="composer-select"
+                      value={option.currentValue ?? ""}
+                      disabled={running || busy || sending || blocked}
+                      ariaLabel={option.name}
+                      searchLabel={model ? t("Search models…") : undefined}
+                      emptyLabel={model ? t("No matching models") : undefined}
+                      options={
+                        option.choices.length === 0 && option.currentValue != null
+                          ? [{ value: String(option.currentValue), label: String(option.currentValue) }]
+                          : option.choices.map((choice) => dropdownChoice(choice, model && conversation.harnessKind === "dsh"))
+                      }
+                      onChange={(value) => onSetOption(option.id, value)}
+                    />
+                  </span>
+                );
+              })}
             </div>
             {running ? (
               <button
