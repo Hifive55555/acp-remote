@@ -41,6 +41,8 @@ node --test tests/harness-market.test.mjs
 
 ## 发布版本
 
+- 只构建内测包时，在 GitHub Actions 中手动运行 Release，选择目标分支并留空 `tag`。工作流按触发时的提交构建 Windows、Linux 和 Android 安装包，保存在 Actions 的 Artifacts 中，不创建 GitHub Release，也不更新下载通道。公开仓库的构建产物不保密。填写已有标签会重新发布该版本。
+
 - 推送到 `master` 或开 Pull Request 时，GitHub Actions 会在 Ubuntu 和 Windows 上运行类型检查、测试和前端构建（`.github/workflows/ci.yml`）。
 - 发布流程：把 `package.json` 的 `version` 改成新版本、把 `android/AndroidManifest.xml` 的 `versionName` 同步为新版本并递增 `versionCode`，提交后打同名 tag 并推送，例如：
 

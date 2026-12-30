@@ -16,6 +16,7 @@ files:
   - gateway/vendor/ws/**
   - gateway/local*.js
   - gateway/local.mjs
+  - gateway/android-update.mjs
   - gateway/handlers.mjs
   - gateway/native.mjs
   - package.json

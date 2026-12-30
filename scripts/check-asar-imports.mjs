@@ -18,6 +18,9 @@ const REQUIRED_RESOURCES = [
   "plugin-host/i18n.mjs",
   "plugin-host/locale.mjs",
   "plugin-host/i18n/zh-CN/index.mjs",
+  "plugin-host/electron/lib/node-network/transport-host.mjs",
+  "plugin-host/electron/lib/node-network/gateway-provider.mjs",
+  "plugin-host/gateway/vendor/ws/wrapper.mjs",
 ];
 
 function walk(node, prefix = "", out = []) {
