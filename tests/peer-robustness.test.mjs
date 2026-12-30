@@ -130,6 +130,9 @@ function makeSharedMirror() {
     },
     sharedConversations: new Map(),
     runtime: new Map(),
+    peerActionQueues: new Map(),
+    peerActionFlushes: new Set(),
+    peerOperationResults: new Map(),
     emitConversationMessages: () => {},
     emitConversationMessagesReset: () => {},
     emitState: () => {},
@@ -259,6 +262,113 @@ test("peer mirror advances user activity immediately when sending a shared promp
   fake.runSharedTurn = async () => {};
   assert.equal((await fake.sendSharedPrompt(id, "hello")).ok, true);
   assert.equal(conv.lastUserMessageAt, conv.messages[0].at);
+});
+
+test("lazy mirror catches up an active session when Android joins after thinking starts", async () => {
+  const { fake, id } = makeSharedMirror();
+  const connection = {};
+  const calls = [];
+  fake.peerLazyHistory = true;
+  fake.peerHistoryLoaded = new Map();
+  fake.peerClient.connection = () => connection;
+  fake.peerClient.request = async (_peerId, method) => {
+    calls.push(method);
+    return {
+      conversation: { id: "conv-1", running: true, status: "running", messageCount: 2 },
+      messages: [
+        { id: "user-1", role: "user", text: "hello" },
+        { id: "assistant-1", role: "assistant", blocks: [{ type: "text", text: "already generated" }] },
+      ],
+    };
+  };
+
+  await fake.applyPeerCatalog(
+    "peer-1",
+    { shareMode: "continue", conversations: [{ id: "conv-1", running: true, status: "running" }] },
+    null,
+    connection,
+  );
+
+  assert.deepEqual(calls, ["conversation.history"]);
+  assert.equal(fake.sharedConversations.get(id).messages[1].blocks[0].text, "already generated");
+});
+
+test("shared prompts queue offline and replay exactly once after reconnect", async () => {
+  const { fake, id } = makeSharedMirror();
+  const calls = [];
+  let connected = false;
+  const conv = { id, shared: { mode: "continue" }, messages: [] };
+  fake.sharedConversations.set(id, conv);
+  fake.peerActionQueues = new Map();
+  fake.peerActionFlushes = new Set();
+  fake.peerClient.isConnected = () => connected;
+  fake.peerClient.request = async (_peerId, method, params) => {
+    calls.push({ method, params });
+    return { stopReason: null };
+  };
+  fake.refreshSharedConversation = async () => {};
+
+  const queued = await fake.sendSharedPrompt(id, "offline prompt");
+  assert.equal(queued.ok, true);
+  assert.equal(queued.queued, true);
+  assert.equal(conv.status, "disconnected");
+  const pending = fake.peerActionQueues.get(id);
+  assert.equal(pending.length, 1);
+  assert.match(pending[0].opId, /^[0-9a-f-]{36}$/);
+  const opId = pending[0].opId;
+
+  connected = true;
+  await fake.flushPeerActions("peer-1");
+  assert.equal(fake.peerActionQueues.has(id), false);
+  assert.equal(conv.status, "idle");
+  assert.deepEqual(calls.map(({ method }) => method), ["session.prompt"]);
+  assert.equal(calls[0].params.opId, opId, "replay keeps the original operation id");
+
+  // A second flush must not duplicate the already acknowledged operation.
+  await fake.flushPeerActions("peer-1");
+  assert.equal(calls.length, 1);
+});
+
+test("offline replay removes a conflicting operation and reports a local conflict", async () => {
+  const { fake, id } = makeSharedMirror();
+  let connected = false;
+  const conv = { id, shared: { mode: "continue" }, messages: [] };
+  fake.sharedConversations.set(id, conv);
+  fake.peerActionQueues = new Map();
+  fake.peerActionFlushes = new Set();
+  fake.peerClient.isConnected = () => connected;
+  fake.peerClient.request = async () => {
+    const error = new Error("concurrent turn");
+    error.code = "ECONFLICT";
+    throw error;
+  };
+  fake.refreshSharedConversation = async () => {};
+
+  const queued = await fake.sendSharedPrompt(id, "stale prompt");
+  assert.equal(queued.queued, true);
+  connected = true;
+  await fake.flushPeerActions("peer-1");
+
+  assert.equal(fake.peerActionQueues.has(id), false, "conflicting actions do not replay forever");
+  assert.equal(conv.status, "error");
+  assert.match(String(conv.error), /冲突|conflict/i);
+});
+
+test("owner deduplicates a replayed operation by its stable operation id", async () => {
+  const { fake } = makeSharedMirror();
+  fake.peerOperationResults = new Map();
+  let executions = 0;
+  fake.peerSessionPromptOnce = async () => {
+    executions += 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return { turnId: "turn-1" };
+  };
+
+  const first = fake.peerSessionPrompt({ conversationId: "conv-1", opId: "op-1" }, { peerId: "peer-1" });
+  const second = fake.peerSessionPrompt({ conversationId: "conv-1", opId: "op-1" }, { peerId: "peer-1" });
+  assert.deepEqual(await first, { turnId: "turn-1" });
+  assert.deepEqual(await second, { turnId: "turn-1" });
+  assert.equal(executions, 1);
 });
 
 test("peer discovery: announce signature verification and expiry clamp", () => {
