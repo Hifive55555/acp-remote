@@ -37,4 +37,18 @@ export default async function afterPack(context) {
   for (const dir of DIRS) {
     await cp(join(libDir, dir), join(targetDir, dir), { recursive: true });
   }
+  // Dedicated binary transport worker (built-in gateway provider + bundled ws).
+  // The relative layout matches the source tree so gateway-provider.mjs can
+  // import ../../../gateway/vendor/ws/wrapper.mjs in both dev and packaged runs.
+  const transportDir = join(targetDir, "electron", "lib", "node-network");
+  await mkdir(transportDir, { recursive: true });
+  for (const file of ["transport-host.mjs", "gateway-provider.mjs"]) {
+    await cp(join(libDir, "node-network", file), join(transportDir, file));
+  }
+  await mkdir(join(targetDir, "gateway", "vendor"), { recursive: true });
+  await cp(
+    join(projectDir, "gateway", "vendor", "ws"),
+    join(targetDir, "gateway", "vendor", "ws"),
+    { recursive: true },
+  );
 }

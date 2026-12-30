@@ -1380,6 +1380,7 @@ export class Controller extends EventEmitter {
     hostScriptPath,
     officialPluginsDir,
     pluginHostScriptPath,
+    transportHostScriptPath,
     androidPlugins = false,
     pluginMarketUrl,
     appVersion,
@@ -1466,9 +1467,32 @@ export class Controller extends EventEmitter {
     this.network = new NetworkService({
       identity: this.peerStore.identity,
       stateDir: this.stateDir,
+      android: androidPlugins,
+      transportHostScriptPath: transportHostScriptPath || undefined,
+      locale: this.locale,
+      getLocalNodeState: () => ({
+        name:
+          (this.peerStore?.displayName && this.peerStore.displayName()) ||
+          this.peerStore?.settings?.name ||
+          this.peerStore?.identity?.name ||
+          "ACP Remote",
+        platform: process.platform,
+        enabled: Boolean(this.peerStore?.settings?.enabled && this.peerServer?.boundPort),
+      }),
       logger: (message, ...rest) => this.peerLog?.(message, ...rest),
     });
     this.network.attachPluginManager(this.pluginManager, { setCoreCall: false });
+    this.unregisterPeerGatewayChannel = this.network.registerChannelHandler("peer", (channel) => {
+      if (!this.peerStore?.settings?.enabled || !this.peerServer?.boundPort) {
+        try {
+          channel.destroy();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      this.peerServer.onConnection(channel);
+    });
   }
 
   // -------------------------------------------------------------------------

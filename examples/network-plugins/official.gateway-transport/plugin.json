@@ -4,7 +4,12 @@
   "version": "0.1.0",
   "description": "Prototype transport provider: connects to an ACP network gateway for directory discovery and channel relay, with optional tenant/account isolation.",
   "apiVersion": 1,
-  "engines": { "acpRemote": ">=0.1.0-beta.8" },
+  "engines": {
+    "acpRemote": ">=0.1.0-beta.8"
+  },
   "main": "index.mjs",
-  "permissions": ["network.transport"]
+  "permissions": [
+    "network.transport"
+  ],
+  "transportMain": "transport.mjs"
 }

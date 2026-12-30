@@ -661,6 +661,16 @@ if (!hasSingleInstanceLock) {
       pluginHostScriptPath: app.isPackaged
         ? join(process.resourcesPath, "plugin-host", "plugin-host.mjs")
         : join(__dirname, "lib", "plugin-host.mjs"),
+      transportHostScriptPath: app.isPackaged
+        ? join(
+            process.resourcesPath,
+            "plugin-host",
+            "electron",
+            "lib",
+            "node-network",
+            "transport-host.mjs",
+          )
+        : join(__dirname, "lib", "node-network", "transport-host.mjs"),
       pluginMarketUrl: process.env.ACP_REMOTE_PLUGIN_MARKET_URL || undefined,
       pluginSecretCodec,
       locale: appLocale,

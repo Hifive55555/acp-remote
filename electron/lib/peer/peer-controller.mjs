@@ -485,12 +485,72 @@ const peerMethods = {
     };
   },
 
+  peerPermissionPolicy(peerId) {
+    const peer = peerId ? this.peerStore.getPeer(peerId) : null;
+    return {
+      shareMode: this.peerStore.settings.shareMode,
+      approve: peer?.approve === "peer" ? "peer" : "owner",
+    };
+  },
+
+  /**
+   * Evaluate an existing paired-peer permission through the core Grant path.
+   * The policy is still configured by the existing share-mode / approval UI;
+   * this keeps Beta10 behavior identical while exercising signed grants.
+   */
+  authorizePeerAction(peerId, action) {
+    const policy = this.peerPermissionPolicy(peerId);
+    if (peerId && typeof this.network?.authorizePeerAction === "function") {
+      return this.network.authorizePeerAction(peerId, action, policy);
+    }
+    // Lightweight controller doubles in unit tests may not construct a
+    // NetworkService; mirror the same policy rules without signing a grant.
+    const shareMode = policy.shareMode;
+    const readable = shareMode === "read" || shareMode === "continue";
+    if (
+      action === "conversation.read" ||
+      action === "workspace.read" ||
+      action === "catalog.read" ||
+      action === "conversation.attach" ||
+      action === "conversation.detach"
+    ) {
+      return { ok: readable, reason: "policy-fallback" };
+    }
+    if (
+      action === "conversation.write" ||
+      action === "conversation.create" ||
+      action === "session.prompt" ||
+      action === "session.cancel" ||
+      action === "session.setOption"
+    ) {
+      return { ok: shareMode === "continue", reason: "policy-fallback" };
+    }
+    if (action === "session.approve" || action === "session.question") {
+      return {
+        ok: shareMode === "continue" && policy.approve === "peer",
+        reason: "policy-fallback",
+      };
+    }
+    return { ok: readable, reason: "policy-fallback" };
+  },
+
+  requirePeerAction(peerId, action, message) {
+    const decision = this.authorizePeerAction(peerId, action);
+    if (!decision.ok) {
+      throw new PeerError(
+        "EPERM",
+        t(message || "The other computer is not sharing"),
+      );
+    }
+    return decision;
+  },
+
   /**
    * Resolve a locally-owned conversation a peer is asking about, enforcing the
    * share policy on the listener side (not only in the UI). `write` requires
    * the "continue" share mode; read-only peers are refused here directly.
    */
-  peerSharedConversation(params = {}, { write = false } = {}) {
+  peerSharedConversation(params = {}, { write = false, peerId = null } = {}) {
     const conv = this.findConversation(params?.conversationId);
     if (!conv) throw new PeerError("ENOENT", t("Conversation not found"));
     const shareMode = this.peerStore.settings.shareMode;
@@ -498,11 +558,23 @@ const peerMethods = {
     if (write && shareMode !== "continue") {
       throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so this action is not allowed"));
     }
+    if (peerId) {
+      const decision = this.authorizePeerAction(
+        peerId,
+        write ? "conversation.write" : "conversation.read",
+      );
+      if (!decision.ok) {
+        if (write) {
+          throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so this action is not allowed"));
+        }
+        throw new PeerError("EPERM", t("The other computer is not sharing"));
+      }
+    }
     return conv;
   },
 
   peerConversationHistory(params = {}, ctx = {}) {
-    const conv = this.peerSharedConversation(params);
+    const conv = this.peerSharedConversation(params, { peerId: ctx?.peerId });
     const summary = this.peerConversationSummary(conv);
     const path = conversationWorkspacePath(conv);
     const history = boundConversationHistory(conv.messages || []);
@@ -534,7 +606,7 @@ const peerMethods = {
   },
 
   peerAttach(params = {}, ctx = {}) {
-    const conv = this.peerSharedConversation(params);
+    const conv = this.peerSharedConversation(params, { peerId: ctx?.peerId });
     this.attachPeerConversation(conv.id, ctx?.peerId);
     return { ok: true, conversationId: conv.id, shareMode: this.peerStore.settings.shareMode, capabilities: this.peerCapabilities(conv) };
   },
@@ -549,12 +621,12 @@ const peerMethods = {
   },
 
   async peerSessionCapabilities(params, ctx) {
-    const conv = this.peerSharedConversation(params, { write: true });
+    const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
     if (!this.runtime.get(conv.id)?.hostSessionId) {
       const result = await this.connectSession(conv.id);
       if (!result.ok) throw new PeerError("EINVAL", result.error);
     }
-    this.peerSharedConversation(params, { write: true });
+    this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
     this.attachPeerConversation(conv.id, ctx?.peerId);
     return this.peerCapabilities(conv);
   },
@@ -606,7 +678,7 @@ const peerMethods = {
   },
 
   async peerSessionPromptOnce(params = {}, ctx = {}) {
-    const conv = this.peerSharedConversation(params, { write: true });
+    const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
     let attachments;
     try {
       attachments = validateAttachments(params.attachments);
@@ -619,7 +691,7 @@ const peerMethods = {
     const name = commandName(params.text.trimStart());
     if (name) {
       await this.peerSessionCapabilities(params, ctx);
-      this.peerSharedConversation(params, { write: true });
+      this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
       checkCommand(name, this.peerCapabilities(conv));
     }
     const result = await this.sendPrompt(conv.id, params.text, attachments);
@@ -637,16 +709,16 @@ const peerMethods = {
       const key = `${ctx?.peerId || ""}:cancel:${opId}`;
       const existing = this.peerOperationResults.get(key);
       if (existing) return existing;
-      const promise = this.peerSessionCancelOnce(params);
+      const promise = this.peerSessionCancelOnce(params, ctx);
       this.peerOperationResults.set(key, promise);
       promise.catch(() => this.peerOperationResults.delete(key));
       return promise;
     }
-    return this.peerSessionCancelOnce(params);
+    return this.peerSessionCancelOnce(params, ctx);
   },
 
-  async peerSessionCancelOnce(params = {}) {
-    const conv = this.peerSharedConversation(params, { write: true });
+  async peerSessionCancelOnce(params = {}, ctx = {}) {
+    const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
     const result = await this.cancelTurn(conv.id);
     if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to cancel"));
     return { ok: true };
@@ -670,16 +742,12 @@ const peerMethods = {
     // Approval requires the conversation to still be shared for continuation
     // and the peer to be the delegated approver; read-only shares cannot
     // approve tool calls even if approval was delegated earlier.
-    const conv = this.peerSharedConversation(params, { write: true });
-    const peer = this.peerStore.getPeer(ctx.peerId);
-    if (!peer || peer.approve !== "peer") {
-      throw new PeerError(
-        "EPERM",
-        t(
-          "Tool approvals are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.",
-        ),
-      );
-    }
+    const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
+    this.requirePeerAction(
+      ctx?.peerId,
+      "session.approve",
+      "Tool approvals are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.",
+    );
     const result = await this.replyPermission(conv.id, params.requestId, params.optionId ?? null);
     if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to approve"));
     return { ok: true };
@@ -702,16 +770,12 @@ const peerMethods = {
   async peerSessionQuestionReplyOnce(params = {}, ctx = {}) {
     // Answers require the conversation to still be shared for continuation and
     // the peer to be the delegated approver, same policy as tool approval.
-    const conv = this.peerSharedConversation(params, { write: true });
-    const peer = this.peerStore.getPeer(ctx.peerId);
-    if (!peer || peer.approve !== "peer") {
-      throw new PeerError(
-        "EPERM",
-        t(
-          "Questions are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.",
-        ),
-      );
-    }
+    const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
+    this.requirePeerAction(
+      ctx?.peerId,
+      "session.question",
+      "Questions are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.",
+    );
     const result = await this.replyQuestion(
       conv.id,
       params.requestId,
@@ -737,11 +801,11 @@ const peerMethods = {
   },
 
   async peerSessionSetOptionOnce(params = {}, ctx = {}) {
-    const conv = this.peerSharedConversation(params, { write: true });
+    const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
     const allowed = () => remoteOptions(conv).some(o => o.id === params.configId && o.choices?.some(c => c.value === params.value));
     if (!allowed()) throw new PeerError("EPERM", t("This setting is managed by the session owner"));
-    await this.peerSessionCapabilities(params);
-    this.peerSharedConversation(params, { write: true });
+    await this.peerSessionCapabilities(params, ctx);
+    this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
     if (!allowed()) throw new PeerError("EPERM", t("This setting is managed by the session owner"));
     const result = await this.setOption(conv.id, params.configId, params.value);
     if (!result.ok) throw new PeerError("EINVAL", result.error || t("Failed to apply the setting"));
@@ -749,7 +813,7 @@ const peerMethods = {
   },
 
   async peerReadAttachment(params = {}, ctx = {}) {
-    const conv = this.peerSharedConversation(params);
+    const conv = this.peerSharedConversation(params, { peerId: ctx?.peerId });
     if (typeof params.attachmentId !== "string" || !params.attachmentId) {
       throw new PeerError("EINVAL", t("Missing attachment"));
     }
@@ -762,6 +826,11 @@ const peerMethods = {
     if (this.peerStore.settings.shareMode !== "continue") {
       throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so a new conversation cannot be created"));
     }
+    this.requirePeerAction(
+      ctx?.peerId,
+      "conversation.create",
+      "The other computer shared this workspace as read-only, so a new conversation cannot be created",
+    );
     const ws = this.peerWorkspaces().find((w) => w.id === params.workspaceId);
     if (!ws) throw new PeerError("ENOENT", t("The shared workspace does not exist"));
     const targetRt = this.connectionFor(ws.profileId);
@@ -832,15 +901,16 @@ const peerMethods = {
       "session.setOption": (params, ctx) => this.peerSessionSetOption(params, ctx),
       "conversation.attachment": (params, ctx) => this.peerReadAttachment(params, ctx),
       "conversation.create": (params, ctx) => this.peerCreateConversation(params, ctx),
-      "workspace.list": (params) => this.peerWorkspaceList(params),
-      "workspace.read": (params) => this.peerWorkspaceRead(params),
+      "workspace.list": (params, ctx) => this.peerWorkspaceList(params, ctx),
+      "workspace.read": (params, ctx) => this.peerWorkspaceRead(params, ctx),
     };
   },
 
-  async peerWorkspaceList(params = {}) {
+  async peerWorkspaceList(params = {}, ctx = {}) {
     if (this.peerStore.settings.shareMode === "off") {
       throw new PeerError("EPERM", t("The other computer is not sharing"));
     }
+    this.requirePeerAction(ctx?.peerId, "workspace.read", "The other computer is not sharing");
     const workspaceId = typeof params.workspaceId === "string" ? params.workspaceId : "";
     const conv = this.state.conversations.find(
       (item) => workspaceIdForKey(workspaceKeyForConversation(item)) === workspaceId,
@@ -854,10 +924,11 @@ const peerMethods = {
     return { path: result.path ?? "", entries: result.entries ?? [] };
   },
 
-  async peerWorkspaceRead(params = {}) {
+  async peerWorkspaceRead(params = {}, ctx = {}) {
     if (this.peerStore.settings.shareMode === "off") {
       throw new PeerError("EPERM", t("The other computer is not sharing"));
     }
+    this.requirePeerAction(ctx?.peerId, "workspace.read", "The other computer is not sharing");
     if (typeof params.path !== "string" || !params.path.trim()) {
       throw new PeerError("EINVAL", t("Missing file path"));
     }
@@ -1020,6 +1091,7 @@ const peerMethods = {
       // connect back / update the port saved for us.
       void this.notifyPeerEndpoints();
     }
+    this.network?.refreshLocalNode?.();
     this.emitState();
   },
 

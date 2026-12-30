@@ -4,7 +4,7 @@
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 >
-> 可插拔节点网络（传输/信任 Grant/能力调度）的原型扩展 API 见[可插拔节点网络（原型）](pluggable-network.md)。
+> 可插拔节点网络（传输/信任 Grant/能力调度）的扩展 API 见[可插拔节点网络](pluggable-network.md)。
 
 Beta10 的远程表单、会话操作及安卓平台声明见[跨设备会话能力](peer-capabilities.md)。
 
@@ -101,6 +101,7 @@ Beta10 的远程表单、会话操作及安卓平台声明见[跨设备会话能
   - `engines.acpRemote` 可选，支持常见比较符（`>=`、`>`、`<=`、`<`、`=`、`^`、`~`，空格表示同时满足）；
   - `platforms` 可选，字符串数组，取值 `desktop` 或 `android`；省略或为空表示仅桌面端，声明 `android` 后安卓端插件宿主和管理页面才会发现并允许安装该插件。安卓端只展示声明 `android` 且来自官方市场的插件，无法运行依赖桌面 CLI、SSH 或独立 Host 子进程的插件；
   - `main` 必须位于插件目录内部，入口必须存在；
+  - 传输类插件可选声明 `transportMain`（相对插件目录的入口文件）：该入口在独立的二进制 transport worker 中加载，用于注册 `ctx.transports` 传输提供者，不占用普通扩展宿主的事件循环和 JSON 行通道；详见[可插拔节点网络](pluggable-network.md)；
   - 同名 `id` 时先扫描到的插件优先，后面的重复项标记为无效。
 - 启用状态保存在 `<stateDir>/plugins.json`（0600 权限）。默认：用户插件停用，需用户显式启用；从插件市场新安装的插件会直接设为启用，更新时保留原来的启用状态。首次启用或用户在设置里点击"重新加载"时，会重启扩展宿主并重新扫描插件目录。
 

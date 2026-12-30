@@ -1,22 +1,26 @@
-// Core-side node network service for the pluggable remote-sharing prototype.
+// Core-side node network service for pluggable remote sharing.
 //
-// The core owns identity, trust/grants, session bindings and capability
-// authorization. Plugins provide transport topologies, placement decisions and
-// capability implementations through the extension host. Data-plane channels
-// are exposed to the core as Duplex streams; this prototype carries them over
-// the existing JSON-line plugin protocol using base64 frames.
+// The core owns identity, trust/grants, session bindings, channel routing and
+// capability authorization. Transport providers run in a dedicated binary
+// transport worker; placement and capability providers can still be supplied
+// by ordinary plugins. Legacy providers that register through the generic
+// plugin host remain supported.
 
 import { Duplex } from "node:stream";
 import { EventEmitter } from "node:events";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { TrustService } from "./trust.mjs";
+import { TransportWorker } from "./transport-worker.mjs";
 import { peerIdFromPublicKey } from "../peer/peer-protocol.mjs";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
 const NODE_ID_RE = /^p_[0-9a-f]{16}$/;
 const CAPABILITY_PART_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const RPC_DEFAULT_TIMEOUT_MS = 10_000;
+const BUILTIN_GATEWAY_PLUGIN_ID = "core.gateway-transport";
 
 function networkError(code, message) {
   const error = new Error(message);
@@ -74,29 +78,46 @@ function normalizeNode(raw, provider = {}) {
 }
 
 class RemoteChannel extends Duplex {
-  constructor(service, channelId, remoteNodeId, provider) {
+  constructor(service, channelId, remoteNodeId, provider, kind = "node-rpc") {
     super();
     this.service = service;
     this.channelId = channelId;
     this.remoteNodeId = remoteNodeId;
+    this.remoteAddress = remoteNodeId;
     this.provider = provider;
+    this.kind = kind;
     this.localClosed = false;
     this.remoteClosed = false;
+    this.timeoutMs = 0;
+    this.timer = null;
     this.on("error", () => {});
   }
 
   _read() {}
+
+  setTimeout(ms, callback) {
+    if (typeof callback === "function") this.once("timeout", callback);
+    this.timeoutMs = Number(ms) || 0;
+    this.armTimeout();
+    return this;
+  }
+
+  armTimeout() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (this.timeoutMs > 0 && !this.remoteClosed && !this.localClosed) {
+      this.timer = setTimeout(() => this.emit("timeout"), this.timeoutMs);
+      this.timer.unref?.();
+    }
+  }
 
   _write(chunk, encoding, done) {
     if (this.localClosed || this.remoteClosed) {
       done(new Error("Channel is closed"));
       return;
     }
-    this.service.sendStreamToHost({
-      event: "data",
-      channelId: this.channelId,
-      data: Buffer.from(chunk).toString("base64"),
-    });
+    this.service.sendChannelData(this, Buffer.from(chunk));
+    this.armTimeout?.();
     done();
   }
 
@@ -107,6 +128,8 @@ class RemoteChannel extends Duplex {
 
   _destroy(error, done) {
     this.closeLocal();
+    clearTimeout(this.timer);
+    this.timer = null;
     done(error);
   }
 
@@ -114,16 +137,21 @@ class RemoteChannel extends Duplex {
     if (this.localClosed || this.remoteClosed) return;
     this.localClosed = true;
     this.service.channels.delete(this.channelId);
-    this.service.sendStreamToHost({ event: "close", channelId: this.channelId });
+    this.service.sendChannelClose(this);
   }
 
   pushFromHost(buffer) {
-    if (!this.remoteClosed) this.push(buffer);
+    if (!this.remoteClosed) {
+      this.armTimeout?.();
+      this.push(buffer);
+    }
   }
 
   closeFromHost() {
     if (this.remoteClosed) return;
     this.remoteClosed = true;
+    clearTimeout(this.timer);
+    this.timer = null;
     this.service.channels.delete(this.channelId);
     this.push(null);
     this.destroy();
@@ -131,7 +159,16 @@ class RemoteChannel extends Duplex {
 }
 
 export class NetworkService extends EventEmitter {
-  constructor({ identity, stateDir, logger } = {}) {
+  constructor({
+    identity,
+    stateDir,
+    logger,
+    android = false,
+    transportHostScriptPath,
+    gatewayProviderPath,
+    getLocalNodeState,
+    locale,
+  } = {}) {
     super();
     if (!identity?.peerId || !identity?.identityPub || !identity?.identityPriv) {
       throw new Error("NetworkService requires a node identity");
@@ -139,6 +176,15 @@ export class NetworkService extends EventEmitter {
     this.identity = identity;
     this.stateDir = stateDir || null;
     this.log = typeof logger === "function" ? logger : () => {};
+    this.android = android === true;
+    this.transportHostScriptPath =
+      transportHostScriptPath || join(__dirname, "transport-host.mjs");
+    this.gatewayProviderPath =
+      gatewayProviderPath || join(dirname(this.transportHostScriptPath), "gateway-provider.mjs");
+    this.getLocalNodeState = typeof getLocalNodeState === "function" ? getLocalNodeState : null;
+    this.locale = locale || "zh-CN";
+    this.lastLocalNodeJson = "";
+    this.lastLocalNode = null;
     this.trust = new TrustService({
       identity,
       statePath: stateDir ? join(stateDir, "network-trust.json") : null,
@@ -149,8 +195,17 @@ export class NetworkService extends EventEmitter {
     this.unsubscribeStream = null;
     this.providers = new Map(); // pluginId/transportId -> descriptor/status
     this.providerNodes = new Map(); // pluginId/transportId -> NodeDescriptor[]
+    this.transportWorker = null;
+    this.workerTransports = [];
+    this.workerSignature = "";
+    this.gatewayConfig = null;
     this.localCapabilities = new Map(); // pluginId:capabilityId -> descriptor
     this.channels = new Map(); // channelId -> RemoteChannel
+    this.nextChannelId = 0;
+    this.channelHandlers = new Map();
+    this.channelHandlers.set("node-rpc", (channel, meta) =>
+      this._handleIncomingChannel(channel, meta.remoteNodeId),
+    );
     this.sessions = new Map();
     this.sessionsPath = stateDir ? join(stateDir, "network-sessions.json") : null;
     this.refreshChain = Promise.resolve();
@@ -235,22 +290,67 @@ export class NetworkService extends EventEmitter {
     return {
       nodeId: this.identity.peerId,
       publicKey: this.identity.identityPub,
-      name: this.identity.name || "ACP Remote",
-      platform: process.platform,
+      name: this.currentLocalNodeState().name,
+      platform: this.currentLocalNodeState().platform,
+    };
+  }
+
+  currentLocalNodeState() {
+    let state = null;
+    try {
+      state = this.getLocalNodeState ? this.getLocalNodeState() : null;
+    } catch (error) {
+      this.log("network local node state failed", error?.message || error);
+    }
+    return {
+      name:
+        (state && typeof state.name === "string" && state.name) ||
+        this.identity.name ||
+        "ACP Remote",
+      platform:
+        (state && typeof state.platform === "string" && state.platform) ||
+        process.platform ||
+        "unknown",
+      enabled: state && state.enabled !== undefined ? state.enabled !== false : true,
     };
   }
 
   localNodeDescriptor() {
+    const state = this.currentLocalNodeState();
+    this.lastLocalNode = state;
+    this.lastLocalNodeJson = JSON.stringify(state);
     return {
       id: this.identity.peerId,
-      name: this.identity.name || "ACP Remote",
-      platform: process.platform,
-      enabled: true,
+      name: state.name,
+      platform: state.platform,
+      enabled: state.enabled,
       publicKey: this.identity.identityPub,
       capabilities: [...this.localCapabilities.values()].map((capability) => ({ ...capability })),
       providerId: null,
       transportId: null,
       providerKey: null,
+    };
+  }
+
+  refreshLocalNode() {
+    const state = this.currentLocalNodeState();
+    const json = JSON.stringify(state);
+    if (json === this.lastLocalNodeJson) return this.localNodeDescriptor();
+    this.lastLocalNode = state;
+    this.lastLocalNodeJson = json;
+    const node = this.localNodeDescriptor();
+    if (this.transportWorker?.ready) this.transportWorker.sendLocalNode(node);
+    this.emitNodesChanged();
+    return node;
+  }
+
+  registerChannelHandler(kind, handler) {
+    if (typeof kind !== "string" || !kind || typeof handler !== "function") {
+      throw new Error("Channel handler requires a kind and a function");
+    }
+    this.channelHandlers.set(kind, handler);
+    return () => {
+      if (this.channelHandlers.get(kind) === handler) this.channelHandlers.delete(kind);
     };
   }
 
@@ -292,6 +392,102 @@ export class NetworkService extends EventEmitter {
     return run;
   }
 
+  async ensureTransportWorker() {
+    if (!this.pluginManager || this.closed) return null;
+    const transportPlugins =
+      typeof this.pluginManager.listTransportPlugins === "function"
+        ? this.pluginManager.listTransportPlugins().map((plugin) => ({
+            id: plugin.id,
+            name: plugin.name,
+            version: plugin.version,
+            dir: plugin.dir,
+            mainPath: plugin.transportMainPath,
+          }))
+        : [];
+    const needWorker = transportPlugins.length > 0 || Boolean(this.gatewayConfig?.address);
+    if (!needWorker) return this.transportWorker;
+    const builtins = [];
+    if (this.gatewayProviderPath && existsSync(this.gatewayProviderPath)) {
+      builtins.push({
+        id: BUILTIN_GATEWAY_PLUGIN_ID,
+        name: "Built-in remote gateway",
+        version: "1.0.0",
+        mainPath: this.gatewayProviderPath,
+      });
+    }
+    const signature = JSON.stringify({ plugins: transportPlugins, builtins });
+    if (this.transportWorker && this.workerSignature === signature) return this.transportWorker;
+    await this.closeTransportWorker();
+    const worker = new TransportWorker({
+      hostScriptPath: this.transportHostScriptPath,
+      android: this.android,
+      stateDir: this.stateDir,
+      locale: this.locale,
+      log: (...args) => this.log("transport", ...args),
+    });
+    worker.onCoreCall = (pluginId, method, params) =>
+      this.handlePluginCall(pluginId, method, params);
+    worker.onStream = (message) => {
+      try {
+        this.handleWorkerStream(message);
+      } catch (error) {
+        this.log("network worker stream message failed", error?.message || error);
+      }
+    };
+    worker.onChannelData = (channelId, buffer) => {
+      const channel = this.channels.get(channelId);
+      if (channel) channel.pushFromHost(buffer);
+    };
+    worker.on("exit", () => {
+      if (this.transportWorker !== worker) return;
+      this.transportWorker = null;
+      this.workerSignature = "";
+      this.workerTransports = [];
+      this.handleWorkerReset();
+      if (!this.closed) {
+        const timer = setTimeout(() => {
+          this.refreshPlugins().catch((error) =>
+            this.log("network worker restart failed", error?.message || error),
+          );
+        }, 300);
+        timer.unref?.();
+      }
+    });
+    this.transportWorker = worker;
+    this.workerSignature = signature;
+    try {
+      const result = await worker.start({ plugins: transportPlugins, builtins });
+      this.workerTransports = Array.isArray(result?.transports) ? result.transports : [];
+      for (const error of result?.errors || []) {
+        this.log("transport module failed", error?.id || "unknown", error?.error || "");
+      }
+    } catch (error) {
+      this.log("transport worker start failed", error?.message || error);
+      this.workerTransports = [];
+    }
+    return this.transportWorker === worker ? worker : null;
+  }
+
+  async closeTransportWorker() {
+    const worker = this.transportWorker;
+    this.transportWorker = null;
+    this.workerSignature = "";
+    this.workerTransports = [];
+    if (worker) worker.close();
+    for (const [key, provider] of [...this.providers]) {
+      if (provider.source === "worker") {
+        this.providers.delete(key);
+        this.providerNodes.delete(key);
+      }
+    }
+    for (const [channelId, channel] of [...this.channels]) {
+      if (channel.provider?.source === "worker") {
+        channel.closeFromHost();
+        this.channels.delete(channelId);
+      }
+    }
+  }
+
   async _refreshPlugins() {
     if (!this.pluginManager || this.closed) return;
     const active = this.activePlugins();
@@ -313,14 +509,32 @@ export class NetworkService extends EventEmitter {
       changed = true;
     }
 
-    // 2. Transport providers.
-    const rawTransports =
+    // 2. Transport providers from legacy plugin-host contributions and the
+    // dedicated binary transport worker.
+    await this.ensureTransportWorker();
+    const legacyTransports =
       typeof this.pluginManager.listTransports === "function"
         ? this.pluginManager.listTransports()
         : [];
+    const workerTransports = (this.transportWorker ? this.workerTransports : []).map((entry) => ({
+      ...entry,
+      source: "worker",
+      ...(entry.pluginId === BUILTIN_GATEWAY_PLUGIN_ID
+        ? { config: this.gatewayConfig || null }
+        : {}),
+    }));
     const desired = new Map();
-    for (const raw of rawTransports) {
+    for (const raw of legacyTransports) {
       if (!active.has(raw.pluginId)) continue;
+      const key = `${raw.pluginId}/${raw.id}`;
+      desired.set(key, { ...raw, source: raw.source || "legacy" });
+    }
+    for (const raw of workerTransports) {
+      if (raw.pluginId === BUILTIN_GATEWAY_PLUGIN_ID) {
+        if (!this.gatewayConfig?.address) continue;
+      } else if (!active.has(raw.pluginId)) {
+        continue;
+      }
       const key = `${raw.pluginId}/${raw.id}`;
       desired.set(key, raw);
     }
@@ -332,7 +546,11 @@ export class NetworkService extends EventEmitter {
     }
     for (const [key, raw] of desired) {
       const existing = this.providers.get(key);
-      if (existing && existing.status !== "stopped") continue;
+      if (existing && existing.status !== "stopped") {
+        if (existing.source === raw.source) continue;
+        await this.stopProvider(key, existing);
+        changed = true;
+      }
       await this.startProvider(key, raw);
       changed = true;
     }
@@ -348,31 +566,54 @@ export class NetworkService extends EventEmitter {
       transportId: raw.id,
       name: raw.name || raw.id,
       description: raw.description || "",
+      source: raw.source || "legacy",
+      config: raw.config || null,
       status: "starting",
+      online: false,
       error: null,
     };
     this.providers.set(key, provider);
     try {
-      await this.pluginManager.callPluginService(
-        provider.pluginId,
-        "transport.start",
-        { transportId: provider.id, node: this.localNodeDescriptor() },
-        20_000,
-      );
+      const startPayload = {
+        transportId: provider.id,
+        node: this.localNodeDescriptor(),
+        ...(provider.config ? { config: provider.config } : {}),
+      };
+      if (provider.source === "worker") {
+        await this.requireWorker().callHost(
+          provider.pluginId,
+          "transport.start",
+          startPayload,
+          20_000,
+        );
+      } else {
+        await this.pluginManager.callPluginService(
+          provider.pluginId,
+          "transport.start",
+          startPayload,
+          20_000,
+        );
+      }
       provider.status = "online";
       provider.error = null;
-      if (typeof this.pluginManager.callPluginService === "function") {
-        try {
-          const listed = await this.pluginManager.callPluginService(
-            provider.pluginId,
-            "transport.listNodes",
-            { transportId: provider.id },
-            10_000,
-          );
-          if (Array.isArray(listed)) this.setProviderNodes(key, listed);
-        } catch (error) {
-          this.log("transport listNodes failed", key, error?.message || error);
-        }
+      try {
+        const listed =
+          provider.source === "worker"
+            ? await this.requireWorker().callHost(
+                provider.pluginId,
+                "transport.listNodes",
+                { transportId: provider.id },
+                10_000,
+              )
+            : await this.pluginManager.callPluginService(
+                provider.pluginId,
+                "transport.listNodes",
+                { transportId: provider.id },
+                10_000,
+              );
+        if (Array.isArray(listed)) this.setProviderNodes(key, listed);
+      } catch (error) {
+        this.log("transport listNodes failed", key, error?.message || error);
       }
     } catch (error) {
       provider.status = "failed";
@@ -383,15 +624,33 @@ export class NetworkService extends EventEmitter {
     return provider;
   }
 
+  requireWorker() {
+    if (!this.transportWorker || !this.transportWorker.ready) {
+      throw new Error("Transport worker is not running");
+    }
+    return this.transportWorker;
+  }
+
   async stopProvider(key, provider) {
     try {
       if (provider.status === "online") {
-        await this.pluginManager.callPluginService(
-          provider.pluginId,
-          "transport.stop",
-          { transportId: provider.id },
-          10_000,
-        );
+        if (provider.source === "worker") {
+          if (this.transportWorker?.ready) {
+            await this.transportWorker.callHost(
+              provider.pluginId,
+              "transport.stop",
+              { transportId: provider.id },
+              10_000,
+            );
+          }
+        } else {
+          await this.pluginManager.callPluginService(
+            provider.pluginId,
+            "transport.stop",
+            { transportId: provider.id },
+            10_000,
+          );
+        }
       }
     } catch (error) {
       this.log("transport stop failed", key, error?.message || error);
@@ -448,6 +707,109 @@ export class NetworkService extends EventEmitter {
     this.pluginManager.writeStream({ ...message });
   }
 
+  sendChannelData(channel, chunk) {
+    const provider = channel.provider;
+    if (provider?.source === "worker") {
+      this.transportWorker?.writeData(channel.channelId, Buffer.from(chunk));
+      return;
+    }
+    this.sendStreamToHost({
+      event: "data",
+      channelId: channel.channelId,
+      data: Buffer.from(chunk).toString("base64"),
+    });
+  }
+
+  sendChannelClose(channel) {
+    const provider = channel.provider;
+    if (provider?.source === "worker") {
+      this.transportWorker?.sendStreamClose(channel.channelId);
+      return;
+    }
+    this.sendStreamToHost({ event: "close", channelId: channel.channelId });
+  }
+
+  dispatchIncomingChannel(message) {
+    const channelId = message.channelId;
+    if (
+      (typeof channelId !== "number" && typeof channelId !== "string") ||
+      !channelId
+    ) {
+      return;
+    }
+    const remoteNodeId = typeof message.remoteNodeId === "string" ? message.remoteNodeId : "";
+    if (!NODE_ID_RE.test(remoteNodeId) || this.channels.has(channelId)) return;
+    const key = `${message.pluginId}/${message.transportId}`;
+    const provider = this.providers.get(key) || null;
+    const kind =
+      typeof message.kind === "string" && message.kind ? message.kind : "node-rpc";
+    const channel = new RemoteChannel(this, channelId, remoteNodeId, provider, kind);
+    this.channels.set(channelId, channel);
+    const handler = this.channelHandlers.get(kind);
+    if (!handler) {
+      channel.closeFromHost();
+      return;
+    }
+    Promise.resolve()
+      .then(() => handler(channel, { remoteNodeId, kind }))
+      .catch((error) => {
+        this.log("incoming node channel failed", error?.message || error);
+        channel.closeFromHost();
+      });
+  }
+
+  handleWorkerStream(message) {
+    if (!message || typeof message !== "object") return;
+    switch (message.event) {
+      case "nodes": {
+        const key = `${message.pluginId}/${message.transportId}`;
+        if (!this.providers.has(key)) return;
+        this.setProviderNodes(key, message.nodes);
+        return;
+      }
+      case "status": {
+        const key = `${message.pluginId}/${message.transportId}`;
+        const provider = this.providers.get(key);
+        if (!provider) return;
+        const status = message.status && typeof message.status === "object" ? message.status : {};
+        provider.online = status.online === true;
+        provider.error = typeof status.error === "string" && status.error ? status.error : null;
+        this.emit("provider.status", { key, provider: { ...provider } });
+        return;
+      }
+      case "open":
+        this.dispatchIncomingChannel(message);
+        return;
+      case "close": {
+        const channel = this.channels.get(message.channelId);
+        if (channel) channel.closeFromHost();
+        return;
+      }
+      case "reset":
+      case "nodes.reset":
+        this.handleWorkerReset();
+        return;
+      default:
+        return;
+    }
+  }
+
+  handleWorkerReset() {
+    for (const [channelId, channel] of [...this.channels]) {
+      if (channel.provider?.source === "worker") {
+        channel.closeFromHost();
+        this.channels.delete(channelId);
+      }
+    }
+    for (const [key, provider] of [...this.providers]) {
+      if (provider.source === "worker") {
+        this.providers.delete(key);
+        this.providerNodes.delete(key);
+      }
+    }
+    this.emitNodesChanged();
+  }
+
   handleStreamMessage(message) {
     if (!message || typeof message !== "object") return;
     switch (message.event) {
@@ -458,17 +820,7 @@ export class NetworkService extends EventEmitter {
         return;
       }
       case "open": {
-        const channelId = typeof message.channelId === "string" ? message.channelId : "";
-        const remoteNodeId = typeof message.remoteNodeId === "string" ? message.remoteNodeId : "";
-        if (!channelId || !NODE_ID_RE.test(remoteNodeId) || this.channels.has(channelId)) return;
-        const key = `${message.pluginId}/${message.transportId}`;
-        const provider = this.providers.get(key) || null;
-        const channel = new RemoteChannel(this, channelId, remoteNodeId, provider);
-        this.channels.set(channelId, channel);
-        this._handleIncomingChannel(channel, remoteNodeId).catch((error) => {
-          this.log("incoming node channel failed", error?.message || error);
-          channel.closeFromHost();
-        });
+        this.dispatchIncomingChannel(message);
         return;
       }
       case "data": {
@@ -498,13 +850,68 @@ export class NetworkService extends EventEmitter {
     }
   }
 
+  gatewayProviderKey() {
+    return `${BUILTIN_GATEWAY_PLUGIN_ID}/gateway`;
+  }
+
+  builtinGatewayNodes() {
+    return this.providerNodes.get(this.gatewayProviderKey()) || [];
+  }
+
+  builtinGatewayStatus() {
+    const key = this.gatewayProviderKey();
+    const provider = this.providers.get(key) || null;
+    const nodes = this.builtinGatewayNodes().map((node) => ({
+      id: node.id,
+      name: node.name,
+      platform: node.platform,
+      enabled: node.enabled !== false,
+      ...(node.publicKey ? { publicKey: node.publicKey } : {}),
+      ...(node.capabilities?.length ? { capabilities: clone(node.capabilities) } : {}),
+    }));
+    return {
+      active: Boolean(this.gatewayConfig?.address),
+      online: provider?.online === true,
+      ...(this.gatewayConfig?.address ? { address: this.gatewayConfig.address } : {}),
+      nodes,
+      ...(provider?.error ? { error: provider.error } : {}),
+    };
+  }
+
+  async connectGateway({ address } = {}) {
+    if (typeof address !== "string" || !address) {
+      throw new Error("Missing gateway address");
+    }
+    const key = this.gatewayProviderKey();
+    const existing = this.providers.get(key);
+    if (existing) await this.stopProvider(key, existing);
+    this.gatewayConfig = { address };
+    await this.refreshPlugins();
+    return this.builtinGatewayStatus();
+  }
+
+  async disconnectGateway() {
+    const key = this.gatewayProviderKey();
+    this.gatewayConfig = null;
+    const provider = this.providers.get(key);
+    if (provider) {
+      await this.stopProvider(key, provider);
+      this.emitNodesChanged();
+    }
+    return { active: false, nodes: [] };
+  }
+
   async handlePluginCall(pluginId, method, params) {
     const input = isPlainObject(params) ? params : {};
     switch (method) {
       case "network.identity":
         return this.identityInfo();
       case "network.signTransportChallenge":
-        return this.trust.signTransportChallenge(input.providerId, input.challenge);
+        return this.trust.signTransportChallenge(
+          input.providerId,
+          input.challenge,
+          input.scheme,
+        );
       case "network.nodes":
         return { nodes: this.nodes() };
       case "network.localNode":
@@ -617,6 +1024,69 @@ export class NetworkService extends EventEmitter {
       principal: { nodeId },
       action,
       resource,
+    });
+  }
+
+  /**
+   * Map an existing paired-peer policy (share mode + approval delegation) into
+   * a short-lived signed Grant and evaluate it through the same TrustService
+   * path used by team/capability permissions. No persisted grant or user-visible
+   * permission UI is introduced in Beta10.
+   */
+  authorizePeerAction(peerId, action, policy = {}) {
+    if (typeof peerId !== "string" || !NODE_ID_RE.test(peerId)) {
+      return { ok: false, error: "Invalid peer node id" };
+    }
+    const shareMode =
+      policy.shareMode === "read" || policy.shareMode === "continue"
+        ? policy.shareMode
+        : "off";
+    const approve = policy.approve === "peer";
+    const actions = [];
+    if (shareMode === "read" || shareMode === "continue") {
+      actions.push(
+        "conversation.read",
+        "conversation.attach",
+        "conversation.detach",
+        "workspace.read",
+        "catalog.read",
+      );
+    }
+    if (shareMode === "continue") {
+      actions.push(
+        "conversation.write",
+        "conversation.create",
+        "session.prompt",
+        "session.cancel",
+        "session.setOption",
+      );
+    }
+    if (shareMode === "continue" && approve) {
+      actions.push("session.approve", "session.question");
+    }
+    if (!actions.length) return { ok: false, error: "The other computer is not sharing" };
+    let grant;
+    try {
+      grant = this.trust.issueGrant(
+        {
+          subject: peerId,
+          resource: `peer-share:${peerId}`,
+          actions,
+          constraints: {
+            source: "peer-settings",
+            readOnly: shareMode !== "continue",
+          },
+        },
+        { store: false },
+      );
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+    return this.trust.authorize({
+      principal: { nodeId: peerId },
+      action,
+      resource: `peer-share:${peerId}`,
+      grants: [grant],
     });
   }
 
@@ -829,22 +1299,38 @@ export class NetworkService extends EventEmitter {
     }
     const route = this.findRoute(targetNodeId);
     if (!route) throw networkError("EOFFLINE", `Target node is unreachable: ${targetNodeId}`);
-    const channelId = `ch_${randomBytes(12).toString("hex")}`;
-    const channel = new RemoteChannel(this, channelId, targetNodeId, route.provider);
+    const channelId = ++this.nextChannelId;
+    const kind =
+      options && typeof options.kind === "string" && options.kind ? options.kind : "node-rpc";
+    const channelOptions = {
+      ...(isPlainObject(options) ? clone(options) : {}),
+      kind,
+    };
+    const channel = new RemoteChannel(this, channelId, targetNodeId, route.provider, kind);
     this.channels.set(channelId, channel);
     channel.on("error", () => {});
     try {
-      await this.pluginManager.callPluginService(
-        route.provider.pluginId,
-        "transport.dial",
-        {
-          transportId: route.provider.id,
-          channelId,
-          remoteNodeId: targetNodeId,
-          options: isPlainObject(options) ? clone(options) : {},
-        },
-        15_000,
-      );
+      const dialPayload = {
+        transportId: route.provider.id,
+        channelId,
+        remoteNodeId: targetNodeId,
+        options: channelOptions,
+      };
+      if (route.provider.source === "worker") {
+        await this.requireWorker().callHost(
+          route.provider.pluginId,
+          "transport.dial",
+          dialPayload,
+          15_000,
+        );
+      } else {
+        await this.pluginManager.callPluginService(
+          route.provider.pluginId,
+          "transport.dial",
+          dialPayload,
+          15_000,
+        );
+      }
     } catch (error) {
       channel.closeFromHost();
       throw error;
@@ -852,11 +1338,18 @@ export class NetworkService extends EventEmitter {
     if (channel.remoteClosed) {
       throw networkError("ECONN", `Transport provider closed the channel to ${targetNodeId}`);
     }
+    // PeerClient/PeerConnection attach their socket listeners after awaiting
+    // dial(); emulate net.Socket's asynchronous connect event once they have.
+    setImmediate(() => {
+      if (!channel.destroyed && !channel.remoteClosed && !channel.localClosed) {
+        channel.emit("connect");
+      }
+    });
     return channel;
   }
 
   rpcCall(targetNodeId, message, timeoutMs = RPC_DEFAULT_TIMEOUT_MS) {
-    return this.openChannel(targetNodeId, { mode: "rpc" }).then(
+    return this.openChannel(targetNodeId, { kind: "node-rpc", mode: "rpc" }).then(
       (channel) =>
         new Promise((resolve, reject) => {
           const requestId = `r_${randomBytes(8).toString("hex")}`;
@@ -968,7 +1461,7 @@ export class NetworkService extends EventEmitter {
         ok: true,
         pong: true,
         nodeId: this.identity.peerId,
-        name: this.identity.name || "ACP Remote",
+        name: this.currentLocalNodeState().name,
         nonce: typeof message.nonce === "string" ? message.nonce : null,
       };
     }
@@ -1042,6 +1535,8 @@ export class NetworkService extends EventEmitter {
       })),
       sessions: [...this.sessions.keys()],
       channels: this.channels.size,
+      transportWorker: Boolean(this.transportWorker?.ready),
+      gateway: this.builtinGatewayStatus(),
     };
   }
 
@@ -1056,6 +1551,14 @@ export class NetworkService extends EventEmitter {
       }
     }
     this.channels.clear();
+    try {
+      this.transportWorker?.close();
+    } catch {
+      /* ignore */
+    }
+    this.transportWorker = null;
+    this.workerSignature = "";
+    this.workerTransports = [];
     this.providers.clear();
     this.providerNodes.clear();
   }
