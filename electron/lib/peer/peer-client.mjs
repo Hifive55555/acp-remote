@@ -78,9 +78,9 @@ export class PeerConnection extends EventEmitter {
     const peer = this.store.getPeer(this.peerId);
     if (!peer) throw new PeerError("ENOTRUSTED", t("This computer is not paired yet. Pair first."));
     const identity = this.store.identity;
+    const socket = await dial(this.store, this.address, this.port);
+    this.socket = socket;
     await new Promise((resolve, reject) => {
-      const socket = dial(this.store, this.address, this.port);
-      this.socket = socket;
       socket.setEncoding("utf8");
       socket.setNoDelay?.(true);
       const timer = setTimeout(() => {
@@ -433,7 +433,7 @@ export class PeerClient extends EventEmitter {
     const identity = this.store.identity;
     const eph = generateEphemeral();
     const pairingId = randomUUID();
-    const socket = dial(this.store, host, tcpPort);
+    const socket = await dial(this.store, host, tcpPort);
     socket.setEncoding("utf8");
     socket.setNoDelay?.(true);
     // Keep the socket alive for the full code entry period after the challenge.
@@ -867,8 +867,14 @@ function listenForRecord(challengeListen, dialedPort) {
   return { enabled: true, port: Number(dialedPort) || 0 };
 }
 
-function dial(store, host, port) {
+async function dial(store, host, port) {
   if (!host.endsWith(".acp.invalid")) return netConnect({ host, port });
   if (!store.gateway) throw new PeerError("EOFFLINE", "请先连接共享网关");
-  return store.gateway.dial(host.split(".")[0]);
+  try {
+    return await store.gateway.dial(host.split(".")[0]);
+  } catch (error) {
+    if (error instanceof PeerError) throw error;
+    const message = error?.message ? String(error.message) : "共享网关连接失败";
+    throw new PeerError(error?.code === "EOFFLINE" ? "EOFFLINE" : "ECONN", message);
+  }
 }

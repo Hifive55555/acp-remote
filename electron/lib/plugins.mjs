@@ -1060,6 +1060,23 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       errors.push(t("Entry file does not exist: {main}", { main }));
     }
   }
+  const transportMain =
+    typeof manifest.transportMain === "string" ? manifest.transportMain.trim() : "";
+  let transportMainPath = null;
+  if (transportMain) {
+    if (isAbsolute(transportMain)) {
+      errors.push(t("transportMain must be a path relative to the plugin directory"));
+    } else if (dir) {
+      transportMainPath = resolve(dir, transportMain);
+      if (!isInside(dir, transportMainPath)) {
+        errors.push(t("transportMain must be inside the plugin directory"));
+        transportMainPath = null;
+      } else if (!existsSync(transportMainPath)) {
+        errors.push(t("Transport entry file does not exist: {main}", { main: transportMain }));
+        transportMainPath = null;
+      }
+    }
+  }
   let engines = null;
   if (manifest.engines !== undefined) {
     if (!manifest.engines || typeof manifest.engines !== "object" || Array.isArray(manifest.engines)) {
@@ -1117,6 +1134,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       engines,
       main,
       mainPath,
+      ...(transportMain ? { transportMain, transportMainPath } : {}),
       permissions,
       category,
       ...(Array.isArray(manifest.platforms) ? { platforms: manifest.platforms } : {}),
@@ -1373,6 +1391,7 @@ export class PluginManager {
           if (manifest.id !== id) errors.push(t("Expected plugin ID {id}. Reopen the folder to change it.", { id }));
           try {
             assertLocalFile(pluginDir, manifest.mainPath);
+            if (manifest.transportMainPath) assertLocalFile(pluginDir, manifest.transportMainPath);
           } catch (error) {
             errors.push(error.message);
           }
@@ -1406,6 +1425,7 @@ export class PluginManager {
             manifest.apiVersion ??
             (raw && Number.isInteger(raw.apiVersion) ? raw.apiVersion : null),
           mainPath: manifest.mainPath || null,
+          transportMainPath: manifest.transportMainPath || null,
           permissions: manifest.permissions || [],
           category: manifest.category || null,
           tags: manifest.tags || [],
@@ -1906,6 +1926,18 @@ export class PluginManager {
       );
   }
 
+  listTransportPlugins() {
+    return this.plugins
+      .filter((plugin) => plugin.status === "active" && plugin.transportMainPath)
+      .map((plugin) => ({
+        id: plugin.id,
+        name: localizedField(plugin.locales, "name", this.locale, plugin.name),
+        version: plugin.version,
+        dir: plugin.dir,
+        transportMainPath: plugin.transportMainPath,
+      }));
+  }
+
   listCapabilities() {
     return this.plugins
       .filter((plugin) => plugin.status === "active")
@@ -2223,6 +2255,7 @@ export class PluginManager {
       const { manifest, errors } = validatePluginManifest(JSON.parse(raw), { dir, appVersion: this.appVersion });
       if (errors.length) throw new Error(errors.join("; "));
       assertLocalFile(dir, manifest.mainPath);
+      if (manifest.transportMainPath) assertLocalFile(dir, manifest.transportMainPath);
       const { id, name, version } = manifest;
       const target = join(this.userPluginsDir, id);
       const checkAvailable = () => {

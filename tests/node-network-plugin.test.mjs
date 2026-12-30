@@ -47,7 +47,7 @@ function seedStorage(stateDir, pluginId, values) {
   );
 }
 
-async function createNode(t, { name, enabledPlugins = ALL_PLUGINS, storage = {}, identity } = {}) {
+async function createNode(t, { name, enabledPlugins = ALL_PLUGINS, storage = {}, identity, android = false } = {}) {
   const nodeIdentity = identity || generateIdentity({ name });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-network-test-"));
   const enabled = {};
@@ -60,7 +60,7 @@ async function createNode(t, { name, enabledPlugins = ALL_PLUGINS, storage = {},
   }
   const logs = [];
   const log = (...args) => logs.push(args.map(String).join(" "));
-  const network = new NetworkService({ identity: nodeIdentity, stateDir, logger: log });
+  const network = new NetworkService({ identity: nodeIdentity, stateDir, logger: log, android });
   const manager = new PluginManager({
     stateDir,
     officialPluginsDir: PLUGINS_DIR,
@@ -106,6 +106,7 @@ test("scenario 1: simple bridge gateway discovers nodes and relays channels", { 
     name: "node-a",
     enabledPlugins: ["official.gateway-transport"],
     storage,
+    android: true,
   });
   const b = await createNode(t, {
     name: "node-b",
@@ -429,6 +430,33 @@ test("trust grants reject tampering, expiry and untrusted issuers", () => {
   assert.equal(trust.authorize({ principal: { nodeId: peer.peerId }, action: "session.read", resource: "session:s_1" }).ok, true);
   assert.equal(trust.authorize({ principal: { nodeId: peer.peerId }, action: "session.send", resource: "session:s_1" }).ok, false);
   assert.ok(readonly);
+});
+
+test("existing paired-peer share/approval policy is evaluated through signed grants", () => {
+  const owner = generateIdentity({ name: "owner" });
+  const peer = generateIdentity({ name: "peer" });
+  const network = new NetworkService({ identity: owner });
+  const peerId = peer.peerId;
+  assert.equal(
+    network.authorizePeerAction(peerId, "conversation.read", { shareMode: "off" }).ok,
+    false,
+  );
+  const readOnly = { shareMode: "read", approve: "peer" };
+  assert.equal(network.authorizePeerAction(peerId, "conversation.read", readOnly).ok, true);
+  assert.equal(network.authorizePeerAction(peerId, "workspace.read", readOnly).ok, true);
+  assert.equal(network.authorizePeerAction(peerId, "conversation.write", readOnly).ok, false);
+  assert.equal(network.authorizePeerAction(peerId, "session.approve", readOnly).ok, false);
+
+  const continueOwnerApproval = { shareMode: "continue", approve: "owner" };
+  assert.equal(network.authorizePeerAction(peerId, "conversation.write", continueOwnerApproval).ok, true);
+  assert.equal(network.authorizePeerAction(peerId, "conversation.create", continueOwnerApproval).ok, true);
+  assert.equal(network.authorizePeerAction(peerId, "session.approve", continueOwnerApproval).ok, false);
+
+  const continuePeerApproval = { shareMode: "continue", approve: "peer" };
+  assert.equal(network.authorizePeerAction(peerId, "session.approve", continuePeerApproval).ok, true);
+  assert.equal(network.authorizePeerAction(peerId, "session.question", continuePeerApproval).ok, true);
+  // Grants are generated from the current policy, not persisted across changes.
+  assert.equal(network.authorizePeerAction(peerId, "session.approve", continueOwnerApproval).ok, false);
 });
 
 test("network service is wired into the application Controller and plugin host", { timeout: 30_000 }, async (t) => {

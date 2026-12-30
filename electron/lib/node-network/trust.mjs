@@ -212,14 +212,26 @@ export class TrustService {
     };
   }
 
-  signTransportChallenge(providerId, challenge) {
+  signTransportChallenge(providerId, challenge, scheme = "network") {
     if (typeof providerId !== "string" || !PROVIDER_ID_RE.test(providerId)) {
       throw new Error("Invalid transport provider id");
     }
     if (typeof challenge !== "string" || challenge.length === 0 || challenge.length > 256) {
       throw new Error("Invalid transport challenge");
     }
-    const text = `${TRANSPORT_AUTH_PREFIX}:${providerId}:${challenge}`;
+    let text;
+    if (scheme === "gateway-v2") {
+      // Compatibility with the production remote gateway's existing
+      // challenge transcript (`acp-gateway/2:<challenge>`).
+      if (!/^[0-9a-f]{64}$/.test(challenge)) {
+        throw new Error("Invalid gateway challenge");
+      }
+      text = `acp-gateway/2:${challenge}`;
+    } else if (scheme === "network" || scheme === undefined || scheme === null) {
+      text = `${TRANSPORT_AUTH_PREFIX}:${providerId}:${challenge}`;
+    } else {
+      throw new Error("Unsupported transport auth scheme");
+    }
     return {
       text,
       signature: signText(this.identity.identityPriv, text),
