@@ -37,6 +37,15 @@ async function waitFor(check, { timeout = 10_000, interval = 25, label = "condit
   throw new Error(`Timed out waiting for ${label} (last=${detail})`);
 }
 
+// Windows holds the working directory open until both child processes exit.
+function waitForHosts(manager, network) {
+  return Promise.all([manager.child, network.transportWorker?.child].map((child) =>
+    child && child.exitCode === null && child.signalCode === null
+      ? new Promise((resolve) => child.once("close", resolve))
+      : Promise.resolve(),
+  ));
+}
+
 function seedStorage(stateDir, pluginId, values) {
   const dir = join(stateDir, "plugin-data");
   mkdirSync(dir, { recursive: true });
@@ -68,22 +77,19 @@ async function createNode(t, { name, enabledPlugins = ALL_PLUGINS, storage = {},
     log: (level, pluginId, message) => logs.push(`${level}:${pluginId || ""}:${message}`),
   });
   network.attachPluginManager(manager);
+  t.after(async () => {
+    const exited = waitForHosts(manager, network);
+    try {
+      network.close();
+    } finally {
+      manager.dispose();
+    }
+    await exited;
+    rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   manager.load();
   await manager.waitReady();
   await network.refreshPlugins();
-  t.after(async () => {
-    try {
-      network.close();
-    } catch {
-      /* ignore */
-    }
-    try {
-      manager.dispose();
-    } catch {
-      /* ignore */
-    }
-    rmSync(stateDir, { recursive: true, force: true });
-  });
   return { identity: nodeIdentity, stateDir, network, manager, logs };
 }
 
@@ -475,13 +481,11 @@ test("network service is wired into the application Controller and plugin host",
     officialPluginsDir: PLUGINS_DIR,
     appVersion: "0.1.0-beta.8",
   });
-  t.after(() => {
-    try {
-      controller.dispose();
-    } catch {
-      /* ignore */
-    }
-    rmSync(stateDir, { recursive: true, force: true });
+  t.after(async () => {
+    const exited = waitForHosts(controller.pluginManager, controller.network);
+    controller.dispose();
+    await exited;
+    rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   controller.load();
   await controller.pluginManager.waitReady();
