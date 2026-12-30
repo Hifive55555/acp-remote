@@ -320,7 +320,7 @@ export default async function activate(ctx) {
 | `adapter` | 否 | `{ entry: string, files?: string[] }`；文件路径相对插件目录，见 §4.9.2。 |
 | `secrets` | 否 | `{ ENV_NAME: secretKey }`，把环境变量名映射到该插件自己的密钥 key（`ctx.secrets`）；Host 只保存映射，不保存密钥值，见 §4.9.3。 |
 | `pluginConnectionId` | 否 | 插件自定义的连接/作用域 id（≤200 字符，不含控制字符），随描述符同步到 Host。用该 Harness 新建会话时，核心自动把对话标记为 `pluginId` + `pluginConnectionId`，并设置 `pluginWorkspacePinned: true`（用户在「新对话」中选择的工作区和标题不会被插件同步覆盖）；侧栏插件连接范围据此筛选会话。 |
-| `setup` | 否 | 安装引导与设置页元数据，**只留在客户端**，不随 `harness.sync` 发送。`{ docs?, envHint?, install?: [{ id, label, description?, required?, command?, windowsCommand?, packages? }] }`；详见 §4.12.1。旧版核心会忽略该字段。 |
+| `setup` | 否 | 安装引导与设置页元数据，**只留在客户端**，不随 `harness.sync` 发送。`{ docs?, envHint?, install?: [{ id, label, description?, required?, minVersion?, command?, windowsCommand?, packages? }] }`；详见 §4.12.1。旧版核心会忽略该字段。 |
 
 - 未知字段被忽略；所有已启用插件合计最多贡献 **32** 个 Harness。
 - 校验分两层：
@@ -457,6 +457,7 @@ setup: {
       label: "Codex ACP 适配器（codex-acp）", // 必填，≤120 字符
       description: "通过 npm 安装……", // 可选，≤500 字符
       required: true, // 可选，默认 true
+      minVersion: "2.17.0", // 可选，要求的 Harness/ACP 适配器最低版本（精确 semver）
       command: "curl -fsSL https://example.com/install.sh | bash", // 可选，POSIX 手动命令
       windowsCommand: "irm https://example.com/install.ps1 | iex", // 可选，Windows 手动命令
       packages: ["@agentclientprotocol/codex-acp"], // 可选，1..8 个 npm 包 spec；非空时提供一键安装
@@ -465,7 +466,7 @@ setup: {
 }
 ```
 
-- 限制：`install` 最多 4 个组件；每个组件最多 8 个 npm 包；`packages` 只接受 `pkg`、`@scope/pkg`、`pkg@version` / `@tag` 形式（版本可含常见 semver 范围字符 `^ ~ < > = *`；拒绝空格、shell 元字符、路径、URL、`--` 开头参数）；`docs` 必须是 http(s) URL。违规的 `setup` 会让整个 Harness 贡献被拒绝并记入 `harnessErrors`。客户端与 Host 的包 spec 规则保持一致。
+- 限制：`install` 最多 4 个组件；每个组件最多 8 个 npm 包；`minVersion` 可选，必须是 `x.y.z`（可带预发布/构建后缀）形式的语义化版本；`packages` 只接受 `pkg`、`@scope/pkg`、`pkg@version` / `@tag` 形式（版本可含常见 semver 范围字符 `^ ~ < > = *`；拒绝空格、shell 元字符、路径、URL、`--` 开头参数）；`docs` 必须是 http(s) URL。违规的 `setup` 会让整个 Harness 贡献被拒绝并记入 `harnessErrors`。客户端与 Host 的包 spec 规则保持一致。
 - 组件可以同时有 `packages` 与 `command`：`packages` 用于一键安装，`command` / `windowsCommand` 会作为手动安装指引展示。没有 `packages` 时仅展示手动命令与文档。
 - 未提供 `setup` 的命令型 Harness 仍会得到核心注入的「Harness 设置」页：可查看检测状态、填写自定义命令路径/参数/环境变量，但没有一键安装按钮。未提供 `setup` 的适配器型 Harness 不注入该页（仍由插件自己的设置处理）。
 - 声明了 `setup` 的适配器型 Harness 会得到「Harness 设置」页：适配器始终可由 Host Node 启动，但若其 `setup.install` 声明了 npm 包而 `--version` 探测为空，则按 CLI 未就绪处理，显示缺失提示与一键安装按钮，并纳入本机 Host 自动安装计划；表单不提供命令路径覆盖，仅保留附加参数与环境变量。
@@ -495,6 +496,7 @@ setup: {
 - 安装目标为 `<Host 用户主目录>/.acp-remote/harness-tools/<pluginId>/<harnessId>/`；Host 执行 `npm install --prefix <dir> --no-audit --no-fund --loglevel=error <packages...>`，不经过 shell，包名在控制器与 Host 两侧校验。安装成功后刷新托管 PATH 并清空 Harness 发现缓存；随后控制器调用 `harness.list` 重新探测。
 - Host 启动时、`harness.install` 成功后以及 `harness.list` 刷新时，会把**当前 `plugin-harnesses.json` 中仍存在的 Harness** 对应的托管 `node_modules/.bin` 前插到 Host 的 `PATH`；Harness 进程继承该 `PATH`，因此新命令可直接启动与探测版本。托管的 `.bin` 优先级高于系统 PATH 中同名命令。插件停用/卸载后，对应目录不再前插到 `PATH`，但磁盘文件保留（可手动删除 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/` 清理）；重新启用且 Harness 重新同步后会再次生效。
 - 一键安装会执行 npm 包安装脚本并运行第三方代码；普通手动安装/启用插件不会触发任何安装，但首次连接本机 Host 时，自动检测命中的官方 Harness 插件会自动安装，并对其 `setup.install` 中必装且带 `packages` 的组件调用 `harness.install`（失败后同一插件版本在 24 小时内不重复自动尝试，见 §4.11）。配置可信的插件市场来源仍然重要。首次安装失败时 Host 会删除本次新建的托管目录；已有安装的更新失败时保留原目录（npm 可能已部分更新），错误信息包含 npm 输出尾部（去 ANSI、截断）。再次安装会复用同一目录。
+- 插件从市场升级时，控制器会在完成 `harness.sync` 后检查每个在线且支持 `harness.install` 的 Host 上该插件贡献的 Harness 版本：若组件 `minVersion` 或带版本的 `packages` 要求未满足、命令/版本缺失，或 `packages` 未固定版本（插件升级可能依赖更新的 ACP 适配器），会通过 `harness.install` 自动刷新托管目录并重新探测版本；已满足版本要求的组件不会重复安装，用户填写了自定义命令覆盖的 Harness 会跳过，失败会记录到插件日志。首次连接本机 Host 的自动引导同样会检查 `minVersion` 与带版本包的要求。远程 Host 仍只有用户显式点击一键安装，或在插件升级时随上述自动刷新更新。
 - npm 子进程使用最小化环境：`~/.acp-remote/env` 中只有基础/代理/CA/`npm_config_*` 等允许项会转发，密钥类变量不会传入；错误尾部会按 env 文件值和密钥变量值脱敏后再截断。包内安装脚本仍可读取被允许转发的基础环境与 Host 的 `~/.npmrc`，因此一键安装仍只应针对信任的官方包。
 - Cursor、Kiro 等没有官方 npm 包的 Harness 只提供文档与手动安装指引；用户也可以手动安装任意 CLI，然后在设置页填写完整命令路径（例如 `~/.local/bin/agent`），无需放进托管目录。托管目录由 ACP Remote 管理，卸载/清理时可直接删除对应子目录。
 - 安装只提供 CLI/ACP 适配器，不代替登录、订阅授权或 API Key 配置：各 Harness 仍按自身方式认证（ACP 认证流程、Host 终端登录，或 Host 的 `~/.acp-remote/env` / 设置页非密钥环境变量）。需要密钥的 Harness 不要把 API Key 填进启动设置或 `envHint`；本版仍没有统一凭据管理（§7）。

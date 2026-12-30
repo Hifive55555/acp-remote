@@ -79,6 +79,10 @@ export default {
     "setup.install[{index}].description 不能超过 {max} 个字符",
   "setup.install[{index}].required must be a boolean":
     "setup.install[{index}].required 必须是布尔值",
+  "setup.install[{index}].minVersion must be a string":
+    "setup.install[{index}].minVersion 必须是字符串",
+  "setup.install[{index}].minVersion must be a valid semantic version":
+    "setup.install[{index}].minVersion 必须是有效的语义化版本",
   "setup.install[{index}].{field} must be a string":
     "setup.install[{index}].{field} 必须是字符串",
   "setup.install[{index}].{field} cannot exceed {max} characters":
