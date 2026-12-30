@@ -272,6 +272,7 @@ export function ConversationView({
   previewShortcut,
   onOpenAttachment,
   hasOlderMessages = false,
+  onForkTurn,
   onLoadOlder,
 }: {
   conversation: Conversation | SharedConversation;
