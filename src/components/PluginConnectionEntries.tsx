@@ -100,10 +100,28 @@ export function PluginConnectionEntries({
 
   useEffect(() => {
     if (!scope) return;
-    if (!entries.some((entry) => entry.plugin.id === scope.pluginId && entry.connection.id === scope.connectionId)) {
+    const entry = entries.find(
+      (item) => item.plugin.id === scope.pluginId && item.connection.id === scope.connectionId,
+    );
+    if (!entry) {
       onSelectScope(null);
+      return;
     }
-  }, [entries, scope, onSelectScope]);
+    const view = views[keyOf(scope.pluginId, scope.connectionId)]?.view;
+    const selected = view?.items?.find((item) => item.id === scope.itemId);
+    const active = view?.items?.find((item) => item.active);
+    // Settings-page saves and deletes can change the plugin's active item
+    // without producing a connection-bar click. Follow that active item so
+    // the workspace list cannot remain scoped to the previous Key.
+    if ((!selected || selected.active !== true) && active) {
+      onSelectScope({
+        pluginId: scope.pluginId,
+        connectionId: scope.connectionId,
+        itemId: active.id,
+        label: active.label,
+      });
+    }
+  }, [entries, scope, views, onSelectScope]);
 
   const selectItem = async (
     entry: Entry,
