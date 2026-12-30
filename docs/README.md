@@ -15,6 +15,7 @@
 - [快捷键与自定义管理](shortcuts.md)
 - [在附近电脑之间共享会话](peer-collaboration.md)
 - [跨设备会话能力、安卓插件与 Beta10 验收](peer-capabilities.md)
+- [Android 语音输入调研与方案](android-voice-input.md)
 - [SmartRouter 项目与隔离设置](smartrouter.md)
 
 ## 技术参考

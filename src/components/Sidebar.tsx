@@ -16,7 +16,9 @@ import {
   Search,
   Server,
   Settings,
+  Smartphone,
   Sun,
+  Tablet,
   Trash2,
   Unplug,
   Wifi,
@@ -77,6 +79,15 @@ function peerStatusText(peer: PeerInfo): string {
   if (peer.outgoing.syncing) return t("Syncing…");
   if (peer.outgoing.paused) return t("Disconnected · Auto-reconnect paused");
   return t("Not connected");
+}
+
+function PeerDeviceIcon({ platform }: { platform: string }) {
+  const value = String(platform || "").toLowerCase();
+  if (value === "android" || value === "ios" || value === "iphone" || value === "phone") {
+    return <Smartphone size={15} />;
+  }
+  if (value === "ipad" || value === "tablet") return <Tablet size={15} />;
+  return <Monitor size={15} />;
 }
 
 type MenuKind = "server" | "peer";
@@ -902,13 +913,13 @@ export function Sidebar({
                     type="button"
                     className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
                     data-tone={connectionTone(peer.id)}
-                    data-tooltip={`${peer.name} · ${statusText}`}
-                    aria-label={`${peer.name} · ${statusText}`}
+                    data-tooltip={`${peer.name} · ${statusText} · ID ${peer.deviceId || peer.id}`}
+                    aria-label={`${peer.name} · ${statusText} · ID ${peer.deviceId || peer.id}`}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
                     onClick={(event) => actions.toggleMenu("peer", peer.id, event.currentTarget)}
                   >
-                    <Monitor size={15} />
+                    <PeerDeviceIcon platform={peer.platform} />
                     <span className={`conn-status-dot ${peer.online ? "online" : "offline"}`} />
                   </button>
                   {menuOpen ? (

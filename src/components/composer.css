@@ -74,6 +74,22 @@
 .composer-hint[role="alert"] {
   color: var(--destructive);
 }
+.composer-speech-hint {
+  gap: 8px;
+}
+.composer-speech-hint > span {
+  flex: 1;
+  min-width: 0;
+}
+.composer-speech-cancel {
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+.composer-mic-btn.recording {
+  color: var(--destructive);
+  background: color-mix(in oklab, var(--destructive) 12%, transparent);
+}
 .composer-files {
   flex-wrap: wrap;
 }

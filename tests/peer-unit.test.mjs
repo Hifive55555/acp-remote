@@ -456,3 +456,30 @@ test("peer store: addPeer and updatePeer normalize listen and drop role", () => 
   assert.equal(reloaded.getPeer("p_duplex").approve, "peer");
   assert.deepEqual(reloaded.getPeer("p_plain").listen, { enabled: false, port: 0 });
 });
+
+test("peer store: identity IDs are stable and duplicate peer records collapse", () => {
+  const dir = mkdtempSync(join(tmpdir(), "acp-peer-store-identity-"));
+  const identity = generateIdentity({ name: "Stable device" });
+  writeFileSync(
+    join(dir, "peer-identity.json"),
+    JSON.stringify({ ...identity, peerId: "p_inconsistent" }),
+    "utf8",
+  );
+  writeFileSync(
+    join(dir, "peers.json"),
+    JSON.stringify({
+      version: 1,
+      peers: [
+        { id: "p_duplicate", name: "old", address: "192.0.2.1" },
+        { id: "p_duplicate", name: "new", address: "192.0.2.2" },
+      ],
+    }),
+    "utf8",
+  );
+  const store = new PeerStore({ stateDir: dir }).load();
+  assert.equal(store.identity.peerId, peerIdFromPublicKey(store.identity.identityPub));
+  assert.notEqual(store.identity.peerId, "p_inconsistent");
+  assert.equal(store.peers.length, 1);
+  assert.equal(store.peers[0].name, "new");
+  assert.equal(store.peers[0].address, "192.0.2.2");
+});

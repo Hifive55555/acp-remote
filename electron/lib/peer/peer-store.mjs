@@ -10,7 +10,13 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { PEER_DEFAULT_PORT, PEER_DISCOVERY_PORT, generateIdentity, normalizeListen } from "./peer-protocol.mjs";
+import {
+  PEER_DEFAULT_PORT,
+  PEER_DISCOVERY_PORT,
+  generateIdentity,
+  normalizeListen,
+  peerIdFromPublicKey,
+} from "./peer-protocol.mjs";
 
 const DEFAULT_SETTINGS = () => ({
   enabled: false,
@@ -67,11 +73,24 @@ export class PeerStore {
       this.identity = null;
       identityCorrupt = true;
     }
-    if (this.identity && (typeof this.identity !== "object" || !this.identity.peerId || !this.identity.identityPriv)) {
+    if (
+      this.identity &&
+      (typeof this.identity !== "object" ||
+        !this.identity.peerId ||
+        !this.identity.identityPub ||
+        !this.identity.identityPriv ||
+        peerIdFromPublicKey(this.identity.identityPub) !== this.identity.peerId)
+    ) {
       identityCorrupt = true;
       this.identity = null;
     }
-    if (!this.identity || !this.identity.peerId || !this.identity.identityPriv) {
+    if (
+      !this.identity ||
+      !this.identity.peerId ||
+      !this.identity.identityPub ||
+      !this.identity.identityPriv ||
+      peerIdFromPublicKey(this.identity.identityPub) !== this.identity.peerId
+    ) {
       if (identityCorrupt) this.backupCorrupt(this.identityPath);
       this.identity = generateIdentity({ name: hostname() || "ACP Remote" });
       this.writeFile(this.identityPath, this.identity);
@@ -81,7 +100,7 @@ export class PeerStore {
       if (existsSync(this.storePath)) {
         const parsed = JSON.parse(readFileSync(this.storePath, "utf8"));
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("peer store is not an object");
-        this.peers = Array.isArray(parsed.peers) ? parsed.peers.map(migratePeer) : [];
+        this.peers = Array.isArray(parsed.peers) ? dedupePeers(parsed.peers.map(migratePeer)) : [];
         this.settings = { ...DEFAULT_SETTINGS(), ...(parsed.settings || {}) };
       }
     } catch (error) {
@@ -208,4 +227,16 @@ function migratePeer(record) {
     next.listen = normalizeListen(next.listen) || { enabled: false, port: 0 };
   }
   return next;
+}
+
+/** Collapse duplicate records by stable device ID after a state migration. */
+function dedupePeers(records) {
+  const byId = new Map();
+  for (const record of records) {
+    if (!record || typeof record !== "object" || typeof record.id !== "string" || !record.id) continue;
+    const existing = byId.get(record.id);
+    if (existing) Object.assign(existing, record);
+    else byId.set(record.id, { ...record });
+  }
+  return [...byId.values()];
 }

@@ -170,7 +170,9 @@ export type AcpRemoteBridge = {
   // Peer / LAN collaboration -------------------------------------------------
   peerGateway?(options?: {address:string}|null): Promise<{active:boolean;online?:boolean;address?:string;nodes:{id:string;name:string;enabled:boolean;platform:string}[];error?:string}>;
   scanPeers(): Promise<ActionResult>;
-  beginPeerPair(input: { address: string; port: number }): Promise<ActionResult & { pairingId?: string; peerName?: string }>;
+  beginPeerPair(input: { address: string; port: number }): Promise<
+    ActionResult & { pairingId?: string; peerId?: string; deviceId?: string; peerName?: string }
+  >;
   confirmPeerPair(input: {
     pairingId: string;
     code: string;

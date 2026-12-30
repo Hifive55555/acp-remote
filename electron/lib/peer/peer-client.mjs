@@ -697,6 +697,8 @@ export class PeerClient extends EventEmitter {
       .map((s) => ({
         pairingId: s.pairingId,
         direction: "outgoing",
+        peerId: peerIdFromPublicKey(s.challenge.identityPub),
+        deviceId: peerIdFromPublicKey(s.challenge.identityPub),
         peerName: s.challenge.name || t("Unknown computer"),
         address: s.address,
         port: s.port,

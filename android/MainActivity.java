@@ -1,21 +1,32 @@
 package cn.hi55555.acpremote;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.view.*;
 import android.webkit.*;
 import android.widget.*;
+import org.json.JSONException;
+import org.json.JSONObject;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.zip.*;
 
 // One embedded controller per Android process, shared across Activity restarts.
@@ -26,7 +37,19 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private WebView view;
     private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final int SPEECH_PERMISSION_REQUEST = 1002;
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 1003;
     private ValueCallback<Uri[]> filePathCallback;
+    private SpeechRecognizer speechRecognizer;
+    private int speechGeneration;
+    private String speechLanguage = "";
+    private volatile boolean speechActive;
+    private boolean speechPermissionPending;
+    private boolean speechUsingOnDevice;
+    private boolean speechRetriedSystem;
+    private String pendingNotificationTitle;
+    private String pendingNotificationMessage;
+    private int pendingNotificationCount;
     private void applyBarColor(int color) {
         if (isDestroyed()) return;
         root.setBackgroundColor(color);
@@ -64,6 +87,8 @@ public final class MainActivity extends Activity {
     }
 
     private final class WebActions {
+        private static final String NOTIFICATION_CHANNEL = "session-status";
+
         @JavascriptInterface public String installUpdate() {
             return UpdateProvider.install(MainActivity.this);
         }
@@ -94,6 +119,319 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void setColor(int rgb) {
             runOnUiThread(() -> applyBarColor(0xff000000 | rgb));
         }
+
+        @JavascriptInterface public void notify(String title, String message, int count) {
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                String cleanTitle = title == null || title.isEmpty() ? "ACP Remote" : title;
+                String cleanMessage = message == null ? "" : message;
+                Toast.makeText(MainActivity.this, cleanMessage, Toast.LENGTH_LONG).show();
+                if (Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    pendingNotificationTitle = cleanTitle;
+                    pendingNotificationMessage = cleanMessage;
+                    pendingNotificationCount = count;
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
+                    return;
+                }
+                postNotification(cleanTitle, cleanMessage, count);
+            });
+        }
+
+        @JavascriptInterface public void clearNotifications() {
+            runOnUiThread(() -> {
+                NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (manager != null) manager.cancel(1001);
+            });
+        }
+    }
+
+    private void postNotification(String title, String message, int count) {
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(
+                    WebActions.NOTIFICATION_CHANNEL, "会话状态", NotificationManager.IMPORTANCE_DEFAULT);
+            manager.createNotificationChannel(channel);
+        }
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(MainActivity.this, WebActions.NOTIFICATION_CHANNEL)
+                : new Notification.Builder(MainActivity.this);
+        builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setAutoCancel(true)
+                .setNumber(Math.max(0, count))
+                .setShowWhen(true);
+        manager.notify(1001, builder.build());
+    }
+
+    private final class SpeechBridge {
+        @JavascriptInterface public boolean available() {
+            try {
+                return SpeechRecognizer.isRecognitionAvailable(MainActivity.this);
+            } catch (Throwable error) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface public void start(String language) {
+            runOnUiThread(() -> startSpeechInput(language));
+        }
+
+        @JavascriptInterface public void stop() {
+            runOnUiThread(MainActivity.this::stopSpeechInput);
+        }
+
+        @JavascriptInterface public void cancel() {
+            runOnUiThread(() -> cancelSpeechInput(true));
+        }
+    }
+
+    private static String normalizeSpeechLanguage(String language) {
+        if (language == null) return "";
+        String value = language.trim();
+        if (value.length() > 32 || !value.matches("[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*")) return "";
+        return value.replace('_', '-');
+    }
+
+    private static String firstSpeechText(Bundle results) {
+        if (results == null) return "";
+        ArrayList<String> texts = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        if (texts == null) return "";
+        for (String text : texts) {
+            if (text != null && !text.trim().isEmpty()) return text;
+        }
+        return "";
+    }
+
+    private static String speechErrorCode(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_AUDIO: return "audio";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "permission";
+            case SpeechRecognizer.ERROR_NETWORK: return "network";
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: return "network_timeout";
+            case SpeechRecognizer.ERROR_NO_MATCH: return "no_match";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "busy";
+            case SpeechRecognizer.ERROR_SERVER: return "server";
+            case SpeechRecognizer.ERROR_SERVER_DISCONNECTED: return "network";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "speech_timeout";
+            case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED: return "language_not_supported";
+            case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE: return "language_unavailable";
+            case SpeechRecognizer.ERROR_TOO_MANY_REQUESTS: return "too_many_requests";
+            case SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT: return "unavailable";
+            case SpeechRecognizer.ERROR_CLIENT: return "client";
+            default: return "unknown";
+        }
+    }
+
+    private static boolean shouldRetryWithSystemRecognizer(int error) {
+        return error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                || error == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT;
+    }
+
+    private void emitSpeechEvent(JSONObject event) {
+        final String payload = event.toString();
+        runOnUiThread(() -> {
+            if (stopped || view == null) return;
+            try {
+                view.evaluateJavascript(
+                        "window.acpSpeechEvent && window.acpSpeechEvent(" + payload + ")", null);
+            } catch (RuntimeException ignored) {
+                /* the WebView went away mid-callback */
+            }
+        });
+    }
+
+    private void emitSpeechType(String type) {
+        try {
+            emitSpeechEvent(new JSONObject().put("type", type));
+        } catch (JSONException ignored) {
+            /* static strings cannot fail */
+        }
+    }
+
+    private void emitSpeechError(String code) {
+        try {
+            emitSpeechEvent(new JSONObject().put("type", "error").put("code", code));
+        } catch (JSONException ignored) {
+            /* static strings cannot fail */
+        }
+    }
+
+    private void destroySpeechRecognizer(boolean cancel) {
+        SpeechRecognizer recognizer = speechRecognizer;
+        speechRecognizer = null;
+        if (recognizer == null) return;
+        try {
+            if (cancel) recognizer.cancel();
+        } catch (RuntimeException ignored) {
+            /* already stopped */
+        }
+        try {
+            recognizer.destroy();
+        } catch (RuntimeException ignored) {
+            /* already destroyed */
+        }
+    }
+
+    private void finishSpeechInput() {
+        speechGeneration++;
+        speechActive = false;
+        destroySpeechRecognizer(false);
+    }
+
+    private void startSpeechInput(String language) {
+        if (speechPermissionPending) return;
+        String clean = normalizeSpeechLanguage(language);
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            speechLanguage = clean;
+            speechPermissionPending = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, SPEECH_PERMISSION_REQUEST);
+            return;
+        }
+        speechLanguage = clean;
+        speechRetriedSystem = false;
+        beginSpeechRecognition();
+    }
+
+    private void beginSpeechRecognition() {
+        if (speechRecognizer != null) {
+            speechGeneration++;
+            speechActive = false;
+            destroySpeechRecognizer(true);
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            speechActive = false;
+            emitSpeechError("unavailable");
+            return;
+        }
+        boolean useOnDevice = Build.VERSION.SDK_INT >= 33
+                && !speechRetriedSystem
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+        SpeechRecognizer recognizer = null;
+        try {
+            recognizer = useOnDevice
+                    ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                    : SpeechRecognizer.createSpeechRecognizer(this);
+        } catch (Throwable error) {
+            if (useOnDevice) {
+                useOnDevice = false;
+                try {
+                    recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                } catch (Throwable ignored) {
+                    recognizer = null;
+                }
+            }
+        }
+        if (recognizer == null) {
+            speechActive = false;
+            emitSpeechError("unavailable");
+            return;
+        }
+        speechUsingOnDevice = useOnDevice;
+        speechRecognizer = recognizer;
+        final int generation = ++speechGeneration;
+        speechActive = true;
+        recognizer.setRecognitionListener(new RecognitionListener() {
+            private boolean current() {
+                return generation == speechGeneration && !stopped;
+            }
+
+            @Override public void onReadyForSpeech(Bundle params) {
+                if (!current()) return;
+                emitSpeechType("listening");
+            }
+
+            @Override public void onBeginningOfSpeech() {}
+
+            @Override public void onRmsChanged(float rmsdB) {}
+
+            @Override public void onBufferReceived(byte[] buffer) {}
+
+            @Override public void onEndOfSpeech() {
+                if (!current()) return;
+                emitSpeechType("transcribing");
+            }
+
+            @Override public void onError(int error) {
+                if (!current()) return;
+                if (speechUsingOnDevice && !speechRetriedSystem && shouldRetryWithSystemRecognizer(error)) {
+                    speechRetriedSystem = true;
+                    finishSpeechInput();
+                    beginSpeechRecognition();
+                    return;
+                }
+                String code = speechErrorCode(error);
+                finishSpeechInput();
+                emitSpeechError(code);
+            }
+
+            @Override public void onResults(Bundle results) {
+                if (!current()) return;
+                String text = firstSpeechText(results);
+                finishSpeechInput();
+                if (text.isEmpty()) {
+                    emitSpeechError("no_match");
+                    return;
+                }
+                try {
+                    emitSpeechEvent(new JSONObject().put("type", "result").put("text", text));
+                } catch (JSONException ignored) {
+                    emitSpeechError("unknown");
+                }
+            }
+
+            @Override public void onPartialResults(Bundle partialResults) {
+                if (!current()) return;
+                String text = firstSpeechText(partialResults);
+                if (text.isEmpty()) return;
+                try {
+                    emitSpeechEvent(new JSONObject().put("type", "partial").put("text", text));
+                } catch (JSONException ignored) {
+                    /* partial results are best-effort */
+                }
+            }
+
+            @Override public void onEvent(int eventType, Bundle params) {}
+        });
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+        if (!speechLanguage.isEmpty()) {
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLanguage);
+        }
+        try {
+            recognizer.startListening(intent);
+        } catch (Throwable error) {
+            if (generation == speechGeneration && !stopped) {
+                finishSpeechInput();
+                emitSpeechError("failed");
+            }
+        }
+    }
+
+    private void stopSpeechInput() {
+        SpeechRecognizer recognizer = speechRecognizer;
+        if (!speechActive || recognizer == null) return;
+        try {
+            recognizer.stopListening();
+        } catch (RuntimeException ignored) {
+            /* provider already finished */
+        }
+    }
+
+    private void cancelSpeechInput(boolean notify) {
+        boolean wasActive = speechActive || speechRecognizer != null || speechPermissionPending;
+        speechPermissionPending = false;
+        speechGeneration++;
+        speechActive = false;
+        destroySpeechRecognizer(true);
+        if (notify && wasActive) emitSpeechType("cancel");
     }
 
     private void enableEdgeToEdge() {
@@ -147,6 +485,7 @@ public final class MainActivity extends Activity {
         view.setBackgroundColor(background);
         view.addJavascriptInterface(new WebActions(), "acpBars");
         view.addJavascriptInterface(new Preferences(this), "acpPreferences");
+        view.addJavascriptInterface(new SpeechBridge(), "acpSpeech");
         view.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (filePathCallback != null) {
@@ -301,6 +640,31 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() { handleBack(); }
 
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    && pendingNotificationMessage != null) {
+                postNotification(pendingNotificationTitle, pendingNotificationMessage, pendingNotificationCount);
+            }
+            pendingNotificationTitle = null;
+            pendingNotificationMessage = null;
+            pendingNotificationCount = 0;
+            return;
+        }
+        if (requestCode != SPEECH_PERMISSION_REQUEST) return;
+        boolean pending = speechPermissionPending;
+        speechPermissionPending = false;
+        if (!pending) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            speechRetriedSystem = false;
+            beginSpeechRecognition();
+        } else {
+            speechActive = false;
+            emitSpeechError("permission");
+        }
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != FILE_CHOOSER_REQUEST) return;
@@ -322,6 +686,10 @@ public final class MainActivity extends Activity {
     }
 
     private void handleBack() {
+        if (speechActive || speechPermissionPending || speechRecognizer != null) {
+            runOnUiThread(() -> cancelSpeechInput(true));
+            return;
+        }
         if (view == null || loading.getVisibility() == View.VISIBLE) {
             moveTaskToBack(true);
             return;
@@ -333,6 +701,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy(){
         stopped = true;
+        cancelSpeechInput(false);
         loading.removeCallbacks(pageTimeout);
         if (filePathCallback != null) {
             filePathCallback.onReceiveValue(null);

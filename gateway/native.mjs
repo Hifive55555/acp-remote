@@ -48,6 +48,10 @@ class Link {
     this.url=url
     this.nodes=[]
     this.channels=new Map()
+    // Avoid an unbounded reconnect loop when a mobile device is offline or
+    // changes networks. The old fixed 1–2 second retry kept waking Android in
+    // the background and generated unnecessary traffic.
+    this.retryAttempt=0
     this.connect()
   }
   status(){return {active:true,online:this.online===true,address:this.url.href,nodes:this.nodes,error:this.error}}
@@ -110,11 +114,15 @@ class Link {
           if(!/^[0-9a-f]{64}$/.test(challenge))throw Error('网关握手失败')
           announce(signText(identityPriv,'acp-gateway/2:'+challenge))
           clearInterval(this.interval)
-          this.interval=setInterval(()=>announce(),1500)
+          // Directory metadata changes rarely. Refresh it periodically so a
+          // sharing toggle is reflected without sending a registration frame
+          // every 1.5 seconds while the app is idle.
+          this.interval=setInterval(()=>announce(),5000)
         }else{
           this.nodes=list.filter(n=>n.id!==peerId&&/^p_[0-9a-f]{16}$/.test(n.id))
           clearTimeout(deadline)
           this.online=true;this.error=undefined
+          this.retryAttempt=0
           for(const s of this.channels.values())if(!this.nodes.some(n=>address(n.id)===s.remoteAddress))s.drop()
         }
       }catch(e){this.error=e.message;ws.terminate()}
@@ -127,7 +135,9 @@ class Link {
       this.nodes=[]
       if(!this.closed){
         this.error ||= '连接中断，正在重试'
-        this.retry=setTimeout(()=>this.connect(),1200+Math.random()*1000)
+        const delay=Math.min(30000,1200*2**this.retryAttempt)+Math.random()*1000
+        this.retryAttempt=Math.min(this.retryAttempt+1,5)
+        this.retry=setTimeout(()=>this.connect(),delay)
       }
     })
   }

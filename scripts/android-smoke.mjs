@@ -74,6 +74,23 @@ async function run() {
       getPreference: key => sessionStorage.getItem(key),
       setPreference: (key, value) => sessionStorage.setItem(key, value),
     };
+    window.__speechCalls = [];
+    window.acpSpeech = {
+      available: () => true,
+      start: (language) => {
+        window.__speechCalls.push(["start", language]);
+        window.acpSpeechEvent?.({ type: "listening" });
+        window.acpSpeechEvent?.({ type: "partial", text: "语音" });
+      },
+      stop: () => {
+        window.__speechCalls.push(["stop"]);
+        window.acpSpeechEvent?.({ type: "result", text: "语音输入测试" });
+      },
+      cancel: () => {
+        window.__speechCalls.push(["cancel"]);
+        window.acpSpeechEvent?.({ type: "cancel" });
+      },
+    };
   });
   await page.goto(url);
   const find = s => page.locator(s);
@@ -114,6 +131,26 @@ async function run() {
   await find(".composer-send").tap();
   await find(".transcript .msg.assistant").first().waitFor();
   assert.equal(await box.inputValue(), "");
+  const userMessagesBeforeSpeech = await find(".transcript .msg.user").count();
+  await box.fill("前缀");
+  await box.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+  await find(".composer-mic-btn").tap();
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.value === "前缀语音");
+  assert.deepEqual(await page.evaluate(() => window.__speechCalls[0]), ["start", "zh-CN"]);
+  await find(".composer-mic-btn").tap();
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.value === "前缀语音输入测试");
+  assert.equal(await find(".transcript .msg.user").count(), userMessagesBeforeSpeech);
+  assert.equal(await page.evaluate(() => window.__speechCalls.some(call => call[0] === "stop")), true);
+  await page.waitForTimeout(60);
+  await box.fill("临时");
+  await box.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+  await page.waitForTimeout(60);
+  await find(".composer-mic-btn").tap();
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.value === "临时语音");
+  await find(".composer-speech-cancel").tap();
+  await page.waitForFunction(() => document.querySelector(".composer textarea")?.value === "临时");
+  assert.equal(await page.evaluate(() => window.__speechCalls.at(-1)[0]), "cancel");
+  await box.fill("");
   await find('.composer input[type="file"]').setInputFiles({
     name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("hello attach"),
   });

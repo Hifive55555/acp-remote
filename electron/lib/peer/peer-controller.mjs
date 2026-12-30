@@ -1072,6 +1072,7 @@ const peerMethods = {
       const listen = normalizeListen(record.listen);
       result.push({
         id: record.id,
+        deviceId: record.id,
         name: live?.name || record.name || t("Unknown computer"),
         platform: live?.platform || record.platform || "unknown",
         // Either direction being up counts as "connected" for the sidebar
@@ -1194,6 +1195,7 @@ const peerMethods = {
       .filter((entry) => entry.expiresAt > now)
       .map((entry) => ({
         peerId: entry.peerId,
+        deviceId: entry.peerId,
         name: entry.name,
         hostname: entry.hostname,
         platform: entry.platform,

@@ -340,6 +340,31 @@ test("peer server: too many wrong pairing codes invalidate the pairing request",
   assert.equal(client.pendingPairings().length, 0);
 });
 
+test("peer server: retries from one device replace the older pending pairing", { timeout: 30000 }, async (t) => {
+  const serverDir = mkdtempSync(join(tmpdir(), "acp-peer-robust-dedupe-s-"));
+  const clientDir = mkdtempSync(join(tmpdir(), "acp-peer-robust-dedupe-c-"));
+  const serverStore = new PeerStore({ stateDir: serverDir }).load();
+  const clientStore = new PeerStore({ stateDir: clientDir }).load();
+  const port = await freePort();
+  serverStore.setSettings({ enabled: true, port, shareMode: "continue" });
+  const server = new PeerServer({ store: serverStore, handlers: {}, log: () => {} });
+  const client = new PeerClient({ store: clientStore, log: () => {} });
+  t.after(() => {
+    client.stop();
+    return server.stop().catch(() => {});
+  });
+  await server.start();
+
+  const first = await client.beginPair({ address: "127.0.0.1", port });
+  const second = await client.beginPair({ address: "127.0.0.1", port });
+  const pending = server.pendingIncoming();
+  assert.equal(pending.length, 1, "one device has one pending pairing request");
+  assert.equal(pending[0].peerId, clientStore.identity.peerId);
+  assert.equal(pending[0].deviceId, clientStore.identity.peerId);
+  assert.equal(pending[0].pairingId, second.pairingId);
+  assert.notEqual(first.pairingId, second.pairingId);
+});
+
 function makePeerController(shareMode = "continue", approve = "peer") {
   const conv = { id: "conv-1", title: "T", filesSide: "A", workspaceLocal: "/tmp/ws", messages: [] };
   const calls = { prompt: 0, permission: 0, cancel: 0, option: 0 };
