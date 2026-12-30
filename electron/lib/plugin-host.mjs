@@ -713,10 +713,14 @@ function makeContext(state) {
         if (source.model !== undefined && typeof source.model !== "string") {
           return Promise.reject(new Error(t("Model must be a string")));
         }
+        if (source.harnessId !== undefined && typeof source.harnessId !== "string") {
+          return Promise.reject(new Error(t("Harness must be a string")));
+        }
         return callCore(id, "models.complete", {
           conversationId: source.conversationId,
           prompt: source.prompt,
           ...(typeof source.model === "string" ? { model: source.model } : {}),
+          ...(typeof source.harnessId === "string" ? { harnessId: source.harnessId } : {}),
         });
       },
     }),

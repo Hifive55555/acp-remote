@@ -836,6 +836,18 @@ test("plugin model calls use a temporary Harness session and support a model ove
     scenario: "basic",
     extraArgs: ["--reply-text", "模型标题:{model}"],
   });
+  writeMockHarnessPlugin({
+    root: officialPluginsDir,
+    dirName: "mock-harness-two",
+    pluginId: "official.mock-harness-two",
+    pluginVersion: "0.0.1",
+    pluginName: "Mock Harness Plugin Two",
+    id: "mock-two",
+    kind: "mock-two",
+    name: "Mock ACP Agent Two",
+    scenario: "basic",
+    extraArgs: ["--reply-text", "二号标题:{model}"],
+  });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-model-controller-"));
   writePlugin(
@@ -920,10 +932,39 @@ test("plugin model calls use a temporary Harness session and support a model ove
   assert.equal(unsupported.model.value, "mock-model");
   assert.match(unsupported.warning || "", /不支持模型|does not support model/);
   assert.equal(controller.state.conversations.length, 1);
+
+  const otherHarness = await controller.handlePluginCall("test.model-title", "models.complete", {
+    conversationId: created.id,
+    prompt: "用另一个 Harness 生成标题",
+    harnessId: "mock-two",
+    model: "mock-model",
+  });
+  assert.equal(otherHarness.ok, true, otherHarness.error);
+  assert.equal(otherHarness.text, "二号标题:mock-model");
+  assert.equal(otherHarness.harnessId, "mock-two");
+  assert.equal(otherHarness.harnessKind, "mock-two");
+  assert.equal(otherHarness.model.value, "mock-model");
+  assert.equal(controller.state.conversations.length, 1);
+
+  const missingHarness = await controller.handlePluginCall(
+    "test.model-title",
+    "models.complete",
+    {
+      conversationId: created.id,
+      prompt: "不存在的 Harness",
+      harnessId: "missing-harness",
+    },
+  );
+  assert.equal(missingHarness.ok, false);
+  assert.match(missingHarness.error, /Harness/);
 });
 
 test("official session-title plugin generates model titles and exposes model settings", { timeout: 120000 }, async (t) => {
-  const pluginSource = join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-session-title");
+  const pluginSource =
+    [
+      process.env.ACP_REMOTE_SESSION_TITLE_PLUGIN_DIR,
+      join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-session-title"),
+    ].find((dir) => dir && existsSync(join(dir, "plugin.json"))) || "";
   if (!existsSync(join(pluginSource, "plugin.json"))) {
     return t.skip("acp-remote-extensions session-title plugin checkout not found");
   }
@@ -977,8 +1018,11 @@ test("official session-title plugin generates model titles and exposes model set
   assert.equal(rendered.ok, true, rendered.error);
   const form = rendered.view.sections.find((section) => section.type === "form");
   assert.ok(form, "the plugin exposes a model settings form");
+  const harnessSelect = form.fields.find((field) => field.name === "harness");
+  assert.ok(harnessSelect, "the plugin exposes a Harness selector");
+  assert.ok(harnessSelect.options.some((option) => option.value === "mock"));
   const select = form.fields.find((field) => field.name === "model");
-  assert.ok(select.options.some((option) => option.value === "" && option.label.includes("工作区默认 Harness")));
+  assert.ok(select.options.some((option) => option.value === "" && option.label.includes("所选 Harness")));
   assert.ok(select.options.some((option) => option.value === "mock-model"));
 
   const saved = await controller.pluginSettingsAction(
@@ -987,7 +1031,7 @@ test("official session-title plugin generates model titles and exposes model set
     {
       type: "submit",
       id: "save-model",
-      values: { model: "__custom__", customModel: "mock-model-pro" },
+      values: { harness: "mock", model: "__custom__", customModel: "mock-model-pro" },
     },
     {},
   );

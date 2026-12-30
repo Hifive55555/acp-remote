@@ -90,6 +90,7 @@ const CONVERSATION_ID_MAX_CHARS = 512;
 // prompt; the core starts a temporary Harness session and returns its text.
 const PLUGIN_MODEL_PROMPT_MAX_CHARS = 120_000;
 const PLUGIN_MODEL_ID_MAX_CHARS = 1_000;
+const PLUGIN_MODEL_HARNESS_ID_MAX_CHARS = 500;
 const PLUGIN_MODEL_RESPONSE_MAX_CHARS = 100_000;
 const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
 
@@ -4548,7 +4549,10 @@ export class Controller extends EventEmitter {
    * user's workspace to title generation, or use any provider credentials that
    * the core would have to store itself. The conversation's Harness supplies
    * its configured default model; `params.model` overrides the model when the
-   * Harness exposes a model config option and accepts that value.
+   * Harness exposes a model config option and accepts that value. `params.harnessId`
+   * can select another Harness on the same Host (for example a model pinned to a
+   * specific Harness by the calling plugin); otherwise the conversation's
+   * Harness is used.
    */
   async completeWithConversationHarness(params) {
     const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
@@ -4581,6 +4585,14 @@ export class Controller extends EventEmitter {
         error: t("Model ID cannot exceed {max} characters", { max: PLUGIN_MODEL_ID_MAX_CHARS }),
       };
     }
+    const requestedHarnessId =
+      typeof input.harnessId === "string" ? input.harnessId.trim() : "";
+    if (
+      requestedHarnessId.length > PLUGIN_MODEL_HARNESS_ID_MAX_CHARS ||
+      hasForbiddenControlChars(requestedHarnessId)
+    ) {
+      return { ok: false, error: t("Invalid Harness ID") };
+    }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
     if (this.isSharedConversation(conv)) {
@@ -4589,16 +4601,20 @@ export class Controller extends EventEmitter {
     if (this.deletingConversations.has(conv)) {
       return { ok: false, error: t("Conversation is being deleted") };
     }
-    if (typeof conv.harnessId !== "string" || !conv.harnessId) {
+    const convHarnessId =
+      typeof conv.harnessId === "string" ? conv.harnessId.trim() : "";
+    if (!requestedHarnessId && !convHarnessId) {
       return { ok: false, error: t("The conversation has no Harness") };
     }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: t("Host is not connected; reconnect to the server first") };
     }
-    const harness = (rt.info?.harnesses || []).find(
-      (item) => item && item.id === conv.harnessId,
-    );
+    const harness = requestedHarnessId
+      ? (rt.info?.harnesses || []).find(
+          (item) => item && (item.id === requestedHarnessId || item.kind === requestedHarnessId),
+        )
+      : (rt.info?.harnesses || []).find((item) => item && item.id === convHarnessId);
     if (!harness) {
       return { ok: false, error: t("The selected Harness instance does not exist") };
     }
@@ -4611,9 +4627,10 @@ export class Controller extends EventEmitter {
       };
     }
     const agent = rt.agent;
+    const harnessId = harness.id;
     let sessionEnv = {};
     try {
-      sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
+      sessionEnv = await this.harnessEnvForConversation(rt, harnessId);
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
@@ -4630,7 +4647,7 @@ export class Controller extends EventEmitter {
     try {
       session = await agent.request(
         "session.create",
-        sessionCreateParams(conv, { cwd, clientBridge: false }, sessionEnv),
+        sessionCreateParams(conv, { harnessId, cwd, clientBridge: false }, sessionEnv),
         SESSION_CREATE_TIMEOUT_MS,
       );
     } catch (error) {
@@ -4646,7 +4663,8 @@ export class Controller extends EventEmitter {
       // Default to the conversation's current model (for a new conversation
       // that is the workspace Harness's default model). An explicit plugin
       // setting overrides it when the Harness accepts that value.
-      const conversationModel = modelConfigOption(conv.configOptions);
+      const sameHarness = harnessId === convHarnessId;
+      const conversationModel = sameHarness ? modelConfigOption(conv.configOptions) : null;
       const wantedModel =
         explicitModel ||
         (typeof conversationModel?.currentValue === "string"
@@ -4717,8 +4735,8 @@ export class Controller extends EventEmitter {
         ok: true,
         text: text.slice(0, PLUGIN_MODEL_RESPONSE_MAX_CHARS),
         ...(warning ? { warning } : {}),
-        harnessId: conv.harnessId,
-        harnessKind: conv.harnessKind || null,
+        harnessId,
+        harnessKind: harness.kind || conv.harnessKind || null,
         model: actualOption
           ? {
               id: actualOption.id,

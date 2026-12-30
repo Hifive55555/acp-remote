@@ -192,6 +192,7 @@ export default {
   "Message content contains invalid characters": "消息内容包含无效字符",
   "Model prompt cannot exceed {max} characters": "模型提示词不能超过 {max} 个字符",
   "Model ID cannot exceed {max} characters": "模型 ID 不能超过 {max} 个字符",
+  "Invalid Harness ID": "Harness ID 无效",
   "The model returned no text": "模型没有返回任何文本",
   "The model call timed out": "模型调用超时",
   "The model call was cancelled": "模型调用已取消",
