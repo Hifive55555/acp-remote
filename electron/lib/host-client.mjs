@@ -390,7 +390,10 @@ export class HostAgent extends EventEmitter {
     }
     if (typeof msg.method === "string") {
       if (msg.type === "rpc") this.emit("rpc", msg);
-      else this.emit("notification", msg);
+      else {
+        this.touchIdleRequests(msg);
+        this.emit("notification", msg);
+      }
       return;
     }
   }
@@ -469,28 +472,49 @@ export class HostAgent extends EventEmitter {
     }
   }
 
-  request(method, params = {}, timeoutMs = 30000) {
+  request(method, params = {}, timeoutMs = 30000, options = {}) {
     return new Promise((resolve, reject) => {
       if (!this.alive || !this.child?.stdin?.writable) {
         reject(new Error(t("Host is not connected")));
         return;
       }
       const id = ++this.nextId;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(t("{method} timed out", { method })));
-      }, timeoutMs);
-      const entry = { resolve, reject, timer };
+      const idle = options.idle === true;
+      const sessionId = idle && typeof params.sessionId === "string" ? params.sessionId : null;
+      const entry = { resolve, reject, timer: null, idle, sessionId };
+      const armTimer = () => {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+          if (this.pending.get(id) === entry) this.pending.delete(id);
+          reject(new Error(t("{method} timed out", { method })));
+        }, timeoutMs);
+      };
+      entry.armTimer = armTimer;
+      armTimer();
       this.pending.set(id, entry);
       if (!this.enqueueLine(JSON.stringify({ id, method, params }))) {
         // A queue overflow may already have rejected this entry via handleExit.
         if (this.pending.get(id) === entry) {
           this.pending.delete(id);
-          clearTimeout(timer);
+          clearTimeout(entry.timer);
           reject(new Error(t("Host input channel unavailable")));
         }
       }
     });
+  }
+
+  /** Reset idle request timers after the Host reports session activity. */
+  noteSessionActivity(sessionId) {
+    if (typeof sessionId !== "string" || !sessionId) return;
+    for (const entry of this.pending.values()) {
+      if (entry.idle && entry.sessionId === sessionId) entry.armTimer?.();
+    }
+  }
+
+  touchIdleRequests(msg) {
+    if (!msg || typeof msg.method !== "string" || msg.method === "session.exited") return;
+    const sessionId = msg.params && typeof msg.params.sessionId === "string" ? msg.params.sessionId : null;
+    this.noteSessionActivity(sessionId);
   }
 
   async hello() {

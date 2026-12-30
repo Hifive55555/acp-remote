@@ -69,11 +69,12 @@ const STATUS_LABELS = {
   idle: "Ready",
 };
 
-// The Host times out session.prompt after 30 minutes; wait a little longer so
-// the Host's timeout error (and its turn cleanup) is what reaches the UI
-// instead of a client-only timeout while the Host may still be running.
-const HOST_PROMPT_TIMEOUT_MS = 30 * 60 * 1000;
-const PROMPT_TIMEOUT_MS = HOST_PROMPT_TIMEOUT_MS + 60_000;
+// The Host enforces an idle timeout on session.prompt (30 minutes by default);
+// mirror it with an extra minute and reset the client timer on Host session
+// activity, so the Host's timeout error (and its turn cleanup) is what reaches
+// the UI instead of a client-only timeout while the Host is still active.
+const HOST_PROMPT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const PROMPT_IDLE_TIMEOUT_MS = HOST_PROMPT_IDLE_TIMEOUT_MS + 60_000;
 // Host session.create covers initialize (30s) + session/new (60s), plus
 // discovery/mount setup on slower servers.
 const SESSION_CREATE_TIMEOUT_MS = 150_000;
@@ -3599,7 +3600,8 @@ export class Controller extends EventEmitter {
       const promptPromise = agent.request(
         "session.prompt",
         { sessionId: hostSessionId, text: agentPrompt, turnId, ...(attachments.length > 0 && { attachments }) },
-        PROMPT_TIMEOUT_MS,
+        PROMPT_IDLE_TIMEOUT_MS,
+        { idle: true },
       );
       this.runTurn(conv.id, turnId, promptPromise, profile, agent, assistant.id).catch(() => {});
       return { ok: true, turnId };
@@ -3772,6 +3774,7 @@ export class Controller extends EventEmitter {
 
   applyUpdate(conv, turnId, update) {
     if (!update || typeof update !== "object") return;
+    this.touchTurnWaiters?.(conv.id);
     if (update.sessionUpdate === "available_commands_update") {
       const session = this.runtime.get(conv.id);
       if (!session?.hostSessionId) return;
@@ -3947,6 +3950,7 @@ export class Controller extends EventEmitter {
     if (msg.method === "session.permission") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (!conv) return;
+      this.touchTurnWaiters?.(conv.id);
       conv.pendingPermission = {
         requestId: params.requestId,
         turnId: params.turnId,
@@ -3968,6 +3972,7 @@ export class Controller extends EventEmitter {
     if (msg.method === "session.question") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (!conv) return;
+      this.touchTurnWaiters?.(conv.id);
       const question = normalizePendingQuestion(params);
       if (!question) return;
       upsertPendingQuestion(conv, question);
@@ -3980,6 +3985,7 @@ export class Controller extends EventEmitter {
     if (msg.method === "session.interactionClosed") {
       const conv = this.conversationForHostSession(params.sessionId, profileId);
       if (!conv) return;
+      this.touchTurnWaiters?.(conv.id);
       let changed = false;
       if (conv.pendingPermission?.requestId === params.requestId) {
         conv.pendingPermission = null;
@@ -4171,6 +4177,8 @@ export class Controller extends EventEmitter {
     const rt = this.connectionFor(conv.profileId);
     if (!entry?.hostSessionId || !rt?.agent) return { ok: false, error: t("Session is not connected") };
     try {
+      rt.agent.noteSessionActivity?.(entry.hostSessionId);
+      this.touchTurnWaiters?.(conv.id);
       await rt.agent.request(
         "session.permissionReply",
         { sessionId: entry.hostSessionId, requestId, optionId: optionId || null },
@@ -4201,6 +4209,8 @@ export class Controller extends EventEmitter {
       return { ok: false, error: t("The question request does not exist or has ended") };
     }
     try {
+      rt.agent.noteSessionActivity?.(entry.hostSessionId);
+      this.touchTurnWaiters?.(conv.id);
       await rt.agent.request(
         "session.questionReply",
         {

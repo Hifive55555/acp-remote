@@ -49,6 +49,9 @@ const PEER_REVERSE_COOLDOWN_MS = 5000;
 const PEER_RECONNECT_BASE_MS = 2000;
 const PEER_RECONNECT_MAX_MS = 12000;
 const PEER_HISTORY_CONCURRENCY = 4;
+// Idle wait for a peer turn: Host idle timeout (30 min) plus cancel grace and
+// margin, reset whenever the shared conversation reports session activity.
+const PEER_PROMPT_IDLE_TIMEOUT_MS = 31 * 60 * 1000;
 // Reading history subscribes to events on that connection. Never skip the
 // first read after a reconnect, even if the conversation has not changed.
 const syncedHistories = new WeakMap();
@@ -699,7 +702,7 @@ const peerMethods = {
       const code = /运行|busy|running/i.test(result.error || "") ? "EBUSY" : "EINVAL";
       throw new PeerError(code, result.error || t("Failed to send"));
     }
-    const outcome = await this.waitForTurn(conv.id, result.turnId, 31 * 60 * 1000);
+    const outcome = await this.waitForTurn(conv.id, result.turnId, PEER_PROMPT_IDLE_TIMEOUT_MS);
     return { turnId: result.turnId, stopReason: outcome.stopReason ?? null, error: outcome.error || null };
   },
 
@@ -2575,7 +2578,8 @@ const peerMethods = {
           ...(opId ? { opId } : {}),
           ...(attachments.length ? { attachments } : {}),
         },
-        31 * 60 * 1000,
+        PEER_PROMPT_IDLE_TIMEOUT_MS,
+        { idle: true },
       );
       const entry = this.runtime.get(conversationId);
       if (entry) {
@@ -2738,6 +2742,7 @@ const peerMethods = {
         if (!operation.ok) return operation;
         return { ok: true, queued: true };
       }
+      this.peerClient.noteConversationActivity?.(ids.peerId, ids.convId);
       await this.peerClient.request(ids.peerId, "session.permissionReply", { ...params, opId: randomUUID() }, 15000);
       if (conv.pendingPermission?.requestId === requestId) conv.pendingPermission = null;
       conv.updatedAt = nowIso();
@@ -2778,6 +2783,7 @@ const peerMethods = {
         if (!operation.ok) return operation;
         return { ok: true, queued: true };
       }
+      this.peerClient.noteConversationActivity?.(ids.peerId, ids.convId);
       await this.peerClient.request(ids.peerId, "session.questionReply", { ...params, opId: randomUUID() }, 15000);
       if (Array.isArray(conv.pendingQuestions)) {
         conv.pendingQuestions = conv.pendingQuestions.filter((q) => q.requestId !== requestId);
@@ -2824,7 +2830,7 @@ const peerMethods = {
   // C side: turn completion + event fan-out hooks
   // -------------------------------------------------------------------------
 
-  waitForTurn(convId, turnId, timeoutMs = 31 * 60 * 1000) {
+  waitForTurn(convId, turnId, timeoutMs = PEER_PROMPT_IDLE_TIMEOUT_MS) {
     const existing = this.turnResults.get(convId);
     if (existing && existing.turnId === turnId) return Promise.resolve(existing);
     return new Promise((resolve) => {
@@ -2833,19 +2839,31 @@ const peerMethods = {
         set = new Set();
         this.turnWaiters.set(convId, set);
       }
-      const timer = setTimeout(() => {
-        finish({ turnId, stopReason: null, error: t("Timed out waiting for the turn to finish") });
-      }, timeoutMs);
-      timer.unref?.();
+      let timer = null;
+      let entry = null;
       const finish = (value) => {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         set.delete(entry);
         if (!set.size) this.turnWaiters.delete(convId);
         resolve(value);
       };
-      const entry = { turnId, finish };
+      const touch = () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          finish({ turnId, stopReason: null, error: t("Timed out waiting for the turn to finish") });
+        }, timeoutMs);
+        timer.unref?.();
+      };
+      entry = { turnId, finish, touch };
       set.add(entry);
+      touch();
     });
+  },
+
+  touchTurnWaiters(convId) {
+    const set = this.turnWaiters.get(convId);
+    if (!set) return;
+    for (const waiter of [...set]) waiter.touch?.();
   },
 
   resolvePeerTurnWaiters(convId, result) {

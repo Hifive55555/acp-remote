@@ -227,6 +227,33 @@ test("session.prompt timeout cancels the turn and rejects overlapping prompts", 
   await host.request("session.close", { sessionId: created.sessionId });
 });
 
+test("session.prompt idle timeout is reset by harness activity", { timeout: 30000 }, async (t) => {
+  const { home, workspace, logFile } = makeHome(t, [
+    "--active-prompt-ms",
+    "700",
+    "--activity-interval-ms",
+    "50",
+  ]);
+  const host = startHost(t, {
+    home,
+    env: {
+      ACP_REMOTE_PROMPT_TIMEOUT_MS: "200",
+      ACP_REMOTE_PROMPT_CANCEL_GRACE_MS: "200",
+    },
+  });
+  await host.request("hello", {});
+  const created = await createSession(host, workspace, { clientBridge: false });
+
+  const result = await host.request(
+    "session.prompt",
+    { sessionId: created.sessionId, text: "long but active" },
+    5000,
+  );
+  assert.equal(result.stopReason, "end_turn");
+  assert.doesNotMatch(readLog(logFile), /cancel-received/, "active turn must not be cancelled");
+  await host.request("session.close", { sessionId: created.sessionId });
+});
+
 test("session/load replay updates are forwarded before the create response", { timeout: 30000 }, async (t) => {
   const { home, workspace } = makeHome(t, []);
   const host = startHost(t, { home });

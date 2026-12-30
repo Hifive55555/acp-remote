@@ -303,6 +303,7 @@ export class PeerConnection extends EventEmitter {
         }
         return;
       }
+      this.touchIdleRequests(msg);
       this.emit("event", { method: msg.method, params: msg.params || {} });
       return;
     }
@@ -354,33 +355,55 @@ export class PeerConnection extends EventEmitter {
     }
   }
 
-  request(method, params = {}, timeoutMs = 30000) {
+  request(method, params = {}, timeoutMs = 30000, options = {}) {
     return new Promise((resolve, reject) => {
       if (!this.alive || this.mode !== "encrypted" || this.closed) {
         reject(new PeerError("EDISCONNECTED", t("The peer connection was lost")));
         return;
       }
       const id = ++this.nextId;
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new PeerError("ETIMEDOUT", t("{method} timed out", { method })));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      const idle = options.idle === true;
+      const conversationId = idle && typeof params.conversationId === "string" ? params.conversationId : null;
+      const entry = { resolve, reject, timer: null, idle, conversationId };
+      const armTimer = () => {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+          if (this.pending.get(id) === entry) this.pending.delete(id);
+          reject(new PeerError("ETIMEDOUT", t("{method} timed out", { method })));
+        }, timeoutMs);
+      };
+      entry.armTimer = armTimer;
+      armTimer();
+      this.pending.set(id, entry);
       const message = { t: "req", id, method, params };
       try {
         assertMessageSize(message, { encrypted: true });
       } catch (error) {
         this.pending.delete(id);
-        clearTimeout(timer);
+        clearTimeout(entry.timer);
         reject(error);
         return;
       }
       if (!this.sendEncrypted(message)) {
         this.pending.delete(id);
-        clearTimeout(timer);
+        clearTimeout(entry.timer);
         reject(new PeerError("EDISCONNECTED", t("The peer connection was lost")));
       }
     });
+  }
+
+  /** Reset idle request timers after the peer reports conversation activity. */
+  noteConversationActivity(conversationId) {
+    if (typeof conversationId !== "string" || !conversationId) return;
+    for (const entry of this.pending.values()) {
+      if (entry.idle && entry.conversationId === conversationId) entry.armTimer?.();
+    }
+  }
+
+  touchIdleRequests(msg) {
+    if (!msg || typeof msg.method !== "string" || msg.method === "session.exited") return;
+    const conversationId = msg.params && typeof msg.params.conversationId === "string" ? msg.params.conversationId : null;
+    this.noteConversationActivity(conversationId);
   }
 
   close() {
@@ -831,12 +854,19 @@ export class PeerClient extends EventEmitter {
     if (!quiet) this.emit("disconnected", { peerId, error: null });
   }
 
-  request(peerId, method, params = {}, timeoutMs = 30000) {
+  request(peerId, method, params = {}, timeoutMs = 30000, options = {}) {
     const conn = this.connections.get(peerId);
     if (!conn || !conn.alive || conn.mode !== "encrypted" || conn.closed) {
       return Promise.reject(new PeerError("EDISCONNECTED", t("Not connected to the other computer")));
     }
-    return conn.request(method, params, timeoutMs);
+    return conn.request(method, params, timeoutMs, options);
+  }
+
+  noteConversationActivity(peerId, conversationId) {
+    const conn = this.connections.get(peerId);
+    if (conn && conn.alive && conn.mode === "encrypted" && !conn.closed) {
+      conn.noteConversationActivity(conversationId);
+    }
   }
 
   stop() {

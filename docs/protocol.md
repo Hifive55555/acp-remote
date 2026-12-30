@@ -19,7 +19,7 @@
 - 双方都忽略未知字段。未知方法名返回错误 `ENOTFOUND`；未知通知/未知 `id` 的响应被忽略。
 - 一条连接上可同时有多个未完成请求，靠 `id` 对应：客户端请求的 `id` 是自增整数；Host 发给客户端的桥接 RPC 使用字符串 `id`（`srv-<n>`）。
 - Host 正常退出（`bye`、管道关闭）或收到 SIGTERM/SIGINT 时执行同一套幂等清理：失败仍等待中的桥接 RPC、关闭 MCP 服务、对每个会话清理权限、尽量发 ACP `session/close` 后终止整棵 Harness 进程树、卸载活动挂载；`bye` 的响应会先写完再开始清理。退出码：`bye` / 输入关闭为 `0`，SIGTERM 为 `143`，SIGINT 为 `130`，`stdout` 写失败为 `1`。客户端应拒绝所有未完成请求。
-- **Host 端可调参数**（环境变量，默认值）：`ACP_REMOTE_MAX_FRAME_BYTES`（16 MiB）、`ACP_REMOTE_PROMPT_TIMEOUT_MS`（30 分钟）、`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`（30 秒，见 §4.10）。
+- **Host 端可调参数**（环境变量，默认值）：`ACP_REMOTE_MAX_FRAME_BYTES`（16 MiB）、`ACP_REMOTE_PROMPT_TIMEOUT_MS`（回合空闲超时 30 分钟，收到 Harness 消息或权限/提问回复会重置）、`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`（30 秒，见 §4.10）。
 
 一帧的流向：
 
@@ -72,7 +72,7 @@
 | `EACP_PROTOCOL` | Harness 返回缺少 `sessionId` 等协议错误 |
 | `EACP_UNSUPPORTED` | Harness 不支持所请求的 ACP 能力（如恢复会话） |
 
-客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`harness.sync` 60 秒、`harness.install` 11 分钟（Host 内部 npm 超时 10 分钟）、`session.create` 120 秒、`session.prompt` 31 分钟（Host 内部等 ACP 回合上限 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` / `session.questionReply` 30 秒 / 15 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
+客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`harness.sync` 60 秒、`harness.install` 11 分钟（Host 内部 npm 超时 10 分钟）、`session.create` 120 秒、`session.prompt` 空闲 31 分钟（随 Host 的 `session.event` / `session.permission` / `session.question` 等会话活动重置；Host 内部回合空闲超时 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` / `session.questionReply` 30 秒 / 15 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
 
 ### 2.2 Host → 客户端：通知
 
@@ -465,7 +465,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - `application/pdf` 需要 `embeddedContext`，发送 `resource.blob`。内嵌资源使用 `acp-attachment://<uuid>/<编码后的文件名>`，Host 不在工作区写入附件。
   - PNG、JPEG、GIF、WebP 图片需要 `image` 能力。WAV、MPEG、Ogg、MP4 音频需要 `audio` 能力。图片和音频块均携带 `mimeType` 和 `data`。
 - **result**：`{turnId, stopReason, usage?}`；`stopReason` 来自 ACP 回合结果（如 `end_turn`、`cancelled`），可能为 `null`。Harness 在 ACP `PromptResponse.usage` 里上报本轮 token 消耗时，`usage` 会带上归一化后的有限非负整数字段：`totalTokens`、`inputTokens`、`outputTokens`、`thoughtTokens`、`cachedReadTokens`、`cachedWriteTokens`（没有上报时省略该字段；旧 Host 不返回它，客户端照常工作）。
-- **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时（成功、失败或取消）把该回合残留的权限与提问请求以 `cancelled` 回复给 Harness，并给客户端发 `session.interactionClosed`。Host 等 ACP 结果的上限为 30 分钟（`ACP_REMOTE_PROMPT_TIMEOUT_MS`）：超时后先向 Harness 发 ACP `session/cancel`，再最多等 30 秒（`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`）让 Harness 回复；Harness 确认回复 `EACP_TIMEOUT`，仍未回复也返回 `EACP_TIMEOUT`，但该会话保持占用（返回 `EBUSY`）直到 Harness 真正回复或进程退出，避免旧回合与新回合重叠。Harness 中途退出返回 `EACP_DISCONNECTED`。
+- **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时（成功、失败或取消）把该回合残留的权限与提问请求以 `cancelled` 回复给 Harness，并给客户端发 `session.interactionClosed`。Host 等 ACP 结果设空闲上限 30 分钟（`ACP_REMOTE_PROMPT_TIMEOUT_MS`）：收到 Harness 的任意消息（如 `session/update`、权限/提问请求）或收到客户端的权限/提问回复都会重置计时，因此持续执行的长回合不会被中断。空闲超时后先向 Harness 发 ACP `session/cancel`，再最多等 30 秒（`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`）让 Harness 回复；Harness 未在宽限期内回复返回 `EACP_TIMEOUT`，但该会话保持占用（返回 `EBUSY`）直到 Harness 真正回复或进程退出，避免旧回合与新回合重叠。Harness 中途退出返回 `EACP_DISCONNECTED`。
 - **错误**包括 `ENOENT`（会话不存在）、`EINVAL`（消息为空或附件无效、超限）、`EUNSUPPORTED`（Harness 未声明所需能力）、`EBUSY`、`EACP_TIMEOUT`、`EACP_DISCONNECTED`、`EACP_RPC`、`EACP`。
 
 ### 4.11 `session.cancel`
