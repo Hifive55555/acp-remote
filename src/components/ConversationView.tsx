@@ -1013,7 +1013,6 @@ export function ConversationView({
           onClose={() => setUsageTurn(null)}
         />
       ) : null}
-    </>
     </ImageGalleryProvider>
   );
 }
