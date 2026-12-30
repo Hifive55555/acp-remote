@@ -742,6 +742,83 @@ test("session-title plugin renames default conversations but never user-renamed 
   assert.equal(controller.findConversation(created.id).title, "我的标题");
 });
 
+test("plugin conversation sync can mark placeholder titles as default for auto-titling", { timeout: 120000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-sync-title-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  const { writeMockHarnessPlugin } = await import("./helpers.mjs");
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-sync-title-controller-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    officialPluginsDir,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-sync-title-ws-"));
+  const sync = (sessions) =>
+    controller.handlePluginCall("test.sync", "conversations.sync", {
+      harnessId: "mock",
+      profileId: "localhost",
+      workspace,
+      connectionId: "conn",
+      sessions,
+    });
+
+  const synced = await sync([
+    { nativeSessionId: "native-default", title: "项目 · 新会话", titleSource: "default" },
+    { nativeSessionId: "native-real", title: "真实标题" },
+    { nativeSessionId: "native-placeholder", title: "占位标题" },
+  ]);
+  assert.equal(synced.ok, true, synced.error);
+  const byNative = (id) =>
+    controller.state.conversations.find((conv) => conv.nativeSessionId === id);
+  assert.equal(byNative("native-default").titleSource, "default");
+  assert.equal(byNative("native-real").titleSource, "plugin:test.sync");
+  assert.equal(byNative("native-placeholder").titleSource, "plugin:test.sync");
+
+  // An existing plugin placeholder can opt in to default titles, and auto-title
+  // plugins can then claim it just like a regular conversation.
+  const upgraded = await sync([
+    { nativeSessionId: "native-placeholder", title: "占位标题", titleSource: "default" },
+  ]);
+  assert.equal(upgraded.ok, true, upgraded.error);
+  const placeholder = byNative("native-placeholder");
+  assert.equal(placeholder.titleSource, "default");
+  const claimed = await controller.renameConversationByPlugin(
+    "official.session-title",
+    placeholder.id,
+    "模型生成的标题",
+  );
+  assert.equal(claimed.ok, true, claimed.error);
+  assert.equal(placeholder.titleSource, "plugin:official.session-title");
+  assert.equal(placeholder.title, "模型生成的标题");
+
+  // Manual titles stay authoritative even if the plugin keeps sending default.
+  const manual = await controller.renameConversation(placeholder.id, "我的标题");
+  assert.equal(manual.ok, true, manual.error);
+  const again = await sync([
+    { nativeSessionId: "native-placeholder", title: "我的标题", titleSource: "default" },
+  ]);
+  assert.equal(again.ok, true, again.error);
+  assert.equal(placeholder.titleSource, "manual");
+  assert.equal(placeholder.title, "我的标题");
+});
+
 test("plugin model calls use a temporary Harness session and support a model override", { timeout: 120000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-model-home-"));
   const previousHome = process.env.HOME;
@@ -758,6 +835,18 @@ test("plugin model calls use a temporary Harness session and support a model ove
   const officialPluginsDir = writeMockHarnessPlugin({
     scenario: "basic",
     extraArgs: ["--reply-text", "模型标题:{model}"],
+  });
+  writeMockHarnessPlugin({
+    root: officialPluginsDir,
+    dirName: "mock-harness-two",
+    pluginId: "official.mock-harness-two",
+    pluginVersion: "0.0.1",
+    pluginName: "Mock Harness Plugin Two",
+    id: "mock-two",
+    kind: "mock-two",
+    name: "Mock ACP Agent Two",
+    scenario: "basic",
+    extraArgs: ["--reply-text", "二号标题:{model}"],
   });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-model-controller-"));
@@ -832,10 +921,50 @@ test("plugin model calls use a temporary Harness session and support a model ove
   assert.equal(overridden.model.value, "mock-model-pro");
   assert.equal(overridden.model.name, "Mock Model Pro");
   assert.equal(controller.state.conversations.length, 1);
+
+  const unsupported = await controller.handlePluginCall("test.model-title", "models.complete", {
+    conversationId: created.id,
+    prompt: "给这条消息生成标题",
+    model: "other-harness:custom-model",
+  });
+  assert.equal(unsupported.ok, true, unsupported.error);
+  assert.equal(unsupported.text, "模型标题:mock-model");
+  assert.equal(unsupported.model.value, "mock-model");
+  assert.match(unsupported.warning || "", /不支持模型|does not support model/);
+  assert.equal(controller.state.conversations.length, 1);
+
+  const otherHarness = await controller.handlePluginCall("test.model-title", "models.complete", {
+    conversationId: created.id,
+    prompt: "用另一个 Harness 生成标题",
+    harnessId: "mock-two",
+    model: "mock-model",
+  });
+  assert.equal(otherHarness.ok, true, otherHarness.error);
+  assert.equal(otherHarness.text, "二号标题:mock-model");
+  assert.equal(otherHarness.harnessId, "mock-two");
+  assert.equal(otherHarness.harnessKind, "mock-two");
+  assert.equal(otherHarness.model.value, "mock-model");
+  assert.equal(controller.state.conversations.length, 1);
+
+  const missingHarness = await controller.handlePluginCall(
+    "test.model-title",
+    "models.complete",
+    {
+      conversationId: created.id,
+      prompt: "不存在的 Harness",
+      harnessId: "missing-harness",
+    },
+  );
+  assert.equal(missingHarness.ok, false);
+  assert.match(missingHarness.error, /Harness/);
 });
 
 test("official session-title plugin generates model titles and exposes model settings", { timeout: 120000 }, async (t) => {
-  const pluginSource = join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-session-title");
+  const pluginSource =
+    [
+      process.env.ACP_REMOTE_SESSION_TITLE_PLUGIN_DIR,
+      join(repoRoot, "..", "acp-remote-extensions", "plugins", "official-session-title"),
+    ].find((dir) => dir && existsSync(join(dir, "plugin.json"))) || "";
   if (!existsSync(join(pluginSource, "plugin.json"))) {
     return t.skip("acp-remote-extensions session-title plugin checkout not found");
   }
@@ -889,8 +1018,11 @@ test("official session-title plugin generates model titles and exposes model set
   assert.equal(rendered.ok, true, rendered.error);
   const form = rendered.view.sections.find((section) => section.type === "form");
   assert.ok(form, "the plugin exposes a model settings form");
+  const harnessSelect = form.fields.find((field) => field.name === "harness");
+  assert.ok(harnessSelect, "the plugin exposes a Harness selector");
+  assert.ok(harnessSelect.options.some((option) => option.value === "mock"));
   const select = form.fields.find((field) => field.name === "model");
-  assert.ok(select.options.some((option) => option.value === "" && option.label.includes("工作区默认 Harness")));
+  assert.ok(select.options.some((option) => option.value === "" && option.label.includes("所选 Harness")));
   assert.ok(select.options.some((option) => option.value === "mock-model"));
 
   const saved = await controller.pluginSettingsAction(
@@ -899,7 +1031,7 @@ test("official session-title plugin generates model titles and exposes model set
     {
       type: "submit",
       id: "save-model",
-      values: { model: "__custom__", customModel: "mock-model-pro" },
+      values: { harness: "mock", model: "__custom__", customModel: "mock-model-pro" },
     },
     {},
   );

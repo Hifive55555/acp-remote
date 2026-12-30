@@ -586,6 +586,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(linked.pluginId, "official.smartrouter");
   assert.equal(linked.pluginConnectionId, ticketId);
   assert.equal(linked.title, "旧会话");
+  assert.equal(linked.titleSource, "plugin:official.smartrouter", "real gateway titles stay plugin-owned");
   assert.equal(linked.workspaceLocal, workspaceA, "workspace follows the project's bound local folder");
   assert.equal(linked.workspaceRemote, workspaceA);
   const linkedOther = controller
@@ -694,6 +695,11 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.ok(createdConversation, "new SmartRouter session is linked to a client conversation");
   assert.equal(createdConversation.nativeSessionId, created.sessionId);
   assert.ok(String(createdConversation.harnessKind).startsWith("smartrouter"));
+  assert.equal(
+    createdConversation.titleSource,
+    "default",
+    "new SmartRouter sessions stay eligible for automatic titling",
+  );
   assert.equal(createdConversation.status, "idle");
   assert.equal(createdConversation.workspaceLocal, workspaceA, "new sessions use their project's bound local workspace");
   const publicCreated = controller.getSnapshot().conversations.find((conv) => conv.id === created.conversationId);
@@ -858,7 +864,7 @@ test("SmartRouter adopts conversations created from ACP Remote and keeps deleted
     local: true,
     harnessId,
     harnessKind: `smartrouter-${ticketId}`,
-    harnessLabel: "SmartRouter · 0.10.0",
+    harnessLabel: "SmartRouter · 0.10.2",
     filesSide: "A",
     envAllow: "A",
     workspaceLocal: workspaceB,
@@ -1265,13 +1271,13 @@ test("SmartRouter is installable from the built acp-remote-extensions market", {
     assert.equal(oldListed.ok, true, oldListed.error);
     const oldEntry = oldListed.plugins.find((item) => item.id === "official.smartrouter");
     assert.ok(oldEntry, "market index includes official.smartrouter");
-    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.10.0`);
+    assert.equal(oldEntry.compatible, false, `${oldVersion} must reject SmartRouter 0.10.2`);
     assert.ok(
       String(oldEntry.incompatibleReason).includes(">=0.1.0-beta.7"),
       "the incompatibility reason names the required kernel version",
     );
     const rejected = await oldController.installPluginFromMarket("official.smartrouter");
-    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.10.0`);
+    assert.equal(rejected.ok, false, `${oldVersion} must not install SmartRouter 0.10.2`);
     assert.ok(String(rejected.error).includes(">=0.1.0-beta.7"));
   }
 });

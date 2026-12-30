@@ -91,6 +91,7 @@ const CONVERSATION_ID_MAX_CHARS = 512;
 // prompt; the core starts a temporary Harness session and returns its text.
 const PLUGIN_MODEL_PROMPT_MAX_CHARS = 120_000;
 const PLUGIN_MODEL_ID_MAX_CHARS = 1_000;
+const PLUGIN_MODEL_HARNESS_ID_MAX_CHARS = 500;
 const PLUGIN_MODEL_RESPONSE_MAX_CHARS = 100_000;
 const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
 
@@ -4853,7 +4854,10 @@ export class Controller extends EventEmitter {
    * user's workspace to title generation, or use any provider credentials that
    * the core would have to store itself. The conversation's Harness supplies
    * its configured default model; `params.model` overrides the model when the
-   * Harness exposes a model config option and accepts that value.
+   * Harness exposes a model config option and accepts that value. `params.harnessId`
+   * can select another Harness on the same Host (for example a model pinned to a
+   * specific Harness by the calling plugin); otherwise the conversation's
+   * Harness is used.
    */
   async completeWithConversationHarness(params) {
     const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
@@ -4886,6 +4890,14 @@ export class Controller extends EventEmitter {
         error: t("Model ID cannot exceed {max} characters", { max: PLUGIN_MODEL_ID_MAX_CHARS }),
       };
     }
+    const requestedHarnessId =
+      typeof input.harnessId === "string" ? input.harnessId.trim() : "";
+    if (
+      requestedHarnessId.length > PLUGIN_MODEL_HARNESS_ID_MAX_CHARS ||
+      hasForbiddenControlChars(requestedHarnessId)
+    ) {
+      return { ok: false, error: t("Invalid Harness ID") };
+    }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
     if (this.isSharedConversation(conv)) {
@@ -4894,16 +4906,20 @@ export class Controller extends EventEmitter {
     if (this.deletingConversations.has(conv)) {
       return { ok: false, error: t("Conversation is being deleted") };
     }
-    if (typeof conv.harnessId !== "string" || !conv.harnessId) {
+    const convHarnessId =
+      typeof conv.harnessId === "string" ? conv.harnessId.trim() : "";
+    if (!requestedHarnessId && !convHarnessId) {
       return { ok: false, error: t("The conversation has no Harness") };
     }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: t("Host is not connected; reconnect to the server first") };
     }
-    const harness = (rt.info?.harnesses || []).find(
-      (item) => item && item.id === conv.harnessId,
-    );
+    const harness = requestedHarnessId
+      ? (rt.info?.harnesses || []).find(
+          (item) => item && (item.id === requestedHarnessId || item.kind === requestedHarnessId),
+        )
+      : (rt.info?.harnesses || []).find((item) => item && item.id === convHarnessId);
     if (!harness) {
       return { ok: false, error: t("The selected Harness instance does not exist") };
     }
@@ -4916,9 +4932,10 @@ export class Controller extends EventEmitter {
       };
     }
     const agent = rt.agent;
+    const harnessId = harness.id;
     let sessionEnv = {};
     try {
-      sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
+      sessionEnv = await this.harnessEnvForConversation(rt, harnessId);
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
@@ -4935,7 +4952,7 @@ export class Controller extends EventEmitter {
     try {
       session = await agent.request(
         "session.create",
-        sessionCreateParams(conv, { cwd, clientBridge: false }, sessionEnv),
+        sessionCreateParams(conv, { harnessId, cwd, clientBridge: false }, sessionEnv),
         SESSION_CREATE_TIMEOUT_MS,
       );
     } catch (error) {
@@ -4951,7 +4968,8 @@ export class Controller extends EventEmitter {
       // Default to the conversation's current model (for a new conversation
       // that is the workspace Harness's default model). An explicit plugin
       // setting overrides it when the Harness accepts that value.
-      const conversationModel = modelConfigOption(conv.configOptions);
+      const sameHarness = harnessId === convHarnessId;
+      const conversationModel = sameHarness ? modelConfigOption(conv.configOptions) : null;
       const wantedModel =
         explicitModel ||
         (typeof conversationModel?.currentValue === "string"
@@ -4963,25 +4981,42 @@ export class Controller extends EventEmitter {
           typeof modelOption.currentValue === "string" ? modelOption.currentValue : "";
         if (wantedModel && wantedModel !== current) {
           const match = findModelChoice(modelOption, wantedModel);
-          try {
-            const result = await agent.request(
-              "session.setOption",
-              {
-                sessionId: hostSessionId,
-                configId: modelOption.id,
-                value: match ? match.value : wantedModel,
-              },
-              30_000,
-            );
-            if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
-          } catch {
-            // Unknown model values are a configuration mismatch, not a reason
-            // to lose the title: continue with the Harness default.
+          const hasChoices = configOptionChoices(modelOption).some(
+            (choice) => choice && typeof choice.value === "string" && choice.value,
+          );
+          if (hasChoices && !match) {
+            // Some Harnesses accept unknown model IDs in setOption and only
+            // fail later during the prompt (e.g. "Internal error"), so never
+            // send a value that is not one of the Harness's exposed choices.
+            // Keep the temporary session's default model instead.
             if (explicitModel) {
               warning = t(
                 'The selected Harness does not support model "{model}"; using its default model',
                 { model: explicitModel },
               );
+            }
+          } else {
+            try {
+              const result = await agent.request(
+                "session.setOption",
+                {
+                  sessionId: hostSessionId,
+                  configId: modelOption.id,
+                  value: match ? match.value : wantedModel,
+                },
+                30_000,
+              );
+              if (Array.isArray(result?.configOptions)) configOptions = result.configOptions;
+            } catch {
+              // Model values that the Harness rejects are a configuration
+              // mismatch, not a reason to lose the title: continue with the
+              // Harness default.
+              if (explicitModel) {
+                warning = t(
+                  'The selected Harness does not support model "{model}"; using its default model',
+                  { model: explicitModel },
+                );
+              }
             }
           }
         }
@@ -5005,8 +5040,8 @@ export class Controller extends EventEmitter {
         ok: true,
         text: text.slice(0, PLUGIN_MODEL_RESPONSE_MAX_CHARS),
         ...(warning ? { warning } : {}),
-        harnessId: conv.harnessId,
-        harnessKind: conv.harnessKind || null,
+        harnessId,
+        harnessKind: harness.kind || conv.harnessKind || null,
         model: actualOption
           ? {
               id: actualOption.id,
@@ -5141,6 +5176,11 @@ export class Controller extends EventEmitter {
       if (!nativeSessionId || nativeSessionId.length > 200 || /[\0\r\n]/.test(nativeSessionId)) continue;
       const rawTitle = typeof item.title === "string" ? item.title.trim().slice(0, 120) : "";
       const title = rawTitle || t("Untitled conversation");
+      // A plugin-synced conversation with a placeholder/new-session title can
+      // opt into the same auto-title lifecycle as a regular default title by
+      // passing titleSource: "default". It still cannot overwrite user or
+      // other-plugin titles, and explicit manual renames remain authoritative.
+      const syncedTitleSource = item.titleSource === "default" ? "default" : source;
       const hasMessages = Array.isArray(item.messages);
       const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
       const configOptions = normalizePluginConfigOptions(item.configOptions);
@@ -5153,7 +5193,7 @@ export class Controller extends EventEmitter {
         const conv = {
           id,
           title,
-          titleSource: source,
+          titleSource: syncedTitleSource,
           createdAt: nowIso(),
           updatedAt: nowIso(),
           profileId,
@@ -5210,10 +5250,19 @@ export class Controller extends EventEmitter {
         (!existing.titleSource || existing.titleSource === "default" || existing.titleSource === source)
       ) {
         existing.title = title;
-        existing.titleSource = source;
+        existing.titleSource = syncedTitleSource;
+        updated = true;
+      } else if (
+        item.titleSource === "default" &&
+        existing.title === title &&
+        existing.titleSource === source
+      ) {
+        // Existing plugin-created placeholder conversations become eligible
+        // for auto-title generation without touching user/other-plugin titles.
+        existing.titleSource = "default";
         updated = true;
       }
-      if (existing.titleSource === undefined) existing.titleSource = source;
+      if (existing.titleSource === undefined) existing.titleSource = syncedTitleSource;
       // Adopting a conversation the user created keeps their Host and
       // workspace choices: the workspace is pinned so later syncs only update
       // the plugin/connection scope.
