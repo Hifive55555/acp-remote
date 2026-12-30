@@ -49,7 +49,7 @@ import { HarnessMarker } from "./HarnessMarker";
 import {
   loadSessionWatermarks,
   loadWorkspaceCollapsed,
-  preserveWorkspaceSessionWatermark,
+  resetWorkspaceSessionWatermark,
   saveSessionWatermarks,
   saveWorkspaceCollapsed,
 } from "../lib/sidebar-state";
@@ -1083,14 +1083,9 @@ export function Sidebar({
                       type="button"
                       className="ws-group-toggle"
                       onClick={() => {
-                        if (!isCollapsed) {
+                        if (!searching && !isCollapsed) {
                           setSessionWatermarks((prev) =>
-                            preserveWorkspaceSessionWatermark(
-                              prev,
-                              pageKey,
-                              visibleConversations.length,
-                              group.conversations.length,
-                            ),
+                            resetWorkspaceSessionWatermark(prev, pageKey),
                           );
                         }
                         toggle(key);

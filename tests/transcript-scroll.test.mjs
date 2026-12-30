@@ -1,0 +1,56 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  isTranscriptScrollingUp,
+  shouldHandleTranscriptScroll,
+} from "../src/lib/transcript-scroll.ts";
+
+test("transcript scroll: user scrolling up wins over a renewed programmatic grace window", () => {
+  // Streaming renews the follow-scroll grace window every frame; the user's
+  // upward scroll must still stop auto-follow instead of snapping to bottom.
+  assert.equal(
+    shouldHandleTranscriptScroll({
+      now: 1000,
+      programmaticUntil: 1150,
+      scrollingUp: true,
+      nearBottom: false,
+    }),
+    true,
+  );
+  // Our own follow-scroll events stay ignored during the grace window.
+  assert.equal(
+    shouldHandleTranscriptScroll({
+      now: 1000,
+      programmaticUntil: 1150,
+      scrollingUp: false,
+      nearBottom: true,
+    }),
+    false,
+  );
+  // A clamp/shrink that lands near the bottom is not a user leaving it.
+  assert.equal(
+    shouldHandleTranscriptScroll({
+      now: 1000,
+      programmaticUntil: 1150,
+      scrollingUp: true,
+      nearBottom: true,
+    }),
+    false,
+  );
+  // Once the grace window expires every scroll event is authoritative.
+  assert.equal(
+    shouldHandleTranscriptScroll({
+      now: 1200,
+      programmaticUntil: 1150,
+      scrollingUp: false,
+      nearBottom: false,
+    }),
+    true,
+  );
+});
+
+test("transcript scroll: upward detection ignores sub-pixel layout noise", () => {
+  assert.equal(isTranscriptScrollingUp(99, 100), false);
+  assert.equal(isTranscriptScrollingUp(100, 100), false);
+  assert.equal(isTranscriptScrollingUp(400, 460), true);
+});

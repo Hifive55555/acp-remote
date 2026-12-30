@@ -149,6 +149,12 @@
 .app-shell.narrow .conversation-composer > .composer-wrap {
   padding-bottom: calc(8px + env(safe-area-inset-bottom));
 }
+.app-shell.narrow .session-todo-wrap {
+  padding: 0 10px 6px;
+}
+.app-shell.narrow .session-todo-list {
+  max-height: 26dvh;
+}
 .app-shell.narrow .composer {
   border-radius: 18px;
 }

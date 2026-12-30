@@ -9,6 +9,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { TouchEvent, WheelEvent } from "react";
 import type {
   ActionResult,
   Conversation,
@@ -33,23 +34,28 @@ import { ErrorBanner } from "./ErrorBanner";
 import { hasRichMarkdown, MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
+import { SessionTodoList } from "./SessionTodoList";
 import { Spinner } from "./ui";
 import { UserMessageAttachments } from "./UserMessageAttachments";
 import {
   messageAttachmentsEqual,
   messageTextWithoutAttachmentLines,
 } from "../lib/attachments";
+import { latestSessionTodoItems } from "../lib/session-todo";
+import {
+  LOAD_OLDER_THRESHOLD,
+  PROGRAMMATIC_SCROLL_GRACE_MS,
+  SCROLL_FOLLOW_THRESHOLD,
+  SMOOTH_SCROLL_GRACE_MS,
+  isTranscriptScrollingUp,
+  shouldHandleTranscriptScroll,
+} from "../lib/transcript-scroll";
 
 const SUGGESTIONS = [
   "Explain this project's structure",
   "Find and fix a bug in the code",
   "Write a README for this directory",
 ];
-
-/** Keep following the transcript while the latest content is within this many px of the bottom. */
-const SCROLL_FOLLOW_THRESHOLD = 80;
-/** Load the next older page when the transcript gets this close to the top. */
-const LOAD_OLDER_THRESHOLD = 140;
 
 /**
  * One transcript row. Memoized by content because every state snapshot hands
@@ -274,6 +280,8 @@ export function ConversationView({
   const transcriptRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const followFrameRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
   const prependAnchorRef = useRef<{
     length: number;
     firstId: string | null;
@@ -365,6 +373,10 @@ export function ConversationView({
   }, [conversation.messages]);
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
+  const todoEntries = useMemo(
+    () => latestSessionTodoItems(conversation.messages),
+    [conversation.messages],
+  );
 
   // Entering a conversation always starts at the newest message before the
   // first paint (the viewer is keyed by conversation id in App).
@@ -374,9 +386,19 @@ export function ConversationView({
     atBottomRef.current = true;
     setShowScrollButton(false);
     setHasNewContent(false);
-    programmaticScrollUntilRef.current = performance.now() + 150;
+    programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
     el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    lastScrollTopRef.current = el.scrollTop;
     lastSignatureRef.current = newestMessageSignature(conversation.messages);
+  }, []);
+
+  const stopFollowing = useCallback(() => {
+    if (followFrameRef.current !== null) {
+      cancelAnimationFrame(followFrameRef.current);
+      followFrameRef.current = null;
+    }
+    atBottomRef.current = false;
+    setShowScrollButton(true);
   }, []);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
@@ -385,25 +407,68 @@ export function ConversationView({
     atBottomRef.current = true;
     setShowScrollButton(false);
     setHasNewContent(false);
-    programmaticScrollUntilRef.current = performance.now() + (behavior === "smooth" ? 800 : 150);
+    programmaticScrollUntilRef.current =
+      performance.now() +
+      (behavior === "smooth" ? SMOOTH_SCROLL_GRACE_MS : PROGRAMMATIC_SCROLL_GRACE_MS);
     el.scrollTo({ top: el.scrollHeight, behavior });
   }, []);
 
   const handleTranscriptScroll = useCallback(() => {
-    if (performance.now() < programmaticScrollUntilRef.current) return;
     const el = transcriptRef.current;
     if (!el) return;
     // Measured in a scroll handler (not during render/effects) to avoid
     // forcing a synchronous layout on every streamed snapshot.
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const scrollTop = el.scrollTop;
+    const previousScrollTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = scrollTop;
+    const distance = el.scrollHeight - scrollTop - el.clientHeight;
     const nearBottom = distance <= SCROLL_FOLLOW_THRESHOLD;
+    const scrollingUp = isTranscriptScrollingUp(scrollTop, previousScrollTop);
+    if (
+      !shouldHandleTranscriptScroll({
+        now: performance.now(),
+        programmaticUntil: programmaticScrollUntilRef.current,
+        scrollingUp,
+        nearBottom,
+      })
+    ) {
+      return;
+    }
     atBottomRef.current = nearBottom;
     setShowScrollButton((previous) => (previous === !nearBottom ? previous : !nearBottom));
     if (nearBottom) setHasNewContent((previous) => (previous ? false : previous));
-    if (el.scrollTop <= LOAD_OLDER_THRESHOLD) {
+    if (scrollTop <= LOAD_OLDER_THRESHOLD) {
       void loadOlderRef.current?.();
     }
   }, []);
+
+  const handleTranscriptWheel = useCallback(
+    (event: WheelEvent<HTMLDivElement>) => {
+      if (event.deltaY >= 0) return;
+      const el = transcriptRef.current;
+      if (!el || el.scrollTop <= 0) return;
+      stopFollowing();
+    },
+    [stopFollowing],
+  );
+
+  const handleTranscriptTouchStart = useCallback((event: TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = event.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTranscriptTouchMove = useCallback(
+    (event: TouchEvent<HTMLDivElement>) => {
+      const startY = touchStartYRef.current;
+      const currentY = event.touches[0]?.clientY;
+      if (startY === null || currentY === undefined) return;
+      const el = transcriptRef.current;
+      if (!el || el.scrollTop <= 0) return;
+      // Pulling the finger down reveals older content; stop following so the
+      // next streamed chunk does not snap the transcript back to the bottom.
+      if (currentY - startY > 4) stopFollowing();
+    },
+    [stopFollowing],
+  );
 
   const scheduleFollowBottom = useCallback(() => {
     // Coalesce many streamed updates into one layout read per frame.
@@ -412,7 +477,7 @@ export function ConversationView({
       followFrameRef.current = null;
       const el = transcriptRef.current;
       if (!el || !atBottomRef.current) return;
-      programmaticScrollUntilRef.current = performance.now() + 150;
+      programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
       el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
     });
   }, []);
@@ -430,11 +495,12 @@ export function ConversationView({
       const el = transcriptRef.current;
       if (el) {
         const delta = el.scrollHeight - anchor.scrollHeight;
-        programmaticScrollUntilRef.current = performance.now() + 150;
+        programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
         el.scrollTo({
           top: anchor.scrollTop + Math.max(0, delta),
           behavior: "instant",
         });
+        lastScrollTopRef.current = el.scrollTop;
       }
       lastSignatureRef.current = newestMessageSignature(conversation.messages);
       return;
@@ -469,7 +535,7 @@ export function ConversationView({
     if (!el || !inner || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (!atBottomRef.current) return;
-      programmaticScrollUntilRef.current = performance.now() + 150;
+      programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
       el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
     });
     observer.observe(inner);
@@ -646,7 +712,14 @@ export function ConversationView({
       </header>
 
       <div className="transcript-wrap">
-        <div className="transcript" ref={transcriptRef} onScroll={handleTranscriptScroll}>
+        <div
+          className="transcript"
+          ref={transcriptRef}
+          onScroll={handleTranscriptScroll}
+          onWheel={handleTranscriptWheel}
+          onTouchStart={handleTranscriptTouchStart}
+          onTouchMove={handleTranscriptTouchMove}
+        >
           <div className="transcript-inner">
           {hasOlderMessages && onLoadOlder ? (
             <div className="load-older-row">
@@ -831,6 +904,11 @@ export function ConversationView({
       </div>
 
       <div className="conversation-composer">
+        {todoEntries.length > 0 ? (
+          <div className="session-todo-wrap">
+            <SessionTodoList entries={todoEntries} />
+          </div>
+        ) : null}
         {shared && actions.length > 0 && <PeerActions api={api}
           actions={actions.filter(a => ["toolbar", "conversation", "status"].includes(a.placement))}
           peerId={shared.peerId} conversationId={conversationId} />}

@@ -5,7 +5,7 @@ import {
   WORKSPACE_SESSION_WATERMARKS_STORAGE_KEY,
   loadSessionWatermarks,
   loadWorkspaceCollapsed,
-  preserveWorkspaceSessionWatermark,
+  resetWorkspaceSessionWatermark,
   saveSessionWatermarks,
   saveWorkspaceCollapsed,
 } from "../src/lib/sidebar-state.ts";
@@ -73,18 +73,16 @@ test("sidebar state: malformed or unavailable storage falls back to defaults", (
   saveWorkspaceCollapsed({ a: true }, null);
 });
 
-test("sidebar state: collapsing remembers the visible session count", () => {
-  // A workspace expanded to 10 of 20 sessions keeps 10 when collapsed/reopened.
-  const expanded = preserveWorkspaceSessionWatermark({}, "ws", 10, 20);
-  assert.deepEqual(expanded, { ws: 10 });
-  // It never shrinks an already larger expansion.
-  assert.equal(preserveWorkspaceSessionWatermark(expanded, "ws", 5, 20), expanded);
-  // Having every session visible is remembered as "all" for future additions.
-  const all = preserveWorkspaceSessionWatermark(expanded, "ws", 20, 20);
-  assert.deepEqual(all, { ws: Number.POSITIVE_INFINITY });
-  // Other workspaces and non-positive keys stay untouched.
-  assert.equal(preserveWorkspaceSessionWatermark(expanded, "", 10, 20), expanded);
-  assert.deepEqual(preserveWorkspaceSessionWatermark({}, "one", 1, 1), {
-    one: Number.POSITIVE_INFINITY,
-  });
+test("sidebar state: collapsing a workspace forgets its expanded session count", () => {
+  const expanded = { ws: 10, other: 3 };
+  const collapsed = resetWorkspaceSessionWatermark(expanded, "ws");
+  assert.deepEqual(collapsed, { other: 3 });
+  // Reopening after the reset leaves the default page visible again.
+  assert.deepEqual(resetWorkspaceSessionWatermark({}, "ws"), {});
+  // Nothing to reset keeps the previous record (and does not mutate it).
+  const unchanged = resetWorkspaceSessionWatermark(collapsed, "ws");
+  assert.equal(unchanged, collapsed);
+  assert.deepEqual(expanded, { ws: 10, other: 3 });
+  // Empty keys never touch the state.
+  assert.equal(resetWorkspaceSessionWatermark(expanded, ""), expanded);
 });

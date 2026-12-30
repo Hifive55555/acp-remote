@@ -87,6 +87,8 @@ const messages: Record<string, string> = {
   "In progress": "执行中",
   "Waiting": "等待中",
   "Task plan": "任务计划",
+  "Session TODO list": "会话 TODO 列表",
+  "TODO list": "TODO 列表",
   "Thinking": "思考过程",
   "1 tool call": "1 个工具调用",
   "{count} tool calls": "{count} 个工具调用",
