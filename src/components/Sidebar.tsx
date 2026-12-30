@@ -1027,7 +1027,11 @@ export function Sidebar({
               </div>
               <div className="chat-item active">
                 <div className="chat-item-main" aria-current="true">
-                  <span className={`chat-harness-bar ${harnessTone(pendingConversation.harnessKind)}`} aria-hidden="true" />
+                  <HarnessMarker
+                    kind={pendingConversation.harnessKind}
+                    name={pendingConversation.harnessName}
+                    style={harnessMarker}
+                  />
                   <span className="chat-item-text">
                     <span className="chat-item-title"><span className="chat-item-title-text">{pendingConversation.title}</span></span>
                   </span>
