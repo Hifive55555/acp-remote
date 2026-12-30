@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import type { PendingConversation } from "../lib/new-conversation";
 import type {
   AppSnapshot,
   Connection,
@@ -453,6 +454,8 @@ const ConversationRow = memo(
 export function Sidebar({
   snapshot,
   selectedId,
+  pendingConversation,
+  onPrepareShared,
   onSelect,
   onNew,
   onOpenSettings,
@@ -481,6 +484,8 @@ export function Sidebar({
 }: {
   snapshot: AppSnapshot;
   selectedId: string | null;
+  pendingConversation?: PendingConversation | null;
+  onPrepareShared?: (draft: PendingConversation) => void;
   onSelect: (id: string) => void;
   onNew: (target?: NewConversationTarget) => void;
   onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
@@ -931,6 +936,7 @@ export function Sidebar({
                         api={api}
                         onClose={actions.closeMenu}
                         onSelect={actions.select}
+                        onPrepare={onPrepareShared}
                         onToast={actions.toast}
                         onOpenSharingSettings={actions.openPeerSharing}
                       />
@@ -1011,7 +1017,24 @@ export function Sidebar({
         ) : null}
 
         <div className="chat-list">
-          {groups.length === 0 ? (
+          {pendingConversation && !searching && (
+            <div className="ws-group">
+              <div className="ws-group-head" data-tooltip={pendingConversation.workspacePath}>
+                <span className="ws-group-toggle">
+                  <span className="ws-group-name">{pendingConversation.workspaceName}</span>
+                </span>
+              </div>
+              <div className="chat-item active">
+                <div className="chat-item-main" aria-current="true">
+                  <span className={`chat-harness-bar ${harnessTone(pendingConversation.harnessKind)}`} aria-hidden="true" />
+                  <span className="chat-item-text">
+                    <span className="chat-item-title"><span className="chat-item-title-text">{pendingConversation.title}</span></span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+          {groups.length === 0 && !(pendingConversation && !searching) ? (
             searching ? (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
                 <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />

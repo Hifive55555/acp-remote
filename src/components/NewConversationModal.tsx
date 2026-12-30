@@ -2,7 +2,6 @@ import { FolderOpen, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type {
-  ActionResult,
   Connection,
   CreateConversationOptions,
   HarnessInstance,
@@ -73,7 +72,7 @@ export function NewConversationModal({
   plugins,
   api,
   onClose,
-  onCreate,
+  onPrepare,
   onPickDirectory,
   onCreated,
 }: {
@@ -86,7 +85,7 @@ export function NewConversationModal({
   plugins: PluginInfo[];
   api: AcpRemoteBridge;
   onClose: () => void;
-  onCreate: (opts: CreateConversationOptions) => Promise<ActionResult>;
+  onPrepare: (opts: CreateConversationOptions) => void;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
 }) {
@@ -114,8 +113,8 @@ export function NewConversationModal({
   const [filesSide, setFilesSide] = useState<"A" | "B">("A");
   const [envAllow, setEnvAllow] = useState<"A" | "B" | "AB">("AB");
   const [title, setTitle] = useState("");
-  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const creating = false;
 
   const connection =
     onlineConnections.find((item) => item.profileId === profileId) ||
@@ -141,7 +140,6 @@ export function NewConversationModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setCreating(false);
     setTitle("");
     setRemoteWorkspace("");
     const firstPluginSource = pluginSources[0]?.id || "";
@@ -214,15 +212,16 @@ export function NewConversationModal({
     }
   };
 
-  const canCreate = Boolean(connection && harnessId) && (local || filesSide === "B" || Boolean(workspace.trim())) && !creating;
+  const canCreate = Boolean(connection && harnessId && ((!local && filesSide === "B") || workspace.trim()));
 
-  const submit = async () => {
+  const submit = () => {
     if (!connection || !canCreate) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const result = await onCreate(
-        local
+    if (!local && filesSide === "B" && remoteWorkspace.trim() && !remoteWorkspace.trim().startsWith("/")) {
+      setError(t("Workspace path on server B must be absolute (starting with /)"));
+      return;
+    }
+    onPrepare(
+      local
           ? {
               harnessId,
               profileId: connection.profileId || undefined,
@@ -240,25 +239,9 @@ export function NewConversationModal({
               envAllow,
               title: title.trim() || undefined,
             },
-      );
-      if (result.id && (local || filesSide === "A")) {
-        onCreated(result.id);
-        localStorage.setItem("acp-remote-last-workspace", workspace.trim());
-      } else if (result.id) {
-        onCreated(result.id);
-      }
-      if (result.ok) {
-        onClose();
-      } else if (result.id) {
-        onClose();
-      } else {
-        setError(result.error || t("Failed to create Conversation"));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCreating(false);
-    }
+    );
+    if (local || filesSide === "A") localStorage.setItem("acp-remote-last-workspace", workspace.trim());
+    onClose();
   };
 
   const hostLabel = (item: Connection) => {
@@ -296,9 +279,9 @@ export function NewConversationModal({
             <button className="btn" onClick={onClose} disabled={busy}>
               {t("Cancel")}
             </button>
-            <button className="btn primary" onClick={() => void submit()} disabled={!canCreate || busy}>
-              {creating ? <Spinner size={13} /> : <Sparkles size={13} />}
-              {creating ? t("Creating…") : t("Start Conversation")}
+            <button className="btn primary" onClick={submit} disabled={!canCreate || busy}>
+              <Sparkles size={13} />
+              {t("Open draft")}
             </button>
           </>
         ) : pluginSource?.form ? (
@@ -630,7 +613,7 @@ export function NewConversationModal({
           }
           disabled={creating}
           onKeyDown={(event) => {
-            if (event.key === "Enter") void submit();
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) submit();
           }}
         />
       </div>

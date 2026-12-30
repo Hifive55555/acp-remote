@@ -25,6 +25,12 @@ import { useComposerSuggestions } from "./ComposerSuggestions";
 import { Dropdown } from "./Dropdown";
 import "./composer.css";
 
+type ComposerConversation = Pick<Conversation,
+  "id" | "status" | "harnessKind" | "harnessLabel" | "hostName" | "configOptions" | "agentInfo" |
+  "availableCommands" | "hostSessionActive" | "capabilityVersion" | "promptCapabilities" |
+  "cancelling" | "interrupted"
+>;
+
 function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
   if (previous === next) return true;
   if (previous.length !== next.length) return false;
@@ -59,6 +65,7 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
 export const Composer = memo(function Composer({
   api,
   conversation,
+  pending = false,
   disabled,
   draft,
   onDraftChange,
@@ -71,7 +78,9 @@ export const Composer = memo(function Composer({
   blockedReason,
 }: {
   api: AcpRemoteBridge;
-  conversation: Conversation | SharedConversation;
+  conversation: ComposerConversation | (ComposerConversation & Pick<SharedConversation, "shared">);
+  /** Before creation there is no session to query and the parent owns draft handoff. */
+  pending?: boolean;
   disabled: boolean;
   draft: string;
   onDraftChange: (value: string) => void;
@@ -122,8 +131,12 @@ export const Composer = memo(function Composer({
   const showContinue = canContinue && files.length === 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
-    api, conversation, textarea: textareaRef, draft, onDraftChange,
+    api, conversation, textarea: textareaRef, draft, onDraftChange, pending,
   });
+
+  useEffect(() => {
+    if (pending && !android) textareaRef.current?.focus({ preventScroll: true });
+  }, [pending, android]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -160,7 +173,7 @@ export const Composer = memo(function Composer({
     setError("");
     try {
       const attachments = files.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
-      if (await onSend(draft.trim(), attachments.length ? attachments : undefined)) {
+      if (await onSend(draft.trim(), attachments.length ? attachments : undefined) && !pending) {
         onDraftChange("");
         updateFiles([]);
       }
@@ -397,7 +410,9 @@ export const Composer = memo(function Composer({
                 ? blockedReason || t("This conversation can't continue right now")
                 : connected
                 ? android ? t("Message {harness}…", { harness: harnessName })
-                  : t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
+                  : pending
+                    ? t("Message {harness}…", { harness: harnessName })
+                    : t("Send a message to {harness}… (/ commands, @ to reference files, Shift+Enter for a new line)", { harness: harnessName })
                 : t("Not connected to a server. Connect first")
             }
             disabled={blocked}
@@ -521,6 +536,7 @@ export const Composer = memo(function Composer({
   );
 }, (previous, next) =>
   previous.api === next.api &&
+  previous.pending === next.pending &&
   previous.disabled === next.disabled &&
   previous.draft === next.draft &&
   previous.canContinue === next.canContinue &&

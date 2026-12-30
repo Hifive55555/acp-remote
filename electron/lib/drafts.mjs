@@ -9,9 +9,9 @@ import { dirname } from "node:path";
 
 const FILE_VERSION = 1;
 
-/** Storage key shared with the renderer: local vs shared conversations never collide. */
-export function draftKey(conversationId, shared = false) {
-  return `${shared ? "shared" : "local"}:${conversationId}`;
+/** Storage key shared with the renderer. Workspace, local and shared drafts are separate. */
+export function draftKey(conversationId, scope = false) {
+  return `${scope === "workspace" ? scope : scope ? "shared" : "local"}:${conversationId}`;
 }
 
 /** Read and sanitize a drafts file. Malformed or missing files read as empty. */
