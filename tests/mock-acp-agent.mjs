@@ -63,6 +63,7 @@
 //   --echo-prompt           session/prompt emits one agent_message_chunk whose
 //                           text equals the full received prompt, then end_turn
 //   --reply-image           session/prompt also emits one inline image chunk
+//   --prompt-usage          session/prompt result includes a per-turn usage object
 //   --fail-first-prompt     the first session/prompt fails with -32000, later
 //                           prompts behave normally (combine with --echo-prompt)
 //   --version, --help
@@ -200,6 +201,7 @@ export function parseMockArgs(argv = []) {
     echoPrompt: false,
     replyText: null,
     replyImage: false,
+    promptUsage: false,
     failFirstPrompt: false,
     help: false,
     version: false,
@@ -253,6 +255,9 @@ export function parseMockArgs(argv = []) {
         break;
       case "--reply-image":
         opts.replyImage = true;
+        break;
+      case "--prompt-usage":
+        opts.promptUsage = true;
         break;
       case "--fail-first-prompt":
         opts.failFirstPrompt = true;
@@ -321,6 +326,7 @@ export class MockAcpAgent {
       echoPrompt: false,
       replyText: null,
       replyImage: false,
+      promptUsage: false,
       failFirstPrompt: false,
       ...options,
     };
@@ -764,7 +770,21 @@ export class MockAcpAgent {
     session.promptCount += 1;
     session.history.push({ role: "user", text: "mock prompt" });
     session.history.push({ role: "assistant", text: "Hello from mock ACP agent. Done." });
-    return this.sendResponse(id, { stopReason: "end_turn" });
+    return this.sendResponse(id, {
+      stopReason: "end_turn",
+      ...(this.options.promptUsage
+        ? {
+            usage: {
+              totalTokens: 12000,
+              inputTokens: 3000,
+              outputTokens: 500,
+              thoughtTokens: 120,
+              cachedReadTokens: 8500,
+              cachedWriteTokens: 0,
+            },
+          }
+        : {}),
+    });
   }
 
   requestPermission(sessionId) {

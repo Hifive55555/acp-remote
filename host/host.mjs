@@ -3522,6 +3522,30 @@ function summarizeToolContentForClient(content) {
   return text || null;
 }
 
+/** Keep only bounded numeric token counters from an ACP PromptResponse.usage. */
+export function normalizePromptUsage(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const out = {};
+  const fields = [
+    ["totalTokens", "totalTokens"],
+    ["inputTokens", "inputTokens"],
+    ["outputTokens", "outputTokens"],
+    ["thoughtTokens", "thoughtTokens"],
+    ["cachedReadTokens", "cachedReadTokens"],
+    ["cachedWriteTokens", "cachedWriteTokens"],
+    ["cacheReadTokens", "cachedReadTokens"],
+    ["cacheWriteTokens", "cachedWriteTokens"],
+  ];
+  for (const [source, target] of fields) {
+    if (out[target] !== undefined) continue;
+    const value = usage[source];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      out[target] = Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** Bound a harness session/update before forwarding it to the desktop client. */
 export function sanitizeUpdateForClient(update) {
   if (!update || typeof update !== "object") return update;
@@ -4297,7 +4321,15 @@ async function handleRequest(msg) {
           );
           // Cancel any lingering approval/question prompts from this turn.
           session.clearTurnInteractions(turnId);
-          send({ id, result: { turnId, stopReason: result?.stopReason ?? null } });
+          const usage = normalizePromptUsage(result?.usage);
+          send({
+            id,
+            result: {
+              turnId,
+              stopReason: result?.stopReason ?? null,
+              ...(usage ? { usage } : {}),
+            },
+          });
         } catch (error) {
           session.clearTurnInteractions(turnId);
           send({ id, error: { code: error?.code || "EACP", message: error?.message || String(error) } });

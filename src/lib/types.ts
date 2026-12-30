@@ -166,6 +166,16 @@ export type MessageAttachment = {
   size: number;
 };
 
+/** Token counters reported by the harness for one completed prompt turn. */
+export type TurnUsage = {
+  totalTokens?: number | null;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  thoughtTokens?: number | null;
+  cachedReadTokens?: number | null;
+  cachedWriteTokens?: number | null;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -173,6 +183,8 @@ export type Message = {
   blocks?: Block[];
   /** Files attached to a user prompt (bytes stay in the local attachment store). */
   attachments?: MessageAttachment[];
+  /** Per-turn token usage reported by the harness on the assistant message. */
+  turnUsage?: TurnUsage | null;
   at: string;
 };
 

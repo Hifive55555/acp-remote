@@ -50,6 +50,7 @@ import {
   resolveWorkspaceFilePath,
 } from "./workspace-files.mjs";
 import {
+  copyConversationAttachments,
   readStoredAttachment,
   removeConversationAttachments,
   saveMessageAttachments,
@@ -616,7 +617,8 @@ function normalizeImportedMessages(input) {
       }
     }
     if (!blocks.length) continue;
-    out.push({ id, role, blocks, at });
+    const turnUsage = normalizeTurnUsage(raw.turnUsage);
+    out.push({ id, role, blocks, at, ...(turnUsage ? { turnUsage } : {}) });
   }
   return out;
 }
@@ -1264,6 +1266,30 @@ export function sanitizePermissionToolCall(toolCall) {
     copy.rawInput = truncateDisplayText(safeJsonStringify(copy.rawInput), TOOL_RAW_INPUT_LIMIT);
   }
   return copy;
+}
+
+/** Normalize the token usage counters from an ACP PromptResponse.usage. */
+export function normalizeTurnUsage(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const out = {};
+  const fields = [
+    ["totalTokens", "totalTokens"],
+    ["inputTokens", "inputTokens"],
+    ["outputTokens", "outputTokens"],
+    ["thoughtTokens", "thoughtTokens"],
+    ["cachedReadTokens", "cachedReadTokens"],
+    ["cachedWriteTokens", "cachedWriteTokens"],
+    ["cacheReadTokens", "cachedReadTokens"],
+    ["cacheWriteTokens", "cachedWriteTokens"],
+  ];
+  for (const [source, target] of fields) {
+    if (out[target] !== undefined) continue;
+    const value = usage[source];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      out[target] = Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
+    }
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 /** Append streamed text while keeping the block bounded. */
@@ -3495,7 +3521,7 @@ export class Controller extends EventEmitter {
         { sessionId: hostSessionId, text: agentPrompt, turnId, ...(attachments.length > 0 && { attachments }) },
         PROMPT_TIMEOUT_MS,
       );
-      this.runTurn(conv.id, turnId, promptPromise, profile, agent).catch(() => {});
+      this.runTurn(conv.id, turnId, promptPromise, profile, agent, assistant.id).catch(() => {});
       return { ok: true, turnId };
     } catch (error) {
       // Release the startup claim so the conversation is not stuck "starting".
@@ -3512,13 +3538,15 @@ export class Controller extends EventEmitter {
     }
   }
 
-  async runTurn(convId, turnId, promptPromise, profile, agent) {
+  async runTurn(convId, turnId, promptPromise, profile, agent, assistantMessageId = null) {
     let promptError = null;
     let promptErrorCode = null;
     let stopReason = null;
+    let turnUsage = null;
     try {
       const result = await promptPromise;
       stopReason = result?.stopReason ?? null;
+      turnUsage = normalizeTurnUsage(result?.usage);
     } catch (error) {
       promptError = errorMessage(error);
       promptErrorCode = errorCodeOf(error);
@@ -3546,6 +3574,14 @@ export class Controller extends EventEmitter {
     clearPendingQuestions(conv);
     conv.cancelling = false;
     conv.updatedAt = nowIso();
+    if (turnUsage) {
+      const assistant =
+        (assistantMessageId
+          ? conv.messages.find((message) => message?.id === assistantMessageId)
+          : null) ||
+        conv.messages.findLast((message) => message?.role === "assistant");
+      if (assistant && assistant.role === "assistant") assistant.turnUsage = turnUsage;
+    }
     this.persistLatestAssistant(conv);
     if (cancelled) {
       this.pushSystemMessage(conv, t("Generation stopped for this turn."));
@@ -4264,6 +4300,117 @@ export class Controller extends EventEmitter {
       titleSource: conv.titleSource,
     });
     return { ok: true };
+  }
+
+  /**
+   * Fork a local conversation at a completed turn: create a new conversation
+   * with the same harness/workspace/options and copy the transcript up to and
+   * including the turn containing `messageId`. The new conversation starts
+   * with a fresh native session so the next prompt receives the copied history
+   * as background context instead of branching the old native session.
+   */
+  async forkConversation(conversationId, messageId) {
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be forked here"),
+      };
+    }
+    const source = this.findConversation(conversationId);
+    if (!source) return { ok: false, error: t("Conversation not found") };
+    if (this.isSharedConversation(source)) {
+      return {
+        ok: false,
+        error: t("Shared conversations are managed by the other computer and cannot be forked here"),
+      };
+    }
+    if (this.deletingConversations.has(source)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    if (typeof messageId !== "string" || !messageId) {
+      return { ok: false, error: t("The selected turn was not found") };
+    }
+    const messages = this.messageArrayFor(source);
+    const anchorIndex = messages.findIndex((message) => message?.id === messageId);
+    if (anchorIndex < 0) return { ok: false, error: t("The selected turn was not found") };
+    let endIndex = messages.length;
+    for (let index = anchorIndex + 1; index < messages.length; index += 1) {
+      if (messages[index]?.role === "user") {
+        endIndex = index;
+        break;
+      }
+    }
+    if (endIndex <= 0) return { ok: false, error: t("The selected turn was not found") };
+    const live = this.runtime.get(source.id);
+    if (live?.starting || source.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    if (live?.running || source.status === "running") {
+      const lastUserIndex = messages.findLastIndex((message) => message?.role === "user");
+      if (endIndex > lastUserIndex) {
+        return { ok: false, error: t("The current turn is still running") };
+      }
+    }
+    const baseTitle =
+      (typeof source.title === "string" && source.title.trim()) || t("New conversation");
+    const title = t("{title} (fork)", { title: baseTitle }).slice(0, 120);
+    const created = await this.createConversation({
+      harnessId: source.harnessId,
+      profileId: source.profileId,
+      localWorkspace: source.workspaceLocal,
+      remoteWorkspace: source.workspaceRemote,
+      filesSide: source.filesSide,
+      envAllow: source.envAllow,
+      title,
+    });
+    if (!created.ok) return created;
+    const conv = this.findConversation(created.id);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    try {
+      const forkedMessages = messages.slice(0, endIndex).map((message) => structuredClone(message));
+      const attachmentIds = [];
+      for (const message of forkedMessages) {
+        for (const attachment of message.attachments || []) {
+          if (attachment?.id) attachmentIds.push(attachment.id);
+        }
+        for (const block of message.blocks || []) {
+          if (block?.attachmentId) attachmentIds.push(block.attachmentId);
+        }
+      }
+      copyConversationAttachments(this.attachmentsDir, source.id, conv.id, attachmentIds);
+      this.writeConversationLog(conv, forkedMessages);
+      this.setConversationHistory(conv, forkedMessages);
+      const lastUser = [...forkedMessages].reverse().find((message) => message.role === "user");
+      if (lastUser?.at) conv.lastUserMessageAt = lastUser.at;
+      conv.updatedAt = nowIso();
+      if (typeof source.pluginId === "string" && source.pluginId) conv.pluginId = source.pluginId;
+      if (typeof source.pluginConnectionId === "string" && source.pluginConnectionId) {
+        conv.pluginConnectionId = source.pluginConnectionId;
+      }
+      if (source.pluginWorkspacePinned) conv.pluginWorkspacePinned = true;
+      const rt = this.connectionFor(conv.profileId);
+      const entry = this.runtime.get(conv.id);
+      if (
+        entry?.hostSessionId &&
+        rt?.agent &&
+        Array.isArray(source.configOptions) &&
+        source.configOptions.length
+      ) {
+        conv.configOptions = await restoreConversationConfigOptions(
+          rt.agent,
+          entry.hostSessionId,
+          source.configOptions,
+          conv.configOptions,
+        );
+      }
+    } catch (error) {
+      await this.deleteConversation(conv.id).catch(() => {});
+      return { ok: false, error: errorMessage(error) };
+    }
+    this.flush();
+    this.emitState();
+    this.broadcastPeerCatalog();
+    return { ok: true, id: conv.id };
   }
 
   /** Where a conversation's workspace files can be read from right now. */

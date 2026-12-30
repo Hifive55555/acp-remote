@@ -186,6 +186,15 @@ export function validateSwitchHostPayload(payload) {
   };
 }
 
+/** Payload for conversation:fork (the source conversation and a turn message). */
+export function validateForkConversationPayload(payload) {
+  const source = requireObject(payload, t("fork conversation arguments"));
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    messageId: validateId(source.messageId, t("message ID")),
+  };
+}
+
 const ATTACHMENT_TYPES = new Set([
   "text/plain", "application/pdf", "image/png", "image/jpeg", "image/gif", "image/webp",
   "audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4",

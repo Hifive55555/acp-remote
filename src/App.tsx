@@ -1026,6 +1026,18 @@ function AppContent({
     [api, showToast],
   );
 
+  const forkConversation = useCallback(
+    async (conversationId: string, messageId: string) => {
+      const result = await api.forkConversation(conversationId, messageId);
+      if (result.ok) {
+        if (result.id) selectConversation(result.id);
+        showToast(t("Conversation forked"));
+      }
+      return result;
+    },
+    [api, selectConversation, showToast],
+  );
+
   const pinConversation = useCallback(
     async (id: string, pinned: boolean) => {
       const result = await api.setConversationPinned(id, pinned);
@@ -1537,6 +1549,7 @@ function AppContent({
               onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
               onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
+              onForkTurn={(messageId) => forkConversation(selected.id, messageId)}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>
                 api.replyQuestion(selected.id, requestId, action, content)

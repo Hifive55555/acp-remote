@@ -138,6 +138,36 @@ const messages: Record<string, string> = {
   "Reading directory…": "正在读取目录…",
   "No matching files": "没有匹配的文件",
 
+  // Per-turn actions and usage
+  User: "用户",
+  Assistant: "助手",
+  "[Image]": "[图片]",
+  "Copy this turn": "复制本轮消息",
+  "Fork conversation from this turn": "从此轮 Fork 会话",
+  "View this turn's usage": "查看本轮额度消耗",
+  "View this turn's usage · {summary}": "查看本轮额度消耗 · {summary}",
+  "Copied this turn": "已复制本轮消息",
+  "Conversation forked": "已 Fork 会话",
+  "Failed to fork conversation": "Fork 会话失败",
+  "Forking conversation…": "正在 Fork 会话…",
+  "Shared conversations are managed by the other computer and cannot be forked here":
+    "共享会话由对方电脑管理，不能在这里 Fork",
+  "Turn usage": "本轮额度消耗",
+  "Detailed token consumption reported for this turn": "本轮上报的详细 Token 消耗",
+  "Total tokens": "总消耗",
+  "Cache hit": "缓存命中",
+  "Uncached input": "未缓存输入",
+  "Cached input": "缓存读取",
+  "Cache write": "缓存写入",
+  Output: "输出",
+  "Thought tokens": "思考",
+  " ({count} reasoning)": "（其中推理 {count}）",
+  "{count} tok": "{count} tok",
+  "Usage {total}": "用量 {total}",
+  "No usage was reported for this turn.": "本轮未上报消耗数据。",
+  "This turn is still running; usage will appear when it finishes.":
+    "本轮仍在运行，结束后会显示消耗情况。",
+
   // PermissionCard
   "Tool request pending confirmation": "工具请求等待确认",
   "Your approval is needed": "需要你的批准",

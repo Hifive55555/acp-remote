@@ -4,6 +4,8 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+  cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -105,4 +107,23 @@ export function removeConversationAttachments(rootDir, conversationId) {
   } catch {
     /* best-effort cleanup */
   }
+}
+
+/** Copy stored attachment bytes when a conversation is forked. */
+export function copyConversationAttachments(rootDir, sourceId, targetId, attachmentIds = null) {
+  if (!sourceId || !targetId || sourceId === targetId) return;
+  const source = conversationDir(rootDir, sourceId);
+  if (!existsSync(source)) return;
+  const target = conversationDir(rootDir, targetId);
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  if (Array.isArray(attachmentIds)) {
+    for (const id of new Set(attachmentIds)) {
+      if (typeof id !== "string" || !ATTACHMENT_ID_RE.test(id)) continue;
+      const from = join(source, id);
+      if (!existsSync(from)) continue;
+      cpSync(from, join(target, id), { force: true });
+    }
+    return;
+  }
+  cpSync(source, target, { recursive: true, force: true });
 }

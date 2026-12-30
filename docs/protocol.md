@@ -464,7 +464,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - `text/plain` 必须为 UTF-8 且无 NUL。支持 `embeddedContext` 时发送 `resource.text`，否则将文件名、正文及结束标记放在单独的 `text` 块。
   - `application/pdf` 需要 `embeddedContext`，发送 `resource.blob`。内嵌资源使用 `acp-attachment://<uuid>/<编码后的文件名>`，Host 不在工作区写入附件。
   - PNG、JPEG、GIF、WebP 图片需要 `image` 能力。WAV、MPEG、Ogg、MP4 音频需要 `audio` 能力。图片和音频块均携带 `mimeType` 和 `data`。
-- **result**：`{turnId, stopReason}`；`stopReason` 来自 ACP 回合结果（如 `end_turn`、`cancelled`），可能为 `null`。
+- **result**：`{turnId, stopReason, usage?}`；`stopReason` 来自 ACP 回合结果（如 `end_turn`、`cancelled`），可能为 `null`。Harness 在 ACP `PromptResponse.usage` 里上报本轮 token 消耗时，`usage` 会带上归一化后的有限非负整数字段：`totalTokens`、`inputTokens`、`outputTokens`、`thoughtTokens`、`cachedReadTokens`、`cachedWriteTokens`（没有上报时省略该字段；旧 Host 不返回它，客户端照常工作）。
 - **行为**：同一会话同时只允许一个回合，重复发送得 `EBUSY`；Host 向 Harness 发 ACP `session/prompt`，期间把事件以 `session.event` 通知给客户端，回合结束时（成功、失败或取消）把该回合残留的权限与提问请求以 `cancelled` 回复给 Harness，并给客户端发 `session.interactionClosed`。Host 等 ACP 结果的上限为 30 分钟（`ACP_REMOTE_PROMPT_TIMEOUT_MS`）：超时后先向 Harness 发 ACP `session/cancel`，再最多等 30 秒（`ACP_REMOTE_PROMPT_CANCEL_GRACE_MS`）让 Harness 回复；Harness 确认回复 `EACP_TIMEOUT`，仍未回复也返回 `EACP_TIMEOUT`，但该会话保持占用（返回 `EBUSY`）直到 Harness 真正回复或进程退出，避免旧回合与新回合重叠。Harness 中途退出返回 `EACP_DISCONNECTED`。
 - **错误**包括 `ENOENT`（会话不存在）、`EINVAL`（消息为空或附件无效、超限）、`EUNSUPPORTED`（Harness 未声明所需能力）、`EBUSY`、`EACP_TIMEOUT`、`EACP_DISCONNECTED`、`EACP_RPC`、`EACP`。
 
@@ -592,7 +592,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
   - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}}, elicitation?:{form:{}}}`（仅当客户端在 `hello` 声明 `elicitation.form` 时带 `elicitation`），`clientInfo: {name:"acp-remote", version:"0.6.0"}`；
   - `session/new`：`{cwd, mcpServers}`（`mcpServers` 里是本会话的 `acp_remote_a` HTTP 端点）；
   - `session/resume` 或 `session/load`（按 Harness 在 `agentCapabilities` 里声明的能力选择）。Host 在发请求前就设置 ACP 会话 id，`session/load` 在响应前重放的 `session/update` 历史事件会正常转发为 `session.event`；
-  - `session/prompt` 发送 `{sessionId, prompt:[...]}`，内容块见 §4.10。
+  - `session/prompt` 发送 `{sessionId, prompt:[...]}`，内容块见 §4.10；响应里的 `usage` 会按 §4.10 归一化后随 `session.prompt` result 返回给客户端。
   - `session/set_config_option`：`{sessionId, configId, value, type?}`；
   - `session/close`（关闭会话时发送并等待响应，3 秒超时；超时后继续终止进程树）。
 - Host 发出的 ACP 通知：`session/cancel`。

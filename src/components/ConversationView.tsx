@@ -34,11 +34,14 @@ import { hasRichMarkdown, MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { Spinner } from "./ui";
+import { TurnActions } from "./TurnActions";
+import { TurnUsageModal } from "./TurnUsageModal";
 import { UserMessageAttachments } from "./UserMessageAttachments";
 import {
   messageAttachmentsEqual,
   messageTextWithoutAttachmentLines,
 } from "../lib/attachments";
+import { groupTranscriptTurns, type TranscriptTurn } from "../lib/turn";
 
 const SUGGESTIONS = [
   "Explain this project's structure",
@@ -218,6 +221,7 @@ export function ConversationView({
   onSend,
   onContinue,
   onCancel,
+  onForkTurn,
   onReplyPermission,
   onReplyQuestion,
   onSetOption,
@@ -239,6 +243,7 @@ export function ConversationView({
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
   onContinue: (text?: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
+  onForkTurn?: (messageId: string) => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
   onReplyQuestion: (
     requestId: string,
@@ -271,6 +276,8 @@ export function ConversationView({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [hasNewContent, setHasNewContent] = useState(false);
+  const [usageTurn, setUsageTurn] = useState<TranscriptTurn | null>(null);
+  const [forkingTurn, setForkingTurn] = useState<string | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const followFrameRef = useRef<number | null>(null);
@@ -365,6 +372,25 @@ export function ConversationView({
   }, [conversation.messages]);
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
+  const turns = useMemo(() => groupTranscriptTurns(conversation.messages), [conversation.messages]);
+  const liveUsageTurn = usageTurn
+    ? turns.find((turn) => turn.anchorMessageId === usageTurn.anchorMessageId) ?? usageTurn
+    : null;
+  const lastTurnKey = turns.at(-1)?.key ?? null;
+
+  const handleForkTurn = useCallback(
+    async (messageId: string) => {
+      if (!onForkTurn || forkingTurn) return;
+      setForkingTurn(messageId);
+      try {
+        const result = await onForkTurn(messageId);
+        if (!result.ok) onToast(result.error || t("Failed to fork conversation"), true);
+      } finally {
+        setForkingTurn(null);
+      }
+    },
+    [onForkTurn, forkingTurn, onToast],
+  );
 
   // Entering a conversation always starts at the newest message before the
   // first paint (the viewer is keyed by conversation id in App).
@@ -684,18 +710,55 @@ export function ConversationView({
             </div>
           ) : null}
 
-          {conversation.messages.map((message) => (
-            <Fragment key={message.id}>
-              <MessageRow
-                message={message}
-                conversationId={conversationId}
-                api={api}
-                onOpenAttachment={handleOpenAttachment}
-              />
-              {shared && messageActions.length > 0 && <PeerActions api={api} actions={messageActions}
-                peerId={shared.peerId} conversationId={conversationId} messageId={message.id} />}
-            </Fragment>
-          ))}
+          {turns.map((turn, turnIndex) => {
+            const isLastTurn = turnIndex === turns.length - 1;
+            const hasTurnContent = turn.messages.some(
+              (message) => message.role === "user" || message.role === "assistant",
+            );
+            const thinkingTurn = running && isLastTurn && lastAssistantEmpty && !turn.usage;
+            const forkDisabledReason = shared
+              ? t("Shared conversations are managed by the other computer and cannot be forked here")
+              : isLastTurn && running
+                ? t("The current turn is still running")
+                : isLastTurn && busy
+                  ? t("The current conversation is starting; please wait")
+                  : forkingTurn && forkingTurn !== turn.anchorMessageId
+                    ? t("Forking conversation…")
+                    : null;
+            return (
+              <div className="turn" key={turn.key}>
+                {turn.messages.map((message) => (
+                  <Fragment key={message.id}>
+                    <MessageRow
+                      message={message}
+                      conversationId={conversationId}
+                      api={api}
+                      onOpenAttachment={handleOpenAttachment}
+                    />
+                    {shared && messageActions.length > 0 && (
+                      <PeerActions
+                        api={api}
+                        actions={messageActions}
+                        peerId={shared.peerId}
+                        conversationId={conversationId}
+                        messageId={message.id}
+                      />
+                    )}
+                  </Fragment>
+                ))}
+                {hasTurnContent && !thinkingTurn ? (
+                  <TurnActions
+                    turn={turn}
+                    onCopyToast={onToast}
+                    onFork={onForkTurn ? () => void handleForkTurn(turn.anchorMessageId) : undefined}
+                    forkDisabledReason={forkDisabledReason}
+                    forking={forkingTurn === turn.anchorMessageId}
+                    onShowUsage={() => setUsageTurn(turn)}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
 
           {running && lastAssistantEmpty && !conversation.pendingPermission && pendingQuestions.length === 0 ? (
             <div className="msg assistant">
@@ -855,6 +918,13 @@ export function ConversationView({
           partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
         />
       </div>
+      {liveUsageTurn ? (
+        <TurnUsageModal
+          turn={liveUsageTurn}
+          running={liveUsageTurn.key === lastTurnKey && (running || busy)}
+          onClose={() => setUsageTurn(null)}
+        />
+      ) : null}
     </>
   );
 }

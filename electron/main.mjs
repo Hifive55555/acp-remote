@@ -22,6 +22,7 @@ import {
   validateOptionalId,
   validateCreateConversation,
   validateSwitchHostPayload,
+  validateForkConversationPayload,
   validatePromptPayload,
   validatePermissionPayload,
   validateQuestionPayload,
@@ -398,6 +399,10 @@ function registerIpc() {
   handle("conversation:rename", (payload) => {
     const { conversationId, title } = validateRenamePayload(payload);
     return controller.renameConversation(conversationId, title);
+  });
+  handle("conversation:fork", (payload) => {
+    const { conversationId, messageId } = validateForkConversationPayload(payload);
+    return controller.forkConversation(conversationId, messageId);
   });
   handle("plugin:setEnabled", (payload) => {
     const { pluginId, enabled } = validatePluginTogglePayload(payload);
