@@ -6057,6 +6057,15 @@ body.preview-tree-resizing {
 
 }
 /* Conversation metrics below the input */
+.pending-conversation-intro {
+  padding: 44px 0 20px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+.pending-conversation-intro h1 {
+  color: var(--foreground);
+  font-size: calc(20px * var(--ui-font-scale, 1));
+}
 .conversation-composer {
   flex: none;
 }

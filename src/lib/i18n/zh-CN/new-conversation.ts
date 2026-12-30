@@ -27,6 +27,8 @@ const messages: Record<string, string> = {
   "Cancel": "取消",
   "Creating…": "正在创建…",
   "Start Conversation": "开始对话",
+  "Open draft": "打开草稿",
+  "The conversation is created when you send your first message.": "发送第一条消息后才会创建会话。",
   "Host (Server running Harness)": "Host（运行 Harness 的服务器）",
   "Only connected Hosts are listed. The Conversation is tied to this Host; to use another Server, click the Server icon in the left connection bar or connect it in “Settings → Servers”.":
     "只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」里连接它。",

@@ -15,10 +15,12 @@ import type {
   CreateConversationOptions,
   Message,
   MessageAttachment,
+  PromptAttachment,
   ServerProfile,
 } from "./lib/types";
 import { DEFAULT_NETWORK_PROXY, EMPTY_PEER_SETTINGS, EMPTY_SNAPSHOT } from "./lib/types";
 import { ConversationView } from "./components/ConversationView";
+import { PendingConversationView } from "./components/PendingConversationView";
 import { EmptyState } from "./components/EmptyState";
 import type { SettingsTab } from "./components/AppSettingsModal";
 import {
@@ -39,8 +41,10 @@ import {
   type SidebarFocus,
 } from "./lib/layout";
 import { resolveWorkspaceLink } from "./lib/preview";
-import { filesPathOf } from "./lib/format";
-import { configureDraftPersistence, hydrateDrafts, removeDraft } from "./lib/drafts";
+import { baseName, filesPathOf } from "./lib/format";
+import { configureDraftPersistence, draftStorageKey, hydrateDrafts, loadDraft, removeDraft, saveDraft } from "./lib/drafts";
+import { clearComposerAttachments, loadComposerAttachments, saveComposerAttachments } from "./lib/composer";
+import { hostWorkspaceDraftKey, sendFirstPrompt, type PendingConversation } from "./lib/new-conversation";
 import {
   FONT_FAMILY_STORAGE_KEY,
   FONT_SIZE_STORAGE_KEY,
@@ -240,6 +244,10 @@ function AppContent({
     normalizeFontSize(readPreference(FONT_SIZE_STORAGE_KEY) ?? (android ? 14 : null)),
   );
   const [selectedId, setSelectedId] = useState<string | null>(() => readPreference("acp-remote-selected"));
+  const [pendingConversation, setPendingConversation] = useState<PendingConversation | null>(null);
+  const pendingConversationRef = useRef<PendingConversation | null>(null);
+  const firstPrompts = useRef(new Map<string, PendingConversation>());
+  const [sendingDrafts, setSendingDrafts] = useState(new Set<string>());
   const shortcutPlatform = api.platform || "linux";
   const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() =>
     loadShortcutOverrides(),
@@ -662,6 +670,8 @@ function AppContent({
   }, [loaded]);
 
   const selectConversation = useCallback((id: string) => {
+    pendingConversationRef.current = null;
+    setPendingConversation(null);
     setSelectedId(id);
     setFullscreenSidebar(null);
     if (android) {
@@ -673,12 +683,12 @@ function AppContent({
 
   const selectedMeta = useMemo(
     () =>
-      snapshot.conversations.find((conv) => conv.id === selectedId) ??
+      pendingConversation ? null : snapshot.conversations.find((conv) => conv.id === selectedId) ??
       snapshot.sharedConversations.find((conv) => conv.id === selectedId) ??
       snapshot.conversations[0] ??
       snapshot.sharedConversations[0] ??
       null,
-    [snapshot.conversations, snapshot.sharedConversations, selectedId],
+    [snapshot.conversations, snapshot.sharedConversations, selectedId, pendingConversation],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
   useEffect(() => {
@@ -881,16 +891,59 @@ function AppContent({
     [],
   );
 
-  const createConversation = useCallback(
-    async (opts: CreateConversationOptions): Promise<ActionResult> => {
-      const result = await api.createConversation(opts);
-      if (result.id) selectConversation(result.id);
-      if (result.ok) showToast(t("Conversation created. Remote Harness is ready."));
-      else if (result.id) showToast(result.error || t("Failed to create conversation"), true);
-      return result;
+  const showPendingConversation = useCallback((next: PendingConversation) => {
+    const draft = firstPrompts.current.get(next.key) ?? next;
+    pendingConversationRef.current = draft;
+    setPendingConversation(draft);
+    setFullscreenSidebar(null);
+  }, []);
+
+  const prepareConversation = useCallback(
+    (opts: CreateConversationOptions) => {
+      const connection = snapshot.connections.find((item) => item.profileId === opts.profileId);
+      const harness = connection?.info?.harnesses.find((item) => item.id === opts.harnessId);
+      const workspacePath = opts.filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
+      showPendingConversation({
+        key: hostWorkspaceDraftKey(opts),
+        title: opts.title || t("New conversation"),
+        profileId: opts.profileId,
+        filesSide: opts.filesSide,
+        workspacePath,
+        workspaceName: baseName(workspacePath || "") || t("Untitled workspace"),
+        hostName: connection?.info?.hostname || connection?.label || "",
+        harnessKind: harness?.kind || opts.harnessId,
+        harnessName: harness?.name || opts.harnessId,
+        create: () => api.createConversation(opts),
+      });
     },
-    [api, selectConversation, showToast],
+    [api, showPendingConversation, snapshot.connections],
   );
+
+  const sendPendingPrompt = useCallback(async (text: string, attachments?: PromptAttachment[]) => {
+    const pending = pendingConversationRef.current;
+    if (!pending || firstPrompts.current.has(pending.key)) return false;
+    firstPrompts.current.set(pending.key, pending);
+    setSendingDrafts((keys) => new Set(keys).add(pending.key));
+    const result = await sendFirstPrompt(pending.create, (id, body, files) => api.sendPrompt(id, body, files), text, attachments);
+    if (result.id) {
+      const attachmentKey = draftStorageKey(pending.key, "workspace");
+      if (!result.ok) {
+        saveDraft(result.id, loadDraft(pending.key, "workspace"), Boolean(pending.peerId));
+        saveComposerAttachments(result.id, Boolean(pending.peerId), loadComposerAttachments(attachmentKey));
+      }
+      removeDraft(pending.key, "workspace");
+      clearComposerAttachments(attachmentKey);
+      if (pendingConversationRef.current === pending) selectConversation(result.id);
+    }
+    firstPrompts.current.delete(pending.key);
+    setSendingDrafts((keys) => {
+      const next = new Set(keys);
+      next.delete(pending.key);
+      return next;
+    });
+    if (!result.ok) showToast(result.error || t("Failed to send"), true);
+    return result.ok;
+  }, [api, selectConversation, showToast]);
 
   const deleteConversation = useCallback(
     async (id: string) => {
@@ -1315,7 +1368,7 @@ function AppContent({
       });
     },
     "conversation.focusComposer": () => {
-      if (!selected) return;
+      if (!selected && !pendingConversation) return;
       const focusInput = () => {
         const input = document.querySelector<HTMLTextAreaElement>(".composer textarea");
         if (!input || input.disabled) return;
@@ -1400,6 +1453,8 @@ function AppContent({
       <Sidebar
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
+        pendingConversation={pendingConversation}
+        onPrepareShared={showPendingConversation}
         onSelect={selectConversation}
         onNew={(target) =>
           openNewConversation(
@@ -1437,7 +1492,7 @@ function AppContent({
       <main className="main" id="main-content" tabIndex={-1} inert={activeSidebar !== null}>
         {layout.narrow && (
           <MobileTopBar
-            title={selected?.title || "ACP Remote"}
+            title={pendingConversation?.title || selected?.title || "ACP Remote"}
             shared={selectedShare}
             hasConversation={Boolean(selected)}
             canNewConversation={!busy}
@@ -1450,7 +1505,18 @@ function AppContent({
             onShare={() => openSettings("peers")}
           />
         )}
-        {selected ? (
+        {pendingConversation ? (
+          <PendingConversationView
+            key={pendingConversation.key}
+            api={api}
+            pending={pendingConversation}
+            connected={pendingConversation.peerId
+              ? snapshot.peers.some((peer) => peer.id === pendingConversation.peerId && peer.outgoing.online && peer.outgoing.shareMode === "continue")
+              : !pendingConversation.profileId || snapshot.connections.some((item) => item.profileId === pendingConversation.profileId && item.status === "online")}
+            sending={sendingDrafts.has(pendingConversation.key)}
+            onSend={sendPendingPrompt}
+          />
+        ) : selected ? (
           selectedMessagesLoaded ? (
             <ConversationView
               key={`${"shared" in selected ? "shared" : "local"}:${selected.id}`}
@@ -1592,6 +1658,7 @@ function AppContent({
           api={api}
           current={selectedShare}
           onSelect={selectConversation}
+          onPrepare={showPendingConversation}
           onClose={() => setNewConvOpen(false)}
           onConnect={() => { setNewConvOpen(false); openSettings("peers"); }}
         />
@@ -1607,7 +1674,7 @@ function AppContent({
             plugins={snapshot.plugins ?? []}
             api={api}
             onClose={() => setNewConvOpen(false)}
-            onCreate={createConversation}
+            onPrepare={prepareConversation}
             onPickDirectory={() => api.pickDirectory()}
             onCreated={selectConversation}
           />

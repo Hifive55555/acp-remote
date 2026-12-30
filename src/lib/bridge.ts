@@ -36,7 +36,7 @@ export type AcpRemoteBridge = {
   setLocale(locale: string): Promise<ActionResult & { locale?: string }>;
   setNetworkProxy(settings: NetworkProxySettings): Promise<ActionResult & { networkProxy?: NetworkProxySettings }>;
   getDrafts(): Promise<DraftsResult>;
-  saveDraft(conversationId: string, shared: boolean, text: string): Promise<ActionResult>;
+  saveDraft(conversationId: string, scope: import("./drafts").DraftScope, text: string): Promise<ActionResult>;
   getSystemFonts(): Promise<SystemFontsResult>;
   getConversationMessages(
     conversationId: string,
