@@ -1940,6 +1940,7 @@ const peerMethods = {
       if (!conv) return;
       const revision = this.peerHistoryRevision(result?.conversation || conv);
       const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
+      const running = Boolean(this.runtime.get(id)?.running);
       // Do not skip a history snapshot merely because this mirror is marked
       // running. The owner history is the replay source after a reconnect and
       // contains the latest partial assistant message.
@@ -1951,7 +1952,9 @@ const peerMethods = {
       if (previousStatus === "running" && conv.status === "idle") conv.unread = true;
       conv.lastUserMessageAt = lastUserMessageAt;
       if (Array.isArray(result?.messages)) {
-        conv.messages = result.messages;
+        conv.messages = running
+          ? mergePeerHistoryMessages(conv.messages, result.messages)
+          : result.messages;
         if (this.peerLazyHistory === true) this.peerHistoryLoaded?.set(id, revision ?? null);
         messagesReplaced = true;
       }
