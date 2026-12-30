@@ -178,6 +178,80 @@ test("peer mirror uses user message activity even when history contains later as
   assert.equal(conv.messages, messages);
 });
 
+test("lazy mirror replays running history after reconnect instead of attaching only", async () => {
+  const { fake, id } = makeSharedMirror();
+  const connection = {};
+  const calls = [];
+  fake.peerLazyHistory = true;
+  fake.peerHistoryLoaded = new Map([[id, "old-revision"]]);
+  fake.peerClient.connection = () => connection;
+  fake.peerClient.request = async (_peerId, method, params) => {
+    calls.push({ method, params });
+    return {
+      conversation: { id: "conv-1", running: true, status: "running", messageCount: 2 },
+      messages: [
+        { id: "user-1", role: "user", text: "hello", at: "2026-01-01T00:00:00.000Z" },
+        { id: "assistant-1", role: "assistant", blocks: [{ type: "text", text: "caught up" }] },
+      ],
+      truncated: false,
+    };
+  };
+  await fake.applyPeerCatalog(
+    "peer-1",
+    {
+      shareMode: "continue",
+      conversations: [{ id: "conv-1", running: true, status: "running", messageCount: 2 }],
+    },
+    null,
+    connection,
+  );
+  assert.deepEqual(calls.map((call) => call.method), ["conversation.history"]);
+  assert.deepEqual(fake.sharedConversations.get(id).messages.map((message) => message.id), ["user-1", "assistant-1"]);
+
+  // The first catalog seen by Android may arrive before it has opened the
+  // conversation, so there is no lazy-history marker yet. An active turn must
+  // still be replayed in that case.
+  fake.peerHistoryLoaded.clear();
+  calls.length = 0;
+  await fake.applyPeerCatalog(
+    "peer-1",
+    { shareMode: "continue", conversations: [{ id: "conv-1", running: true, status: "running" }] },
+    null,
+    connection,
+  );
+  assert.deepEqual(calls.map((call) => call.method), ["conversation.history"]);
+});
+
+test("history replay merges a live chunk that arrived before the response", async () => {
+  const { fake, id } = makeSharedMirror();
+  const connection = {};
+  const history = Promise.withResolvers();
+  fake.peerLazyHistory = true;
+  fake.peerHistoryLoaded = new Map();
+  fake.peerClient.connection = () => connection;
+  fake.peerClient.request = async () => history.promise;
+  const syncing = fake.applyPeerCatalog(
+    "peer-1",
+    { shareMode: "continue", conversations: [{ id: "conv-1", running: true, status: "running" }] },
+    null,
+    connection,
+  );
+  const live = fake.sharedConversations.get(id);
+  live.messages = [
+    { id: "user-1", role: "user", text: "hello" },
+    { id: "assistant-1", role: "assistant", blocks: [{ type: "thought", text: "live chunk" }] },
+  ];
+  fake.runtime.set(id, { running: true });
+  history.resolve({
+    messages: [
+      { id: "user-1", role: "user", text: "hello" },
+      { id: "assistant-1", role: "assistant", blocks: [] },
+    ],
+  });
+  await syncing;
+  assert.equal(live.messages[1].blocks[0].text, "live chunk");
+});
+
 test("peer mirror advances user activity immediately when sending a shared prompt", async () => {
   const { fake, id } = makeSharedMirror();
   const conv = { id, shared: { mode: "continue" }, messages: [] };
