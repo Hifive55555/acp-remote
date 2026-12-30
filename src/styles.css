@@ -5215,6 +5215,67 @@ summary:focus-visible {
   justify-content: space-between;
   gap: 12px;
 }
+.plugin-updates-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.plugin-updates-toolbar > .field-hint {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.plugin-updates-toolbar .plugin-local-actions {
+  margin-top: 0;
+  flex: none;
+}
+.plugin-update-banner {
+  align-items: center;
+  margin-bottom: 10px;
+}
+.plugin-update-banner > .btn {
+  flex: none;
+  margin-left: auto;
+}
+.plugin-update-banner > .btn svg {
+  margin-top: 0;
+}
+.plugin-update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 8px 0;
+}
+.plugin-update-progress-text {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+.plugin-update-progress-text > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-update-progress-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.plugin-update-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--info);
+  transition: width 160ms ease;
+}
 
 .plugin-market-url {
   font-family: var(--font-mono);

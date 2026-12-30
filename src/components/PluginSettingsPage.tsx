@@ -16,6 +16,7 @@ import type { ActionResult, AppSnapshot, PluginInfo, PluginMarketEntry } from ".
 import { t, useLocale, type Locale } from "../lib/i18n";
 import {
   availablePluginUpdates,
+  batchPluginUpdateTargets,
   countInstalledPluginCategories,
   countPluginMarketCategories,
   filterInstalledPlugins,
@@ -23,6 +24,7 @@ import {
   getPluginCategory,
   getPluginMarketTags,
   organizePluginMarket,
+  pluginUpdateBatchSummary,
   pluginCategoryLabel,
   resolveInstalledPlugins,
   type PluginCategoryFilter,
@@ -34,6 +36,18 @@ import { PluginPanelView } from "./PluginPanelView";
 import { Spinner } from "./ui";
 
 const PLUGIN_PAGE_SIZE = 8;
+
+type BatchUpdateProgress = {
+  current: number;
+  total: number;
+  name: string;
+};
+
+type BatchUpdateOutcome = {
+  entry: PluginMarketEntry;
+  status: "updated" | "skipped" | "failed";
+  error?: string;
+};
 
 const STATUS_LABELS: Record<PluginInfo["status"], string> = {
   active: "Running",
@@ -124,6 +138,8 @@ export function PluginSettingsPage({
   const [marketError, setMarketError] = useState<string | null>(null);
   const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
   const [marketMessage, setMarketMessage] = useState<string | null>(null);
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchUpdateProgress | null>(null);
   const [marketQuery, setMarketQuery] = useState("");
   const [marketCategory, setMarketCategory] = useState<PluginCategoryFilter>("all");
   const [marketTag, setMarketTag] = useState<string | null>(null);
@@ -242,11 +258,91 @@ export function PluginSettingsPage({
     }
   };
 
+  const runUpdateAll = async (targets: PluginMarketEntry[]) => {
+    if (batchUpdating || marketBusyId || marketLoading || targets.length === 0) return;
+    setBatchUpdating(true);
+    setRecentId(null);
+    setError(null);
+    setMarketError(null);
+    setMarketMessage(null);
+    const outcomes: BatchUpdateOutcome[] = [];
+    try {
+      for (let index = 0; index < targets.length; index += 1) {
+        const entry = targets[index];
+        setMarketBusyId(entry.id);
+        setBatchProgress({
+          current: index + 1,
+          total: targets.length,
+          name: entry.name,
+        });
+        try {
+          const result = await api.updatePluginFromMarket(entry.id);
+          if (result.cancelled) {
+            outcomes.push({ entry, status: "skipped" });
+          } else if (result.ok) {
+            outcomes.push({ entry, status: "updated" });
+          } else {
+            outcomes.push({
+              entry,
+              status: "failed",
+              error: result.error || t("Operation failed"),
+            });
+          }
+        } catch (err) {
+          outcomes.push({
+            entry,
+            status: "failed",
+            error: errorMessage(err),
+          });
+        }
+      }
+      setMarketBusyId(null);
+      setBatchProgress(null);
+      await refreshMarket();
+    } finally {
+      setMarketBusyId(null);
+      setBatchProgress(null);
+      setBatchUpdating(false);
+    }
+    const summary = pluginUpdateBatchSummary(outcomes);
+    const parts: string[] = [];
+    if (summary.updated > 0) {
+      parts.push(
+        t(
+          summary.updated === 1 ? "Updated 1 plugin." : "Updated {count} plugins.",
+          { count: summary.updated },
+        ),
+      );
+    }
+    if (summary.skipped > 0) {
+      parts.push(
+        t(
+          summary.skipped === 1 ? "Skipped 1 plugin." : "Skipped {count} plugins.",
+          { count: summary.skipped },
+        ),
+      );
+    }
+    if (parts.length > 0) setMarketMessage(parts.join(" "));
+    const failures = outcomes.filter((outcome) => outcome.status === "failed");
+    if (failures.length > 0) {
+      const details = failures
+        .map((outcome) => `${outcome.entry.name}: ${outcome.error || t("Operation failed")}`)
+        .join(locale === "zh-CN" ? "；" : "; ");
+      setMarketError(
+        t(
+          failures.length === 1
+            ? "Failed to update 1 plugin: {details}"
+            : "Failed to update {count} plugins: {details}",
+          { count: failures.length, details },
+        ),
+      );
+    }
+  };
+
   const selectedPlugin = selectedPluginId
     ? (plugins.find((plugin) => plugin.id === selectedPluginId) ?? null)
     : null;
   const selectedSettings = selectedPlugin?.settings ?? [];
-  const availableUpdates = availablePluginUpdates(marketPlugins);
   const { updates, available } = useMemo(
     () => {
       const grouped = organizePluginMarket(plugins, marketPlugins);
@@ -255,6 +351,34 @@ export function PluginSettingsPage({
       return grouped;
     },
     [plugins, marketPlugins],
+  );
+  const availableUpdates = useMemo(
+    () => batchPluginUpdateTargets(updates.values()),
+    [updates],
+  );
+  const batchUpdatePercent = batchProgress
+    ? Math.round((batchProgress.current / batchProgress.total) * 100)
+    : 0;
+  const batchUpdateDisabled =
+    batchUpdating ||
+    marketLoading ||
+    marketBusyId !== null ||
+    availableUpdates.length === 0;
+  const batchUpdateButton = (
+    <button
+      type="button"
+      className="btn sm primary"
+      disabled={batchUpdateDisabled}
+      onClick={() => void runUpdateAll(availableUpdates)}
+    >
+      {batchUpdating ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
+      {batchUpdating && batchProgress
+        ? t("Updating {current}/{total}…", {
+            current: batchProgress.current,
+            total: batchProgress.total,
+          })
+        : t("Update all ({count})", { count: availableUpdates.length })}
+    </button>
   );
   const activeMarketTag =
     marketTag && available.some((entry) => getPluginMarketTags(entry).includes(marketTag))
@@ -501,6 +625,23 @@ export function PluginSettingsPage({
             {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
           </div>
         ) : null}
+        {batchUpdating && batchProgress ? (
+          <div className="plugin-update-progress" role="status">
+            <div className="plugin-update-progress-text">
+              <span>
+                {t("Updating {current}/{total}: {name}", {
+                  current: batchProgress.current,
+                  total: batchProgress.total,
+                  name: batchProgress.name,
+                })}
+              </span>
+              <span>{batchUpdatePercent}%</span>
+            </div>
+            <div className="plugin-update-progress-bar" aria-hidden="true">
+              <span style={{ width: `${batchUpdatePercent}%` }} />
+            </div>
+          </div>
+        ) : null}
 
         {recent && (
           <div className="plugin-notice info" role="status" style={{display:"block"}}>
@@ -519,8 +660,14 @@ export function PluginSettingsPage({
           </div>
         )}
         {tab === "updates" && <>
-          <div className="plugin-local-actions">
-            <button className="btn sm" type="button" disabled={marketLoading || !!marketBusyId} onClick={() => void refreshMarket()}>{t("Refresh")}</button>
+          <div className="plugin-updates-toolbar">
+            <div className="field-hint">
+              {t("Install compatible updates from the plugin market. Incompatible updates are skipped.")}
+            </div>
+            <div className="plugin-local-actions">
+              <button className="btn sm" type="button" disabled={marketLoading || batchUpdating || !!marketBusyId} onClick={() => void refreshMarket()}>{t("Refresh")}</button>
+              {availableUpdates.length > 0 ? batchUpdateButton : null}
+            </div>
           </div>
           {!marketLoading && !marketError && updates.size === 0 && <p>{t("No updates available.")}</p>}
           <div className="plugin-grid">{[...updates.values()].map(item => (
@@ -528,8 +675,11 @@ export function PluginSettingsPage({
               <strong>{item.name} · {item.installedVersion} → {item.version}</strong>
               <div className="plugin-desc">{item.changelog || item.description}</div>
               {item.incompatibleReason && <div className="plugin-error">{item.incompatibleReason}</div>}
-              <button className="btn sm" type="button" disabled={!item.compatible || !!marketBusyId || marketLoading}
-                onClick={() => void runMarketAction(item)}>{t("Update to v{version}", {version:item.version})}</button>
+              <button className="btn sm" type="button" disabled={!item.compatible || batchUpdating || !!marketBusyId || marketLoading}
+                onClick={() => void runMarketAction(item)}>
+                {marketBusyId === item.id ? <Spinner size={12} /> : null}
+                {t("Update to v{version}", {version:item.version})}
+              </button>
             </div>
           ))}</div>
         </>}
@@ -568,6 +718,23 @@ export function PluginSettingsPage({
 
       {tab === "installed" && <div className="field plugin-settings-section" ref={installedSectionRef}>
         <div className="field-label">{t("Installed plugins")}</div>
+        {availableUpdates.length > 0 ? (
+          <div className="banner info plugin-update-banner" role="status">
+            <ArrowUpCircle size={14} />
+            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
+              {t(
+                availableUpdates.length === 1
+                  ? "{count} plugin update available: {names}."
+                  : "{count} plugin updates available: {names}.",
+                {
+                  count: availableUpdates.length,
+                  names: joinNames(availableUpdates.map((entry) => entry.name), locale),
+                },
+              )}
+            </div>
+            {batchUpdateButton}
+          </div>
+        ) : null}
         {plugins.length === 0 ? (
           <div className="field-hint">
             {t("No plugins installed. Browse Discover to get started.")}
@@ -748,7 +915,7 @@ export function PluginSettingsPage({
                               type="button"
                               className="btn sm update"
                               disabled={
-                                !update.compatible || marketBusyId !== null || marketLoading
+                                !update.compatible || batchUpdating || marketBusyId !== null || marketLoading
                               }
                               onClick={() => void runMarketAction(update)}
                             >
@@ -860,7 +1027,7 @@ export function PluginSettingsPage({
           onClearFilters={clearMarketFilters}
         />
         {availableUpdates.length > 0 ? (
-          <div className="banner info" role="status">
+          <div className="banner info plugin-update-banner" role="status">
             <ArrowUpCircle size={14} />
             <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
               {t(
@@ -873,6 +1040,7 @@ export function PluginSettingsPage({
                 },
               )}
             </div>
+            {batchUpdateButton}
           </div>
         ) : null}
         {marketLoading && marketPlugins.length === 0 ? (
@@ -977,7 +1145,7 @@ export function PluginSettingsPage({
                     <button
                       type="button"
                       className="btn sm primary"
-                      disabled={!entry.compatible || !!marketBusyId || marketLoading}
+                      disabled={!entry.compatible || batchUpdating || !!marketBusyId || marketLoading}
                       onClick={() => void runMarketAction(entry)}
                     >
                       {busy ? <Spinner size={12} /> : <Download size={12} />}
