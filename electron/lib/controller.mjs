@@ -97,6 +97,7 @@ const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
 function modelConfigOption(configOptions) {
   const list = Array.isArray(configOptions) ? configOptions : [];
   return (
+    list.find((option) => option?.category === "model") ||
     list.find(
       (option) =>
         option &&
@@ -106,6 +107,35 @@ function modelConfigOption(configOptions) {
           /^(model|模型)$/i.test(String(option.name || ""))),
     ) || null
   );
+}
+
+function reasoningConfigOption(configOptions) {
+  const list = Array.isArray(configOptions) ? configOptions : [];
+  return (
+    list.find((option) => option?.category === "thought_level") ||
+    list.find((option) => /(^|[._-])(?:effort|thought[._-]level|reasoning(?:[._-]effort)?)$/i.test(option?.id || "")) ||
+    null
+  );
+}
+
+// The same Harness may be configured with a different provider catalog on
+// each Host. Preserve its exact option IDs and route values in that scope.
+function newConversationDefaultsKey(profileId, harnessId) {
+  return JSON.stringify([profileId, harnessId]);
+}
+
+function sanitizeNewConversationDefaults(input) {
+  const defaults = Object.create(null);
+  if (!input || typeof input !== "object" || Array.isArray(input)) return defaults;
+  for (const [key, options] of Object.entries(input)) {
+    if (!Array.isArray(options)) continue;
+    const selections = options.slice(0, 2).filter((option) =>
+      typeof option?.id === "string" && option.id &&
+      typeof option.currentValue === "string" && option.currentValue,
+    ).map(({ id, currentValue }) => ({ id, currentValue }));
+    if (selections.length) defaults[key] = selections;
+  }
+  return defaults;
 }
 
 function configOptionChoices(option) {
@@ -622,7 +652,19 @@ function normalizePluginConfigOptions(input) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.id !== "string" || !raw.id) continue;
     const choices = [];
     const rawChoices = Array.isArray(raw.choices) ? raw.choices : Array.isArray(raw.options) ? raw.options : [];
+    const flattenedChoices = [];
     for (const choice of rawChoices) {
+      if (typeof choice?.group === "string" && Array.isArray(choice.options)) {
+        const group = {
+          id: choice.group,
+          name: typeof choice.name === "string" && choice.name ? choice.name : choice.group,
+        };
+        for (const nested of choice.options) flattenedChoices.push({ nested, group });
+      } else {
+        flattenedChoices.push({ nested: choice, group: null });
+      }
+    }
+    for (const { nested: choice, group: outerGroup } of flattenedChoices) {
       if (!choice || typeof choice !== "object") continue;
       const value = typeof choice.value === "string" ? choice.value : typeof choice.id === "string" ? choice.id : null;
       if (value === null) continue;
@@ -630,12 +672,18 @@ function normalizePluginConfigOptions(input) {
         value,
         name: typeof choice.name === "string" && choice.name ? choice.name : value,
         description: typeof choice.description === "string" ? choice.description : null,
+        ...(outerGroup
+          ? { group: outerGroup }
+          : typeof choice.group?.id === "string" && typeof choice.group.name === "string"
+            ? { group: { id: choice.group.id, name: choice.group.name } }
+          : {}),
       });
     }
     out.push({
       id: raw.id,
       name: typeof raw.name === "string" && raw.name ? raw.name : raw.id,
       type: typeof raw.type === "string" ? raw.type : "select",
+      ...(typeof raw.category === "string" ? { category: raw.category } : {}),
       currentValue: raw.currentValue ?? null,
       choices,
     });
@@ -681,7 +729,7 @@ function configValueAllowed(option, value) {
  * and push it back through session.setOption. Unsupported/stale choices are
  * dropped and the Harness default remains.
  */
-async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput) {
+async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput, { onlyModelAndReasoning = false } = {}) {
   const saved = cloneConfigOptions(savedInput);
   const fresh = cloneConfigOptions(freshInput);
   if (!saved.length) return fresh;
@@ -706,6 +754,7 @@ async function restoreConversationConfigOptions(agent, sessionId, savedInput, fr
     if (value === null || value === undefined) continue;
     const target = current.find((option) => option.id === previous.id);
     if (!target) continue;
+    if (onlyModelAndReasoning && target !== modelConfigOption(current) && target !== reasoningConfigOption(current)) continue;
     if (hasFresh && !configValueAllowed(target, value)) continue;
     // An adapter that omitted options on resume did not report its current
     // state, so push every saved value; otherwise only changed values.
@@ -1336,6 +1385,8 @@ export class Controller extends EventEmitter {
       harnessSettings: {},
       /** key -> ISO timestamp of the last automatic npm install attempt. */
       harnessAutoInstall: {},
+      /** [profileId, harnessId] -> model and thought level last chosen in a chat. */
+      newConversationDefaults: Object.create(null),
       /** Network proxy for the plugin host and the local Host/adapters. */
       networkProxy: { ...DEFAULT_NETWORK_PROXY },
     };
@@ -1391,6 +1442,7 @@ export class Controller extends EventEmitter {
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
           harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
+          newConversationDefaults: sanitizeNewConversationDefaults(parsed.newConversationDefaults),
           networkProxy: normalizeNetworkProxy(parsed.networkProxy),
         };
       }
@@ -1404,6 +1456,7 @@ export class Controller extends EventEmitter {
         conversations: [],
         harnessSettings: {},
         harnessAutoInstall: {},
+        newConversationDefaults: Object.create(null),
         networkProxy: { ...DEFAULT_NETWORK_PROXY },
       };
       this.lastLoadError = t("Cannot read the conversation index. Saving is disabled: {error}", { error: errorMessage(error) });
@@ -2882,6 +2935,7 @@ export class Controller extends EventEmitter {
         ),
       };
     }
+    const defaults = this.state.newConversationDefaults[newConversationDefaultsKey(rt.profile.id, harnessId)];
     const local = isLocalProfile(rt.profile);
     // Localhost: workspace and environment are the same machine. Files and
     // env are stored as A/A and the host runs the harness directly here.
@@ -3045,6 +3099,15 @@ export class Controller extends EventEmitter {
       });
       conv.agentInfo = result.agentInfo || null;
       conv.configOptions = Array.isArray(result.configOptions) ? result.configOptions : [];
+      if (defaults?.length && conv.configOptions.length) {
+        conv.configOptions = await restoreConversationConfigOptions(
+          rt.agent,
+          result.sessionId,
+          defaults,
+          conv.configOptions,
+          { onlyModelAndReasoning: true },
+        );
+      }
       conv.status = "idle";
       conv.statusText = null;
       conv.updatedAt = nowIso();
@@ -4040,6 +4103,17 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      const model = modelConfigOption(conv.configOptions);
+      const reasoning = reasoningConfigOption(conv.configOptions);
+      if (configId === model?.id || configId === reasoning?.id) {
+        const preferences = [model, reasoning].filter((option) =>
+          typeof option?.currentValue === "string" && option.currentValue,
+        ).map(({ id, currentValue }) => ({ id, currentValue }));
+        if (preferences.length) {
+          const key = newConversationDefaultsKey(conv.profileId, conv.harnessId);
+          this.state.newConversationDefaults[key] = preferences;
+        }
+      }
       this.publishPeerCapabilities(conv);
       conv.updatedAt = nowIso();
       this.flush();

@@ -1,7 +1,9 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -13,6 +15,7 @@ export type DropdownOption = {
   value: string;
   label: string;
   disabled?: boolean;
+  group?: { id: string; name: string };
 };
 
 /**
@@ -31,6 +34,8 @@ export function Dropdown({
   id,
   placeholder,
   style,
+  searchLabel,
+  emptyLabel,
 }: {
   value: string;
   options: DropdownOption[];
@@ -42,15 +47,39 @@ export function Dropdown({
   id?: string;
   placeholder?: string;
   style?: CSSProperties;
+  /** Label and placeholder for an optional search field. */
+  searchLabel?: string;
+  emptyLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [position, setPosition] = useState<CSSProperties>({});
+  const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const selectedIndex = options.findIndex((option) => option.value === value);
   const currentLabel = selectedIndex >= 0 ? options[selectedIndex].label : placeholder ?? value;
+
+  const groups = useMemo(() => {
+    if (!open) return [];
+    const tokens = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    const byId = new Map<string | null, { name?: string; options: DropdownOption[] }>();
+    for (const option of options) {
+      const { group } = option;
+      const terms = [option.label, option.value, group?.name, group?.id].join(" ").toLocaleLowerCase();
+      if (!tokens.every((token) => terms.includes(token))) continue;
+      const key = group?.id ?? null;
+      let bucket = byId.get(key);
+      if (!bucket) {
+        bucket = { name: group?.name, options: [] };
+        byId.set(key, bucket);
+      }
+      bucket.options.push(option);
+    }
+    return [...byId];
+  }, [open, options, query]);
 
   const place = useCallback(() => {
     const trigger = triggerRef.current;
@@ -58,23 +87,25 @@ export function Dropdown({
     const rect = trigger.getBoundingClientRect();
     const viewportHeight = window.innerHeight;
     const viewportWidth = window.innerWidth;
-    const width = Math.max(180, Math.min(rect.width, viewportWidth - 16));
+    const width = Math.min(Math.max(searchLabel ? 270 : 180, rect.width), viewportWidth - 16);
     const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - width - 8));
     const spaceBelow = viewportHeight - rect.bottom - 8;
     const spaceAbove = rect.top - 8;
     const openUp = spaceBelow < 220 && spaceAbove > spaceBelow;
-    const maxHeight = Math.max(120, Math.min(300, openUp ? spaceAbove : spaceBelow));
+    const maxHeight = Math.max(40, Math.min(searchLabel ? 360 : 300, openUp ? spaceAbove : spaceBelow));
     const next: CSSProperties = { left, width, maxHeight };
     if (openUp) next.bottom = viewportHeight - rect.top + 4;
     else next.top = rect.bottom + 4;
     setPosition(next);
-  }, []);
+  }, [searchLabel]);
 
   useEffect(() => {
     if (!open) return;
     place();
-    const selected = optionRefs.current[selectedIndex >= 0 ? selectedIndex : 0];
-    selected?.focus({ preventScroll: true });
+    const selected = menuRef.current?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]');
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="option"]:enabled');
+    (searchRef.current ?? selected ?? first)?.focus({ preventScroll: true });
+    selected?.scrollIntoView({ block: "nearest" });
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
@@ -102,17 +133,7 @@ export function Dropdown({
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open, place, selectedIndex]);
-
-  const moveFocus = (from: number, delta: number) => {
-    if (options.length === 0) return;
-    let next = from;
-    for (let step = 0; step < options.length; step++) {
-      next = (next + delta + options.length) % options.length;
-      if (!options[next].disabled) break;
-    }
-    optionRefs.current[next]?.focus({ preventScroll: true });
-  };
+  }, [open, place]);
 
   const choose = (next: string) => {
     onChange(next);
@@ -121,20 +142,52 @@ export function Dropdown({
   };
 
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const index = optionRefs.current.findIndex((node) => node === document.activeElement);
+    if (event.nativeEvent.isComposing) return;
+    const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:enabled') ?? []);
+    if (!buttons.length) return;
+    const index = buttons.findIndex((node) => node === document.activeElement);
+    const searching = document.activeElement === searchRef.current;
+    const focusOption = (next: number) => {
+      const target = buttons[next];
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+    };
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      moveFocus(index < 0 ? -1 : index, 1);
+      focusOption((index + 1) % buttons.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      moveFocus(index < 0 ? 0 : index, -1);
-    } else if (event.key === "Home") {
+      if (index === 0 && searchRef.current) searchRef.current.focus();
+      else focusOption(index <= 0 ? buttons.length - 1 : index - 1);
+    } else if (event.key === "Home" && !searching) {
       event.preventDefault();
-      moveFocus(-1, 1);
-    } else if (event.key === "End") {
+      focusOption(0);
+    } else if (event.key === "End" && !searching) {
       event.preventDefault();
-      moveFocus(0, -1);
+      focusOption(buttons.length - 1);
+    } else if (event.key === "Enter" && searching) {
+      event.preventDefault();
+      buttons[0].click();
     }
+  };
+
+  const renderOption = (option: DropdownOption) => {
+    const selected = option.value === value;
+    return (
+      <button
+        key={option.value}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        className={`dropdown-option ${selected ? "selected" : ""}`}
+        disabled={option.disabled}
+        data-tooltip={option.label}
+        onClick={() => choose(option.value)}
+      >
+        <span className="dropdown-option-label">{option.label}</span>
+        {selected ? <Check size={12} className="dropdown-option-check" /> : null}
+      </button>
+    );
   };
 
   return (
@@ -147,12 +200,17 @@ export function Dropdown({
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         aria-label={ariaLabel}
         data-tooltip={currentLabel}
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => {
+          setQuery("");
+          setOpen((current) => !current);
+        }}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
+            setQuery("");
             setOpen(true);
           }
         }}
@@ -164,33 +222,40 @@ export function Dropdown({
         ? createPortal(
             <div
               ref={menuRef}
-              className="dropdown-menu"
-              role="listbox"
-              aria-label={ariaLabel}
+              className={`dropdown-menu ${searchLabel ? "dropdown-searchable" : ""}`}
               style={position}
               onKeyDown={onMenuKeyDown}
             >
-              {options.map((option, index) => {
-                const selected = option.value === value;
-                return (
-                  <button
-                    key={option.value}
-                    ref={(node) => {
-                      optionRefs.current[index] = node;
-                    }}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={`dropdown-option ${selected ? "selected" : ""}`}
-                    disabled={option.disabled}
-                    data-tooltip={option.label}
-                    onClick={() => choose(option.value)}
-                  >
-                    <span className="dropdown-option-label">{option.label}</span>
-                    {selected ? <Check size={12} className="dropdown-option-check" /> : null}
-                  </button>
-                );
-              })}
+              {searchLabel ? (
+                <div className="dropdown-search">
+                  <Search size={13} aria-hidden="true" />
+                  <input
+                    ref={searchRef}
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={searchLabel}
+                    aria-label={searchLabel}
+                  />
+                </div>
+              ) : null}
+              <div
+                id={listId}
+                className={searchLabel ? "dropdown-search-list" : "dropdown-list"}
+                role="listbox"
+                aria-label={ariaLabel}
+              >
+                {groups.map(([id, group]) =>
+                  id === null ? group.options.map(renderOption) : (
+                    <div key={id} role="group" aria-label={group.name}>
+                      <div className="dropdown-group-heading" aria-hidden="true">{group.name}</div>
+                      {group.options.map(renderOption)}
+                    </div>
+                  )
+                )}
+              </div>
+              {groups.length === 0 && emptyLabel ? (
+                <div className="dropdown-empty" role="status">{emptyLabel}</div>
+              ) : null}
             </div>,
             document.body,
           )

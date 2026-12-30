@@ -321,7 +321,7 @@ test("composer: setting an option lazily connects without starting a turn", { ti
   assert.equal(conv.messages.length, 0, "connecting for an option change must not add a prompt");
 });
 
-test("composer: options persist immediately and restore after reconnect", { timeout: 120000 }, async (t) => {
+test("composer: selections persist for reconnect and become defaults for new conversations", { timeout: 120000 }, async (t) => {
   const first = await localController(t, "basic");
   assert.ok((await first.controller.connectProfile({ mode: "local" })).ok);
   const created = await first.controller.createConversation({
@@ -371,6 +371,23 @@ test("composer: options persist immediately and restore after reconnect", { time
     "high",
     "the saved reasoning effort is re-applied after native resume/recreate",
   );
+  const agent = controller.connectionFor("localhost").agent;
+  const request = agent.request.bind(agent);
+  const selected = [];
+  agent.request = (method, params, ...rest) => {
+    if (method === "session.setOption") selected.push([params.configId, params.value]);
+    return request(method, params, ...rest);
+  };
+  const createdNew = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: mkdtempSync(join(tmpdir(), "acp-remote-local-ws-")),
+  });
+  assert.ok(createdNew.ok, createdNew.error);
+  const newConversation = controller.findConversation(createdNew.id);
+  assert.deepEqual(selected, [["model", "mock-model-pro"], ["reasoning_effort", "high"]]);
+  assert.equal(newConversation.configOptions.find((option) => option.id === "model").currentValue, "mock-model-pro");
+  assert.equal(newConversation.configOptions.find((option) => option.id === "reasoning_effort").currentValue, "high");
+  assert.equal(newConversation.messages.length, 0);
 });
 
 test("composer: stale saved option values fall back to the resumed defaults", { timeout: 120000 }, async (t) => {
@@ -393,6 +410,8 @@ test("composer: stale saved option values fall back to the resumed defaults", { 
   stored.configOptions = stored.configOptions.map((option) =>
     option.id === "reasoning_effort" ? { ...option, currentValue: "retired-effort" } : option,
   );
+  const defaults = state.newConversationDefaults[JSON.stringify(["localhost", "mock"])];
+  defaults.find((option) => option.id === "reasoning_effort").currentValue = "retired-effort";
   writeFileSync(statePath, JSON.stringify(state, null, 2));
 
   const controller = createLocalController({
@@ -419,6 +438,11 @@ test("composer: stale saved option values fall back to the resumed defaults", { 
     "medium",
     "an unsupported saved choice falls back to the Harness default",
   );
+  const next = await controller.createConversation({ harnessId: "mock", localWorkspace: first.home });
+  assert.ok(next.ok, next.error);
+  const newConversation = controller.findConversation(next.id);
+  assert.equal(newConversation.configOptions.find((option) => option.id === "model").currentValue, "mock-model-pro");
+  assert.equal(newConversation.configOptions.find((option) => option.id === "reasoning_effort").currentValue, "medium");
 });
 
 test("composer: config_option_update is persisted immediately", { timeout: 120000 }, async (t) => {

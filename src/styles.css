@@ -3152,13 +3152,20 @@ textarea.input {
   flex: none;
 }
 
-/* Searchable font picker ---------------------------------------------------- */
-.font-picker-menu {
+/* Searchable pickers -------------------------------------------------------- */
+.dropdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.font-picker-menu,
+.dropdown-searchable {
   padding: 0;
   gap: 0;
   overflow: hidden;
 }
-.font-picker-search {
+.font-picker-search,
+.dropdown-search {
   flex: none;
   display: flex;
   align-items: center;
@@ -3167,7 +3174,8 @@ textarea.input {
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
 }
-.font-picker-search input {
+.font-picker-search input,
+.dropdown-search input {
   flex: 1;
   min-width: 0;
   height: 28px;
@@ -3179,11 +3187,13 @@ textarea.input {
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   outline: none;
 }
-.font-picker-search input:focus {
+.font-picker-search input:focus,
+.dropdown-search input:focus {
   border-color: var(--ring);
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
 }
-.font-picker-list {
+.font-picker-list,
+.dropdown-search-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3193,14 +3203,16 @@ textarea.input {
   gap: 2px;
   padding: 5px;
 }
-.font-picker-group {
+.font-picker-group,
+.dropdown-group-heading {
   flex: none;
   padding: 5px 8px 3px;
   font-size: calc(10.5px * var(--ui-font-scale, 1));
   font-weight: 600;
   color: var(--muted-foreground);
 }
-.font-picker-state {
+.font-picker-state,
+.dropdown-empty {
   flex: none;
   display: flex;
   align-items: center;

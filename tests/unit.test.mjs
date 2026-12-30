@@ -29,18 +29,25 @@ test("prettyToolTitle describes subagent delegations from tool arguments", () =>
   assert.equal(prettyToolTitle("other_tool", { name: "x" }), "other_tool");
 });
 
-test("normalizeConfigOptions flattens grouped choices and keeps descriptions", () => {
+test("normalizeConfigOptions keeps provider groups, leaf names and exact route IDs", () => {
+  const firstRoute = "deepseek-official:deepseek-v4-flash";
+  const secondRoute = "hifive-gateway:deepseek-v4-flash";
   const options = normalizeConfigOptions([
     {
       id: "model",
       name: "Model",
       type: "select",
-      currentValue: '["deepseek-official","deepseek-v4-flash"]',
+      category: "model",
+      currentValue: firstRoute,
       options: [
         {
           group: "deepseek-official",
           name: "DeepSeek API",
-          options: [{ value: '["deepseek-official","deepseek-v4-flash"]', name: "deepseek-v4-flash" }],
+          options: [{ value: firstRoute, name: "DeepSeek-V4.1-Flash", description: "Official API" }],
+        },
+        {
+          group: "hifive-gateway",
+          options: [{ value: secondRoute, name: "DeepSeek-V4.1-Flash" }],
         },
       ],
     },
@@ -56,9 +63,24 @@ test("normalizeConfigOptions flattens grouped choices and keeps descriptions", (
     },
   ]);
   assert.equal(options.length, 2);
-  assert.equal(options[0].choices.length, 1);
-  assert.equal(options[0].choices[0].name, "DeepSeek API · deepseek-v4-flash");
+  assert.equal(options[0].category, "model");
+  assert.equal(options[0].currentValue, firstRoute);
+  assert.deepEqual(options[0].choices, [
+    {
+      value: firstRoute,
+      name: "DeepSeek-V4.1-Flash",
+      description: "Official API",
+      group: { id: "deepseek-official", name: "DeepSeek API" },
+    },
+    {
+      value: secondRoute,
+      name: "DeepSeek-V4.1-Flash",
+      description: null,
+      group: { id: "hifive-gateway", name: "hifive-gateway" },
+    },
+  ]);
   assert.equal(options[1].choices[0].description, "Simple tasks");
+  assert.equal(options[1].choices[0].group, undefined);
   assert.equal(options[1].currentValue, "high");
 });
 
