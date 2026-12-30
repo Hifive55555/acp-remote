@@ -57,7 +57,14 @@ export function PeerSettingsPage({
   // 配对码输入（key = pairingId）
   const [codeDrafts, setCodeDrafts] = useState<Record<string, string>>({});
   // beginPeerPair 刚成功、pendingPeerPairings 尚未推送时的本地占位项
-  const [outgoing, setOutgoing] = useState<{ pairingId: string; peerName: string; address: string; port: number } | null>(
+  const [outgoing, setOutgoing] = useState<{
+    pairingId: string;
+    peerId?: string;
+    deviceId?: string;
+    peerName: string;
+    address: string;
+    port: number;
+  } | null>(
     null,
   );
 
@@ -160,7 +167,14 @@ export function PeerSettingsPage({
     if (res?.ok && res.pairingId) {
       const pairingId = res.pairingId;
       const peerName = res.peerName || fallbackName || trimmed;
-      setOutgoing({ pairingId, peerName, address: trimmed, port });
+      setOutgoing({
+        pairingId,
+        peerId: res.peerId,
+        deviceId: res.deviceId || res.peerId,
+        peerName,
+        address: trimmed,
+        port,
+      });
       setCodeDrafts((prev) => ({ ...prev, [pairingId]: prev[pairingId] || "" }));
       setManualAddress("");
 
@@ -408,6 +422,7 @@ export function PeerSettingsPage({
           {peers.filter(p => !p.outgoing.online).map(p => (
             <div key={p.id} className="toggle-row">
               <div className="toggle-info">{p.name}
+                <div className="toggle-sub mono">{t("Device ID: {id}", { id: p.deviceId || p.id })}</div>
                 {p.outgoing.address.endsWith(".acp.invalid") && <div className="toggle-sub">{t("Connect the gateway first")}</div>}
               </div>
               <button className="btn" disabled={busyKey !== null || p.outgoing.syncing} onClick={() => void connectPeer(p.id)}>
@@ -457,6 +472,9 @@ export function PeerSettingsPage({
                     <div className="profile-item-sub">
                       {platformLabel(item.platform)}
                       {item.hostname ? ` · ${item.hostname}` : ""} · {item.address}:{item.port}
+                    </div>
+                    <div className="profile-item-sub mono">
+                      {t("Device ID: {id}", { id: item.deviceId || item.peerId })}
                     </div>
                   </div>
                   <button
@@ -564,6 +582,11 @@ export function PeerSettingsPage({
                       address: `${pairing.address}${pairing.port ? `:${pairing.port}` : ""}`,
                     })}
                   </div>
+                  {(pairing.deviceId || pairing.peerId) && (
+                    <div className="profile-item-sub mono">
+                      {t("Device ID: {id}", { id: pairing.deviceId || pairing.peerId })}
+                    </div>
+                  )}
                   <div className="pairing-code-row">
                     <span className="pairing-code-label">{t("Pairing code")}</span>
                     <span className="pairing-code">{pairing.approved ? pairing.code : "------"}</span>
@@ -617,6 +640,11 @@ export function PeerSettingsPage({
                       })}
                       {isLocal ? ` · ${t("Waiting for the peer to confirm")}` : ""}
                     </div>
+                    {(pairing.deviceId || pairing.peerId) && (
+                      <div className="profile-item-sub mono">
+                        {t("Device ID: {id}", { id: pairing.deviceId || pairing.peerId })}
+                      </div>
+                    )}
                     <div className="pairing-code-row">
                       <input
                         className="input mono pairing-code-input"

@@ -35,6 +35,7 @@ const messages: Record<string, string> = {
   "Session interrupted: {title}": "会话已中断：{title}",
   "Session completed: {title}": "会话已完成：{title}",
   "{count} sessions finished": "{count} 个会话已结束",
+  "Device ID: {id}": "设备 ID：{id}",
   "Link actions": "链接操作",
   "Open containing folder": "打开对应文件夹",
   "Copy link address": "复制链接地址",
