@@ -937,7 +937,18 @@ function AppContent({
     if (!pending || firstPrompts.current.has(pending.key)) return false;
     firstPrompts.current.set(pending.key, pending);
     setSendingDrafts((keys) => new Set(keys).add(pending.key));
-    const result = await sendFirstPrompt(pending.create, (id, body, files) => api.sendPrompt(id, body, files), text, attachments);
+    const result = await sendFirstPrompt(
+      pending.create,
+      (id, body, files) => api.sendPrompt(id, body, files),
+      text,
+      attachments,
+      (id) => {
+        // Switch to the real conversation as soon as it exists. This lets the
+        // user see the submitted message and streaming state while the first
+        // turn is running instead of staying on the empty pending screen.
+        if (pendingConversationRef.current === pending) selectConversation(id);
+      },
+    );
     if (result.id) {
       const attachmentKey = draftStorageKey(pending.key, "workspace");
       if (!result.ok) {

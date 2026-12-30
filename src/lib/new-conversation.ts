@@ -45,6 +45,7 @@ export function pendingWorkspaceGroupKey(pending: PendingConversation): string |
 }
 
 type Send = (id: string, text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
+type Created = (id: string) => void;
 
 /**
  * A draft has no stored conversation before this call. If create returns an
@@ -56,12 +57,14 @@ export async function sendFirstPrompt(
   send: Send,
   text: string,
   attachments?: PromptAttachment[],
+  onCreated?: Created,
 ): Promise<ActionResult> {
   let id: string | undefined;
   try {
     const result = await create();
     id = result.id;
     if (!result.ok || !id) return { ...result, ok: false };
+    onCreated?.(id);
     const sent = await send(id, text, attachments);
     return { ...sent, id };
   } catch (error) {
