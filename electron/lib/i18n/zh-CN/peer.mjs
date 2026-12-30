@@ -7,6 +7,7 @@ export default {
   "This shared action is unavailable. Refresh and try again.": "共享操作不可用或选项已改变，请刷新后重试。",
   "A turn in this conversation is still running on the other computer. Wait for it to finish before sending.":
     "对方电脑上此会话的回合仍在运行，请等它结束后再发送",
+  "A prompt is already waiting for reconnection in this conversation.": "此会话已有消息等待重新连接后发送",
   "Cannot connect to the other computer first: {error}": "无法先连到对方电脑：{error}",
   "Cannot listen on the LAN discovery port. Check whether the port is in use or reserved by the system.":
     "无法监听局域网发现端口，请检查端口是否被占用或被系统保留",
@@ -41,6 +42,7 @@ export default {
   "Message size {bytes} bytes exceeds the {limit} byte limit": "消息大小 {bytes} 字节，超过上限 {limit} 字节",
   "Missing file path": "缺少文件路径",
   "Not connected to the other computer": "尚未连接到对方电脑",
+  "Offline action conflicted with a change on the other computer.": "离线操作与对方电脑的改动冲突，已停止重放",
   "Pairing cancelled": "配对已取消",
   "Pairing failed": "配对失败",
   "Pairing key negotiation failed": "配对密钥协商失败",
@@ -75,6 +77,7 @@ export default {
   "The other computer is not sharing": "对方没有开启共享",
   "The other computer is offline; only cached history is available. Reconnect to continue.":
     "对方电脑当前离线，只能查看已缓存的历史；重新连接后才能继续。",
+  "Too many pending offline actions. Reconnect before sending more.": "离线待处理操作过多，请先重新连接",
   "The other computer rejected the pairing request": "对方拒绝了配对请求",
   "The other computer shared this workspace as read-only, so a new conversation cannot be created":
     "对方以只读方式共享了此工作区，不能新建会话",
@@ -119,6 +122,7 @@ export default {
   "Timed out waiting for the peer to confirm pairing": "等待对方确认配对超时",
   "Timed out waiting for the peer to respond": "等待对方响应超时",
   "Timed out waiting for the turn to finish": "等待回合结束超时",
+  "Waiting for connection…": "等待重新连接…",
   "Too many incorrect pairing codes. Start pairing again.": "配对码错误次数过多，请重新发起配对",
   "Too many pending pairing requests. Try again later.": "待处理的配对请求过多，请稍后再试",
   "Tool approvals are confirmed on the other computer. On that computer, open “Nearby computers → Paired computers → Other computer accessing me” and change it to “The other computer can approve tools”.":
