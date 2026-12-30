@@ -243,6 +243,9 @@ export class PeerServer extends EventEmitter {
     return [...this.pending.values()].map((p) => ({
       pairingId: p.pairingId,
       direction: "incoming",
+      // Stable device identity derived from the requester's Ed25519 key.
+      peerId: p.peerId,
+      deviceId: p.peerId,
       peerName: p.name,
       address: p.address,
       port: 0,
@@ -536,6 +539,20 @@ export class PeerServer extends EventEmitter {
       this.sendPlain(conn, { t: "pair.error", code: "EINVAL", message: t("Duplicate pairing id") });
       return;
     }
+    const incomingPeerId = peerIdFromPublicKey(msg.identityPub);
+    // A device is allowed to have only one pending pairing request. This
+    // handles retries after a network rejoin without creating duplicate cards
+    // or leaving an older socket able to complete a second pairing.
+    for (const [existingId, existing] of this.pending) {
+      if (existing.peerId !== incomingPeerId) continue;
+      this.pending.delete(existingId);
+      if (existing.conn) existing.conn.pair = null;
+      try {
+        existing.conn?.socket?.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
     let pendingFromIp = 0;
     for (const pending of this.pending.values()) {
       if (pending.address === conn.address) pendingFromIp += 1;
@@ -554,7 +571,7 @@ export class PeerServer extends EventEmitter {
       pairingId,
       code: makePairCode(),
       approved: false,
-      peerId: peerIdFromPublicKey(msg.identityPub),
+      peerId: incomingPeerId,
       name:
         typeof msg.name === "string" && msg.name.trim()
           ? msg.name.trim().slice(0, 64)
