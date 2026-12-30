@@ -71,6 +71,17 @@ import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
+type AndroidBars = {
+  ready?: () => void;
+  setColor?: (rgb: number) => void;
+  notify?: (title: string, message: string, count: number) => void;
+  clearNotifications?: () => void;
+};
+
+function androidBars(): AndroidBars | null {
+  return (window as Window & { acpBars?: AndroidBars }).acpBars ?? null;
+}
+
 /** Recent messages fetched initially and per older-history page. */
 const HISTORY_PAGE_SIZE = 50;
 
@@ -297,6 +308,8 @@ function AppContent({
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const androidNoticeCount = useRef(0);
+  const previousAndroidStatuses = useRef(new Map<string, string>());
 
   const themePacks = useMemo(() => collectThemePacks(snapshot.plugins), [snapshot.plugins]);
   const colorTheme = useMemo(
@@ -651,8 +664,12 @@ function AppContent({
   const selectConversation = useCallback((id: string) => {
     setSelectedId(id);
     setFullscreenSidebar(null);
+    if (android) {
+      androidNoticeCount.current = 0;
+      androidBars()?.clearNotifications?.();
+    }
     savePreference("acp-remote-selected", id);
-  }, []);
+  }, [android]);
 
   const selectedMeta = useMemo(
     () =>
@@ -1097,6 +1114,82 @@ function AppContent({
     if (layout.narrow) setFullscreenSidebar(null);
     else setPreviewOpen(false);
   }, [layout.narrow]);
+
+  // Android users often leave the app in the background while a remote turn
+  // runs. A native notification gives completion and interruption a durable
+  // signal, while the regular toast keeps the same feedback when the app is
+  // visible. The first snapshot only seeds the status map to avoid startup
+  // notifications for old conversations.
+  useEffect(() => {
+    if (!android || !loaded) return;
+    const all = [...snapshot.conversations, ...snapshot.sharedConversations];
+    const previous = previousAndroidStatuses.current;
+    const notices: { message: string; interrupted: boolean }[] = [];
+    for (const conversation of all) {
+      const now = conversation.status;
+      const before = previous.get(conversation.id);
+      if (before && ["running", "starting", "syncing", "syncing-back"].includes(before)) {
+        const finished = !["running", "starting", "syncing", "syncing-back"].includes(now);
+        if (finished) {
+          const interrupted = now === "error" || now === "disconnected" || Boolean(conversation.interrupted);
+          notices.push({
+            interrupted,
+            message: interrupted
+              ? t("Session interrupted: {title}", { title: conversation.title })
+              : t("Session completed: {title}", { title: conversation.title }),
+          });
+        }
+      }
+      previous.set(conversation.id, now);
+    }
+    if (notices.length === 0) return;
+    androidNoticeCount.current += notices.length;
+    const message = notices.length === 1
+      ? notices[0].message
+      : t("{count} sessions finished", { count: notices.length });
+    androidBars()?.notify?.("ACP Remote", message, androidNoticeCount.current);
+    showToast(message, notices.some((notice) => notice.interrupted));
+  }, [android, loaded, showToast, snapshot.conversations, snapshot.sharedConversations]);
+
+  // Horizontal swipes provide a quick way to enter and leave the two mobile
+  // sidebars without occupying another toolbar button.
+  useEffect(() => {
+    if (!layout.narrow) return;
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, button, [role=dialog], .modal-overlay")) return;
+      const touch = event.touches[0];
+      startX = touch.clientX;
+      startY = touch.clientY;
+      tracking = true;
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      if (!tracking || event.changedTouches.length !== 1) return;
+      tracking = false;
+      const touch = event.changedTouches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+      if (dx < 0) {
+        if (activeSidebar === "left") setFullscreenSidebar(null);
+        else if (selected && layout.rightAvailable) setFullscreenSidebar("right");
+      } else if (activeSidebar) {
+        setFullscreenSidebar(null);
+      } else {
+        setFullscreenSidebar("left");
+      }
+    };
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchend", onTouchEnd);
+    };
+  }, [activeSidebar, layout.narrow, layout.rightAvailable, selected]);
 
   const clearPreviewFileRequest = useCallback(() => {
     setPreviewFileRequest(null);
