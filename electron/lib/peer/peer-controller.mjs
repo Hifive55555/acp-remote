@@ -97,6 +97,45 @@ function peerHistoryUserMessageAt(conv, history) {
   return latestPeerUserMessageAt(fromSummary, lastUserMessage?.at);
 }
 
+/**
+ * Merge a history snapshot with chunks that arrived while the request was in
+ * flight. A peer can stream the first update before conversation.history
+ * returns, so replacing the snapshot would regress the live assistant block.
+ * Preserve message order from history, keep local-only optimistic messages,
+ * and prefer the richer version when both sides have the same message id.
+ */
+function mergePeerHistoryMessages(current, incoming) {
+  const live = Array.isArray(current) ? current : [];
+  const snapshot = Array.isArray(incoming) ? incoming : [];
+  if (!live.length) return snapshot;
+  if (!snapshot.length) return live;
+  const currentById = new Map(
+    live
+      .filter((message) => typeof message?.id === "string")
+      .map((message) => [message.id, message]),
+  );
+  const seen = new Set();
+  const merged = snapshot.map((message) => {
+    if (!message || typeof message.id !== "string") return message;
+    seen.add(message.id);
+    const existing = currentById.get(message.id);
+    if (!existing) return message;
+    let existingSize = 0;
+    let snapshotSize = 0;
+    try {
+      existingSize = JSON.stringify(existing).length;
+      snapshotSize = JSON.stringify(message).length;
+    } catch {
+      /* fall through to the snapshot */
+    }
+    return existingSize >= snapshotSize ? existing : message;
+  });
+  for (const message of live) {
+    if (message && typeof message.id === "string" && !seen.has(message.id)) merged.push(message);
+  }
+  return merged;
+}
+
 /** Normalize an owner's forwarded `session.question` payload for the mirror. */
 function normalizePeerQuestion(params = {}) {
   if (typeof params.requestId !== "string" || !params.requestId) return null;
@@ -1718,6 +1757,17 @@ const peerMethods = {
         ? [item.updatedAt, item.messageCount].join(":") : null;
       const id = `peer:${peerId}:${item.id}`;
       if (lazy) {
+        const running = Boolean(item.running || item.status === "running");
+        // A newly created session can already be streaming when an Android
+        // mirror first sees the catalog. It has no loaded-history marker yet,
+        // but skipping the first history read would leave the mirror with only
+        // the running status and no assistant content to extend. Running
+        // sessions are few and short-lived, so eagerly catch up this one
+        // active conversation while keeping idle conversations lazy.
+        if (running) {
+          queue.push({ item, revision });
+          continue;
+        }
         // Only refresh histories that are already loaded and changed; new or
         // background conversations load when the user opens them.
         if (this.peerHistoryLoaded?.has(id)) {
@@ -1763,17 +1813,20 @@ const peerMethods = {
           const conv = this.sharedConversations.get(`peer:${peerId}:${item.id}`);
           if (!conv) continue;
           const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
-          if (this.runtime.get(conv.id)?.running) {
-            conv.lastUserMessageAt = lastUserMessageAt;
-            continue;
-          }
+          const running = Boolean(this.runtime.get(conv.id)?.running);
           let messagesReplaced = false;
           if (result?.conversation) {
             Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
           }
           conv.lastUserMessageAt = lastUserMessageAt;
           if (Array.isArray(result?.messages)) {
-            conv.messages = result.messages;
+            // If a live session event arrived before this response, merge the
+            // snapshot instead of dropping the streamed assistant block. For
+            // an active runtime the local message is usually newer, while a
+            // first sync with an empty mirror takes the complete snapshot.
+            conv.messages = running
+              ? mergePeerHistoryMessages(conv.messages, result.messages)
+              : result.messages;
             if (this.peerLazyHistory === true) {
               this.peerHistoryLoaded?.set(conv.id, revision ?? null);
             }
