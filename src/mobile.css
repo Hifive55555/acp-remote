@@ -100,6 +100,9 @@
   border-radius: 16px 16px 4px 16px;
   font-size: calc(14px * var(--ui-font-scale, 1));
 }
+.app-shell.narrow .turn-picker-item {
+  padding: 0 14px;
+}
 .app-shell.narrow .conversation-start-workspace,
 .app-shell.narrow .conversation-metrics-wrap {
   display: none;

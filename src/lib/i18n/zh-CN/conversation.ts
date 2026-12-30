@@ -68,6 +68,9 @@ const messages: Record<string, string> = {
   "Thinking…": "思考中…",
   "Back to bottom": "回到底部",
   "New content · Back to bottom": "有新内容 · 回到底部",
+  "Turn navigation": "按轮次查看",
+  "Jump to turn": "跳转到该轮次",
+  "Attachment": "附件",
 
   // ConversationView — host switching and action errors
   "Failed to send": "发送失败",
