@@ -39,6 +39,7 @@ import {
   filterConversationsByQuery,
   groupConversationsByWorkspace,
   groupSharedConversations,
+  harnessTone,
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";

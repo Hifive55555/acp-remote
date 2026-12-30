@@ -652,7 +652,19 @@ function normalizePluginConfigOptions(input) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw) || typeof raw.id !== "string" || !raw.id) continue;
     const choices = [];
     const rawChoices = Array.isArray(raw.choices) ? raw.choices : Array.isArray(raw.options) ? raw.options : [];
+    const flattenedChoices = [];
     for (const choice of rawChoices) {
+      if (typeof choice?.group === "string" && Array.isArray(choice.options)) {
+        const group = {
+          id: choice.group,
+          name: typeof choice.name === "string" && choice.name ? choice.name : choice.group,
+        };
+        for (const nested of choice.options) flattenedChoices.push({ nested, group });
+      } else {
+        flattenedChoices.push({ nested: choice, group: null });
+      }
+    }
+    for (const { nested: choice, group: outerGroup } of flattenedChoices) {
       if (!choice || typeof choice !== "object") continue;
       const value = typeof choice.value === "string" ? choice.value : typeof choice.id === "string" ? choice.id : null;
       if (value === null) continue;
@@ -660,8 +672,10 @@ function normalizePluginConfigOptions(input) {
         value,
         name: typeof choice.name === "string" && choice.name ? choice.name : value,
         description: typeof choice.description === "string" ? choice.description : null,
-        ...(typeof choice.group?.id === "string" && typeof choice.group.name === "string"
-          ? { group: { id: choice.group.id, name: choice.group.name } }
+        ...(outerGroup
+          ? { group: outerGroup }
+          : typeof choice.group?.id === "string" && typeof choice.group.name === "string"
+            ? { group: { id: choice.group.id, name: choice.group.name } }
           : {}),
       });
     }
