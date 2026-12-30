@@ -627,7 +627,7 @@ test("peer: disconnecting keeps cached history offline and unpairing clears both
     const conv = a.getSnapshot().sharedConversations[0];
     return conv && conv.shared.online === false && conv.blockedReason ? conv : null;
   });
-  assert.match(String(offline.blockedReason), /离线/);
+  assert.match(String(offline.blockedReason), /离线|offline/i);
   assert.equal(offline.shared.readOnly, true, "offline mirrors are read-only");
   assert.equal(offline.shared.canApprove, false);
   assert.equal(offline.messages.length, cMessageCount, "cached messages survive the disconnect");
@@ -638,8 +638,11 @@ test("peer: disconnecting keeps cached history offline and unpairing clears both
   assert.equal(aOfflinePeer.outgoing.paused, true, "manual disconnect pauses auto-reconnect");
   assert.equal(aOfflinePeer.incoming.online, false);
   const offlineSend = await a.sendPrompt(connectedShared.id, "after disconnect");
-  assert.equal(offlineSend.ok, false);
-  assert.match(String(offlineSend.error), /未连接/);
+  assert.equal(offlineSend.ok, true, "continue-mode prompts are accepted while the peer is offline");
+  assert.equal(offlineSend.queued, true, "the prompt waits for a later reconnect");
+  const queuedOffline = a.getSnapshot().sharedConversations[0];
+  assert.equal(queuedOffline.status, "disconnected");
+  assert.ok(queuedOffline.messages.some((message) => message.role === "user" && message.text === "after disconnect"));
 
   // C observes A's session closing while C's own outbound record is untouched.
   const cPeersWhileAway = await waitFor(() => {
