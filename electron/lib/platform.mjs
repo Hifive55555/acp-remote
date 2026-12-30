@@ -218,5 +218,7 @@ export function clientCapabilities(platformName = process.platform) {
     fileService: false,
     /** This client renders ACP form elicitations as question cards. */
     elicitation: { form: true },
+    /** This client renders ACP ID-addressed context compaction updates. */
+    session: { compaction: {} },
   };
 }

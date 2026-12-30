@@ -12,7 +12,12 @@ import {
   sshCommandString,
   sshOptionArgs,
 } from "../electron/lib/ssh.mjs";
-import { prettyToolTitle } from "../electron/lib/controller.mjs";
+import {
+  applyCompactionUpdate,
+  normalizeCompactionData,
+  prettyToolTitle,
+  sanitizeDisplayUpdate,
+} from "../electron/lib/controller.mjs";
 
 test("prettyToolTitle describes subagent delegations from tool arguments", () => {
   assert.equal(
@@ -119,4 +124,162 @@ test("listSshAliases parses host blocks without wildcards", () => {
   assert.equal(aliases[0].hostname, "10.0.0.5");
   assert.equal(aliases[0].port, 2222);
   assert.equal(aliases[1].alias, "gpu");
+});
+
+test("normalizeCompactionData bounds fields and maps statuses", () => {
+  const normalized = normalizeCompactionData({
+    status: "in_progress",
+    trigger: "manual",
+    items: 2.9,
+    tokens: -1,
+    summary: `  ${"s".repeat(60000)}`,
+    error: "e".repeat(5000),
+    id: "i".repeat(300),
+    unexpected: true,
+  });
+  assert.equal(normalized.status, "running");
+  assert.equal(normalized.trigger, "manual");
+  assert.equal(normalized.items, 2);
+  assert.equal(normalized.tokens, null);
+  assert.ok(normalized.summary.length <= 50000);
+  assert.ok(normalized.error.length <= 4000);
+  assert.equal(normalized.id.length, 200);
+  assert.equal("unexpected" in normalized, false);
+  assert.equal(normalizeCompactionData({ status: "cancelled" }).status, "cancelled");
+  assert.equal(normalizeCompactionData({ status: "canceled" }).status, "cancelled");
+  assert.equal(normalizeCompactionData({ status: "completed" }).status, "done");
+  assert.equal(normalizeCompactionData(null), null);
+  assert.equal(normalizeCompactionData([]), null);
+});
+
+test("applyCompactionUpdate merges id-addressed custom notices and standard patches", () => {
+  const blocks = [];
+  const update = (value) => {
+    const before = blocks.length;
+    assert.equal(applyCompactionUpdate(blocks, value), true);
+    return blocks.length > before ? blocks.at(-1) : blocks[0];
+  };
+
+  const custom = update({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Compacted 3 history items (~120 tokens)." },
+    _meta: {
+      "acp-remote.compaction": {
+        id: "c-1",
+        status: "running",
+        trigger: "manual",
+        items: 3,
+        tokens: 120,
+        summary: "Earlier work",
+      },
+    },
+  });
+  assert.equal(custom.type, "compaction");
+  assert.equal(custom.status, "running");
+  assert.equal(custom.summary, "Earlier work");
+
+  const finished = update({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Compacted 3 history items (~120 tokens)." },
+    _meta: {
+      "acp-remote.compaction": {
+        id: "c-1",
+        status: "failed",
+        error: "boom",
+      },
+    },
+  });
+  assert.equal(finished, custom);
+  assert.equal(finished.status, "failed");
+  assert.equal(finished.error, "boom");
+  assert.equal(finished.trigger, "manual");
+  assert.equal(finished.items, 3);
+  assert.equal(finished.tokens, 120);
+  assert.equal(finished.summary, "Earlier work");
+
+  assert.equal(
+    applyCompactionUpdate(blocks, {
+      sessionUpdate: "compaction_summary_chunk",
+      compactionId: "std-1",
+      content: { type: "text", text: "Step one" },
+    }),
+    true,
+  );
+  const standard = blocks.find((block) => block.type === "compaction" && block.id === "std-1");
+  assert.equal(standard.status, "running");
+  assert.equal(standard.summary, "Step one");
+
+  applyCompactionUpdate(blocks, {
+    sessionUpdate: "compaction_update",
+    compactionId: "std-1",
+    status: "completed",
+  });
+  assert.equal(standard.status, "done");
+
+  // Missing/null status is a patch: it must not reset a completed notice.
+  applyCompactionUpdate(blocks, {
+    sessionUpdate: "compaction_update",
+    compactionId: "std-1",
+    status: null,
+    error: "ignored",
+  });
+  assert.equal(standard.status, "done");
+  assert.equal(standard.error, "ignored");
+
+  applyCompactionUpdate(blocks, {
+    sessionUpdate: "compaction_summary_chunk",
+    compactionId: "std-1",
+    content: { type: "text", text: " + two" },
+  });
+  assert.equal(standard.summary, "Step one + two");
+
+  applyCompactionUpdate(blocks, {
+    sessionUpdate: "compaction_update",
+    compactionId: "std-1",
+    summary: [{ type: "text", text: "Replacement" }],
+    error: null,
+  });
+  assert.equal(standard.summary, "Replacement");
+  assert.equal(standard.error, null);
+
+  applyCompactionUpdate(blocks, {
+    sessionUpdate: "compaction_update",
+    compactionId: "std-1",
+    summary: [],
+  });
+  assert.equal(standard.summary, null);
+});
+
+test("sanitizeDisplayUpdate keeps omitted custom compaction fields patchable", () => {
+  const first = sanitizeDisplayUpdate({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Compacted 1 history item (~10 tokens)." },
+    _meta: {
+      "acp-remote.compaction": {
+        id: "c-2",
+        status: "running",
+        trigger: "auto",
+        items: 1,
+        tokens: 10,
+        summary: "Kept",
+      },
+    },
+  });
+  const second = sanitizeDisplayUpdate({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Compacted 1 history item (~10 tokens)." },
+    _meta: {
+      "acp-remote.compaction": { id: "c-2", status: "done" },
+    },
+  });
+  const blocks = [];
+  assert.equal(applyCompactionUpdate(blocks, first), true);
+  assert.equal(applyCompactionUpdate(blocks, second), true);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].status, "done");
+  assert.equal(blocks[0].summary, "Kept");
+  assert.equal(blocks[0].trigger, "auto");
+  assert.equal(blocks[0].items, 1);
+  assert.equal(blocks[0].tokens, 10);
+  assert.deepEqual(second._meta["acp-remote.compaction"], { status: "done", id: "c-2" });
 });

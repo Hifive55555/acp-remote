@@ -4,6 +4,12 @@
 
 分类逻辑在 `electron/lib/error-info.mjs`，客户端主进程和前端共用；`Conversation` / `ActionResult` / `Connection` 会附带结构化的 `errorInfo`（类别、标题、摘要、建议、事实、原始详情、ACP 错误码）。
 
+## 中断继续
+
+- `Controller.continueConversation(id)` 在输入框为空且 `conv.interrupted` 为真时优先尝试 `session.continue`（要求 Host `capabilities.sessionContinue === true`，Host 0.7.0+），语义是继续模型被打断的工作而不是从用户消息重试：不重放上一轮原始用户提示词或附件，也不在本地记录新增用户消息和助手占位；收到首个 `session.event` 时才创建助手消息，成功后水位线按实际消息数前进。
+- 控制器用 `Controller.buildContinuationPromptText` 生成继续指令（本地化文本“继续”，英文为“Continue”）；若 `ensureSession` 在恢复失败时新建了原生会话（运行时 `nativeSessionFresh`），先按当前水位线用 `buildContextInjection` 补上此前需要的上下文，再附继续指令。Host `session.continue` 对原生 Harness（`agentCapabilities._meta["acp-remote.continuation"] === true`，如 `official.harness-dsh` 0.5.0+ 增强桥）先发空 ACP `prompt: []`（DSH 桥转成 `source.kind: "retry"` 的空内容消息，只在六类可重试模型错误或 `interrupted` / `aborted` 回合且最后派生消息不是助手时接受，否则返回 JSON-RPC `-32010`）；原生不可用或未声明时，Host 把继续指令 `text` 作为普通 ACP `session.prompt` 发在中断历史之后，让模型接着被中断的位置继续。标准 ACP v1 没有通用的继续/重试上一轮原语，因此其他 Harness 的原生会话会多收到这条隐藏的继续指令；旧版本用过的“重放原始用户提示词/附件”属于重试语义，不应作为继续使用。
+- 连续中断时同一中断链只发送一次继续指令：会话记录上的 `continuationInstructionSent` 在首次随 `session.continue` 发送 `text` 时置真并持久化（恢复失败而新建原生会话、发送新的普通用户消息或继续回合成功结束且未被取消后清零），后续继续请求不再附带 `text`，只尝试原生空提示继续；非原生 Harness 因此不会在再次中断后重复追加“继续”消息（Host 返回 `EACP_UNSUPPORTED` 时也不会回退为可见“继续”）。旧 Host 没有 `sessionContinue`、Host 返回 `EACP_UNSUPPORTED` 时，控制器回退到旧行为，发送可见的简短“继续”提示；输入框已有内容时始终按普通 `sendPrompt` 发送。测试见 `tests/local.test.mjs`（原生继续、通用继续指令、附件不重放、旧 Host 回退、连续中断只发送一次）与 `tests/dsh-bridge.test.mjs`（真实 DSH 的失败重试与断线恢复）。
+
 ## 对话存储格式
 
 - A 端由 `electron/lib/state-store.mjs` 管理 `state.json`，其中保存连接、会话元数据及各服务器的原生会话 ID 和水位线。原子替换时保留上一代 `state.json.bak`。索引损坏时验证备份并保存损坏文件，无法恢复时暂停索引写入并提示用户。
@@ -15,6 +21,8 @@
 - 文本和思考片段按 40 ms 合并。连续追加发送带版本和偏移的增量事件，渲染端遇到版本不匹配时重新取页。结构变化和回合结束发送完整消息，后台会话有变更时使旧页失效。
 - 在项目根目录运行 `node --env-file=tests/test.env --test tests/history-performance.test.mjs tests/history-storage.test.mjs` 验证分页、压缩、故障恢复、缓存和消息事件。
 - 工具调用展示字段做长度上限：`rawInput` 4000 字符、`summary`/`rawOutput` 20000 字符、标题 500 字符，超限会附加“内容过长已截断”提示。这仅影响界面与日志，不改变 Harness 原生会话/模型上下文。
+- 上下文压缩通知通过 `session/update` 的 `_meta["acp-remote.compaction"]` 区分（`status`、`trigger`、`items`、`tokens`、`summary`、`error`、`id`）；Host（`sanitizeUpdateForClient`）与控制器（`normalizeCompactionData`）都校验字段并截断摘要/错误文本。控制器收到后不追加普通文本块，而是在助手消息里生成/更新 `{type:"compaction", ...}` 块并随消息日志持久化；前端 `Blocks.tsx` 的 `CompactionCard` 将其渲染为可展开摘要的压缩提示卡片，`normalizeImportedMessages` 也会保留导入历史中的 `compaction` 块。DSH 增强桥（`official.harness-dsh` 0.5.0）在 `compaction/summary` 记录摘要，在成功的 `compaction/end`（或匹配 `CommandResult.sourceEventSeq` 的 `/compact` 命令结果）发出该更新并保留 `content.text` 给旧客户端，同时不再额外发送一条 `Compacted ...` 普通命令文本；`session/load` 重放历史时也会补发成功压缩通知。测试见 `tests/local.test.mjs`、`tests/host-prompt.test.mjs` 与 `tests/dsh-bridge.test.mjs`。
+- 同时支持 ACP 标准压缩约定：客户端 `clientCapabilities()` 声明 `session.compaction: {}`；Host `supportsCompactionUpdates` 在 `hello` 读取后，仅对声明该能力的客户端在 ACP `initialize` 中向 Harness 声明 `session.compaction: {}`（旧客户端保持旧式工具卡/文本回退）。控制器 `applyCompactionUpdate` 处理 `compaction_update`（按 `compactionId` 合并；`summary`/`error` 补丁语义、`status` 映射 `in_progress/completed/failed/cancelled`）与 `compaction_summary_chunk`（追加摘要文本）；Host/控制器都会截断摘要内容块。`tests/local.test.mjs` 的 `--compaction-standard` mock 用例与 `tests/host-prompt.test.mjs` 覆盖协议协商与合并语义。
 - 旧版 `state.json` 里的 `messages` 在启动时自动迁移到对应 jsonl 并升级到 `version: 3`。
 
 ## 电脑 A 桥接工具的工作方式
@@ -30,7 +38,7 @@ Host 在服务器 B 的 `127.0.0.1` 上启动一个临时的 MCP（Streamable HT
 
 ## 仅 A 策略
 
-“仅 A 环境”的实现：Host 在启动仅 A 会话时确保 `~/.acp-remote/patches/only-a.yml` 存在；官方插件 `official.harness-dsh` 通过 `onlyA.args` 显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`，Host 在 `session.create` 时把 `harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 展开为服务器用户主目录（只替换这两个变量，不经过 shell），再追加 `onlyA.args` 并合并 `onlyA.env`。Host 不再对 `kind: "dsh"` 做特判，也不会自动追加 `--patch`。`official.harness-dsh` 0.4.0 是携带 `adapter.files` 的适配器型 Harness：它的 `adapter.mjs` 以 `--patch` 挂载内置增强 ACP 桥，并把收到的 `onlyA.args`（`--patch` 路径）继续转发给 `dsh --profile acp`；不再需要 Host 为它生成 `dsh-acp-model.yml`。该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。插件贡献的 Harness 若声明 `supportsOnlyA: true`，必须同时提供非空的 `onlyA.args` 或 `onlyA.env` 策略（Host 在仅 A 时展开并追加这些参数、合并环境变量），否则不会被接受，详见 [docs/plugins.md](../docs/plugins.md) §4.9。
+“仅 A 环境”的实现：Host 在启动仅 A 会话时确保 `~/.acp-remote/patches/only-a.yml` 存在；官方插件 `official.harness-dsh` 通过 `onlyA.args` 显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`，Host 在 `session.create` 时把 `harness.args` 与 `onlyA.args` 里的 `$HOME` / `${HOME}` 展开为服务器用户主目录（只替换这两个变量，不经过 shell），再追加 `onlyA.args` 并合并 `onlyA.env`。Host 不再对 `kind: "dsh"` 做特判，也不会自动追加 `--patch`。`official.harness-dsh` 0.5.0 是携带 `adapter.files` 的适配器型 Harness：它的 `adapter.mjs` 以 `--patch` 挂载内置增强 ACP 桥，并把收到的 `onlyA.args`（`--patch` 路径）继续转发给 `dsh --profile acp`；不再需要 Host 为它生成 `dsh-acp-model.yml`。该 overlay 把所有原生工具插件（bash、fs、web、todo 等）设为 `disabled: true`，模型只剩 `acp_remote_a` 的 A 工具。`harness.list` 里的 `supportsOnlyA` 表示该 Harness 是否支持这种受限模式；Codex ACP 目前关不掉 `apply_patch` 等原生工具，因此 `supportsOnlyA=false`，选“仅 A”时会明确报错而不是退化成共享环境。插件贡献的 Harness 若声明 `supportsOnlyA: true`，必须同时提供非空的 `onlyA.args` 或 `onlyA.env` 策略（Host 在仅 A 时展开并追加这些参数、合并环境变量），否则不会被接受，详见 [docs/plugins.md](../docs/plugins.md) §4.9。
 
 ## 提问能力协商
 

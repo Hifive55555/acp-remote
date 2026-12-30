@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPromptBlocks, usesDshAcpProfile } from "../host/host.mjs";
+import {
+  buildPromptBlocks,
+  sanitizeUpdateForClient,
+  supportsCompactionUpdates,
+  usesDshAcpProfile,
+} from "../host/host.mjs";
 
 const caps = { image: true, audio: true, embeddedContext: true };
 const data = Buffer.from("内容").toString("base64");
@@ -63,4 +68,78 @@ test("Host recognizes DSH CLI ACP harnesses for the default-model overlay", () =
   assert.equal(usesDshAcpProfile({ kind: "dsh", command: "node", args: ["--profile", "acp"], adapterPath: "/adapter.mjs" }), false);
   assert.equal(usesDshAcpProfile({ kind: "dsh", command: "dsh", args: ["--profile", "web"] }), false);
   assert.equal(usesDshAcpProfile({ kind: "other", command: "other-agent", args: ["--profile", "acp"] }), false);
+});
+
+test("Host bounds structured compaction metadata on session updates", () => {
+  const update = sanitizeUpdateForClient({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Compacted 2 history items (~99 tokens)." },
+    messageId: "compaction:1",
+    _meta: {
+      "acp-remote.compaction": {
+        status: "done",
+        trigger: "manual",
+        items: 2.9,
+        tokens: -5,
+        summary: "x".repeat(60000),
+        error: "e".repeat(5000),
+        id: "a".repeat(300),
+        unexpected: true,
+      },
+      other: "keep",
+    },
+  });
+  const meta = update._meta["acp-remote.compaction"];
+  assert.equal(meta.status, "done");
+  assert.equal(meta.trigger, "manual");
+  assert.equal(meta.items, 2);
+  assert.equal("tokens" in meta, false);
+  assert.ok(meta.summary.length <= 50000);
+  assert.ok(meta.summary.length < 60000, "compaction summary is bounded");
+  assert.ok(meta.error.length <= 4000);
+  assert.equal(meta.id.length, 200);
+  assert.equal("unexpected" in meta, false);
+  assert.equal(update._meta.other, "keep");
+  assert.equal(update.content.text, "Compacted 2 history items (~99 tokens).");
+});
+
+test("Host detects client compaction capability and bounds standard compaction updates", () => {
+  assert.equal(supportsCompactionUpdates(undefined), false);
+  assert.equal(supportsCompactionUpdates({ session: {} }), false);
+  assert.equal(supportsCompactionUpdates({ session: { compaction: null } }), false);
+  assert.equal(supportsCompactionUpdates({ session: { compaction: [] } }), false);
+  assert.equal(supportsCompactionUpdates({ session: { compaction: {} } }), true);
+
+  const update = sanitizeUpdateForClient({
+    sessionUpdate: "compaction_update",
+    compactionId: "c".repeat(250),
+    status: "completed",
+    summary: [
+      { type: "text", text: "s".repeat(60000) },
+      { type: "image", mimeType: "image/png", data: "abc" },
+    ],
+    error: "e".repeat(5000),
+  });
+  assert.equal(update.compactionId.length, 200);
+  assert.equal(update.summary.length, 1);
+  assert.ok(update.summary[0].text.length <= 50000);
+  assert.ok(update.error.length <= 4000);
+
+  const chunk = sanitizeUpdateForClient({
+    sessionUpdate: "compaction_summary_chunk",
+    compactionId: "cmp-1",
+    content: { type: "text", text: "x".repeat(60000) },
+  });
+  assert.ok(chunk.content.text.length <= 50000);
+
+  const arrayChunk = sanitizeUpdateForClient({
+    sessionUpdate: "compaction_summary_chunk",
+    compactionId: "cmp-1",
+    content: [
+      { type: "text", text: "y".repeat(60000) },
+      { type: "image", mimeType: "image/png", data: "abc" },
+    ],
+  });
+  assert.equal(arrayChunk.content.length, 1);
+  assert.ok(arrayChunk.content[0].text.length <= 50000);
 });

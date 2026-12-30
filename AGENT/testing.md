@@ -17,7 +17,7 @@ pnpm test
 - `tests/harness-setup.test.mjs`：Harness 安装引导与启动设置——`setup` 元数据校验、核心注入的「Harness 设置」页、Host 离线/缺失/就绪状态、命令/附加参数/环境变量按 Host 覆盖与 `state.json` 持久化、同步失败回滚，以及通过假 npm 的 `harness.install` 一键安装与托管 PATH 发现。
 - `tests/harness-install-host.test.mjs`：直接启动 Host 子进程验证 `harness.install` 参数校验、假 npm 安装到 `~/.acp-remote/harness-tools/`、托管 PATH 前插、版本探测、失败输出截断/脱敏与新建目录清理。
 - `tests/harness-market.test.mjs`：官方 Harness 插件（`official.harness-*`，见 [docs/plugins.md](../docs/plugins.md) §4.11）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。
-- `tests/dsh-bridge.test.mjs`：DSH 内置增强 ACP 桥端到端（需要本机 `dsh`，缺失时跳过）——通过临时 `DSH_HOME` 与本地 mock OpenAI 兼容模型服务，验证斜杠命令（`/permission` 等）不经过模型直接执行、`permission` configOption 切换、子智能体过程折叠到父工具卡并在结束时携带子输出；覆盖 `official.harness-dsh` 随插件打包的 `adapter.mjs`/`bridge.mjs`。
+- `tests/dsh-bridge.test.mjs`：DSH 内置增强 ACP 桥端到端（需要本机 `dsh`，缺失时跳过）——通过临时 `DSH_HOME` 与本地 mock OpenAI 兼容模型服务，验证斜杠命令（`/permission` 等）不经过模型直接执行、`permission` configOption 切换、子智能体过程折叠到父工具卡并在结束时携带子输出、`/compact` 的结构化压缩通知（`_meta["acp-remote.compaction"]`）以及失败请求与断线回合的上游继续（空提示词重试）；覆盖 `official.harness-dsh` 随插件打包的 `adapter.mjs`/`bridge.mjs`。
 - `tests/themes.test.mjs`：主题插件支持——主题贡献校验、渲染层主题包收集与浅色/深色变体选择、token 白名单、根元素 CSS 变量写入与清除；`tests/plugins.test.mjs` 验证主题贡献进入插件列表、无效主题数据使插件加载失败。
 - `tests/tutorial.test.mjs`：首次引导资格、本地标记、教程目录与专题切换、模块依赖边界。手动检查展开与收起侧栏时高亮位置、点击目标推进、Esc 退出及弹窗内滚动。
 - `tests/shortcuts.test.mjs`：快捷键纯逻辑——默认绑定无冲突/无保留键、组合键解析与平台显示、物理键事件规范化、输入法与 AltGraph 忽略、保留键（含与主进程缩放判定交叉检查）、冲突校验、覆盖配置读写与损坏数据回退、单条/全部重置、可编辑目标判断及中英文目录。界面交互按 [快捷键研究草案](../docs/keyboard-shortcuts-plan.md) 的手动清单检查（录制 Esc 不关闭设置弹窗、输入框内触发、弹窗/菜单/遮罩拦截、重启持久化）。

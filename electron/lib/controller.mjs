@@ -191,6 +191,8 @@ export const TOOL_SUMMARY_LIMIT = 20000;
 export const TOOL_TITLE_LIMIT = 500;
 export const THOUGHT_BLOCK_LIMIT = 200_000;
 export const TEXT_BLOCK_LIMIT = 1_000_000;
+export const COMPACTION_SUMMARY_LIMIT = 50_000;
+export const COMPACTION_ERROR_LIMIT = 4_000;
 export const REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const REPLY_IMAGE_MAX_COUNT = 16;
 export const REPLY_IMAGE_MIME_TYPES = Object.freeze([
@@ -211,6 +213,208 @@ export function truncateDisplayText(value, limit) {
   });
   if (limit <= note.length) return value.slice(0, Math.max(0, limit));
   return value.slice(0, limit - note.length) + note;
+}
+
+/** ACP extension key carrying structured compaction details on an update. */
+const COMPACTION_META_KEY = "acp-remote.compaction";
+
+/**
+ * Normalize compaction metadata from a Harness update (or a stored compaction
+ * block). Unknown/malformed fields are dropped and text fields are bounded.
+ */
+export function normalizeCompactionData(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const statuses = {
+    running: "running",
+    in_progress: "running",
+    done: "done",
+    completed: "done",
+    failed: "failed",
+    cancelled: "cancelled",
+    canceled: "cancelled",
+  };
+  const status = statuses[raw.status] || "done";
+  const trigger = raw.trigger === "manual" || raw.trigger === "auto" ? raw.trigger : null;
+  const numeric = (value) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.floor(value)
+      : null;
+  const summary =
+    typeof raw.summary === "string" && raw.summary.trim()
+      ? truncateDisplayText(raw.summary, COMPACTION_SUMMARY_LIMIT)
+      : null;
+  const error =
+    typeof raw.error === "string" && raw.error.trim()
+      ? truncateDisplayText(raw.error, COMPACTION_ERROR_LIMIT)
+      : null;
+  const id = typeof raw.id === "string" && raw.id ? raw.id.slice(0, 200) : null;
+  return {
+    status,
+    trigger,
+    items: numeric(raw.items),
+    tokens: numeric(raw.tokens),
+    summary,
+    error,
+    id,
+  };
+}
+
+/**
+ * Validated compaction metadata as carried on a live update. Optional fields
+ * are omitted unless supplied so later id-addressed updates can patch the
+ * stored block without erasing earlier fields.
+ */
+function sanitizeCompactionMetaForUpdate(raw) {
+  const normalized = normalizeCompactionData(raw);
+  if (!normalized) return null;
+  const out = { status: normalized.status };
+  if (normalized.trigger !== null) out.trigger = normalized.trigger;
+  if (normalized.items !== null) out.items = normalized.items;
+  if (normalized.tokens !== null) out.tokens = normalized.tokens;
+  if (normalized.summary !== null) out.summary = normalized.summary;
+  if (normalized.error !== null) out.error = normalized.error;
+  if (normalized.id !== null) out.id = normalized.id;
+  return out;
+}
+
+function compactionContentText(content) {
+  const blocks = Array.isArray(content) ? content : content ? [content] : [];
+  return blocks
+    .map((block) => (block?.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .join("");
+}
+
+function sanitizeCompactionContentBlocks(blocks) {
+  if (!Array.isArray(blocks)) return blocks;
+  const out = [];
+  let total = 0;
+  for (const block of blocks.slice(0, 64)) {
+    if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+    if (block.type !== "text" || typeof block.text !== "string") continue;
+    const remaining = COMPACTION_SUMMARY_LIMIT - total;
+    if (remaining <= 0) break;
+    const text = truncateDisplayText(block.text, remaining);
+    total += text.length;
+    out.push({ ...block, text });
+  }
+  return out;
+}
+
+function sanitizeStandardCompactionUpdate(update) {
+  if (update.sessionUpdate === "compaction_update") {
+    const copy = { ...update };
+    if (typeof copy.compactionId === "string") copy.compactionId = copy.compactionId.slice(0, 200);
+    if (typeof copy.status === "string") copy.status = copy.status.slice(0, 32);
+    if (copy.summary === null) {
+      // null clears the stored summary
+    } else if (Array.isArray(copy.summary)) {
+      copy.summary = sanitizeCompactionContentBlocks(copy.summary);
+    } else {
+      delete copy.summary;
+    }
+    if (typeof copy.error === "string") {
+      copy.error = truncateDisplayText(copy.error, COMPACTION_ERROR_LIMIT);
+    } else if (copy.error !== null) {
+      delete copy.error;
+    }
+    return copy;
+  }
+  if (update.sessionUpdate === "compaction_summary_chunk") {
+    const copy = { ...update };
+    if (typeof copy.compactionId === "string") copy.compactionId = copy.compactionId.slice(0, 200);
+    if (Array.isArray(copy.content)) {
+      copy.content = sanitizeCompactionContentBlocks(copy.content);
+    } else if (
+      copy.content &&
+      typeof copy.content === "object" &&
+      copy.content.type === "text" &&
+      typeof copy.content.text === "string"
+    ) {
+      copy.content = {
+        ...copy.content,
+        text: truncateDisplayText(copy.content.text, COMPACTION_SUMMARY_LIMIT),
+      };
+    }
+    return copy;
+  }
+  return update;
+}
+
+function ensureCompactionBlock(blocks, id) {
+  let block = id ? blocks.find((item) => item.type === "compaction" && item.id === id) : null;
+  if (!block) {
+    block = {
+      type: "compaction",
+      status: "running",
+      trigger: null,
+      items: null,
+      tokens: null,
+      summary: null,
+      error: null,
+      id: id ?? null,
+    };
+    blocks.push(block);
+  }
+  return block;
+}
+
+export function applyCompactionUpdate(blocks, update) {
+  const custom = update?._meta?.[COMPACTION_META_KEY];
+  if (custom) {
+    const compaction = normalizeCompactionData(custom);
+    if (!compaction) return false;
+    const existing = compaction.id
+      ? blocks.find((block) => block.type === "compaction" && block.id === compaction.id)
+      : null;
+    if (existing) {
+      // Fields omitted from a follow-up update keep their previous values so
+      // an id-addressed status/error patch does not erase the summary.
+      for (const key of ["status", "trigger", "items", "tokens", "summary", "error", "id"]) {
+        if (Object.prototype.hasOwnProperty.call(custom, key)) existing[key] = compaction[key];
+      }
+    } else {
+      blocks.push({ type: "compaction", ...compaction });
+    }
+    return true;
+  }
+  if (update?.sessionUpdate === "compaction_summary_chunk") {
+    const id = typeof update.compactionId === "string" && update.compactionId ? update.compactionId.slice(0, 200) : null;
+    if (!id) return false;
+    const text = compactionContentText(update.content);
+    if (!text) return false;
+    const block = ensureCompactionBlock(blocks, id);
+    block.summary = truncateDisplayText(
+      (typeof block.summary === "string" ? block.summary : "") + text,
+      COMPACTION_SUMMARY_LIMIT,
+    );
+    return true;
+  }
+  if (update?.sessionUpdate === "compaction_update") {
+    const id = typeof update.compactionId === "string" && update.compactionId ? update.compactionId.slice(0, 200) : null;
+    if (!id) return false;
+    const block = ensureCompactionBlock(blocks, id);
+    if (Object.prototype.hasOwnProperty.call(update, "status")) {
+      if (typeof update.status === "string") {
+        block.status = normalizeCompactionData({ status: update.status }).status;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(update, "summary")) {
+      if (update.summary === null) {
+        block.summary = null;
+      } else if (Array.isArray(update.summary)) {
+        const text = compactionContentText(update.summary);
+        block.summary = text.trim() ? truncateDisplayText(text, COMPACTION_SUMMARY_LIMIT) : null;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(update, "error")) {
+      block.error =
+        typeof update.error === "string" && update.error.trim()
+          ? truncateDisplayText(update.error, COMPACTION_ERROR_LIMIT)
+          : null;
+    }
+    return true;
+  }
+  return false;
 }
 
 /** Validate history paging options for getConversationMessages(). */
@@ -583,6 +787,9 @@ function normalizeImportedMessages(input) {
               }))
           : [];
         blocks.push({ type: "plan", entries });
+      } else if (block.type === "compaction") {
+        const compaction = normalizeCompactionData(block);
+        if (compaction) blocks.push({ type: "compaction", ...compaction });
       }
     }
     if (!blocks.length) continue;
@@ -1183,6 +1390,15 @@ function sanitizeReplyMessageContent(content) {
  */
 export function sanitizeDisplayUpdate(update) {
   if (!update || typeof update !== "object") return update;
+  const meta = update._meta;
+  if (meta && typeof meta === "object" && !Array.isArray(meta) && Object.prototype.hasOwnProperty.call(meta, COMPACTION_META_KEY)) {
+    const normalized = sanitizeCompactionMetaForUpdate(meta[COMPACTION_META_KEY]);
+    const nextMeta = { ...meta };
+    if (normalized) nextMeta[COMPACTION_META_KEY] = normalized;
+    else delete nextMeta[COMPACTION_META_KEY];
+    update = { ...update, _meta: nextMeta };
+  }
+  update = sanitizeStandardCompactionUpdate(update);
   if (update.sessionUpdate === "agent_message_chunk") {
     const content = sanitizeReplyMessageContent(update.content);
     if (content === update.content) return update;
@@ -2217,6 +2433,7 @@ export class Controller extends EventEmitter {
         harnessKind: harness.kind,
       });
       conv.nativeSessionId = null;
+      conv.continuationInstructionSent = false;
     }
     return changed;
   }
@@ -2270,6 +2487,7 @@ export class Controller extends EventEmitter {
     conv.statusText = null;
     clearConversationError(conv);
     conv.cancelling = false;
+    conv.continuationInstructionSent = false;
     conv.updatedAt = nowIso();
     const envNote = model.local
       ? ""
@@ -3001,6 +3219,7 @@ export class Controller extends EventEmitter {
       unread: false,
       pinned: false,
       interrupted: false,
+      continuationInstructionSent: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -3097,6 +3316,7 @@ export class Controller extends EventEmitter {
           conv.nativeSessionId = nativeSessionId;
           this.flush();
         }
+        state.nativeSessionFresh = false;
         return state.hostSessionId;
       }
     }
@@ -3169,6 +3389,11 @@ export class Controller extends EventEmitter {
       conv.nativeSessionId = resumed
         ? result.nativeSessionId || conv.nativeSessionId || null
         : result.nativeSessionId || null;
+      if (!resumed) {
+        // A fresh native session has not received the hidden continuation
+        // instruction yet, so allow one for the new session.
+        conv.continuationInstructionSent = false;
+      }
       setNativeSessionEntry(conv, profileId, {
         nativeSessionId: conv.nativeSessionId,
         watermark: resumed ? storedWatermark : 0,
@@ -3199,6 +3424,7 @@ export class Controller extends EventEmitter {
         running: false,
         bridgeId: result.bridge?.id || null,
         profileId,
+        nativeSessionFresh: !resumed,
       });
       this.runtime.set(conv.id, entry);
       this.publishPeerCapabilities(conv);
@@ -3235,8 +3461,12 @@ export class Controller extends EventEmitter {
 
   /**
    * One-click recovery for an interrupted conversation: reconnect its Host if
-   * needed, resume the native session, and continue the interrupted turn with
-   * either the supplied text or a short continuation prompt.
+   * needed, resume the native session, and retry the interrupted turn upstream:
+   * native generation continuation when advertised, otherwise the Host sends a
+   * hidden continuation instruction after the interrupted history (falling back
+   * to a visible short continuation prompt on old Hosts), or send the supplied
+   * text. The hidden instruction is only sent once per interruption chain;
+   * later continuations can only retry natively without adding another message.
    */
   async continueConversation(conversationId, text = "") {
     if (isPeerConversationId(conversationId)) {
@@ -3268,9 +3498,23 @@ export class Controller extends EventEmitter {
     const shouldPrompt = Boolean(customText) || Boolean(conv.interrupted);
     if (!shouldPrompt) return this.startConversationSession(conv);
     return this.startConversationSession(conv, {
-      text: customText || t("Continue"),
-      attachments: [],
+      ...(customText ? { text: customText, attachments: [] } : { continuation: true }),
     });
+  }
+
+  /**
+   * Build the continuation instruction sent when a Harness has no native
+   * "continue interrupted work" primitive. It asks the model to resume from
+   * where it stopped instead of replaying the original user prompt (which
+   * would be a retry). When the native session had to be recreated, carry the
+   * local history first so the model has the interrupted context.
+   */
+  buildContinuationPromptText(conv, freshSession = false) {
+    const instruction = t("Continue");
+    if (!freshSession) return instruction;
+    const messages = Array.isArray(conv?.messages) ? conv.messages : [];
+    const historyContext = buildContextInjection(messages, currentProfileWatermark(conv));
+    return historyContext ? `${historyContext}\n\n${instruction}` : instruction;
   }
 
   async sendPrompt(conversationId, text, attachments = []) {
@@ -3342,7 +3586,72 @@ export class Controller extends EventEmitter {
         delete claimed.cancelRequested;
         return { ok: true };
       }
-      const { text, attachments } = prompt;
+      const continuationRequested = prompt.continuation === true;
+      const continuationSupported =
+        continuationRequested && rt.info?.capabilities?.sessionContinue === true;
+      if (continuationSupported) {
+        const instructionAlreadySent = conv.continuationInstructionSent === true;
+        const continuationText = instructionAlreadySent
+          ? null
+          : this.buildContinuationPromptText(conv, claimed.nativeSessionFresh === true);
+        const profileId = conv.profileId;
+        const baseCount = conv.messages.length;
+        const turnId = randomUUID();
+        conv.updatedAt = nowIso();
+        clearConversationError(conv);
+        conv.cancelling = false;
+        conv.unread = false;
+        conv.interrupted = false;
+        conv.status = "running";
+        conv.statusText = t("Running…");
+        const entry = this.runtime.get(conv.id) || startClaim;
+        entry.starting = false;
+        delete entry.cancelRequested;
+        entry.hostSessionId = hostSessionId;
+        entry.turnId = turnId;
+        entry.running = true;
+        entry.profileId = profileId;
+        entry.baseCount = baseCount;
+        entry.deferHistory = false;
+        entry.continuation = true;
+        entry.assistantId = null;
+        if (continuationText) {
+          // Once delivered to an interruption chain, never append a second
+          // hidden/visible "继续" message; later continues may only retry the
+          // native session.
+          conv.continuationInstructionSent = true;
+        }
+        this.runtime.set(conv.id, entry);
+        this.flush();
+        this.emitState();
+        this.broadcastPeerEvent("conversation.changed", {
+          conversationId: conv.id,
+          lastUserMessageAt: conv.lastUserMessageAt,
+        });
+        this.emitPluginEvent("turn.started", {
+          conversationId: conv.id,
+          turnId,
+          conversation: this.pluginConversationSnapshot(conv),
+        });
+        const profile = rt.profile;
+        const agent = rt.agent;
+        const continueParams = { sessionId: hostSessionId, turnId };
+        if (continuationText) continueParams.text = continuationText;
+        const promptPromise = agent.request(
+          "session.continue",
+          continueParams,
+          PROMPT_TIMEOUT_MS,
+        );
+        this.runTurn(conv.id, turnId, promptPromise, profile, agent, {
+          continuation: true,
+          allowContinuationFallback: !instructionAlreadySent,
+        }).catch(() => {});
+        return { ok: true, turnId };
+      }
+      // Any interruption the Harness cannot continue upstream keeps the legacy
+      // short continuation prompt (and the typed draft path is unchanged).
+      const text = continuationRequested ? t("Continue") : prompt.text;
+      const attachments = continuationRequested ? [] : prompt.attachments;
       const operation = /^\/(compact|goal)(?=\s|$)/i.exec(text)?.[1];
       if (operation && conv.agentInfo?.name === "deepseek-harness-acp" &&
           !claimed.availableCommands?.some(({ name }) => name === operation)) {
@@ -3390,6 +3699,7 @@ export class Controller extends EventEmitter {
       conv.cancelling = false;
       conv.unread = false;
       conv.interrupted = false;
+      conv.continuationInstructionSent = false;
       conv.status = "running";
       conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
@@ -3401,6 +3711,8 @@ export class Controller extends EventEmitter {
       entry.profileId = profileId;
       entry.baseCount = baseCount;
       entry.deferHistory = slashCommand && watermark < baseCount;
+      entry.continuation = false;
+      entry.assistantId = assistant.id;
       this.runtime.set(conv.id, entry);
       this.flush();
       this.emitState();
@@ -3449,7 +3761,9 @@ export class Controller extends EventEmitter {
     }
   }
 
-  async runTurn(convId, turnId, promptPromise, profile, agent) {
+  async runTurn(convId, turnId, promptPromise, profile, agent, options = {}) {
+    const continuation = options.continuation === true;
+    const allowContinuationFallback = options.allowContinuationFallback !== false;
     let promptError = null;
     let promptErrorCode = null;
     let stopReason = null;
@@ -3473,6 +3787,36 @@ export class Controller extends EventEmitter {
       this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
       return;
     }
+    if (continuation && promptErrorCode === "EACP_UNSUPPORTED" && !entry?.assistantId) {
+      if (allowContinuationFallback) {
+        // No continuation path was possible for this session (for example an
+        // old Host or no replayable prompt); fall back to the legacy short
+        // continuation prompt without leaving a blank assistant message behind.
+        if (entry && entry.turnId === turnId) {
+          entry.running = false;
+          entry.turnId = null;
+          entry.starting = false;
+          entry.continuation = false;
+          delete entry.assistantId;
+        }
+        conv.status = "error";
+        conv.interrupted = true;
+        this.flush();
+        this.emitState();
+        const fallback = await this.startConversationSession(conv, {
+          text: t("Continue"),
+          attachments: [],
+        });
+        if (!fallback.ok) {
+          setConversationError(conv, fallback.error || t("Failed to continue"), this.locale);
+          this.flush();
+          this.emitState();
+        }
+        return;
+      }
+      // The hidden continuation instruction was already sent once; keep the
+      // interrupted state instead of appending another visible "继续".
+    }
     if (entry && entry.turnId === turnId) {
       entry.running = false;
       entry.turnId = null;
@@ -3483,6 +3827,14 @@ export class Controller extends EventEmitter {
     clearPendingQuestions(conv);
     conv.cancelling = false;
     conv.updatedAt = nowIso();
+    if (continuation && !entry?.assistantId && !promptError) {
+      // The continued request produced no streamed update before settling.
+      const placeholder = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
+      conv.messages.push(placeholder);
+      this.noteMessageCount(conv, conv.messages.length);
+      this.emitConversationMessage(conv.id, placeholder);
+      if (entry) entry.assistantId = placeholder.id;
+    }
     this.persistLatestAssistant(conv);
     if (cancelled) {
       this.pushSystemMessage(conv, t("Generation stopped for this turn."));
@@ -3515,6 +3867,7 @@ export class Controller extends EventEmitter {
         harnessKind: prior?.harnessKind || (turnProfileId === conv.profileId ? conv.harnessKind : null) || null,
       });
     }
+    if (continuation && !promptError && !cancelled) conv.continuationInstructionSent = false;
     conv.status = promptError ? "error" : "idle";
     conv.interrupted = Boolean(promptError);
     if (!promptError && !cancelled) conv.unread = true;
@@ -3606,10 +3959,29 @@ export class Controller extends EventEmitter {
     const entry = this.runtime.get(conv.id);
     if (!entry || entry.turnId !== turnId) return;
     this.broadcastPeerEvent("session.event", { conversationId: conv.id, turnId, update });
-    const assistant = conv.messages.findLast((m) => m.role === "assistant");
+    let assistant = null;
+    if (entry.assistantId) {
+      assistant = conv.messages.find((message) => message.id === entry.assistantId);
+    } else if (!entry.continuation) {
+      assistant = conv.messages.findLast((m) => m.role === "assistant");
+    }
+    if (!assistant && entry.continuation) {
+      // Upstream continuation starts without a local user message or assistant
+      // placeholder; create the placeholder when the first update arrives.
+      assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
+      conv.messages.push(assistant);
+      this.noteMessageCount(conv, conv.messages.length);
+      entry.assistantId = assistant.id;
+      this.emitConversationMessage(conv.id, assistant);
+    }
     if (!assistant) return;
     if (!Array.isArray(assistant.blocks)) assistant.blocks = [];
     const blocks = assistant.blocks;
+    if (applyCompactionUpdate(blocks, update)) {
+      conv.updatedAt = nowIso();
+      this.emitConversationMessage(conv.id, assistant);
+      return;
+    }
     let delta = null;
     function appendText(type, text, limit) {
       const block = blocks.at(-1);

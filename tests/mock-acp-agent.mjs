@@ -65,6 +65,10 @@
 //   --reply-image           session/prompt also emits one inline image chunk
 //   --fail-first-prompt     the first session/prompt fails with -32000, later
 //                           prompts behave normally (combine with --echo-prompt)
+//   --fail-second-prompt    the second session/prompt fails with -32000, later
+//                           prompts behave normally (combine with --echo-prompt)
+//   --compaction            /compact emits a structured compaction notice update
+//   --compaction-standard   /compact emits ACP compaction_update/summary chunks
 //   --version, --help
 //
 // Programmatic use:
@@ -201,6 +205,11 @@ export function parseMockArgs(argv = []) {
     replyText: null,
     replyImage: false,
     failFirstPrompt: false,
+    failSecondPrompt: false,
+    compaction: false,
+    compactionStandard: false,
+    continuation: false,
+    continuationUnavailable: false,
     help: false,
     version: false,
   };
@@ -256,6 +265,21 @@ export function parseMockArgs(argv = []) {
         break;
       case "--fail-first-prompt":
         opts.failFirstPrompt = true;
+        break;
+      case "--fail-second-prompt":
+        opts.failSecondPrompt = true;
+        break;
+      case "--compaction":
+        opts.compaction = true;
+        break;
+      case "--compaction-standard":
+        opts.compactionStandard = true;
+        break;
+      case "--continuation":
+        opts.continuation = true;
+        break;
+      case "--continuation-unavailable":
+        opts.continuationUnavailable = true;
         break;
       case "--protocol-version":
         opts.protocolVersion = Number(need(i, arg));
@@ -322,6 +346,11 @@ export class MockAcpAgent {
       replyText: null,
       replyImage: false,
       failFirstPrompt: false,
+      failSecondPrompt: false,
+      compaction: false,
+      compactionStandard: false,
+      continuation: false,
+      continuationUnavailable: false,
       ...options,
     };
     if (this.options.scenario === "permission") this.options.permission = true;
@@ -344,6 +373,7 @@ export class MockAcpAgent {
     this.cancelled = new Set();
     this.fatalCalled = false;
     this.firstPromptFailed = false;
+    this.textPromptCount = 0;
     this.output = []; // recorded for programmatic tests
   }
 
@@ -377,7 +407,10 @@ export class MockAcpAgent {
       mcpCapabilities: minimal ? { http: true } : { stdio: true, http: true, sse: true, acp: true },
       sessionCapabilities: clone(minimal ? SESSION_CAPABILITIES_MINIMAL : SESSION_CAPABILITIES_FULL),
       authMethods: [],
-      _meta: { "qc.mock": { scenario: this.options.scenario } },
+      _meta: {
+        "qc.mock": { scenario: this.options.scenario },
+        ...(this.options.continuation ? { "acp-remote.continuation": true } : {}),
+      },
     };
   }
 
@@ -524,6 +557,21 @@ export class MockAcpAgent {
     if (!session) return this.sendError(id, -32000, "Session not found");
     if (!Array.isArray(params.prompt)) return this.sendError(id, -32602, "prompt must be an array");
     if (session.closed) return this.sendError(id, -32000, "Session is closed");
+    if (params.prompt.length === 0) {
+      if (this.options.continuationUnavailable) {
+        return this.sendError(id, -32010, "generation continuation is unavailable");
+      }
+      if (!this.options.continuation) return this.sendError(id, -32602, "empty prompt");
+      this.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Upstream retry reply." },
+        },
+      });
+      session.promptCount += 1;
+      return this.sendResponse(id, { stopReason: "end_turn" });
+    }
 
     switch (this.options.scenario) {
       case "crash-on-prompt":
@@ -549,9 +597,73 @@ export class MockAcpAgent {
 
     // One-shot failure hook, used to test that a failed turn does not advance
     // the context watermark.
+    const textPromptNumber = ++this.textPromptCount;
     if (this.options.failFirstPrompt && !this.firstPromptFailed) {
       this.firstPromptFailed = true;
       return this.sendError(id, -32000, "mock prompt failure");
+    }
+    if (this.options.failSecondPrompt && textPromptNumber === 2) {
+      return this.sendError(id, -32000, "mock prompt failure");
+    }
+    const promptText = params.prompt
+      .filter((part) => part?.type === "text" && typeof part.text === "string")
+      .map((part) => part.text)
+      .join("");
+    if (this.options.compaction && promptText.trim() === "/compact") {
+      this.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Compacted 3 history items (~120 tokens)." },
+          messageId: "compaction:mock-1",
+          _meta: {
+            "acp-remote.compaction": {
+              status: "done",
+              id: "mock-compaction-1",
+              trigger: "manual",
+              items: 3,
+              tokens: 120,
+              summary: "Earlier work was summarized.",
+            },
+          },
+        },
+      });
+      session.promptCount += 1;
+      this.sendResponse(id, { stopReason: "end_turn" });
+      return;
+    }
+    if (this.options.compactionStandard && promptText.trim() === "/compact") {
+      const compactionSupported =
+        this.clientCapabilities?.session?.compaction &&
+        typeof this.clientCapabilities.session.compaction === "object" &&
+        !Array.isArray(this.clientCapabilities.session.compaction);
+      if (!compactionSupported) {
+        return this.sendError(id, -32000, "compaction capability not advertised");
+      }
+      const sendUpdate = (update) => this.notify("session/update", { sessionId, update });
+      sendUpdate({ sessionUpdate: "compaction_update", compactionId: "std-1", status: "in_progress" });
+      sendUpdate({
+        sessionUpdate: "compaction_summary_chunk",
+        compactionId: "std-1",
+        content: { type: "text", text: "Earlier " },
+      });
+      sendUpdate({
+        sessionUpdate: "compaction_summary_chunk",
+        compactionId: "std-1",
+        content: { type: "text", text: "work summarized." },
+      });
+      sendUpdate({ sessionUpdate: "compaction_update", compactionId: "std-1", status: "completed" });
+      sendUpdate({ sessionUpdate: "compaction_update", compactionId: "std-2", status: "in_progress" });
+      sendUpdate({
+        sessionUpdate: "compaction_update",
+        compactionId: "std-2",
+        status: "completed",
+        summary: [{ type: "text", text: "Replacement summary." }],
+        error: null,
+      });
+      session.promptCount += 1;
+      this.sendResponse(id, { stopReason: "end_turn" });
+      return;
     }
 
     this.cancelled.delete(sessionId);
@@ -1017,6 +1129,11 @@ Options:
   --echo-prompt           session/prompt emits one chunk equal to the full prompt, then ends.
   --reply-image           session/prompt also emits one inline image chunk.
   --fail-first-prompt     First session/prompt fails with -32000; later prompts work.
+  --fail-second-prompt    Second session/prompt fails with -32000; later prompts work.
+  --compaction            /compact emits a structured compaction notice update.
+  --compaction-standard   /compact emits ACP compaction_update/summary chunks.
+  --continuation          Advertise upstream continuation and handle empty prompts.
+  --continuation-unavailable  Advertise continuation but reject empty prompts (-32010).
   --protocol-version <n>  protocolVersion returned by initialize (default 1).
   --agent-name <name>     agentInfo.name (default ${MOCK_AGENT_NAME}).
   --agent-version <ver>   agentInfo.version (default ${MOCK_AGENT_VERSION}).
