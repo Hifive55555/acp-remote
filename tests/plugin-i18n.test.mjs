@@ -33,6 +33,7 @@ function marketEntry(overrides = {}) {
     name: "基础名称",
     version: "1.0.0",
     description: "基础描述",
+    usage: "基础用法",
     apiVersion: 1,
     download: {
       url: "packages/test.market-1.0.0.tar.gz",
@@ -51,11 +52,18 @@ test("localized metadata: lookup, base-language fallback, and English fallback",
   assert.equal(formatLocalizedText("Try {name}", { name: "this" }), "Try this");
 
   const locales = normalizeLocalizedFields(
-    { en: { name: "English", description: "Description" }, "zh_CN": { name: "中文" } },
-    { name: 160, description: 2000 },
+    {
+      en: { name: "English", description: "Description", usage: "Usage" },
+      "zh_CN": { name: "中文" },
+    },
+    { name: 160, description: 2000, usage: 2000 },
   );
-  assert.deepEqual(locales.en, { name: "English", description: "Description" });
+  assert.deepEqual(locales.en, { name: "English", description: "Description", usage: "Usage" });
   assert.deepEqual(locales["zh-cn"], { name: "中文" });
+  assert.equal(
+    normalizeLocalizedFields({ en: { usage: "x".repeat(2001) } }, { usage: 2000 }).en.usage.length,
+    2000,
+  );
   assert.equal(localizedField(locales, "name", "zh-CN", "fallback"), "中文");
   assert.equal(localizedField(locales, "name", "fr", "fallback"), "fallback");
 });
@@ -68,7 +76,7 @@ test("plugin metadata localizes in manifests, the market index, and installed pl
       version: "1.0.0",
       description: "基础描述",
       locales: {
-        en: { name: "English name", description: "English description" },
+        en: { name: "English name", description: "English description", usage: "English usage" },
         "zh-CN": { name: "中文名称" },
       },
       apiVersion: 1,
@@ -80,6 +88,7 @@ test("plugin metadata localizes in manifests, the market index, and installed pl
   assert.deepEqual(validated.manifest.locales.en, {
     name: "English name",
     description: "English description",
+    usage: "English usage",
   });
 
   const index = normalizeMarketIndex(
@@ -88,7 +97,11 @@ test("plugin metadata localizes in manifests, the market index, and installed pl
       plugins: [
         marketEntry({
           locales: {
-            en: { name: "English market name", description: "English market description" },
+            en: {
+              name: "English market name",
+              description: "English market description",
+              usage: "English market usage",
+            },
           },
         }),
       ],
@@ -96,6 +109,7 @@ test("plugin metadata localizes in manifests, the market index, and installed pl
     "https://example.test/index.json",
   );
   assert.equal(index.plugins[0].locales.en.name, "English market name");
+  assert.equal(index.plugins[0].locales.en.usage, "English market usage");
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-i18n-"));
   writePlugin(join(stateDir, "plugins"), "i18n", {
@@ -125,7 +139,7 @@ test("plugin metadata localizes in manifests, the market index, and installed pl
   manager.dispose();
 });
 
-test("the plugin market returns localized names, descriptions, and changelogs with base fallback", async () => {
+test("the plugin market returns localized names, descriptions, usage, and changelogs with base fallback", async () => {
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-market-i18n-"));
   const entries = [
     marketEntry({
@@ -134,6 +148,7 @@ test("the plugin market returns localized names, descriptions, and changelogs wi
         en: {
           name: "English market name",
           description: "English market description",
+          usage: "English usage",
           changelog: "English changelog",
         },
         "zh-CN": { name: "中文市场名称" },
@@ -157,12 +172,14 @@ test("the plugin market returns localized names, descriptions, and changelogs wi
   assert.equal(listed.ok, true, listed.error);
   assert.equal(listed.plugins[0].name, "English market name");
   assert.equal(listed.plugins[0].description, "English market description");
+  assert.equal(listed.plugins[0].usage, "English usage");
   assert.equal(listed.plugins[0].changelog, "English changelog");
 
   await manager.setLocale("zh-CN");
   listed = await manager.listPluginMarket();
   assert.equal(listed.plugins[0].name, "中文市场名称");
   assert.equal(listed.plugins[0].description, "基础描述");
+  assert.equal(listed.plugins[0].usage, "基础用法");
   assert.equal(listed.plugins[0].changelog, null);
   manager.dispose();
 });
