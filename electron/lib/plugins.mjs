@@ -67,6 +67,7 @@ import {
   extractPluginPackage,
   fetchMarketIndex,
   normalizePluginCategory,
+  normalizePluginPlatforms,
   normalizePluginTags,
 } from "./plugin-market.mjs";
 import { withNodeEnvProxy } from "./proxy-env.mjs";
@@ -1104,6 +1105,8 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
   }
   const normalizedTags = normalizePluginTags(manifest.tags, id);
   if (normalizedTags.warning) warnings.push(normalizedTags.warning);
+  const normalizedPlatforms = normalizePluginPlatforms(manifest.platforms, id);
+  if (normalizedPlatforms.warning) warnings.push(normalizedPlatforms.warning);
   return {
     errors,
     warnings,
@@ -1119,7 +1122,7 @@ export function validatePluginManifest(manifest, { dir, appVersion } = {}) {
       mainPath,
       permissions,
       category,
-      ...(Array.isArray(manifest.platforms) ? { platforms: manifest.platforms } : {}),
+      platforms: normalizedPlatforms.platforms,
       tags: normalizedTags.tags,
     },
   };
@@ -1409,6 +1412,7 @@ export class PluginManager {
           permissions: manifest.permissions || [],
           category: manifest.category || null,
           tags: manifest.tags || [],
+          platforms: manifest.platforms || [],
           valid,
           errors,
           warnings: validated.warnings || [],
@@ -1471,6 +1475,7 @@ export class PluginManager {
         permissions: [...(plugin.permissions || [])],
         ...(plugin.category ? { category: plugin.category } : {}),
         tags: [...(plugin.tags || [])],
+        platforms: [...(plugin.platforms || [])],
         enabled: plugin.enabled,
         panels: (plugin.panels || []).map((panel) => ({ ...panel })),
         sidebar: (plugin.sidebar || []).map((item) => ({ ...item })),
@@ -2425,6 +2430,7 @@ export class PluginManager {
           permissions: [...entry.permissions],
           category: entry.category,
           tags: [...entry.tags],
+          platforms: [...(entry.platforms || [])],
           detection: this.isOfficialMarketPlugin(entry.id) ? entry.detection : null,
           publisher: entry.publisher,
           usage: entry.usage,

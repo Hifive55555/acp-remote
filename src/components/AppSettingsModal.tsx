@@ -353,7 +353,12 @@ export function AppSettingsModal({
               <ServerSettingsPage snapshot={snapshot} onConnect={onConnectServer} />
             ) : null}
             {tab === "peers" ? <PeerSettingsPage snapshot={snapshot} api={api} onDone={onClose} /> : null}
-            {tab === "plugins" && android ? <AndroidPlugins plugins={snapshot.plugins || []} api={api} /> : tab === "plugins" ? (
+            {tab === "plugins" && android ? <AndroidPlugins
+              plugins={snapshot.plugins || []}
+              api={api}
+              selectedPluginId={pluginId}
+              onSelectPluginId={onPluginIdChange}
+            /> : tab === "plugins" ? (
               <PluginSettingsPage
                 snapshot={snapshot}
                 api={api}

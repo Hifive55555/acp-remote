@@ -100,6 +100,22 @@ test("plugin market metadata: absent or non-array tags become an empty list", ()
   }
 });
 
+test("plugin market metadata: platforms are validated, normalized, and exposed", () => {
+  const index = normalize([
+    marketEntry({
+      id: "test.android",
+      platforms: [" Android ", "desktop", "android", "ios", 42],
+    }),
+    marketEntry({ id: "test.legacy" }),
+    marketEntry({ id: "test.invalid", platforms: "android" }),
+  ]);
+  assert.equal(index.plugins.length, 3);
+  assert.deepEqual(index.plugins.find(p => p.id === "test.android").platforms, ["android", "desktop"]);
+  assert.equal(index.plugins.find(p => p.id === "test.legacy").platforms, undefined);
+  assert.equal(index.plugins.find(p => p.id === "test.invalid").platforms, undefined);
+  assert.equal(index.warnings.length, 2);
+});
+
 test("plugin market metadata: listPluginMarket passes normalized metadata through", async () => {
   const indexDocument = {
     version: 1,

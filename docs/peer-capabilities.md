@@ -8,7 +8,8 @@
 - SmartRouter 需要在所属设备安装 0.10.1 并配置好连接。先在该设备同步至少一个已绑定项目的会话。共享新建表单仅列出同一连接、绑定到所选目录且已有共享会话的项目。如果只有一个匹配项目，表单直接显示项目名。一个目录对应多个项目时可选择项目。只列出网关已就绪的对话类型。
 - 旧版插件没有注册远端表单时，请在所属设备创建会话再共享。不能从手机添加 Key、创建新项目、绑定目录或开放宿主访问。
 - 进入共享会话后输入 /。会话尚未启动时，可点「连接会话并加载原生命令」获取能力。会话正在运行时以最新的命令列表为准。SmartRouter 的 Claude 和 Antigravity 会话提供 /compact，当前 SmartRouter Codex 适配器未提供。其他适配器以各自声明为准。
-- 「设置 → 插件」管理手机本地插件。官方市场和插件包都需要声明 platforms 数组包含 android。首个示例为 official.theme-common 0.1.2，启用后在外观设置选择配色。未发布的新包需要使用本地测试市场验证。Worker 具有应用进程权限，只安装可信代码。当前手机端不能运行依赖桌面 CLI、SSH 或独立 Host 子进程的插件。
+- 「设置 → 插件」管理手机本地插件，可启用、停用、移除、查看设置页并安装更新。官方市场和插件包都需要声明 platforms 数组包含 android；未发布的新包需要使用本地测试市场验证。Worker 具有应用进程权限，只安装可信代码。当前手机端不能运行依赖桌面 CLI、SSH 或独立 Host 子进程的插件。
+- 已适配安卓端的官方插件：五个主题插件（official.theme-common / official.theme-codex / official.theme-dsh / official.theme-new-year / official.theme-smartrouter，0.1.2）启用后可在「设置 → 外观 → 配色主题」选择配色；official.quota-commons 0.1.10 可在插件设置中登录账号，并通过侧栏卡片与面板查看用量、管理 API 密钥。
 
 ## Peer v1
 
