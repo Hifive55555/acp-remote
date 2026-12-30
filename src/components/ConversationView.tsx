@@ -382,8 +382,12 @@ export function ConversationView({
 
   const lastAssistantEmpty = !lastAssistant || (lastAssistant.blocks || []).length === 0;
   const turns = useMemo(
-    () => groupTranscriptTurns(conversation.messages, { running }),
-    [conversation.messages, running],
+    () =>
+      groupTranscriptTurns(conversation.messages, {
+        running,
+        interrupted: Boolean(conversation.interrupted),
+      }),
+    [conversation.messages, running, conversation.interrupted],
   );
   const liveUsageTurn = usageTurn
     ? turns.find((turn) => turn.anchorMessageId === usageTurn.anchorMessageId) ?? usageTurn
@@ -789,10 +793,6 @@ export function ConversationView({
 
           {turns.map((turn, turnIndex) => {
             const isLastTurn = turnIndex === turns.length - 1;
-            const hasTurnContent = turn.messages.some(
-              (message) => message.role === "user" || message.role === "assistant",
-            );
-            const thinkingTurn = running && isLastTurn && lastAssistantEmpty && !turn.usage;
             const forkDisabledReason = shared
               ? t("Shared conversations are managed by the other computer and cannot be forked here")
               : isLastTurn && running
@@ -823,7 +823,7 @@ export function ConversationView({
                     )}
                   </Fragment>
                 ))}
-                {hasTurnContent && !thinkingTurn ? (
+                {turn.completed ? (
                   <TurnActions
                     turn={turn}
                     onCopyToast={onToast}

@@ -620,10 +620,12 @@ function normalizeImportedMessages(input) {
     if (!blocks.length) continue;
     const turnUsage = normalizeTurnUsage(raw.turnUsage);
     const turnTiming = normalizeTurnTiming(raw.turnTiming);
+    const turnStatus = normalizeTurnStatus(raw.turnStatus);
     out.push({
       id, role, blocks, at,
       ...(turnUsage ? { turnUsage } : {}),
       ...(turnTiming ? { turnTiming } : {}),
+      ...(turnStatus ? { turnStatus } : {}),
     });
   }
   return out;
@@ -1318,6 +1320,13 @@ export function normalizeTurnTiming(timing) {
   };
 }
 
+const TURN_STATUSES = new Set(["completed", "cancelled", "error", "interrupted"]);
+
+/** Normalize the terminal status recorded on a turn's assistant message. */
+export function normalizeTurnStatus(status) {
+  return typeof status === "string" && TURN_STATUSES.has(status) ? status : null;
+}
+
 /** Append streamed text while keeping the block bounded. */
 function appendBoundedText(block, field, chunk, limit) {
   const current = typeof block[field] === "string" ? block[field] : "";
@@ -1801,6 +1810,18 @@ export class Controller extends EventEmitter {
         return;
       }
     }
+  }
+
+  /** Mark the latest in-flight assistant message as not successfully completed. */
+  markLatestAssistantTurnIncomplete(conv, status = "interrupted") {
+    if (!conv || this.isSharedConversation(conv) || !this.isHistoryLoaded(conv)) return;
+    const messages = this.messageCache.get(conv.id);
+    if (!Array.isArray(messages)) return;
+    const assistant = messages.findLast((message) => message?.role === "assistant");
+    if (!assistant) return;
+    if (assistant.turnStatus === "completed") return;
+    assistant.turnStatus = status;
+    delete assistant.turnTiming;
   }
 
   /** The client always offers itself as a localhost server (mode "local"). */
@@ -2840,6 +2861,7 @@ export class Controller extends EventEmitter {
       conv.pendingPermission = null;
       clearPendingQuestions(conv);
       if (wasRunning) {
+        this.markLatestAssistantTurnIncomplete(conv, "interrupted");
         conv.interrupted = true;
         conv.status = "disconnected";
         conv.statusText = null;
@@ -3517,6 +3539,14 @@ export class Controller extends EventEmitter {
         ...(storedAttachments.length ? { attachments: storedAttachments } : {}),
       };
       if (slashCommand) userMessage.slashCommand = true;
+      if (conv.interrupted) {
+        const previousAssistant = conv.messages.findLast((message) => message?.role === "assistant");
+        if (previousAssistant && !previousAssistant.turnStatus) {
+          previousAssistant.turnStatus = "interrupted";
+          delete previousAssistant.turnTiming;
+          this.persistMessages(conv, [previousAssistant]);
+        }
+      }
       conv.messages.push(userMessage, assistant);
       conv.lastUserMessageAt = userMessage.at;
       this.noteMessageCount(conv, conv.messages.length);
@@ -3631,22 +3661,28 @@ export class Controller extends EventEmitter {
         : null) ||
       conv.messages.findLast((message) => message?.role === "assistant");
     if (assistant && assistant.role === "assistant") {
+      const outcome = cancelled ? "cancelled" : promptError ? "error" : "completed";
+      assistant.turnStatus = outcome;
       if (turnUsage) assistant.turnUsage = turnUsage;
-      const assistantIndex = conv.messages.indexOf(assistant);
-      let startedAt = null;
-      for (let index = assistantIndex - 1; index >= 0; index -= 1) {
-        if (conv.messages[index]?.role === "user") {
-          startedAt = conv.messages[index].at;
-          break;
+      if (outcome === "completed") {
+        const assistantIndex = conv.messages.indexOf(assistant);
+        let startedAt = null;
+        for (let index = assistantIndex - 1; index >= 0; index -= 1) {
+          if (conv.messages[index]?.role === "user") {
+            startedAt = conv.messages[index].at;
+            break;
+          }
         }
+        const startMs = Date.parse(startedAt || assistant.at || "");
+        const endMs = Date.parse(completedAt);
+        const durationMs =
+          Number.isFinite(startMs) && Number.isFinite(endMs)
+            ? Math.max(0, Math.round(endMs - startMs))
+            : 0;
+        assistant.turnTiming = { completedAt, durationMs };
+      } else {
+        delete assistant.turnTiming;
       }
-      const startMs = Date.parse(startedAt || assistant.at || "");
-      const endMs = Date.parse(completedAt);
-      const durationMs =
-        Number.isFinite(startMs) && Number.isFinite(endMs)
-          ? Math.max(0, Math.round(endMs - startMs))
-          : 0;
-      assistant.turnTiming = { completedAt, durationMs };
     }
     this.persistLatestAssistant(conv);
     if (cancelled) {
@@ -3977,6 +4013,7 @@ export class Controller extends EventEmitter {
         conv.statusText = null;
         clearPendingQuestions(conv);
         if (conv.status === "running") {
+          this.markLatestAssistantTurnIncomplete(conv, "interrupted");
           if (!conv.error) {
             setConversationError(
               conv,
@@ -6231,6 +6268,10 @@ export class Controller extends EventEmitter {
       /* ignore */
     }
     for (const conv of this.state.conversations) {
+      const rt = this.runtime.get(conv.id);
+      if (rt?.running || conv.status === "running") {
+        this.markLatestAssistantTurnIncomplete(conv, "interrupted");
+      }
       this.persistLatestAssistant(conv);
     }
     for (const [id, rt] of this.connections) {

@@ -4,7 +4,12 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Controller, normalizeTurnTiming, normalizeTurnUsage } from "../electron/lib/controller.mjs";
+import {
+  Controller,
+  normalizeTurnStatus,
+  normalizeTurnTiming,
+  normalizeTurnUsage,
+} from "../electron/lib/controller.mjs";
 import { normalizePromptUsage } from "../host/host.mjs";
 import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { copyConversationAttachments, saveMessageAttachments, readStoredAttachment } from "../electron/lib/message-attachments.mjs";
@@ -64,6 +69,11 @@ test("turn usage normalization keeps bounded token counters and aliases", () => 
     normalizeTurnTiming({ completedAt: "2026-01-01T00:00:02.000Z", durationMs: 1999.9 }),
     { completedAt: "2026-01-01T00:00:02.000Z", durationMs: 1999 },
   );
+  assert.equal(normalizeTurnStatus("completed"), "completed");
+  assert.equal(normalizeTurnStatus("cancelled"), "cancelled");
+  assert.equal(normalizeTurnStatus("error"), "error");
+  assert.equal(normalizeTurnStatus("interrupted"), "interrupted");
+  assert.equal(normalizeTurnStatus("unknown"), null);
 });
 
 test("turn grouping, copy text and usage formatting", () => {
@@ -101,14 +111,23 @@ test("turn grouping, copy text and usage formatting", () => {
   assert.equal(turns[0].durationMs, 2000);
   assert.equal(turns[1].completedAt, "2026-01-01T00:00:03.000Z");
   assert.equal(turns[1].durationMs, 1000);
+  assert.equal(turns[0].completed, true);
+  assert.equal(turns[1].completed, true);
   assert.equal(turnCopyText(turns[0]), "第一个回答");
   assert.equal(turnCopyText(turns[1]), "第二个回答");
 
   const runningTurns = groupTranscriptTurns(messages, { running: true });
   assert.equal(runningTurns[0].completedAt, "2026-01-01T00:00:02.000Z");
   assert.equal(runningTurns[0].durationMs, 2000);
+  assert.equal(runningTurns[0].completed, true);
+  assert.equal(runningTurns[1].status, "running");
+  assert.equal(runningTurns[1].completed, false);
   assert.equal(runningTurns[1].completedAt, null);
   assert.equal(runningTurns[1].durationMs, null);
+  const interruptedTurns = groupTranscriptTurns(messages, { interrupted: true });
+  assert.equal(interruptedTurns[1].status, "interrupted");
+  assert.equal(interruptedTurns[1].completed, false);
+  assert.equal(interruptedTurns[1].completedAt, null);
 
   const completedAt = new Date(2026, 0, 1, 8, 5).toISOString();
   assert.equal(formatTurnCompletedAt(completedAt), "2026-01-01 08:05");
@@ -136,7 +155,77 @@ test("turn grouping, copy text and usage formatting", () => {
   const partial = groupTranscriptTurns([{ id: "a0", role: "assistant", blocks: [{ type: "text", text: "尾段" }], at: "2026-01-01T00:00:00.000Z" }]);
   assert.equal(partial.length, 1);
   assert.equal(partial[0].userMessage, null);
+  assert.equal(partial[0].completed, true);
   assert.equal(turnCopyText(partial[0]), "尾段");
+
+  const at = "2026-01-01T00:00:00.000Z";
+  const states = groupTranscriptTurns([
+    { id: "su1", role: "user", text: "完成", at },
+    {
+      id: "sa1", role: "assistant", at,
+      turnStatus: "completed",
+      turnTiming: { completedAt: "2026-01-01T00:00:02.000Z", durationMs: 2000 },
+      blocks: [{ type: "text", text: "好的" }],
+    },
+    { id: "su2", role: "user", text: "取消", at },
+    {
+      id: "sa2", role: "assistant", at,
+      turnStatus: "cancelled",
+      blocks: [{ type: "text", text: "半截" }],
+    },
+    { id: "ss2", role: "system", text: "已停止本轮生成。", at },
+    { id: "su3", role: "user", text: "失败", at },
+    {
+      id: "sa3", role: "assistant", at,
+      turnStatus: "error",
+      blocks: [{ type: "text", text: "错误前" }],
+    },
+    { id: "su4", role: "user", text: "空回复", at },
+    {
+      id: "sa4", role: "assistant", at,
+      turnStatus: "completed",
+      turnTiming: { completedAt: "2026-01-01T00:00:05.000Z", durationMs: 5000 },
+      blocks: [],
+    },
+    { id: "su5", role: "user", text: "中断", at },
+    {
+      id: "sa5", role: "assistant", at,
+      turnStatus: "interrupted",
+      blocks: [{ type: "text", text: "中断前" }],
+    },
+    { id: "su6", role: "user", text: "等待回复", at },
+  ]);
+  assert.deepEqual(
+    states.map((turn) => [turn.status, turn.completed]),
+    [
+      ["completed", true],
+      ["cancelled", false],
+      ["error", false],
+      ["empty", false],
+      ["interrupted", false],
+      ["empty", false],
+    ],
+  );
+  assert.equal(states[0].completedAt, "2026-01-01T00:00:02.000Z");
+  assert.equal(states[0].durationMs, 2000);
+  for (const turn of states.slice(1)) {
+    assert.equal(turn.completedAt, null);
+    assert.equal(turn.durationMs, null);
+  }
+
+  const legacyCancelled = groupTranscriptTurns([
+    { id: "lu", role: "user", text: "旧取消", at },
+    {
+      id: "la", role: "assistant", at,
+      turnTiming: { completedAt: "2026-01-01T00:00:01.000Z", durationMs: 1000 },
+      blocks: [{ type: "text", text: "部分回复" }],
+    },
+    { id: "ls", role: "system", text: "Generation stopped for this turn.", at },
+  ]);
+  assert.equal(legacyCancelled[0].status, "cancelled");
+  assert.equal(legacyCancelled[0].completed, false);
+  assert.equal(legacyCancelled[0].completedAt, null);
+  assert.equal(legacyCancelled[0].durationMs, null);
 });
 
 test("fork copies attachments into the forked conversation directory", (t) => {
@@ -167,7 +256,7 @@ test("local controller records turn usage and forks at a selected turn", { timeo
   });
   const officialPluginsDir = writeMockHarnessPlugin({
     scenario: "basic",
-    extraArgs: ["--prompt-usage"],
+    extraArgs: ["--prompt-usage", "--prompt-delay-ms", "200"],
   });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-turn-state-"));
   const controller = new Controller({
@@ -195,6 +284,8 @@ test("local controller records turn usage and forks at a selected turn", { timeo
   await send("first question");
   await send("second question");
   assert.equal(conv.messages.length, 4);
+  assert.equal(conv.messages[1].turnStatus, "completed");
+  assert.equal(conv.messages[3].turnStatus, "completed");
   assert.equal(conv.messages[1].turnUsage.totalTokens, 12000);
   assert.equal(conv.messages[1].turnUsage.cachedReadTokens, 8500);
   assert.equal(conv.messages[3].turnUsage.totalTokens, 12000);
@@ -209,6 +300,7 @@ test("local controller records turn usage and forks at a selected turn", { timeo
   );
   const log = readFileSync(controller.conversationLogPath(created.id), "utf8");
   assert.match(log, /"turnUsage":\{"totalTokens":12000/);
+  assert.match(log, /"turnStatus":"completed"/);
   assert.match(log, /"turnTiming":\{"completedAt":"[^"]+","durationMs":\d+\}/);
 
   const forkFirst = await controller.forkConversation(created.id, conv.messages[0].id);
@@ -237,4 +329,28 @@ test("local controller records turn usage and forks at a selected turn", { timeo
   const shared = await controller.forkConversation("peer:peer-1:conv-1", conv.messages[0].id);
   assert.equal(shared.ok, false);
   assert.match(shared.error, /共享会话/);
+
+  const cancelCreated = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: workspace,
+    title: "cancel turn",
+  });
+  assert.equal(cancelCreated.ok, true, cancelCreated.error);
+  const cancelConv = controller.findConversation(cancelCreated.id);
+  const cancelSent = await controller.sendPrompt(cancelCreated.id, "cancel me");
+  assert.equal(cancelSent.ok, true, cancelSent.error);
+  await waitFor(() => cancelConv.messages.at(-1)?.blocks?.some((block) => block.type === "text"));
+  const cancelled = await controller.cancelTurn(cancelCreated.id);
+  assert.equal(cancelled.ok, true, cancelled.error);
+  await waitFor(
+    () =>
+      cancelConv.status === "idle" &&
+      cancelConv.messages.some((message) => message.role === "system" && /已停止本轮生成/.test(message.text || "")),
+  );
+  const cancelledAssistant = cancelConv.messages.findLast((message) => message.role === "assistant");
+  assert.equal(cancelledAssistant.turnStatus, "cancelled");
+  assert.equal(cancelledAssistant.turnTiming, undefined);
+  const cancelLog = readFileSync(controller.conversationLogPath(cancelCreated.id), "utf8");
+  assert.match(cancelLog, /"turnStatus":"cancelled"/);
+  assert.equal(cancelLog.includes("turnTiming"), false);
 });
