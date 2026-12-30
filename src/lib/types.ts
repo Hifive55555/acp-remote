@@ -38,9 +38,11 @@ export type HostInfo = {
   capabilities?: {
     localExec?: { shell?: string } | null;
     clientBridge?: boolean;
+    promptAttachments?: boolean;
     processTreeKill?: boolean;
     mount?: boolean;
     harnessInstall?: boolean;
+    sessionContinue?: boolean;
   } | null;
 };
 
@@ -89,6 +91,8 @@ export type Connection = {
     fileService?: boolean;
     /** Client can render ACP form elicitations (question cards). */
     elicitation?: { form?: boolean };
+    /** Client can render ACP standard context-compaction updates. */
+    session?: { compaction?: Record<string, never> };
   };
 };
 
@@ -142,6 +146,18 @@ export type PlanBlock = {
   entries: { content: string; priority: string; status: string }[];
 };
 
+/** A Harness context-compaction notice (not assistant prose). */
+export type CompactionBlock = {
+  type: "compaction";
+  status: "running" | "done" | "failed" | "cancelled";
+  trigger?: "manual" | "auto" | null;
+  items?: number | null;
+  tokens?: number | null;
+  summary?: string | null;
+  error?: string | null;
+  id?: string | null;
+};
+
 export type TextBlock = { type: "text"; text: string };
 export type ThoughtBlock = { type: "thought"; text: string };
 /** An image the assistant included in its reply (inline base64). */
@@ -156,7 +172,7 @@ export type ImageBlock = {
   size?: number;
 };
 
-export type Block = TextBlock | ThoughtBlock | ImageBlock | ToolBlock | PlanBlock;
+export type Block = TextBlock | ThoughtBlock | ImageBlock | ToolBlock | PlanBlock | CompactionBlock;
 
 /** Lightweight metadata for a file attached to a sent user message. */
 export type MessageAttachment = {
@@ -349,6 +365,8 @@ export type Conversation = {
   pinned?: boolean;
   /** The last turn was interrupted by an error or lost connection and can be continued. */
   interrupted?: boolean;
+  /** Whether the hidden/visible continuation instruction was already sent in this interruption chain. */
+  continuationInstructionSent?: boolean;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;

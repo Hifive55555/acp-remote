@@ -608,8 +608,270 @@ test("conversation continue: reconnects and continues an interrupted turn", { ti
   await waitFor(() => conv.status === "idle" && conv.messages.some((m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text")));
   assert.equal(controller.getSnapshot().connection.status, "online");
   assert.equal(conv.interrupted, false);
+  assert.equal(
+    conv.messages.some((message) => message.role === "user"),
+    false,
+    "continuation adds no user message",
+  );
+});
+
+test("conversation continue: continues the interrupted turn natively without adding a user message", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--continuation"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const usersBefore = conv.messages.filter((message) => message.role === "user");
+  assert.equal(usersBefore.length, 1);
+
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  assert.ok((await controller.disconnect("localhost")).ok);
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(
+    () => {
+      const lastAssistant = [...conv.messages].reverse().find((message) => message.role === "assistant");
+      return (
+        conv.status === "idle" &&
+        Boolean(
+          lastAssistant &&
+            (lastAssistant.blocks || []).some(
+              (block) => block.type === "text" && block.text.includes("Upstream retry reply."),
+            ),
+        )
+      );
+    },
+  );
+  assert.equal(conv.interrupted, false);
+  const usersAfter = conv.messages.filter((message) => message.role === "user");
+  assert.equal(usersAfter.length, usersBefore.length, "upstream continuation adds no user message");
+  assert.equal(
+    usersAfter.some((message) => /继续|Continue/.test(message.text || "")),
+    false,
+  );
+});
+
+test("conversation continue: continues interrupted work without replaying the original prompt", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--echo-prompt"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "hello world");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const usersBefore = conv.messages.filter((message) => message.role === "user");
+  const assistantsBefore = conv.messages.filter((message) => message.role === "assistant");
+  assert.equal(usersBefore.length, 1);
+  assert.equal(assistantsBefore.length, 1);
+
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  assert.ok((await controller.disconnect("localhost")).ok);
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(
+    () =>
+      conv.status === "idle" &&
+      conv.messages.filter((message) => message.role === "assistant").length === 2,
+  );
+  assert.equal(conv.interrupted, false);
+  const usersAfter = conv.messages.filter((message) => message.role === "user");
+  assert.equal(usersAfter.length, usersBefore.length, "continuation adds no user message");
+  assert.equal(usersAfter[0].text, "hello world");
+  const lastAssistant = [...conv.messages].reverse().find((message) => message.role === "assistant");
+  const lastText = lastAssistant.blocks.map((block) => block.text || "").join("");
+  assert.match(lastText, /(?:^|\n\n)(?:继续|Continue)$/, "the harness receives the short continuation instruction");
+  assert.doesNotMatch(lastText, /不要重复已经完成的步骤|Continue the interrupted work/);
+  assert.notEqual(lastAssistant.blocks[0].text, "hello world");
+});
+
+test("conversation continue: continues without a retry when native continuation is unavailable", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--continuation", "--continuation-unavailable", "--echo-prompt"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const userCount = conv.messages.filter((message) => message.role === "user").length;
+  const assistantCount = conv.messages.filter((message) => message.role === "assistant").length;
+
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  assert.ok((await controller.disconnect("localhost")).ok);
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(
+    () =>
+      conv.status === "idle" &&
+      conv.messages.filter((message) => message.role === "assistant").length === assistantCount + 1,
+  );
+  assert.equal(conv.interrupted, false);
+  assert.equal(conv.messages.filter((message) => message.role === "user").length, userCount);
+  const assistant = [...conv.messages].reverse().find((message) => message.role === "assistant");
+  assert.match(
+    assistant.blocks.map((block) => block.text || "").join(""),
+    /(?:^|\n\n)(?:继续|Continue)$/,
+  );
+  assert.equal(conv.status, "idle");
+});
+
+test("conversation continue: continues without replaying the original prompt or attachments", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "composer");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const data = Buffer.from("secret").toString("base64");
+  const sent = await controller.sendPrompt(id, "see file", [
+    { name: "a.txt", mimeType: "text/plain", data },
+  ]);
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const firstAssistant = conv.messages.find((message) => message.role === "assistant");
+  const firstSummary = JSON.parse(firstAssistant.blocks[0].text);
+  assert.deepEqual(firstSummary, ["see file", ["resource", "text/plain", 6]]);
+
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(
+    () =>
+      conv.status === "idle" &&
+      conv.messages.filter((message) => message.role === "assistant").length === 2,
+  );
+  assert.equal(conv.messages.filter((message) => message.role === "user").length, 1);
+  const secondAssistant = [...conv.messages].reverse().find((message) => message.role === "assistant");
+  const secondSummary = JSON.parse(secondAssistant.blocks[0].text);
+  assert.equal(secondSummary.length, 1, "no original prompt or attachment blocks are replayed");
+  assert.match(secondSummary[0], /^(?:继续|Continue)$/);
+  assert.notDeepEqual(secondSummary, firstSummary);
+});
+
+test("conversation continue: falls back to a continuation prompt on an old Host without session.continue", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "hello");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const userCount = conv.messages.filter((message) => message.role === "user").length;
+
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  const rt = controller.connections.get("localhost");
+  assert.ok(rt?.info?.capabilities);
+  rt.info = {
+    ...rt.info,
+    capabilities: { ...rt.info.capabilities, sessionContinue: false },
+  };
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(
+    () =>
+      conv.status === "idle" &&
+      conv.messages.filter((message) => message.role === "user").length === userCount + 1,
+  );
   const lastUser = [...conv.messages].reverse().find((message) => message.role === "user");
   assert.match(lastUser?.text || "", /继续|Continue/);
+});
+
+test("conversation continue: continues after a turn error without adding a user message", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--fail-first-prompt", "--echo-prompt"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "recover me");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "error");
+  assert.equal(conv.interrupted, true);
+  assert.equal(conv.messages.filter((message) => message.role === "user").length, 1);
+
+  const result = await controller.continueConversation(id);
+  assert.ok(result.ok, result.error);
+  await waitFor(() => conv.status === "idle" && conv.interrupted === false);
+  assert.equal(conv.messages.filter((message) => message.role === "user").length, 1);
+  const lastAssistant = [...conv.messages].reverse().find((message) => message.role === "assistant");
+  assert.match(lastAssistant.blocks[0].text, /^(?:继续|Continue)$/);
+  assert.notEqual(lastAssistant.blocks[0].text, "recover me");
+});
+
+test("conversation continue: sends the hidden continuation instruction only once across consecutive interruptions", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--echo-prompt", "--fail-second-prompt"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "do the work");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  assert.equal(conv.messages.filter((message) => message.role === "user").length, 1);
+  assert.equal(conv.messages.filter((message) => message.role === "assistant").length, 1);
+
+  conv.interrupted = true;
+  conv.status = "error";
+  conv.error = "interrupted";
+  const first = await controller.continueConversation(id);
+  assert.ok(first.ok, first.error);
+  await waitFor(() => conv.status === "error" && conv.interrupted === true);
+  assert.equal(conv.continuationInstructionSent, true);
+  assert.equal(conv.messages.filter((message) => message.role === "user").length, 1);
+  assert.equal(conv.messages.filter((message) => message.role === "assistant").length, 1);
+
+  const second = await controller.continueConversation(id);
+  assert.ok(second.ok, second.error);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(conv.status, "error", "a non-native Harness receives no second continuation prompt");
+  assert.equal(conv.interrupted, true);
+  assert.equal(
+    conv.messages.filter((message) => message.role === "assistant").length,
+    1,
+    "no second continuation instruction is delivered",
+  );
+  assert.equal(
+    conv.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        (message.blocks || []).some((block) => /^(?:继续|Continue)$/.test(block.text || "")),
+    ),
+    false,
+  );
 });
 
 test("conversation continue: an idle disconnected conversation only reconnects", { timeout: 120000 }, async (t) => {
@@ -636,4 +898,59 @@ test("conversation continue: an idle disconnected conversation only reconnects",
     "idle recovery resumes without injecting a prompt",
   );
   assert.equal(controller.getRendererSnapshot().conversations.find((item) => item.id === id).hostSessionActive, true);
+});
+
+test("conversation compaction: stores structured compaction metadata as a notice block", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--compaction"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "/compact");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const assistant = conv.messages.find((message) => message.role === "assistant");
+  assert.ok(assistant);
+  const compaction = assistant.blocks.find((block) => block.type === "compaction");
+  assert.ok(compaction, "compaction metadata becomes a structured block");
+  assert.equal(compaction.status, "done");
+  assert.equal(compaction.trigger, "manual");
+  assert.equal(compaction.items, 3);
+  assert.equal(compaction.tokens, 120);
+  assert.equal(compaction.summary, "Earlier work was summarized.");
+  assert.equal(
+    assistant.blocks.some((block) => block.type === "text" && /Compacted/.test(block.text || "")),
+    false,
+    "fallback text is not duplicated as assistant prose",
+  );
+  const log = readFileSync(controller.conversationLogPath(id), "utf8");
+  assert.ok(log.includes('"type":"compaction"'), "the structured block is persisted");
+});
+
+test("conversation compaction: supports ACP compaction_update and summary chunks", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--compaction-standard"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const id = created.id;
+  const conv = controller.findConversation(id);
+  const sent = await controller.sendPrompt(id, "/compact");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => conv.status === "idle");
+  const assistant = conv.messages.find((message) => message.role === "assistant");
+  assert.ok(assistant);
+  const compactions = assistant.blocks.filter((block) => block.type === "compaction");
+  assert.equal(compactions.length, 2);
+  assert.equal(compactions[0].id, "std-1");
+  assert.equal(compactions[0].status, "done");
+  assert.equal(compactions[0].summary, "Earlier work summarized.");
+  assert.equal(compactions[1].id, "std-2");
+  assert.equal(compactions[1].status, "done");
+  assert.equal(compactions[1].summary, "Replacement summary.");
+  assert.equal(compactions[1].error, null);
 });

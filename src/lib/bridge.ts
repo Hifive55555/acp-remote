@@ -268,14 +268,16 @@ export function createDemoBridge(): AcpRemoteBridge {
         arch: "x64",
         node: "v24.12.0",
         home: "/root",
-        hostVersion: "0.6.0",
+        hostVersion: "0.7.0",
         protocol: 2,
         capabilities: {
           localExec: { shell: "bash" },
           clientBridge: true,
+          promptAttachments: true,
           processTreeKill: true,
           mount: true,
           harnessInstall: true,
+          sessionContinue: true,
         },
         warnings: [],
         harnesses: [

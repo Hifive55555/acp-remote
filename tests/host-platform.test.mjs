@@ -17,8 +17,8 @@ test("HOST_PROTOCOL is 2", () => {
   assert.equal(HOST_PROTOCOL, 2);
 });
 
-test("HOST_VERSION is 0.6.0", () => {
-  assert.equal(HOST_VERSION, "0.6.0");
+test("HOST_VERSION is 0.7.0", () => {
+  assert.equal(HOST_VERSION, "0.7.0");
 });
 
 test("resolveCommandOnPath finds bare commands on a POSIX PATH", () => {
@@ -304,6 +304,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     clientBridge: true,
     promptAttachments: true,
     harnessInstall: true,
+    sessionContinue: true,
     processTreeKill: true,
     mount: false,
   });
@@ -315,6 +316,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     clientBridge: true,
     promptAttachments: true,
     harnessInstall: true,
+    sessionContinue: true,
     processTreeKill: true,
     mount: true,
   });

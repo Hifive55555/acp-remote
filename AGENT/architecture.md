@@ -19,10 +19,10 @@
 1. 客户端通过 `ssh <host> 'node ~/.acp-remote/host.mjs'` 启动 Host，Host 的标准输入/输出是换行分隔的 JSON-RPC。
 2. `hello` / `harness.list` 让服务器返回它发现的 Harness 实例（全部来自已启用插件贡献；Host 不再有内置 Harness，也不再读取 `harnesses.json`）。
 3. 插件贡献的 Harness/适配器由客户端在 `hello` 后通过 `harness.sync` 同步到每个已连接的 Host（Host `0.5.0` 起，不再按能力位跳过）；同步前会把该 Host 的启动覆盖（命令、附加参数、环境变量，见「Harness 设置」）合并进描述符。Host `0.6.0` 额外提供 `harness.install`，用于把 npm 分发的 CLI/ACP 适配器安装到 `~/.acp-remote/harness-tools/` 并前插 PATH；`session.create` 可带会话级 `env`（插件密钥映射结果），`envAllow: "A"` 时应用 `onlyA` 策略。
-4. `session.create` 启动 Harness（如 `dsh --profile acp`），并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/update`、`session/request_permission`、`elicitation/create`（form）、`session/cancel`，以及 `$/cancel_request`。
+4. `session.create` 启动 Harness（如 `dsh --profile acp`），并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/continue`（Host 按 Harness 原生继续能力发送空 `prompt: []` 或隐藏继续指令）、`session/update`、`session/request_permission`、`elicitation/create`（form）、`session/cancel`，以及 `$/cancel_request`。
 5. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
-> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`、`harnessInstall`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）；Host `0.6.0` 新增 `harness.install`，用于按用户操作安装 npm 分发的 Harness 依赖。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](../docs/protocol.md)。
+> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`、`harnessInstall`、`sessionContinue`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）；Host `0.6.0` 新增 `harness.install`，用于按用户操作安装 npm 分发的 Harness 依赖；Host `0.7.0` 新增 `session.continue`，用于继续模型被打断的工作（不新增用户消息）并在客户端声明支持时转发 ACP 标准压缩通知。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](../docs/protocol.md)。
 
 上面这条纵向主线之外，还有局域网对等协同 MVP（见 [docs/peer-collaboration.md](../docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](../docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。
 
@@ -49,7 +49,7 @@
 | `LICENSE` / `LICENSE-FAQ.md` / `COMMERCIAL.md` | 非商业学习许可、非约束性 FAQ、商业与组织使用入口 |
 | `CONTRIBUTING.md` / `CLA.md` / `CLA-SIGNED.md` | PR 流程、贡献者许可协议与签署记录 |
 | `THIRD-PARTY-NOTICES.md` / `scripts/generate-third-party-notices.mjs` | 第三方组件许可与版权清单及其生成脚本 |
-| `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.6.0）：分帧、消息、方法、能力协商、插件 Harness 同步、`harness.install` 与兼容规则 |
+| `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.7.0）：分帧、消息、方法、能力协商、插件 Harness 同步、`harness.install`、`session.continue`、压缩通知与兼容规则 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |

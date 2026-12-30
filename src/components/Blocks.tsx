@@ -7,12 +7,13 @@ import {
   ChevronRight,
   ListTodo,
   Loader2,
+  Shrink,
   TerminalSquare,
   X,
 } from "lucide-react";
 import { memo, useState, type ReactNode } from "react";
-import type { Block, ImageBlock, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
-import { t, useLocale } from "../lib/i18n";
+import type { Block, CompactionBlock, ImageBlock, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
+import { intlLocaleFor, t, useLocale } from "../lib/i18n";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ReplyImageBlock } from "./ReplyImage";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -61,6 +62,18 @@ function blockEquals(a: Block, b: Block): boolean {
         (entry, index) =>
           entry.content === other.entries[index].content &&
           entry.status === other.entries[index].status,
+      );
+    }
+    case "compaction": {
+      const other = b as CompactionBlock;
+      return (
+        a.status === other.status &&
+        a.trigger === other.trigger &&
+        a.items === other.items &&
+        a.tokens === other.tokens &&
+        a.summary === other.summary &&
+        a.error === other.error &&
+        a.id === other.id
       );
     }
     default:
@@ -199,6 +212,66 @@ const PlanCard = memo(
   (previous, next) => blockEquals(previous.block, next.block),
 );
 
+const CompactionCard = memo(
+  function CompactionCard({ block }: { block: CompactionBlock }) {
+    useLocale();
+    const locale = intlLocaleFor();
+    const integer = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+    const failed = block.status === "failed";
+    const cancelled = block.status === "cancelled";
+    const running = block.status === "running";
+    const title = failed
+      ? t("Context compaction failed")
+      : cancelled
+        ? t("Context compaction cancelled")
+        : running
+          ? t("Compacting context…")
+          : t("Context compacted");
+    const details: string[] = [];
+    if (typeof block.items === "number") {
+      details.push(
+        t(block.items === 1 ? "1 history item compacted" : "{count} history items compacted", {
+          count: integer.format(block.items),
+        }),
+      );
+    }
+    if (typeof block.tokens === "number") {
+      details.push(t("~{tokens} tokens", { tokens: integer.format(block.tokens) }));
+    }
+    const hasSummary = typeof block.summary === "string" && block.summary.trim().length > 0;
+    return (
+      <div className={`compaction-notice ${block.status}`}>
+        <Disclosure
+          icon={
+            failed ? (
+              <AlertTriangle size={13} />
+            ) : cancelled ? (
+              <X size={13} />
+            ) : running ? (
+              <Loader2 size={13} className="spin" />
+            ) : (
+              <Shrink size={13} />
+            )
+          }
+          title={title}
+          trailing={
+            details.length ? <span className="compaction-detail">{details.join(" · ")}</span> : undefined
+          }
+          hasBody={hasSummary}
+        >
+          {hasSummary ? (
+            <div className="compaction-summary">
+              <MarkdownBlock text={block.summary as string} />
+            </div>
+          ) : null}
+        </Disclosure>
+        {(failed || cancelled) && block.error ? <div className="compaction-error">{block.error}</div> : null}
+      </div>
+    );
+  },
+  (previous, next) => blockEquals(previous.block, next.block),
+);
+
 export const BlockView = memo(
   function BlockView({ block }: { block: Block }) {
     useLocale();
@@ -212,12 +285,13 @@ export const BlockView = memo(
     }
     if (block.type === "tool") return <ToolCard block={block} />;
     if (block.type === "plan") return <PlanCard block={block} />;
+    if (block.type === "compaction") return <CompactionCard block={block} />;
     return null;
   },
   (previous, next) => blockEquals(previous.block, next.block),
 );
 
-type ActivityBlock = Exclude<Block, { type: "text" }>;
+type ActivityBlock = Exclude<Block, { type: "text" } | { type: "compaction" }>;
 
 function activitySummary(blocks: ActivityBlock[]): string {
   const thoughts = blocks.filter((block) => block.type === "thought").length;
@@ -282,12 +356,13 @@ function buildSegments(blocks: Block[]): Segment[] {
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index];
     const last = segments[segments.length - 1];
-    if (block.type === "text" || block.type === "image") {
+    if (block.type === "text" || block.type === "image" || block.type === "compaction") {
       segments.push({ key: `${block.type}-${index}`, blocks: [block] });
     } else if (
       last &&
       last.blocks[0].type !== "text" &&
-      last.blocks[0].type !== "image"
+      last.blocks[0].type !== "image" &&
+      last.blocks[0].type !== "compaction"
     ) {
       last.blocks.push(block);
     } else {

@@ -43,8 +43,10 @@ function mockChunk(delta, finish = null) {
   };
 }
 
-function startMockModelServer() {
+function startMockModelServer({ failFirst = false, hangFirst = false, simple = false } = {}) {
   const requests = [];
+  let failedOnce = false;
+  let hungOnce = false;
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => {
@@ -62,9 +64,22 @@ function startMockModelServer() {
       } catch {
         /* keep empty */
       }
+      if (failFirst && !failedOnce) {
+        failedOnce = true;
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "mock model temporarily unavailable" } }));
+        return;
+      }
+      if (hangFirst && !hungOnce) {
+        hungOnce = true;
+        requests.push(parsed);
+        // Hold the response open to simulate a connection lost mid-turn.
+        return;
+      }
       requests.push(parsed);
       const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
       const serialized = JSON.stringify(messages);
+      const isCompactionSummary = serialized.includes("CONTEXT CHECKPOINT COMPACTION");
       const hasToolResult = messages.some((message) => message.role === "tool");
       const isChild =
         !hasToolResult &&
@@ -80,6 +95,22 @@ function startMockModelServer() {
         res.write("data: [DONE]\n\n");
         res.end();
       };
+      if (isCompactionSummary) {
+        sendSse([
+          mockChunk({ role: "assistant", content: "" }),
+          mockChunk({ content: "Mock checkpoint summary of earlier work." }),
+          mockChunk({}, "stop"),
+        ]);
+        return;
+      }
+      if (simple && !hasToolResult) {
+        sendSse([
+          mockChunk({ role: "assistant", content: "" }),
+          mockChunk({ content: "Simple reply" }),
+          mockChunk({}, "stop"),
+        ]);
+        return;
+      }
       if (isChild) {
         sendSse([
           mockChunk({ role: "assistant", content: "" }),
@@ -147,7 +178,12 @@ function createAcpClient(adapter, env, cwd, logs) {
     if (message.id !== undefined && pending.has(message.id)) {
       const entry = pending.get(message.id);
       pending.delete(message.id);
-      if (message.error) entry.reject(new Error(message.error.message || "ACP error"));
+      if (message.error) {
+        const error = new Error(message.error.message || "ACP error");
+        error.code = message.error.code;
+        error.data = message.error.data;
+        entry.reject(error);
+      }
       else entry.resolve(message.result);
       return;
     }
@@ -409,4 +445,320 @@ test("dsh bridge adapter: commands, permission preset and subagent progress over
     .map((params) => params.update.content?.text || "")
     .join("");
   assert.match(parentText, /Parent done/);
+});
+
+test("dsh bridge adapter: reports a successful /compact as structured compaction metadata", {
+  timeout: 90000,
+  skip:
+    process.platform === "win32" ||
+    !existsSync(adapterPath) ||
+    !findDsh(),
+}, async (t) => {
+  const mock = await startMockModelServer({ simple: true });
+  t.after(() => mock.close());
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-dsh-compact-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-compact-ws-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const dshHome = join(home, ".dsh");
+  const profileDir = join(dshHome, "profiles", "acp");
+  mkdirSync(profileDir, { recursive: true });
+  writeFileSync(
+    join(profileDir, "cordis.patch.yml"),
+    [
+      "- id: llm-pi-ai",
+      "  config:",
+      "    providers:",
+      "      mock:",
+      "        apiKeyEnv: MOCK_API_KEY",
+      "        api: openai-completions",
+      `        baseURL: http://127.0.0.1:${mock.port}/v1`,
+      "        models:",
+      "          - id: mock-model",
+      "            name: mock-model",
+      "- id: agent-default-model",
+      "  config:",
+      "    provider: mock",
+      "    model: mock-model",
+      "",
+    ].join("\n"),
+  );
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    DSH_HOME: dshHome,
+    MOCK_API_KEY: "mock-key",
+    NO_PROXY: "127.0.0.1,localhost",
+    no_proxy: "127.0.0.1,localhost",
+  };
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+    delete env[key];
+  }
+  const client = createAcpClient(adapterPath, env, workspace, []);
+  t.after(() => client.close());
+  await client.request("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      session: { configOptions: { boolean: {} } },
+      elicitation: { form: {} },
+    },
+    clientInfo: { name: "acp-remote", version: "test" },
+  });
+  const created = await client.request("session/new", { cwd: workspace, mcpServers: [] });
+  const sessionId = created.sessionId;
+  await client.waitForUpdate(
+    (params) => params.update?.sessionUpdate === "available_commands_update",
+  );
+  for (const text of ["first task", "second task", "third task"]) {
+    const result = await client.request("session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text }],
+    });
+    assert.equal(result.stopReason, "end_turn");
+  }
+  const compacted = await client.request("session/prompt", {
+    sessionId,
+    prompt: [{ type: "text", text: "/compact" }],
+  });
+  assert.equal(compacted.stopReason, "end_turn");
+  const compactionUpdates = client.updates.filter(
+    (params) =>
+      params.sessionId === sessionId &&
+      params.update?.sessionUpdate === "agent_message_chunk" &&
+      params.update?._meta?.["acp-remote.compaction"] !== undefined,
+  );
+  assert.equal(compactionUpdates.length, 1, "the compaction notice is emitted once");
+  const update = compactionUpdates[0].update;
+  const meta = update._meta["acp-remote.compaction"];
+  assert.equal(meta.status, "done");
+  assert.equal(meta.trigger, "manual");
+  assert.ok(Number.isInteger(meta.items) && meta.items > 0, `compaction reports items: ${JSON.stringify(meta)}`);
+  assert.ok(Number.isFinite(meta.tokens) && meta.tokens >= 0);
+  assert.match(meta.summary || "", /Mock checkpoint summary/);
+  assert.match(update.content?.text || "", /^Compacted \d+ history items/);
+  const compactedTexts = client.updates.filter(
+    (params) =>
+      params.sessionId === sessionId &&
+      params.update?.sessionUpdate === "agent_message_chunk" &&
+      /Compacted \d+ history items/.test(params.update?.content?.text || ""),
+  );
+  assert.equal(compactedTexts.length, 1, "the legacy command text is not also emitted");
+});
+
+test("dsh bridge adapter: retries a failed model request upstream with an empty continuation prompt", {
+  timeout: 90000,
+  skip:
+    process.platform === "win32" ||
+    !existsSync(adapterPath) ||
+    !findDsh(),
+}, async (t) => {
+  const mock = await startMockModelServer({ failFirst: true });
+  t.after(() => mock.close());
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-dsh-continuation-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-continuation-ws-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const dshHome = join(home, ".dsh");
+  const profileDir = join(dshHome, "profiles", "acp");
+  mkdirSync(profileDir, { recursive: true });
+  writeFileSync(
+    join(profileDir, "cordis.patch.yml"),
+    [
+      "- id: llm-pi-ai",
+      "  config:",
+      "    providers:",
+      "      mock:",
+      "        apiKeyEnv: MOCK_API_KEY",
+      "        api: openai-completions",
+      `        baseURL: http://127.0.0.1:${mock.port}/v1`,
+      "        models:",
+      "          - id: mock-model",
+      "            name: mock-model",
+      "- id: agent-default-model",
+      "  config:",
+      "    provider: mock",
+      "    model: mock-model",
+      "- id: llm-retry",
+      "  disabled: true",
+      "",
+    ].join("\n"),
+  );
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    DSH_HOME: dshHome,
+    MOCK_API_KEY: "mock-key",
+    NO_PROXY: "127.0.0.1,localhost",
+    no_proxy: "127.0.0.1,localhost",
+  };
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+    delete env[key];
+  }
+
+  const client = createAcpClient(adapterPath, env, workspace, []);
+  t.after(() => client.close());
+
+  const init = await client.request("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      session: { configOptions: { boolean: {} } },
+      elicitation: { form: {} },
+    },
+    clientInfo: { name: "acp-remote", version: "test" },
+  });
+  assert.equal(init.agentCapabilities?._meta?.["acp-remote.continuation"], true);
+
+  const created = await client.request("session/new", { cwd: workspace, mcpServers: [] });
+  const sessionId = created.sessionId;
+  // Nothing failed yet, so an empty continuation prompt is refused up front.
+  await assert.rejects(
+    () => client.request("session/prompt", { sessionId, prompt: [] }),
+    (error) => error.code === -32010,
+  );
+
+  // The first model request fails with HTTP 503 (a retryable SERVER error).
+  await assert.rejects(
+    () =>
+      client.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "please recover" }],
+      }),
+    /turn failed/i,
+  );
+  assert.equal(mock.requests.length, 0, "the failed model request produced no recorded request body");
+
+  // An empty prompt asks DSH to re-request upstream without a new user message.
+  const continued = await client.request("session/prompt", { sessionId, prompt: [] });
+  assert.equal(continued.stopReason, "end_turn");
+  assert.ok(mock.requests.length > 0, "the continued turn reached the mock model");
+  const retriedRequest = mock.requests.at(-1);
+  const userTexts = retriedRequest.messages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content);
+  assert.ok(userTexts.some((content) => JSON.stringify(content).includes("please recover")));
+  assert.equal(
+    userTexts.some((content) => JSON.stringify(content).includes("继续")),
+    false,
+    "continuation injects no user message",
+  );
+  const continuedText = client.updates
+    .filter((params) => params.sessionId === sessionId && params.update?.sessionUpdate === "agent_message_chunk")
+    .map((params) => params.update.content?.text || "")
+    .join("");
+  assert.match(continuedText, /Parent done/);
+
+  // The successful retry clears the failed-turn eligibility again.
+  await assert.rejects(
+    () => client.request("session/prompt", { sessionId, prompt: [] }),
+    (error) => error.code === -32010,
+  );
+});
+
+test("dsh bridge adapter: continues a resumed session whose turn was interrupted by a lost connection", {
+  timeout: 90000,
+  skip:
+    process.platform === "win32" ||
+    !existsSync(adapterPath) ||
+    !findDsh(),
+}, async (t) => {
+  const mock = await startMockModelServer({ hangFirst: true });
+  t.after(() => mock.close());
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-dsh-interrupted-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-dsh-interrupted-ws-"));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const dshHome = join(home, ".dsh");
+  const profileDir = join(dshHome, "profiles", "acp");
+  mkdirSync(profileDir, { recursive: true });
+  writeFileSync(
+    join(profileDir, "cordis.patch.yml"),
+    [
+      "- id: llm-pi-ai",
+      "  config:",
+      "    providers:",
+      "      mock:",
+      "        apiKeyEnv: MOCK_API_KEY",
+      "        api: openai-completions",
+      `        baseURL: http://127.0.0.1:${mock.port}/v1`,
+      "        models:",
+      "          - id: mock-model",
+      "            name: mock-model",
+      "- id: agent-default-model",
+      "  config:",
+      "    provider: mock",
+      "    model: mock-model",
+      "- id: llm-retry",
+      "  disabled: true",
+      "",
+    ].join("\n"),
+  );
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    DSH_HOME: dshHome,
+    MOCK_API_KEY: "mock-key",
+    NO_PROXY: "127.0.0.1,localhost",
+    no_proxy: "127.0.0.1,localhost",
+  };
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"]) {
+    delete env[key];
+  }
+  const clientCapabilities = {
+    fs: { readTextFile: false, writeTextFile: false },
+    terminal: false,
+    session: { configOptions: { boolean: {} } },
+    elicitation: { form: {} },
+  };
+  const initialize = (client) =>
+    client.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities,
+      clientInfo: { name: "acp-remote", version: "test" },
+    });
+
+  const first = createAcpClient(adapterPath, env, workspace, []);
+  t.after(() => first.close());
+  await initialize(first);
+  const created = await first.request("session/new", { cwd: workspace, mcpServers: [] });
+  const sessionId = created.sessionId;
+  const firstPrompt = first.request("session/prompt", {
+    sessionId,
+    prompt: [{ type: "text", text: "please survive a pause" }],
+  });
+  firstPrompt.catch(() => {});
+  const deadline = Date.now() + 15000;
+  while (mock.requests.length === 0 && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  }
+  assert.equal(mock.requests.length, 1, "the first turn reached the model before the connection dropped");
+  const exited = new Promise((resolveExit) => first.child.once("exit", resolveExit));
+  first.child.kill("SIGKILL");
+  await exited;
+  await first.close();
+
+  const second = createAcpClient(adapterPath, env, workspace, []);
+  t.after(() => second.close());
+  const init = await initialize(second);
+  assert.equal(init.agentCapabilities?._meta?.["acp-remote.continuation"], true);
+  await second.request("session/resume", { sessionId, cwd: workspace, mcpServers: [] });
+  const continued = await second.request("session/prompt", { sessionId, prompt: [] });
+  assert.equal(continued.stopReason, "end_turn");
+  assert.ok(mock.requests.length >= 2, "the resumed session re-requested the model");
+  const retriedRequest = mock.requests.at(-1);
+  const userTexts = retriedRequest.messages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content);
+  assert.ok(userTexts.some((content) => JSON.stringify(content).includes("please survive a pause")));
+  assert.equal(
+    userTexts.some((content) => JSON.stringify(content).includes("继续")),
+    false,
+    "resumed continuation keeps the original prompt without injecting a new user message",
+  );
 });

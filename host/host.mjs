@@ -205,6 +205,7 @@ const ZH_CN = {
   "Harness is not running": "harness 未运行",
   "{method} timed out": "{method} 超时",
   "This session is already running a turn": "当前会话正在执行一个回合",
+  "Generation continuation is not available for this session": "当前会话无法继续上次请求",
   "session/prompt timed out (cancellation requested; the harness has not acknowledged)":
     "session/prompt 超时（已请求取消，Harness 尚未确认）",
   "harness session/new did not return a sessionId": "harness 的 session/new 未返回 sessionId",
@@ -284,7 +285,7 @@ function t(key, vars) {
 }
 
 export const HOST_PROTOCOL = 2;
-export const HOST_VERSION = "0.6.0";
+export const HOST_VERSION = "0.7.0";
 
 // Protocol/behavior limits. Keep in sync with docs/protocol.md.
 const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
@@ -327,6 +328,9 @@ const MOUNT_POLL_INTERVAL_MS = 200;
 // Idle timeout for a prompt turn: reset whenever the harness reports progress.
 const PROMPT_IDLE_TIMEOUT_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_TIMEOUT_MS, 30 * 60 * 1000);
 const PROMPT_CANCEL_GRACE_MS = positiveIntFromEnv(process.env.ACP_REMOTE_PROMPT_CANCEL_GRACE_MS, 30_000);
+// Extension error code returned by the bundled DSH bridge when a session's
+// last turn cannot be retried upstream without a new user message.
+const CONTINUATION_UNAVAILABLE_CODE = -32010;
 const CLOSE_TIMEOUT_MS = 3000;
 const KILL_GRACE_MS = 1500;
 
@@ -342,6 +346,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     clientBridge: true,
     promptAttachments: true,
     harnessInstall: true,
+    sessionContinue: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
   };
@@ -2819,13 +2824,14 @@ function normalizeAvailableCommands(commands) {
 }
 
 class AcpSession {
-  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false }) {
+  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false, compactionUpdates = false }) {
     this.id = id;
     this.harness = harness;
     this.cwd = cwd;
     this.mcpServers = mcpServers;
     this.bridgeId = bridgeId;
     this.elicitationForm = Boolean(elicitationForm);
+    this.compactionUpdates = Boolean(compactionUpdates);
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -3041,7 +3047,9 @@ class AcpSession {
       clearTimeout(entry.timer);
       if (entry.timedOut) entry.late?.();
       if (msg.error) {
-        entry.reject(acpError("EACP_RPC", msg.error.message || "harness RPC error"));
+        const error = acpError("EACP_RPC", msg.error.message || "harness RPC error");
+        if (typeof msg.error.code === "number") error.harnessCode = msg.error.code;
+        entry.reject(error);
       } else {
         entry.resolve(msg.result ?? null);
       }
@@ -3357,7 +3365,10 @@ class AcpSession {
     const clientCapabilities = {
       fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
-      session: { configOptions: { boolean: {} } },
+      session: {
+        configOptions: { boolean: {} },
+        ...(this.compactionUpdates ? { compaction: {} } : {}),
+      },
       ...(this.elicitationForm ? { elicitation: { form: {} } } : {}),
     };
     const result = await this.request(
@@ -3455,6 +3466,9 @@ function truncateJson(value, limit) {
 const HOST_TOOL_RAW_INPUT_LIMIT = 4000;
 const HOST_TOOL_SUMMARY_LIMIT = 20000;
 const HOST_TOOL_TITLE_LIMIT = 500;
+const HOST_COMPACTION_META_KEY = "acp-remote.compaction";
+const HOST_COMPACTION_SUMMARY_LIMIT = 50000;
+const HOST_COMPACTION_ERROR_LIMIT = 4000;
 // Reply images are forwarded as inline base64. Keep them bounded so one
 // image cannot dominate the Host channel or the conversation log.
 const HOST_REPLY_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -3573,9 +3587,104 @@ export function normalizePromptUsage(usage) {
   return Object.keys(out).length ? out : null;
 }
 
+/** Bound structured compaction metadata carried by a Harness update. */
+function sanitizeCompactionMetaForClient(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {
+    status:
+      raw.status === "running" || raw.status === "failed" || raw.status === "done"
+        ? raw.status
+        : "done",
+  };
+  if (raw.trigger === "manual" || raw.trigger === "auto") out.trigger = raw.trigger;
+  if (typeof raw.items === "number" && Number.isFinite(raw.items) && raw.items >= 0) {
+    out.items = Math.floor(raw.items);
+  }
+  if (typeof raw.tokens === "number" && Number.isFinite(raw.tokens) && raw.tokens >= 0) {
+    out.tokens = Math.floor(raw.tokens);
+  }
+  if (typeof raw.summary === "string" && raw.summary.trim()) {
+    out.summary = truncateHostText(raw.summary, HOST_COMPACTION_SUMMARY_LIMIT);
+  }
+  if (typeof raw.error === "string" && raw.error.trim()) {
+    out.error = truncateHostText(raw.error, HOST_COMPACTION_ERROR_LIMIT);
+  }
+  if (typeof raw.id === "string" && raw.id) out.id = raw.id.slice(0, 200);
+  return out;
+}
+
+function sanitizeCompactionUpdateMeta(update) {
+  const meta = update?._meta;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return update;
+  if (!Object.prototype.hasOwnProperty.call(meta, HOST_COMPACTION_META_KEY)) return update;
+  const normalized = sanitizeCompactionMetaForClient(meta[HOST_COMPACTION_META_KEY]);
+  const nextMeta = { ...meta };
+  if (normalized) nextMeta[HOST_COMPACTION_META_KEY] = normalized;
+  else delete nextMeta[HOST_COMPACTION_META_KEY];
+  return { ...update, _meta: nextMeta };
+}
+
+function sanitizeCompactionContentBlocks(blocks) {
+  if (!Array.isArray(blocks)) return blocks;
+  const out = [];
+  let total = 0;
+  for (const block of blocks.slice(0, 64)) {
+    if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+    if (block.type !== "text" || typeof block.text !== "string") continue;
+    const remaining = HOST_COMPACTION_SUMMARY_LIMIT - total;
+    if (remaining <= 0) break;
+    const text = truncateHostText(block.text, remaining);
+    total += text.length;
+    out.push({ ...block, text });
+  }
+  return out;
+}
+
+function sanitizeStandardCompactionUpdate(update) {
+  if (update.sessionUpdate === "compaction_update") {
+    const copy = { ...update };
+    if (typeof copy.compactionId === "string") copy.compactionId = copy.compactionId.slice(0, 200);
+    if (typeof copy.status === "string") copy.status = copy.status.slice(0, 32);
+    if (copy.summary === null) {
+      // null clears the stored summary
+    } else if (Array.isArray(copy.summary)) {
+      copy.summary = sanitizeCompactionContentBlocks(copy.summary);
+    } else {
+      delete copy.summary;
+    }
+    if (typeof copy.error === "string") {
+      copy.error = truncateHostText(copy.error, HOST_COMPACTION_ERROR_LIMIT);
+    } else if (copy.error !== null) {
+      delete copy.error;
+    }
+    return copy;
+  }
+  if (update.sessionUpdate === "compaction_summary_chunk") {
+    const copy = { ...update };
+    if (typeof copy.compactionId === "string") copy.compactionId = copy.compactionId.slice(0, 200);
+    if (Array.isArray(copy.content)) {
+      copy.content = sanitizeCompactionContentBlocks(copy.content);
+    } else if (
+      copy.content &&
+      typeof copy.content === "object" &&
+      copy.content.type === "text" &&
+      typeof copy.content.text === "string"
+    ) {
+      copy.content = {
+        ...copy.content,
+        text: truncateHostText(copy.content.text, HOST_COMPACTION_SUMMARY_LIMIT),
+      };
+    }
+    return copy;
+  }
+  return update;
+}
+
 /** Bound a harness session/update before forwarding it to the desktop client. */
 export function sanitizeUpdateForClient(update) {
   if (!update || typeof update !== "object") return update;
+  update = sanitizeCompactionUpdateMeta(update);
+  update = sanitizeStandardCompactionUpdate(update);
   if (update.sessionUpdate === "agent_message_chunk") {
     const content = sanitizeHostMessageContent(update.content);
     if (content === update.content) return update;
@@ -3933,6 +4042,14 @@ const sessions = new Map();
  */
 let clientSupportsElicitationForm = false;
 
+/**
+ * Whether the connected client can display ACP's ID-addressed compaction
+ * updates. Advertised to harnesses in `initialize` only for clients that
+ * declared support, so older clients keep the harness's legacy tool-call
+ * compaction presentation instead of receiving unhandled updates.
+ */
+let clientSupportsCompactionUpdates = false;
+
 /** Maximum JSON size of a forwarded elicitation form schema. */
 const MAX_ELICITATION_SCHEMA_CHARS = 256 * 1024;
 const MAX_ELICITATION_STRING_CHARS = 100_000;
@@ -3947,6 +4064,17 @@ export function supportsFormElicitation(clientCapabilities) {
   if (!elicitation || typeof elicitation !== "object" || Array.isArray(elicitation)) return false;
   // The Host protocol advertises a boolean; ACP-style `{}` is accepted too.
   return elicitation.form !== undefined && elicitation.form !== null && elicitation.form !== false;
+}
+
+/** True when the client advertised ACP `session.compaction` support. */
+export function supportsCompactionUpdates(clientCapabilities) {
+  if (!clientCapabilities || typeof clientCapabilities !== "object" || Array.isArray(clientCapabilities)) {
+    return false;
+  }
+  const session = clientCapabilities.session;
+  if (!session || typeof session !== "object" || Array.isArray(session)) return false;
+  const compaction = session.compaction;
+  return Boolean(compaction && typeof compaction === "object" && !Array.isArray(compaction));
 }
 
 /**
@@ -4024,6 +4152,7 @@ async function handleRequest(msg) {
           log("ignoring malformed clientCapabilities");
         }
         clientSupportsElicitationForm = supportsFormElicitation(clientCapabilities);
+        clientSupportsCompactionUpdates = supportsCompactionUpdates(clientCapabilities);
         const { harnesses, warnings } = discoverHarnesses();
         const hasSshfs = platform === "linux" && Boolean(cachedWhich("sshfs"));
         send({
@@ -4300,6 +4429,7 @@ async function handleRequest(msg) {
           mcpServers,
           bridgeId,
           elicitationForm: clientSupportsElicitationForm,
+          compactionUpdates: clientSupportsCompactionUpdates,
         });
         try {
           session.start();
@@ -4364,6 +4494,97 @@ async function handleRequest(msg) {
         } catch (error) {
           session.clearTurnInteractions(turnId);
           send({ id, error: { code: error?.code || "EACP", message: error?.message || String(error) } });
+        }
+        return;
+      }
+      case "session.continue": {
+        const session = requireSession(params.sessionId);
+        if (session.currentTurnId) throw acpError("EBUSY", t("This session is already running a turn"));
+        const turnId = params.turnId || randomUUID();
+        const sendFailure = (error, unavailable = false) => {
+          send({
+            id,
+            error: {
+              code: unavailable ? "EACP_UNSUPPORTED" : error?.code || "EACP",
+              message: unavailable
+                ? t("Generation continuation is not available for this session")
+                : error?.message || String(error),
+            },
+          });
+        };
+        const nativeContinuation =
+          session.capabilities?._meta?.["acp-remote.continuation"] === true;
+        if (nativeContinuation) {
+          try {
+            // An empty ACP prompt asks the Harness to retry the previous turn's
+            // upstream request without adding a new user message.
+            const result = await session.startPromptTurn(
+              turnId,
+              [],
+              PROMPT_IDLE_TIMEOUT_MS,
+              PROMPT_CANCEL_GRACE_MS,
+            );
+            session.clearTurnInteractions(turnId);
+            const usage = normalizePromptUsage(result?.usage);
+            send({
+              id,
+              result: {
+                turnId,
+                stopReason: result?.stopReason ?? null,
+                ...(usage ? { usage } : {}),
+              },
+            });
+            return;
+          } catch (error) {
+            session.clearTurnInteractions(turnId);
+            if (error?.harnessCode !== CONTINUATION_UNAVAILABLE_CODE) {
+              sendFailure(error);
+              return;
+            }
+            // The Harness cannot continue natively; fall through to the
+            // continuation instruction below when the client supplied one.
+          }
+        }
+        const hasContinueText = typeof params.text === "string" && params.text.trim().length > 0;
+        if (!hasContinueText) {
+          sendFailure(null, true);
+          return;
+        }
+        let continuePrompt;
+        try {
+          continuePrompt = buildPromptBlocks(
+            { text: params.text },
+            session.capabilities?.promptCapabilities,
+          );
+        } catch (error) {
+          // Invalid continuation instructions degrade to the legacy prompt.
+          sendFailure(error, true);
+          return;
+        }
+        try {
+          // ACP v1 has no generic "resume interrupted turn" primitive: send a
+          // hidden continuation instruction after the interrupted history so
+          // the model continues from its last stopped step instead of
+          // replaying the original user prompt (which would be a retry).
+          const result = await session.startPromptTurn(
+            turnId,
+            continuePrompt,
+            PROMPT_IDLE_TIMEOUT_MS,
+            PROMPT_CANCEL_GRACE_MS,
+          );
+          session.clearTurnInteractions(turnId);
+          const usage = normalizePromptUsage(result?.usage);
+          send({
+            id,
+            result: {
+              turnId,
+              stopReason: result?.stopReason ?? null,
+              ...(usage ? { usage } : {}),
+            },
+          });
+        } catch (error) {
+          session.clearTurnInteractions(turnId);
+          sendFailure(error);
         }
         return;
       }

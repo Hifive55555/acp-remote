@@ -98,6 +98,13 @@ const messages: Record<string, string> = {
   "Activity": "过程",
   "1 tool call failed": "1 个工具调用失败",
   "{count} tool calls failed": "{count} 个工具调用失败",
+  "Context compacted": "上下文已压缩",
+  "Compacting context…": "正在压缩上下文…",
+  "Context compaction failed": "上下文压缩失败",
+  "Context compaction cancelled": "上下文压缩已取消",
+  "1 history item compacted": "已压缩 1 条历史",
+  "{count} history items compacted": "已压缩 {count} 条历史",
+  "~{tokens} tokens": "约 {tokens} tokens",
 
   // Composer
   "Attachments aren't supported in shared conversations": "共享会话暂不支持附件",

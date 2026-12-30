@@ -298,6 +298,7 @@ test("clientCapabilities reports shell and mount support per platform", () => {
     mount: false,
     fileService: false,
     elicitation: { form: true },
+    session: { compaction: {} },
   });
   assert.deepEqual(clientCapabilities("linux"), {
     platform: "linux",
@@ -305,6 +306,7 @@ test("clientCapabilities reports shell and mount support per platform", () => {
     mount: true,
     fileService: false,
     elicitation: { form: true },
+    session: { compaction: {} },
   });
   assert.deepEqual(clientCapabilities("darwin"), {
     platform: "darwin",
@@ -312,6 +314,7 @@ test("clientCapabilities reports shell and mount support per platform", () => {
     mount: true,
     fileService: false,
     elicitation: { form: true },
+    session: { compaction: {} },
   });
 });
 

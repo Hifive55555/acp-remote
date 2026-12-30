@@ -18,7 +18,7 @@ pnpm test
 - `tests/harness-auto-setup.test.mjs`：本机自动引导与插件升级自动更新适配器——市场 `detection` 归一化、命令扫描、自动安装对应插件与缺失 ACP 适配器、Harness 版本检查（`minVersion`/带版本包要求）、插件升级时刷新过期或未固定版本的 ACP 适配器、重复运行不重复安装。
 - `tests/harness-install-host.test.mjs`：直接启动 Host 子进程验证 `harness.install` 参数校验、假 npm 安装到 `~/.acp-remote/harness-tools/`、托管 PATH 前插、版本探测、失败输出截断/脱敏与新建目录清理。
 - `tests/harness-market.test.mjs`：官方 Harness 插件（`official.harness-*`，见 [docs/plugins.md](../docs/plugins.md) §4.11）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。
-- `tests/dsh-bridge.test.mjs`：DSH 内置增强 ACP 桥端到端（需要本机 `dsh`，缺失时跳过）——通过临时 `DSH_HOME` 与本地 mock OpenAI 兼容模型服务，验证斜杠命令（`/permission` 等）不经过模型直接执行、`permission` configOption 切换、子智能体过程折叠到父工具卡并在结束时携带子输出；覆盖 `official.harness-dsh` 随插件打包的 `adapter.mjs`/`bridge.mjs`。
+- `tests/dsh-bridge.test.mjs`：DSH 内置增强 ACP 桥端到端（需要本机 `dsh`，缺失时跳过）——通过临时 `DSH_HOME` 与本地 mock OpenAI 兼容模型服务，验证斜杠命令（`/permission` 等）不经过模型直接执行、`permission` configOption 切换、子智能体过程折叠到父工具卡并在结束时携带子输出、`/compact` 的结构化压缩通知（`_meta["acp-remote.compaction"]`）以及失败请求与断线回合的上游继续（空提示词重试）；覆盖 `official.harness-dsh` 随插件打包的 `adapter.mjs`/`bridge.mjs`。
 - `tests/themes.test.mjs`：主题插件支持——主题贡献校验、渲染层主题包收集与浅色/深色变体选择、token 白名单、根元素 CSS 变量写入与清除；`tests/plugins.test.mjs` 验证主题贡献进入插件列表、无效主题数据使插件加载失败。
 - `tests/transcript-scroll.test.mjs`：会话流式跟随滚动——判断用户向上滚动优先于持续续期的程序化滚动窗口，避免展开思考后想上滑却被拉回底部；`tests/turn-picker.test.mjs` 覆盖按轮次列表的用户消息提取（过滤附件行）、焦点向外亮度递减、滚轮一次只移动一个轮次、滚动居中焦点判断和浮层边界定位；`tests/session-todo.test.mjs` 覆盖从消息计划块提取会话 TODO 列表（最新计划、空计划清空、进度统计）、默认折叠以及每个会话（区分本机/共享）的展开/收起状态缓存与损坏存储回退；`tests/sidebar-state.test.mjs` 覆盖收起工作区后重置会话展开数及状态持久化。
 - `tests/tutorial.test.mjs`：首次引导资格、本地标记、教程目录与专题切换、模块依赖边界。手动检查展开与收起侧栏时高亮位置、点击目标推进、Esc 退出及弹窗内滚动。

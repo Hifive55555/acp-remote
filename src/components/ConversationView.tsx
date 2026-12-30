@@ -179,11 +179,15 @@ function newestMessageSignature(messages: Message[]): string {
       : 0;
   const toolStatus = lastBlock?.type === "tool" ? lastBlock.status : "";
   const planEntries = lastBlock?.type === "plan" ? lastBlock.entries.length : 0;
+  const compactionState =
+    lastBlock?.type === "compaction"
+      ? `${lastBlock.id ?? ""}:${lastBlock.status}:${lastBlock.trigger ?? ""}:${lastBlock.summary?.length ?? 0}:${lastBlock.error?.length ?? 0}:${lastBlock.items ?? ""}:${lastBlock.tokens ?? ""}`
+      : "";
   const imageLength =
     lastBlock?.type === "image"
       ? (lastBlock.attachmentId?.length ?? 0) + (lastBlock.data?.length ?? 0)
       : 0;
-  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}:${imageLength}`;
+  return `${messages.length}:${last.id}:${last.text?.length ?? 0}:${blocks.length}:${textLength}:${toolStatus}:${planEntries}:${compactionState}:${imageLength}`;
 }
 
 function StatusPill({
