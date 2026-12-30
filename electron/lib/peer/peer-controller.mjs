@@ -844,7 +844,7 @@ const peerMethods = {
     return result;
   },
 
-  peerConversationCreateTarget(params) {
+  peerConversationCreateTarget(params, ctx = {}) {
     if (this.peerStore.settings.shareMode !== "continue") {
       throw new PeerError("EPERM", t("The other computer shared this workspace as read-only, so a new conversation cannot be created"));
     }
@@ -887,7 +887,7 @@ const peerMethods = {
   },
 
   async peerConfigureConversation(params = {}, ctx = {}) {
-    const target = this.peerConversationCreateTarget(params);
+    const target = this.peerConversationCreateTarget(params, ctx);
     const { selections, change } = validateRemoteDraftOptions(params.selections, params.change);
     let probes = peerDraftOptionProbes.get(this);
     if (!probes) peerDraftOptionProbes.set(this, probes = new Set());
@@ -897,7 +897,7 @@ const peerMethods = {
     probes.add(ctx.peerId);
     try {
       const result = await this.configureNewConversation(target, selections, change);
-      this.peerConversationCreateTarget(params);
+      this.peerConversationCreateTarget(params, ctx);
       if (!result.ok) throw new PeerError("EINTERNAL", result.error || t("Failed to apply the setting"));
       return { ok: true, configOptions: remoteOptions(result) };
     } finally {
@@ -905,8 +905,8 @@ const peerMethods = {
     }
   },
 
-  async peerCreateConversation(params = {}) {
-    const target = this.peerConversationCreateTarget(params);
+  async peerCreateConversation(params = {}, ctx = {}) {
+    const target = this.peerConversationCreateTarget(params, ctx);
     const { selections } = validateRemoteDraftOptions(params.initialOptions);
     const result = await this.createConversation({ ...target, initialOptions: selections });
     if (!result.ok) throw new PeerError("EINTERNAL", result.error || t("Failed to create the conversation"));

@@ -252,7 +252,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.4.0",
+    version: "0.5.0",
     harness: {
       id: "dsh",
       kind: "dsh",
