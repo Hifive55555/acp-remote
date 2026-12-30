@@ -345,6 +345,8 @@ export type Conversation = {
 
 export type PeerInfo = {
   id: string;
+  /** Stable device identifier derived from the peer's identity key. */
+  deviceId?: string;
   name: string;
   platform: string;
   /** 任一方向在线即为 true（侧边栏“x/y 台已连接”用）。 */
@@ -387,6 +389,8 @@ export type PeerIncomingInfo = {
 
 export type DiscoveredPeer = {
   peerId: string;
+  /** Alias exposed for UI labels and diagnostics. */
+  deviceId?: string;
   name: string;
   hostname: string;
   platform: string;
@@ -399,6 +403,9 @@ export type DiscoveredPeer = {
 export type PendingPeerPairing = {
   pairingId: string;
   direction: "incoming" | "outgoing";
+  /** Stable identity of the device requesting or receiving the pairing. */
+  peerId?: string;
+  deviceId?: string;
   peerName: string;
   address: string;
   port: number;
