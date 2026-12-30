@@ -594,7 +594,9 @@ const peerMethods = {
     if (existing) return existing;
     const promise = this.peerSessionPromptOnce(params, ctx);
     this.peerOperationResults.set(key, promise);
-    promise.catch(() => {}).finally(() => {
+    promise.catch(() => {
+      this.peerOperationResults.delete(key);
+    }).finally(() => {
       if (this.peerOperationResults.size > 512) {
         const first = this.peerOperationResults.keys().next().value;
         this.peerOperationResults.delete(first);
@@ -637,6 +639,7 @@ const peerMethods = {
       if (existing) return existing;
       const promise = this.peerSessionCancelOnce(params);
       this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
       return promise;
     }
     return this.peerSessionCancelOnce(params);
@@ -657,6 +660,7 @@ const peerMethods = {
       if (existing) return existing;
       const promise = this.peerSessionPermissionReplyOnce(params, ctx);
       this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
       return promise;
     }
     return this.peerSessionPermissionReplyOnce(params, ctx);
@@ -689,6 +693,7 @@ const peerMethods = {
       if (existing) return existing;
       const promise = this.peerSessionQuestionReplyOnce(params, ctx);
       this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
       return promise;
     }
     return this.peerSessionQuestionReplyOnce(params, ctx);
@@ -725,6 +730,7 @@ const peerMethods = {
       if (existing) return existing;
       const promise = this.peerSessionSetOptionOnce(params, ctx);
       this.peerOperationResults.set(key, promise);
+      promise.catch(() => this.peerOperationResults.delete(key));
       return promise;
     }
     return this.peerSessionSetOptionOnce(params, ctx);
