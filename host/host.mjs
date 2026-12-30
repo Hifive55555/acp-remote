@@ -3584,11 +3584,15 @@ export function normalizeConfigOptions(options) {
         if (!item || typeof item !== "object") return;
         const value = typeof item.value === "string" ? item.value : typeof item.id === "string" ? item.id : null;
         if (value === null) return;
+        const nestedGroup = item.group && typeof item.group === "object" &&
+          typeof item.group.id === "string" && typeof item.group.name === "string"
+          ? { id: item.group.id, name: item.group.name }
+          : null;
         choices.push({
           value,
           name: typeof item.name === "string" && item.name ? item.name : value,
           description: typeof item.description === "string" ? item.description : null,
-          ...(group ? { group } : {}),
+          ...(group || nestedGroup ? { group: group || nestedGroup } : {}),
         });
       };
       for (const item of raw) {

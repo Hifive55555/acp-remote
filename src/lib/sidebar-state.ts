@@ -2,9 +2,8 @@
  * Persisted sidebar workspace state.
  *
  * Workspace groups remember whether they are collapsed and how many sessions
- * the user expanded. Keeping both in localStorage means collapsing the
- * sidebar, a workspace group, or restarting the app does not reset a
- * previously expanded session list.
+ * the user expanded. Collapsing a workspace group clears its manual session
+ * expansion so reopening it restores the original visible session count.
  */
 
 export const WORKSPACE_COLLAPSED_STORAGE_KEY = "acp-remote-workspace-collapsed";
@@ -98,22 +97,16 @@ export function saveSessionWatermarks(
 }
 
 /**
- * Freeze the currently visible session count before a workspace is collapsed
- * so expanding it again restores the same list instead of the default page.
- * Showing every session (including auto-revealed active/selected rows) stores
- * Infinity so later additions stay visible as well.
+ * Forget a workspace's manual session expansion when the user collapses the
+ * whole workspace, so expanding it again restores the original visible count
+ * (default page plus auto-revealed selected/active rows).
  */
-export function preserveWorkspaceSessionWatermark(
+export function resetWorkspaceSessionWatermark(
   watermarks: Record<string, number>,
   key: string,
-  visibleCount: number,
-  totalCount: number,
 ): Record<string, number> {
-  if (!key) return watermarks;
-  const preserved =
-    totalCount > 0 && visibleCount >= totalCount
-      ? Number.POSITIVE_INFINITY
-      : Math.max(1, Math.floor(visibleCount));
-  if ((watermarks[key] ?? 0) >= preserved) return watermarks;
-  return { ...watermarks, [key]: preserved };
+  if (!key || !(key in watermarks)) return watermarks;
+  const next = { ...watermarks };
+  delete next[key];
+  return next;
 }

@@ -13,10 +13,12 @@ mermaid.initialize({
   output: { cssVariables: false },
 });
 const ready = mermaid.registerPlugins([flowchart]);
+let renderSequence = 0;
 
 export async function renderFlowchart(source: string, dark: boolean) {
   await ready;
-  return mermaid.render("chat-flowchart", source, {
+  renderSequence = (renderSequence + 1) % 1_000_000;
+  return mermaid.render(`chat-flowchart-${renderSequence}`, source, {
     config: { theme: dark ? "dark" : "default" },
   });
 }

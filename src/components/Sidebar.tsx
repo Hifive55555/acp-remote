@@ -39,7 +39,6 @@ import {
   filterConversationsByQuery,
   groupConversationsByWorkspace,
   groupSharedConversations,
-  harnessTone,
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";
@@ -50,7 +49,7 @@ import { HarnessMarker } from "./HarnessMarker";
 import {
   loadSessionWatermarks,
   loadWorkspaceCollapsed,
-  preserveWorkspaceSessionWatermark,
+  resetWorkspaceSessionWatermark,
   saveSessionWatermarks,
   saveWorkspaceCollapsed,
 } from "../lib/sidebar-state";
@@ -1027,7 +1026,11 @@ export function Sidebar({
               </div>
               <div className="chat-item active">
                 <div className="chat-item-main" aria-current="true">
-                  <span className={`chat-harness-bar ${harnessTone(pendingConversation.harnessKind)}`} aria-hidden="true" />
+                  <HarnessMarker
+                    kind={pendingConversation.harnessKind}
+                    name={pendingConversation.harnessName}
+                    style={harnessMarker}
+                  />
                   <span className="chat-item-text">
                     <span className="chat-item-title"><span className="chat-item-title-text">{pendingConversation.title}</span></span>
                   </span>
@@ -1080,14 +1083,9 @@ export function Sidebar({
                       type="button"
                       className="ws-group-toggle"
                       onClick={() => {
-                        if (!isCollapsed) {
+                        if (!searching && !isCollapsed) {
                           setSessionWatermarks((prev) =>
-                            preserveWorkspaceSessionWatermark(
-                              prev,
-                              pageKey,
-                              visibleConversations.length,
-                              group.conversations.length,
-                            ),
+                            resetWorkspaceSessionWatermark(prev, pageKey),
                           );
                         }
                         toggle(key);
