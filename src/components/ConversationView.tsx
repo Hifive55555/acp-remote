@@ -906,7 +906,12 @@ export function ConversationView({
       <div className="conversation-composer">
         {todoEntries.length > 0 ? (
           <div className="session-todo-wrap">
-            <SessionTodoList entries={todoEntries} />
+            <SessionTodoList
+              key={`${sharedDraft ? "shared" : "local"}:${conversationId}`}
+              conversationId={conversationId}
+              shared={sharedDraft}
+              entries={todoEntries}
+            />
           </div>
         ) : null}
         {shared && actions.length > 0 && <PeerActions api={api}

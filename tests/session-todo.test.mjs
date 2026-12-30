@@ -1,9 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  conversationTodoKey,
+  loadConversationTodoCollapsed,
+  loadTodoCollapsed,
   latestSessionTodoItems,
+  saveConversationTodoCollapsed,
+  saveTodoCollapsed,
   sessionTodoProgress,
+  TODO_COLLAPSED_STORAGE_KEY,
 } from "../src/lib/session-todo.ts";
+
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+    values,
+  };
+}
 
 test("session todo: uses the latest plan block across messages", () => {
   const messages = [
@@ -78,4 +94,57 @@ test("session todo: empty or missing plans display nothing", () => {
     ]),
     [],
   );
+});
+
+test("session todo: collapsed state is cached per conversation and scope", () => {
+  const storage = memoryStorage();
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), false);
+
+  saveConversationTodoCollapsed("conv-a", true, false, storage);
+  saveConversationTodoCollapsed("conv-b", true, false, storage);
+  saveConversationTodoCollapsed("conv-a", true, true, storage);
+
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), true);
+  assert.equal(loadConversationTodoCollapsed("conv-b", false, storage), true);
+  assert.equal(loadConversationTodoCollapsed("conv-a", true, storage), true);
+  assert.equal(loadConversationTodoCollapsed("conv-c", false, storage), false);
+  assert.deepEqual(loadTodoCollapsed(storage), {
+    [conversationTodoKey("conv-a", false)]: true,
+    [conversationTodoKey("conv-b", false)]: true,
+    [conversationTodoKey("conv-a", true)]: true,
+  });
+
+  // Expanding again only clears that conversation's cached collapsed flag.
+  saveConversationTodoCollapsed("conv-a", false, false, storage);
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, storage), false);
+  assert.equal(loadConversationTodoCollapsed("conv-b", false, storage), true);
+  assert.equal(loadConversationTodoCollapsed("conv-a", true, storage), true);
+
+  // Clearing the last collapsed entry removes the storage key entirely.
+  saveConversationTodoCollapsed("conv-b", false, false, storage);
+  saveConversationTodoCollapsed("conv-a", false, true, storage);
+  assert.equal(storage.values.has(TODO_COLLAPSED_STORAGE_KEY), false);
+  assert.equal(loadConversationTodoCollapsed("", true, storage), false);
+  saveConversationTodoCollapsed("", true, false, storage);
+});
+
+test("session todo: malformed or unavailable collapsed-state storage falls back safely", () => {
+  const corrupt = memoryStorage();
+  corrupt.setItem(TODO_COLLAPSED_STORAGE_KEY, "{not json");
+  assert.deepEqual(loadTodoCollapsed(corrupt), {});
+  assert.equal(loadConversationTodoCollapsed("conv-a", false, corrupt), false);
+
+  const odd = memoryStorage();
+  odd.setItem(
+    TODO_COLLAPSED_STORAGE_KEY,
+    JSON.stringify({ "local:a": true, "local:b": false, "local:c": 1, "shared:a": true }),
+  );
+  assert.deepEqual(loadTodoCollapsed(odd), {
+    "local:a": true,
+    "shared:a": true,
+  });
+
+  assert.deepEqual(loadTodoCollapsed(null), {});
+  saveTodoCollapsed({ "local:a": true }, null);
+  saveTodoCollapsed({}, null);
 });

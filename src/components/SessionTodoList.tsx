@@ -2,6 +2,8 @@ import { Check, ChevronRight, Circle, ListTodo, Loader2 } from "lucide-react";
 import { memo, useState } from "react";
 import { t, useLocale } from "../lib/i18n";
 import {
+  loadConversationTodoCollapsed,
+  saveConversationTodoCollapsed,
   sessionTodoProgress,
   type SessionTodoEntry,
 } from "../lib/session-todo";
@@ -12,15 +14,26 @@ import {
  * requiring the user to expand activity groups in the transcript.
  */
 export const SessionTodoList = memo(function SessionTodoList({
+  conversationId,
+  shared = false,
   entries,
 }: {
+  conversationId: string;
+  shared?: boolean;
   entries: readonly SessionTodoEntry[];
 }) {
   useLocale();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() =>
+    loadConversationTodoCollapsed(conversationId, shared),
+  );
   if (entries.length === 0) return null;
   const { done, total } = sessionTodoProgress(entries);
   const running = entries.some((entry) => entry.status === "in_progress");
+  const toggle = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    saveConversationTodoCollapsed(conversationId, next, shared);
+  };
   return (
     <section
       className={`session-todo${collapsed ? " collapsed" : ""}`}
@@ -30,7 +43,7 @@ export const SessionTodoList = memo(function SessionTodoList({
         type="button"
         className="session-todo-head"
         aria-expanded={!collapsed}
-        onClick={() => setCollapsed((value) => !value)}
+        onClick={toggle}
       >
         <span className="session-todo-icon">
           {running ? (
