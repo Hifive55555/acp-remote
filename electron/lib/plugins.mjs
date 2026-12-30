@@ -422,6 +422,26 @@ export function normalizeHarnessSetup(raw) {
         }
         component.required = item.required;
       }
+      if (item.minVersion !== undefined && item.minVersion !== null) {
+        if (typeof item.minVersion !== "string") {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].minVersion must be a string", { index }),
+          };
+        }
+        const minVersion = item.minVersion.trim();
+        if (minVersion) {
+          if (minVersion.length > MAX_HARNESS_VERSION_CHARS || !parseSemver(minVersion)) {
+            return {
+              ok: false,
+              error: t("setup.install[{index}].minVersion must be a valid semantic version", {
+                index,
+              }),
+            };
+          }
+          component.minVersion = minVersion.replace(/^v/, "");
+        }
+      }
       for (const field of ["command", "windowsCommand"]) {
         const value = item[field];
         if (value === undefined || value === null) continue;

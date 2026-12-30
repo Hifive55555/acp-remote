@@ -9,6 +9,7 @@
 import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { resolveCommand } from "./platform.mjs";
+import { compareSemver, parseSemver, satisfiesVersion } from "./plugins.mjs";
 
 const LOGIN_SHELL_TIMEOUT_MS = 5000;
 const WHICH_MARKER = "__ACP_REMOTE_WHICH__";
@@ -143,12 +144,90 @@ export function selectDetectedMarketPlugins(entries, found) {
   });
 }
 
+/** Extract a semantic version from a Harness `--version` probe result. */
+export function extractHarnessVersion(text) {
+  if (typeof text !== "string") return null;
+  const match = text.trim().match(/v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/);
+  if (!match) return null;
+  return parseSemver(match[1]) ? match[1] : null;
+}
+
+function splitPackageSpec(spec) {
+  if (typeof spec !== "string") return { name: "", version: null };
+  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
+  return at === -1
+    ? { name: spec, version: null }
+    : { name: spec.slice(0, at), version: spec.slice(at + 1) || null };
+}
+
+/**
+ * Compare a Host Harness's reported version with the requirement declared by
+ * one setup install component. Requirements come from `minVersion` or from
+ * versioned npm package specs; unpinned packages have no online version target
+ * and are only refreshed on an explicit plugin update.
+ */
+export function harnessSetupComponentStatus(component, hostHarness) {
+  const installedVersion = extractHarnessVersion(hostHarness?.version);
+  const minVersion = extractHarnessVersion(component?.minVersion);
+  if (minVersion) {
+    if (!installedVersion) {
+      return { installedVersion: null, requirement: `>=${minVersion}`, versioned: true, satisfied: false };
+    }
+    const satisfied =
+      compareSemver(parseSemver(installedVersion), parseSemver(minVersion)) >= 0;
+    return {
+      installedVersion,
+      requirement: `>=${minVersion}`,
+      versioned: true,
+      satisfied,
+    };
+  }
+  const requirements = [];
+  for (const spec of Array.isArray(component?.packages) ? component.packages : []) {
+    const version = splitPackageSpec(spec).version;
+    if (version && /[0-9]/.test(version)) requirements.push(version);
+  }
+  if (!requirements.length) {
+    return { installedVersion, requirement: null, versioned: false, satisfied: false };
+  }
+  if (!installedVersion) {
+    return {
+      installedVersion: null,
+      requirement: requirements.join(", "),
+      versioned: true,
+      satisfied: false,
+    };
+  }
+  return {
+    installedVersion,
+    requirement: requirements.join(", "),
+    versioned: true,
+    satisfied: requirements.every((range) => satisfiesVersion(installedVersion, range)),
+  };
+}
+
+/** Whether a component should be (re)installed for the Host's current version. */
+export function harnessSetupComponentNeedsUpdate(
+  component,
+  hostHarness,
+  { refreshUnversioned = false } = {},
+) {
+  const status = harnessSetupComponentStatus(component, hostHarness);
+  if (!status.versioned) return refreshUnversioned;
+  return !status.satisfied;
+}
+
 /**
  * Components whose npm packages should be installed automatically for a
  * detected Harness that the Host still reports as unavailable. Manual-only
  * components (commands/docs) and optional components are left to the user.
  */
-export function planHarnessAutoInstall(context, hostHarnesses, pluginId) {
+export function planHarnessAutoInstall(
+  context,
+  hostHarnesses,
+  pluginId,
+  { refreshUnversioned = false } = {},
+) {
   if (!context?.plugin || context.plugin.status !== "active") return [];
   const own = (Array.isArray(hostHarnesses) ? hostHarnesses : []).filter(
     (harness) => harness && harness.pluginId === (pluginId || context.plugin.id),
@@ -173,10 +252,16 @@ export function planHarnessAutoInstall(context, hostHarnesses, pluginId) {
         ) &&
         !hostHarness.version,
     );
-    if (hostHarness.available && !missingSetupCli) continue;
+    const missing = !hostHarness.available || missingSetupCli;
     for (const component of harness.setup?.install || []) {
       if (!component || component.required === false) continue;
       if (!Array.isArray(component.packages) || component.packages.length === 0) continue;
+      if (
+        !missing &&
+        !harnessSetupComponentNeedsUpdate(component, hostHarness, { refreshUnversioned })
+      ) {
+        continue;
+      }
       plan.push({
         harnessId: harness.id,
         componentId: component.id,

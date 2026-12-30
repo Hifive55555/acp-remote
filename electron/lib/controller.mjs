@@ -6089,8 +6089,102 @@ export class Controller extends EventEmitter {
     const result = await this.pluginManager.updateMarketPlugin(pluginId, options);
     if (result.cancelled) return result;
     await this.syncPluginHarnesses();
+    if (result.ok && result.updated) {
+      result.harnessUpdates = await this.autoUpdatePluginHarnesses(pluginId);
+    }
     this.emitState();
     return result;
+  }
+
+  /**
+   * After a market plugin update, compare each contributed Harness's reported
+   * version with the updated setup requirements and refresh outdated/missing
+   * ACP adapters through harness.install on connected Hosts that support it.
+   * Unversioned package specs are refreshed because the plugin update itself
+   * may depend on a newer adapter build.
+   */
+  async autoUpdatePluginHarnesses(pluginId) {
+    const context = this.pluginManager.harnessSettingsContext(pluginId);
+    if (!context || context.plugin.status !== "active") return [];
+    const updates = [];
+    for (const [profileId, rt] of this.connections) {
+      if (!rt || rt.status !== "online" || !rt.agent) continue;
+      if (rt.info?.capabilities?.harnessInstall !== true) continue;
+      const plan = planHarnessAutoInstall(
+        context,
+        rt.info?.harnesses || [],
+        pluginId,
+        { refreshUnversioned: true },
+      );
+      for (const item of plan) {
+        const override = this.harnessSettingsEntry(profileId, pluginId, item.harnessId);
+        if (override?.command) continue;
+        const key = autoInstallAttemptKey({
+          pluginId,
+          pluginVersion: context.plugin.version,
+          harnessId: item.harnessId,
+          componentId: item.componentId,
+          packages: item.packages,
+        });
+        try {
+          const installed = await rt.agent.request(
+            "harness.install",
+            { pluginId, harnessId: item.harnessId, packages: item.packages },
+            660000,
+          );
+          this.state.harnessAutoInstall[key] = nowIso();
+          this.save();
+          if (!installed || installed.ok !== true) {
+            const error = installed?.error || t("Installation failed");
+            this.pluginManager.emitLog(
+              pluginId,
+              "warn",
+              t("Automatic Harness dependency installation failed: {label}", {
+                label: `${item.label} (${error})`,
+              }),
+            );
+            updates.push({
+              profileId,
+              pluginId,
+              harnessId: item.harnessId,
+              componentId: item.componentId,
+              ok: false,
+              error,
+            });
+            continue;
+          }
+          updates.push({
+            profileId,
+            pluginId,
+            harnessId: item.harnessId,
+            componentId: item.componentId,
+            ok: true,
+          });
+          await this.refreshHarnesses(profileId);
+        } catch (error) {
+          this.state.harnessAutoInstall[key] = nowIso();
+          this.save();
+          const message = errorMessage(error);
+          this.pluginManager.emitLog(
+            pluginId,
+            "warn",
+            t("Automatic Harness dependency installation failed: {label}", {
+              label: `${item.label} (${message})`,
+            }),
+          );
+          updates.push({
+            profileId,
+            pluginId,
+            harnessId: item.harnessId,
+            componentId: item.componentId,
+            ok: false,
+            error: message,
+          });
+        }
+      }
+    }
+    if (updates.length) this.emitState();
+    return updates;
   }
 
   /**

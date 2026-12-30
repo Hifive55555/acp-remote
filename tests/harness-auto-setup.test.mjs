@@ -23,7 +23,10 @@ import { gzipSync } from "node:zlib";
 import { Controller } from "../electron/lib/controller.mjs";
 import {
   autoInstallAttemptKey,
+  extractHarnessVersion,
   findLocalCommands,
+  harnessSetupComponentNeedsUpdate,
+  harnessSetupComponentStatus,
   planHarnessAutoInstall,
   selectDetectedMarketPlugins,
 } from "../electron/lib/harness-auto-setup.mjs";
@@ -150,7 +153,7 @@ function writeExecutable(file, source) {
   return file;
 }
 
-function writeFakeNpm(binDir, logPath) {
+function writeFakeNpm(binDir, logPath, installedVersion = "codex-acp 1.2.3") {
   return writeExecutable(
     join(binDir, "npm"),
     [
@@ -169,7 +172,7 @@ function writeFakeNpm(binDir, logPath) {
       "  const at = spec.startsWith('@') ? spec.indexOf('@', 1) : spec.indexOf('@');",
       "  const name = at === -1 ? spec : spec.slice(0, at);",
       "  const command = name.split('/').pop();",
-      "  const version = command + ' 1.2.3';",
+      `  const version = ${JSON.stringify(installedVersion)};`,
       `  fs.writeFileSync(path.join(bin, command), ["#!${process.execPath}", 'if (process.argv.includes("--version")) { console.log(' + JSON.stringify(version) + '); process.exit(0); }', 'process.exit(0);', ''].join("\\n"), { mode: 0o755 });`,
       "}",
       'fs.writeFileSync(path.join(prefix, "installed.json"), JSON.stringify(args, null, 2));',
@@ -213,6 +216,11 @@ export default function activate(ctx) {
   });
 }
 `;
+
+const CODEX_PLUGIN_SOURCE_MIN_VERSION = CODEX_PLUGIN_SOURCE.replace(
+  "          required: true,",
+  '          required: true,\n          minVersion: "2.17.0",',
+);
 
 test("Harness auto-setup helpers: scan commands, select plugins, plan ACP installs", async () => {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-auto-helper-"));
@@ -314,6 +322,106 @@ test("Harness auto-setup helpers: scan commands, select plugins, plan ACP instal
     ]),
     [],
   );
+  assert.equal(extractHarnessVersion("codex-acp 2.17.0"), "2.17.0");
+  assert.equal(extractHarnessVersion("0.16.0"), "0.16.0");
+  assert.equal(extractHarnessVersion("not a version"), null);
+  const minVersionComponent = {
+    id: "codex-acp",
+    label: "Codex ACP adapter",
+    required: true,
+    minVersion: "2.17.0",
+    packages: ["@agentclientprotocol/codex-acp"],
+  };
+  assert.deepEqual(
+    harnessSetupComponentStatus(minVersionComponent, { version: "codex-acp 0.16.0" }),
+    { installedVersion: "0.16.0", requirement: ">=2.17.0", versioned: true, satisfied: false },
+  );
+  assert.equal(
+    harnessSetupComponentNeedsUpdate(minVersionComponent, { version: "codex-acp 0.16.0" }),
+    true,
+  );
+  assert.equal(
+    harnessSetupComponentNeedsUpdate(minVersionComponent, { version: "codex-acp 2.17.0" }),
+    false,
+  );
+  const pinnedComponent = {
+    id: "pinned",
+    label: "Pinned",
+    required: true,
+    packages: ["@agentclientprotocol/codex-acp@2.17.0"],
+  };
+  assert.equal(
+    harnessSetupComponentNeedsUpdate(pinnedComponent, { version: "2.16.9" }),
+    true,
+  );
+  assert.equal(
+    harnessSetupComponentNeedsUpdate(pinnedComponent, { version: "2.17.0" }),
+    false,
+  );
+  const unpinnedComponent = {
+    id: "unpinned",
+    label: "Unpinned",
+    required: true,
+    packages: ["@agentclientprotocol/codex-acp"],
+  };
+  assert.equal(
+    harnessSetupComponentNeedsUpdate(unpinnedComponent, { version: "0.16.0" }),
+    false,
+  );
+  assert.equal(
+    harnessSetupComponentNeedsUpdate(
+      unpinnedComponent,
+      { version: "0.16.0" },
+      { refreshUnversioned: true },
+    ),
+    true,
+  );
+  assert.deepEqual(
+    planHarnessAutoInstall(
+      context,
+      [{ id: "codex", pluginId: CODEX_PLUGIN_ID, available: true, version: "codex-acp 0.16.0" }],
+      CODEX_PLUGIN_ID,
+      { refreshUnversioned: true },
+    ),
+    [
+      {
+        harnessId: "codex",
+        componentId: "codex-acp",
+        label: "Codex ACP adapter",
+        packages: ["@agentclientprotocol/codex-acp"],
+      },
+    ],
+  );
+  const minVersionContext = {
+    plugin: { id: CODEX_PLUGIN_ID, version: "0.3.0", status: "active" },
+    harnesses: [
+      {
+        id: "codex",
+        setup: {
+          install: [minVersionComponent],
+        },
+      },
+    ],
+  };
+  assert.deepEqual(
+    planHarnessAutoInstall(minVersionContext, [
+      { id: "codex", pluginId: CODEX_PLUGIN_ID, available: true, version: "codex-acp 0.16.0" },
+    ]),
+    [
+      {
+        harnessId: "codex",
+        componentId: "codex-acp",
+        label: "Codex ACP adapter",
+        packages: ["@agentclientprotocol/codex-acp"],
+      },
+    ],
+  );
+  assert.deepEqual(
+    planHarnessAutoInstall(minVersionContext, [
+      { id: "codex", pluginId: CODEX_PLUGIN_ID, available: true, version: "codex-acp 2.17.0" },
+    ]),
+    [],
+  );
   assert.equal(
     autoInstallAttemptKey({
       pluginId: CODEX_PLUGIN_ID,
@@ -403,4 +511,98 @@ test("Harness auto-setup: detects a local CLI, installs its plugin and ACP adapt
   assert.deepEqual(second.installedPlugins, []);
   assert.deepEqual(second.installedPackages, []);
   assert.equal(readFileSync(npmLog, "utf8").trim().split("\n").length, 1);
+});
+
+test("Harness auto-update: upgrading a plugin refreshes an outdated ACP adapter", {
+  skip: process.platform === "win32",
+  timeout: 180000,
+}, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-auto-update-home-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const npmLog = join(home, "npm.log");
+  writeExecutable(
+    join(binDir, "codex-acp"),
+    `#!${process.execPath}\nif (process.argv.includes("--version")) { console.log("codex-acp 0.16.0"); process.exit(0); }\nprocess.exit(0);\n`,
+  );
+  writeFakeNpm(binDir, npmLog, "codex-acp 2.17.0");
+  isolateEnv(t, { home, path: binDir });
+
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-auto-update-market-"));
+  writeMarketIndex(marketDir, [
+    writeMarketPackage(
+      marketDir,
+      { ...CODEX_MANIFEST, version: "0.2.0" },
+      CODEX_PLUGIN_SOURCE_MIN_VERSION,
+    ),
+  ]);
+  const marketUrl = await startMarketServer(marketDir, t);
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-auto-update-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.pluginManager.fetchImpl = (url, options) =>
+    fetch(new URL(new URL(url).pathname, marketUrl), options);
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const profileId = controller.getSnapshot().activeProfileId;
+  const installed = await controller.installPluginFromMarket(CODEX_PLUGIN_ID, {
+    confirm: () => true,
+  });
+  assert.equal(installed.ok, true, installed.error);
+  let hostHarness = controller
+    .connectionFor(profileId)
+    .info.harnesses.find((harness) => harness.id === "codex");
+  assert.equal(hostHarness.version, "codex-acp 0.16.0");
+  assert.equal(existsSync(npmLog), false, "installing the plugin does not auto-install adapters");
+
+  writeMarketIndex(marketDir, [
+    writeMarketPackage(
+      marketDir,
+      { ...CODEX_MANIFEST, version: "0.3.0" },
+      CODEX_PLUGIN_SOURCE_MIN_VERSION,
+    ),
+  ]);
+  const updated = await controller.updatePluginFromMarket(CODEX_PLUGIN_ID, {
+    confirm: () => true,
+  });
+  assert.equal(updated.ok, true, updated.error);
+  assert.equal(updated.updated, true);
+  assert.equal(updated.harnessUpdates.length, 1);
+  assert.equal(updated.harnessUpdates[0].ok, true);
+  const managedDir = join(home, ".acp-remote", "harness-tools", CODEX_PLUGIN_ID, "codex");
+  const managedCommand = join(managedDir, "node_modules", ".bin", "codex-acp");
+  hostHarness = controller
+    .connectionFor(profileId)
+    .info.harnesses.find((harness) => harness.id === "codex");
+  assert.equal(hostHarness.command, managedCommand);
+  assert.equal(hostHarness.version, "codex-acp 2.17.0");
+  assert.equal(readFileSync(npmLog, "utf8").trim().split("\n").length, 1);
+
+  writeMarketIndex(marketDir, [
+    writeMarketPackage(
+      marketDir,
+      { ...CODEX_MANIFEST, version: "0.4.0" },
+      CODEX_PLUGIN_SOURCE_MIN_VERSION,
+    ),
+  ]);
+  const upToDateAdapter = await controller.updatePluginFromMarket(CODEX_PLUGIN_ID, {
+    confirm: () => true,
+  });
+  assert.equal(upToDateAdapter.ok, true, upToDateAdapter.error);
+  assert.equal(upToDateAdapter.updated, true);
+  assert.deepEqual(upToDateAdapter.harnessUpdates, []);
+  assert.equal(
+    readFileSync(npmLog, "utf8").trim().split("\n").length,
+    1,
+    "a plugin update does not reinstall an adapter that satisfies the configured version",
+  );
 });

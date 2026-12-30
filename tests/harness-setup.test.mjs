@@ -253,6 +253,19 @@ test("setup metadata: normalized, stripped from Host contributions, and exposes 
     true,
     "semver range specs accepted by the Host are accepted by plugin metadata too",
   );
+  assert.equal(
+    normalizeHarnessSetup({ install: [{ id: "x", label: "X", minVersion: 2 }] }).ok,
+    false,
+  );
+  assert.equal(
+    normalizeHarnessSetup({ install: [{ id: "x", label: "X", minVersion: "latest" }] }).ok,
+    false,
+  );
+  const minVersionSetup = normalizeHarnessSetup({
+    install: [{ id: "x", label: "X", minVersion: "v2.17.0", packages: ["pkg"] }],
+  });
+  assert.equal(minVersionSetup.ok, true);
+  assert.equal(minVersionSetup.value.install[0].minVersion, "2.17.0");
 });
 
 test("Harness settings: offline guidance, save/load/reset of per-Host launch overrides", async (t) => {
