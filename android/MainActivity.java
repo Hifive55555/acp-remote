@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private WebView view;
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int SPEECH_PERMISSION_REQUEST = 1002;
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 1003;
     private ValueCallback<Uri[]> filePathCallback;
     private SpeechRecognizer speechRecognizer;
     private int speechGeneration;
@@ -46,6 +47,9 @@ public final class MainActivity extends Activity {
     private boolean speechPermissionPending;
     private boolean speechUsingOnDevice;
     private boolean speechRetriedSystem;
+    private String pendingNotificationTitle;
+    private String pendingNotificationMessage;
+    private int pendingNotificationCount;
     private void applyBarColor(int color) {
         if (isDestroyed()) return;
         root.setBackgroundColor(color);
@@ -119,27 +123,19 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void notify(String title, String message, int count) {
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing()) return;
-                Toast.makeText(MainActivity.this, message == null ? "" : message, Toast.LENGTH_LONG).show();
+                String cleanTitle = title == null || title.isEmpty() ? "ACP Remote" : title;
+                String cleanMessage = message == null ? "" : message;
+                Toast.makeText(MainActivity.this, cleanMessage, Toast.LENGTH_LONG).show();
                 if (Build.VERSION.SDK_INT >= 33
                         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) return;
-                NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                if (manager == null) return;
-                if (Build.VERSION.SDK_INT >= 26) {
-                    NotificationChannel channel = new NotificationChannel(
-                            NOTIFICATION_CHANNEL, "会话状态", NotificationManager.IMPORTANCE_DEFAULT);
-                    manager.createNotificationChannel(channel);
+                        != PackageManager.PERMISSION_GRANTED) {
+                    pendingNotificationTitle = cleanTitle;
+                    pendingNotificationMessage = cleanMessage;
+                    pendingNotificationCount = count;
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST);
+                    return;
                 }
-                Notification.Builder builder = Build.VERSION.SDK_INT >= 26
-                        ? new Notification.Builder(MainActivity.this, NOTIFICATION_CHANNEL)
-                        : new Notification.Builder(MainActivity.this);
-                builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                        .setContentTitle(title == null || title.isEmpty() ? "ACP Remote" : title)
-                        .setContentText(message == null ? "" : message)
-                        .setAutoCancel(true)
-                        .setNumber(Math.max(0, count))
-                        .setShowWhen(true);
-                manager.notify(1001, builder.build());
+                postNotification(cleanTitle, cleanMessage, count);
             });
         }
 
@@ -149,6 +145,26 @@ public final class MainActivity extends Activity {
                 if (manager != null) manager.cancel(1001);
             });
         }
+    }
+
+    private void postNotification(String title, String message, int count) {
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel = new NotificationChannel(
+                    WebActions.NOTIFICATION_CHANNEL, "会话状态", NotificationManager.IMPORTANCE_DEFAULT);
+            manager.createNotificationChannel(channel);
+        }
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(MainActivity.this, WebActions.NOTIFICATION_CHANNEL)
+                : new Notification.Builder(MainActivity.this);
+        builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setAutoCancel(true)
+                .setNumber(Math.max(0, count))
+                .setShowWhen(true);
+        manager.notify(1001, builder.build());
     }
 
     private final class SpeechBridge {
@@ -626,6 +642,16 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    && pendingNotificationMessage != null) {
+                postNotification(pendingNotificationTitle, pendingNotificationMessage, pendingNotificationCount);
+            }
+            pendingNotificationTitle = null;
+            pendingNotificationMessage = null;
+            pendingNotificationCount = 0;
+            return;
+        }
         if (requestCode != SPEECH_PERMISSION_REQUEST) return;
         boolean pending = speechPermissionPending;
         speechPermissionPending = false;
