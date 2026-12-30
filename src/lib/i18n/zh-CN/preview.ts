@@ -66,6 +66,8 @@ const messages: Record<string, string> = {
   "Open image: {name}": "查看图片 {name}",
   "Image preview": "图片预览",
   "Close image preview": "关闭图片预览",
+  "Previous image": "上一张图片",
+  "Next image": "下一张图片",
 };
 
 export default messages;

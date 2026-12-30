@@ -37,6 +37,7 @@ import { QuestionCard } from "./QuestionCard";
 import { SessionTodoList } from "./SessionTodoList";
 import { Spinner } from "./ui";
 import { UserMessageAttachments } from "./UserMessageAttachments";
+import { ImageGalleryProvider } from "./ConversationImage";
 import {
   messageAttachmentsEqual,
   messageTextWithoutAttachmentLines,
@@ -623,7 +624,7 @@ export function ConversationView({
   };
 
   return (
-    <>
+    <ImageGalleryProvider>
       <header className="main-header">
         <div className="header-left">
           <div style={{ minWidth: 0 }}>
@@ -938,6 +939,6 @@ export function ConversationView({
           partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
         />
       </div>
-    </>
+    </ImageGalleryProvider>
   );
 }

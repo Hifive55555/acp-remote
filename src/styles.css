@@ -6007,10 +6007,38 @@ body.preview-tree-resizing {
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
 }
+.reply-image-panel-count {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
 .reply-image-panel-body {
   flex: 1;
   min-height: 0;
   display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reply-image-nav {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 52px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+  color: var(--foreground);
+  cursor: pointer;
+}
+.reply-image-nav:hover:not(:disabled),
+.reply-image-nav:focus-visible:not(:disabled) {
+  background: var(--accent);
+}
+.reply-image-nav:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 /* Link affordance ----------------------------------------------------------- */
