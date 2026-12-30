@@ -309,6 +309,10 @@ export default {
     '插件 {id} 的分类无效，已归入 "other"',
   "Plugin {id} has invalid tags that were ignored or truncated":
     "插件 {id} 的标签无效，已忽略或截断部分标签",
+  "Plugin {id} has invalid platforms and was treated as desktop-only":
+    "插件 {id} 的 platforms 无效，已按仅桌面端处理",
+  "Plugin {id} has invalid platforms that were ignored or truncated":
+    "插件 {id} 的 platforms 无效，已忽略或截断部分值",
   "Network requests are not supported in this environment": "当前环境不支持网络请求",
   "Invalid plugin market URL: {url}": "插件市场地址无效：{url}",
   "Unable to connect to plugin market: {error}": "无法连接插件市场：{error}",

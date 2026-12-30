@@ -30,6 +30,8 @@ const PLUGIN_CATEGORIES = new Set([
   "productivity",
   "other",
 ]);
+export const PLUGIN_PLATFORMS = Object.freeze(["desktop", "android"]);
+const PLUGIN_PLATFORM_SET = new Set(PLUGIN_PLATFORMS);
 const MAX_TAGS = 6;
 const MAX_TAG_LENGTH = 24;
 
@@ -94,6 +96,42 @@ export function normalizePluginTags(value, id) {
     tags,
     warning: changed
       ? t("Plugin {id} has invalid tags that were ignored or truncated", { id })
+      : null,
+  };
+}
+
+export function normalizePluginPlatforms(value, id) {
+  if (value === undefined) return { platforms: [], warning: null };
+  if (!Array.isArray(value)) {
+    return {
+      platforms: [],
+      warning: t("Plugin {id} has invalid platforms and was treated as desktop-only", { id }),
+    };
+  }
+  const platforms = [];
+  const seen = new Set();
+  let changed = false;
+  for (const item of value) {
+    if (typeof item !== "string") {
+      changed = true;
+      continue;
+    }
+    const platform = item.trim().toLowerCase();
+    if (!PLUGIN_PLATFORM_SET.has(platform)) {
+      changed = true;
+      continue;
+    }
+    if (seen.has(platform)) {
+      changed = true;
+      continue;
+    }
+    seen.add(platform);
+    platforms.push(platform);
+  }
+  return {
+    platforms,
+    warning: changed
+      ? t("Plugin {id} has invalid platforms that were ignored or truncated", { id })
       : null,
   };
 }
@@ -169,9 +207,11 @@ function normalizeEntry(item, indexUrl) {
   const size = Number(item.download?.size ?? item.size);
   const category = normalizePluginCategory(item.category, id);
   const tags = normalizePluginTags(item.tags, id);
+  const platforms = normalizePluginPlatforms(item.platforms, id);
   const warnings = [];
   if (category.warning) warnings.push(category.warning);
   if (tags.warning) warnings.push(tags.warning);
+  if (platforms.warning) warnings.push(platforms.warning);
   const entry = {
     id,
     name: cleanString(item.name, 160) || id,
@@ -179,7 +219,7 @@ function normalizeEntry(item, indexUrl) {
     description: cleanString(item.description, 2000),
     usage: cleanString(item.usage, 2000),
     apiVersion,
-    ...(Array.isArray(item.platforms) ? { platforms: item.platforms } : {}),
+    ...(platforms.platforms.length ? { platforms: platforms.platforms } : {}),
     main: cleanString(item.main, 300) || "index.mjs",
     engines,
     permissions,

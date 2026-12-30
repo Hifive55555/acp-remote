@@ -567,6 +567,8 @@ export type PluginInfo = {
   category?: PluginCategory;
   /** Discovery tags declared by the plugin manifest. */
   tags?: string[];
+  /** Platforms declared by the plugin manifest ("desktop", "android"). */
+  platforms?: string[];
   enabled: boolean;
   panels: PluginPanelMeta[];
   sidebar?: PluginSidebarMeta[];
@@ -719,6 +721,8 @@ export type PluginMarketEntry = {
   category?: PluginCategory;
   /** Free-form discovery tags; older or partial catalogs may omit them. */
   tags?: string[];
+  /** Platforms the plugin supports; absent means desktop only. */
+  platforms?: string[];
   apiVersion: number;
   permissions: string[];
   publisher: { id?: string | null; name?: string | null; url?: string | null } | null;
