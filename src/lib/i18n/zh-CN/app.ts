@@ -97,6 +97,9 @@ const messages: Record<string, string> = {
     "从系统已安装的字体中搜索选择，也可使用预设项；代码和日志仍使用等宽字体。",
   "Font size": "字号",
   "Interface font size": "界面字号",
+  "Harness marker in conversation list": "会话列表中的 Harness 标识",
+  "Color bars": "色条",
+  "Official icons": "官方图标",
   "{size} px (Default)": "{size} px（默认）",
   "Scales interface text proportionally; window layout widths stay the same.":
     "按比例调整界面文字大小，窗口布局宽度保持不变。",

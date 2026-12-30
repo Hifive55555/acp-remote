@@ -44,10 +44,12 @@ import { configureDraftPersistence, hydrateDrafts, removeDraft } from "./lib/dra
 import {
   FONT_FAMILY_STORAGE_KEY,
   FONT_SIZE_STORAGE_KEY,
+  HARNESS_MARKER_STORAGE_KEY,
   fontFamilyStack,
   fontSizeScale,
   normalizeFontFamily,
   normalizeFontSize,
+  normalizeHarnessMarker,
 } from "./lib/appearance";
 import {
   COLOR_THEME_STORAGE_KEY,
@@ -238,6 +240,9 @@ function AppContent({
   );
   const [fontSize, setFontSize] = useState(() =>
     normalizeFontSize(readPreference(FONT_SIZE_STORAGE_KEY) ?? (android ? 14 : null)),
+  );
+  const [harnessMarker, setHarnessMarker] = useState(() =>
+    normalizeHarnessMarker(readPreference(HARNESS_MARKER_STORAGE_KEY)),
   );
   const [selectedId, setSelectedId] = useState<string | null>(() => readPreference("acp-remote-selected"));
   const shortcutPlatform = api.platform || "linux";
@@ -533,6 +538,10 @@ function AppContent({
     savePreference(FONT_FAMILY_STORAGE_KEY, fontFamily);
     savePreference(FONT_SIZE_STORAGE_KEY, String(fontSize));
   }, [fontFamily, fontSize]);
+
+  useEffect(() => {
+    savePreference(HARNESS_MARKER_STORAGE_KEY, harnessMarker);
+  }, [harnessMarker]);
 
   useEffect(() => {
     saveShortcutOverrides(shortcutOverrides);
@@ -1418,6 +1427,7 @@ function AppContent({
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
         theme={theme}
+        harnessMarker={harnessMarker}
         onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
         busy={busy}
         api={api}
@@ -1564,6 +1574,8 @@ function AppContent({
             onSetFontFamily={setFontFamily}
             fontSize={fontSize}
             onSetFontSize={setFontSize}
+            harnessMarker={harnessMarker}
+            onSetHarnessMarker={setHarnessMarker}
             shortcutPlatform={shortcutPlatform}
             shortcuts={shortcuts}
             onSetShortcut={setShortcutBinding}

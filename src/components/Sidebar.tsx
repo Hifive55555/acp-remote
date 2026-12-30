@@ -38,12 +38,13 @@ import {
   filterConversationsByQuery,
   groupConversationsByWorkspace,
   groupSharedConversations,
-  harnessTone,
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
-import { sessionInfo } from "../lib/session-info";
+import { sidebarConversationTime } from "../lib/session-info";
+import type { HarnessMarkerStyle } from "../lib/appearance";
+import { HarnessMarker } from "./HarnessMarker";
 import {
   loadSessionWatermarks,
   loadWorkspaceCollapsed,
@@ -305,10 +306,8 @@ type ConversationRowProps = {
   shared: boolean;
   harnessName: string;
   harnessKind: string;
-  /** Compact metadata line (messages, context usage, last activity). */
-  infoText: string;
-  /** Full metadata shown when hovering the info line. */
-  infoDetail: string;
+  harnessMarker: HarnessMarkerStyle;
+  time: ReturnType<typeof sidebarConversationTime>;
   actions: SidebarActions;
 };
 
@@ -324,26 +323,20 @@ const ConversationRow = memo(
     shared,
     harnessName,
     harnessKind,
-    infoText,
-    infoDetail,
+    harnessMarker,
+    time,
     actions,
   }: ConversationRowProps) {
     useLocale();
     return (
-      <div className={`chat-item ${active ? "active" : ""}`}>
+      <div className={`chat-item ${active ? "active" : ""} ${menu ? "menu-open" : ""}`}>
         <button
           type="button"
           className="chat-item-main"
           aria-current={active ? "true" : undefined}
           onClick={() => actions.select(id)}
         >
-          <span
-            className={`chat-harness-bar ${harnessTone(harnessKind)}`}
-            role="img"
-            aria-label={harnessName}
-            data-tooltip={harnessName}
-          />
-          <span className="chat-item-text">
+          <HarnessMarker kind={harnessKind} name={harnessName} style={harnessMarker} />
             <span className="chat-item-title">
               {status !== "idle" ? (
                 <span
@@ -364,13 +357,14 @@ const ConversationRow = memo(
                 {title}
               </span>
             </span>
-            {infoText ? (
-              <span className="chat-item-meta" data-tooltip={infoDetail || undefined}>
-                {infoText}
-              </span>
-            ) : null}
-          </span>
         </button>
+        <div className="chat-item-end">
+          {time.relative && (
+            <time className="chat-item-time" dateTime={time.dateTime} data-tooltip={time.detail}>
+              {time.relative}
+            </time>
+          )}
+          <div className="chat-item-actions">
         <button
           type="button"
           className={`chat-action chat-pin ${pinned ? "pinned" : ""}`}
@@ -401,6 +395,8 @@ const ConversationRow = memo(
             <MoreHorizontal size={14} />
           </button>
         )}
+          </div>
+        </div>
         {menu ? (
           <ContextMenu
             x={menu.x}
@@ -448,8 +444,9 @@ const ConversationRow = memo(
     previous.shared === next.shared &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
-    previous.infoText === next.infoText &&
-    previous.infoDetail === next.infoDetail &&
+    previous.harnessMarker === next.harnessMarker &&
+    previous.time.relative === next.time.relative &&
+    previous.time.dateTime === next.time.dateTime &&
     previous.actions === next.actions,
 );
 
@@ -466,6 +463,7 @@ export function Sidebar({
   onDisconnect,
   onRefresh,
   theme,
+  harnessMarker,
   onToggleTheme,
   busy,
   api,
@@ -493,6 +491,7 @@ export function Sidebar({
   onDisconnect: (profileId: string) => void;
   onRefresh: (profileId: string) => void;
   theme: "light" | "dark";
+  harnessMarker: HarnessMarkerStyle;
   onToggleTheme: () => void;
   busy: boolean;
   api: AcpRemoteBridge;
@@ -1108,7 +1107,6 @@ export function Sidebar({
                   {isCollapsed
                     ? null
                     : visibleConversations.map((conv) => {
-                        const info = sessionInfo(conv, now);
                         return (
                           <ConversationRow
                             key={conv.id}
@@ -1122,8 +1120,8 @@ export function Sidebar({
                             shared={shared}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
-                            infoText={info.summary}
-                            infoDetail={info.detail}
+                            harnessMarker={harnessMarker}
+                            time={sidebarConversationTime(conv, now)}
                             actions={actions}
                           />
                         );

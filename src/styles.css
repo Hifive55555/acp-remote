@@ -819,7 +819,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 0 5px 8px;
+  padding: 5px 0 5px 17px;
   border: none;
   border-radius: 9px;
   background: transparent;
@@ -858,12 +858,19 @@ textarea {
   border-radius: 999px;
   flex: none;
 }
-.chat-item-text {
-  flex: 1;
-  min-width: 0;
+.chat-harness-icon {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.chat-harness-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 .harness-bar {
   width: 3px;
@@ -875,7 +882,8 @@ textarea {
   flex: 1;
   min-width: 0;
   font-size: calc(13px * var(--ui-font-scale, 1));
-  font-weight: 550;
+  font-weight: 500;
+  color: color-mix(in oklab, var(--foreground) 76%, var(--muted-foreground));
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -890,8 +898,21 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-item-meta {
+.chat-item-end {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  justify-items: end;
+  flex: 0 0 auto;
+  max-width: 46%;
+}
+.chat-item-time,
+.chat-item-actions {
+  grid-area: 1 / 1;
+}
+.chat-item-time {
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -925,7 +946,6 @@ textarea {
 }
 
 .chat-action {
-  opacity: 0;
   width: 24px;
   height: 24px;
   border: none;
@@ -935,15 +955,44 @@ textarea {
   display: grid;
   place-items: center;
   flex: none;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
 }
-.chat-item:hover .chat-action,
-.chat-item:focus-within .chat-action {
+.chat-item-actions {
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+}
+.chat-item:focus-within .chat-item-actions,
+.chat-item.menu-open .chat-item-actions {
   opacity: 1;
+  pointer-events: auto;
+}
+.chat-item:focus-within .chat-item-time,
+.chat-item.menu-open .chat-item-time {
+  visibility: hidden;
+}
+@media (hover: hover) {
+  .chat-item:hover .chat-item-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .chat-item:hover .chat-item-time {
+    visibility: hidden;
+  }
 }
 @media (hover: none) {
-  .chat-action {
-    opacity: 0.65;
+  .chat-item-end {
+    display: flex;
+    gap: 3px;
+    max-width: 55%;
+  }
+  .chat-item-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .chat-item-actions .chat-action {
+    width: 32px;
+    height: 36px;
   }
 }
 .chat-pin:hover,
@@ -953,7 +1002,6 @@ textarea {
   color: var(--foreground);
 }
 .chat-pin.pinned {
-  opacity: 1;
   color: var(--foreground);
 }
 
@@ -1052,7 +1100,7 @@ textarea {
   background: transparent;
   border-radius: 7px;
   color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-size: calc(14px * var(--ui-font-scale, 1));
   font-weight: 600;
   text-align: left;
   width: 100%;
@@ -1086,7 +1134,7 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 650;
   min-width: 0;
 }
 .ws-group-meta {

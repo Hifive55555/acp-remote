@@ -14,7 +14,7 @@ import {
 import { Modal } from "./ui";
 import { Dropdown } from "./Dropdown";
 import { FontPicker } from "./FontPicker";
-import { FONT_SIZE_OPTIONS } from "../lib/appearance";
+import { FONT_SIZE_OPTIONS, normalizeHarnessMarker, type HarnessMarkerStyle } from "../lib/appearance";
 import { PeerSettingsPage } from "./PeerSettingsPage";
 import { NetworkSettingsPage } from "./NetworkSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
@@ -57,6 +57,8 @@ export function AppSettingsModal({
   onSetFontFamily,
   fontSize,
   onSetFontSize,
+  harnessMarker,
+  onSetHarnessMarker,
   shortcutPlatform,
   shortcuts,
   onSetShortcut,
@@ -82,6 +84,8 @@ export function AppSettingsModal({
   onSetFontFamily: (fontFamily: string) => void;
   fontSize: number;
   onSetFontSize: (fontSize: number) => void;
+  harnessMarker: HarnessMarkerStyle;
+  onSetHarnessMarker: (harnessMarker: HarnessMarkerStyle) => void;
   shortcutPlatform: string;
   shortcuts: ResolvedShortcuts;
   onSetShortcut: (actionId: string, binding: string | null) => void;
@@ -311,6 +315,19 @@ export function AppSettingsModal({
                   <div className="field-hint">
                     {t("Scales interface text proportionally; window layout widths stay the same.")}
                   </div>
+                </div>
+                <div className="field">
+                  <div className="field-label">{t("Harness marker in conversation list")}</div>
+                  <Dropdown
+                    className="select"
+                    value={harnessMarker}
+                    onChange={(value) => onSetHarnessMarker(normalizeHarnessMarker(value))}
+                    ariaLabel={t("Harness marker in conversation list")}
+                    options={[
+                      { value: "color", label: t("Color bars") },
+                      { value: "icon", label: t("Official icons") },
+                    ]}
+                  />
                 </div>
               </>
             ) : null}
