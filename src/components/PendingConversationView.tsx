@@ -1,11 +1,12 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { draftStorageKey, loadDraft, saveDraft } from "../lib/drafts";
 import { t } from "../lib/i18n";
 import { shortenPath } from "../lib/format";
 import type { PendingConversation } from "../lib/new-conversation";
-import type { PromptAttachment } from "../lib/types";
+import type { ConfigOption, DraftOptionSelection, PromptAttachment } from "../lib/types";
 import { Composer } from "./Composer";
+import { ImageGalleryProvider } from "./ConversationImage";
 
 const noAction = () => {};
 const cannotContinue = async () => false;
@@ -15,15 +16,74 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
   pending: PendingConversation;
   connected: boolean;
   sending: boolean;
-  onSend: (text: string, files?: PromptAttachment[]) => Promise<boolean>;
+  onSend: (text: string, files?: PromptAttachment[], selections?: DraftOptionSelection[]) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(() => loadDraft(pending.key, "workspace"));
+  const [options, setOptions] = useState<ConfigOption[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [optionError, setOptionError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const selections = useRef<DraftOptionSelection[]>([]);
+  const configure = pending.configure;
+  useEffect(() => {
+    selections.current = [];
+    setOptions([]);
+  }, [configure]);
+
+  const request = useRef(0);
+  useEffect(() => {
+    setLoading(Boolean(configure && connected));
+    setChanging(false);
+    setOptionError("");
+    if (!configure || !connected) return;
+    const revision = ++request.current;
+    void Promise.resolve().then(() => {
+      if (revision === request.current) return configure(selections.current);
+    }).then((result) => {
+      if (!result || revision !== request.current) return;
+      if (!result.ok) throw new Error(result.error || t("Could not load Harness options"));
+      setOptions(result.configOptions ?? []);
+    }).catch((error) => {
+      if (revision === request.current) setOptionError(error instanceof Error ? error.message : t("Could not load Harness options"));
+    }).finally(() => {
+      if (revision === request.current) setLoading(false);
+    });
+    return () => { request.current += 1; };
+  }, [configure, connected, refresh]);
+
+  const setOption = useCallback(async (id: string, currentValue: string) => {
+    if (!configure || !connected || loading || changing || sending) return;
+    const revision = ++request.current;
+    setChanging(true);
+    setOptionError("");
+    try {
+      const result = await configure(selections.current, { id, currentValue });
+      if (revision !== request.current) return;
+      if (!result.ok) throw new Error(result.error || t("Failed to update setting"));
+      const updated = result.configOptions ?? [];
+      const selectedIds = new Set([...selections.current.map((option) => option.id), id]);
+      selections.current = updated.flatMap((option) =>
+        selectedIds.has(option.id) && typeof option.currentValue === "string"
+          ? [{ id: option.id, currentValue: option.currentValue }]
+          : [],
+      );
+      setOptions(updated);
+    } catch (error) {
+      if (revision === request.current) setOptionError(error instanceof Error ? error.message : t("Failed to update setting"));
+    } finally {
+      if (revision === request.current) setChanging(false);
+    }
+  }, [configure, connected, loading, changing, sending]);
+
+  const send = useCallback((text: string, files?: PromptAttachment[]) =>
+    onSend(text, files, selections.current), [onSend]);
   const changeDraft = useCallback((text: string) => {
     setDraft(text);
     saveDraft(pending.key, text, "workspace");
   }, [pending.key]);
   return (
-    <>
+    <ImageGalleryProvider>
       <div className="transcript-wrap">
         <div className="transcript">
           <div className="transcript-inner">
@@ -40,29 +100,40 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
         </div>
       </div>
       <div className="conversation-composer">
+        {(loading || changing) && (
+          <p className="composer-hint" role="status">{t(changing ? "Updating Harness options…" : "Loading Harness options…")}</p>
+        )}
+        {optionError && (
+          <div className="composer-hint" role="alert">
+            {optionError}
+            <button type="button" className="btn sm" onClick={() => setRefresh((value) => value + 1)}>
+              {t("Retry")}
+            </button>
+          </div>
+        )}
         <Composer
           api={api}
           pending
           conversation={{
             id: draftStorageKey(pending.key, "workspace"),
-            status: sending ? "starting" : "idle",
+            status: sending || changing ? "starting" : "idle",
             harnessKind: pending.harnessKind,
             harnessLabel: pending.harnessName,
             hostName: pending.hostName,
-            configOptions: [],
+            configOptions: options,
             agentInfo: null,
           }}
           connected={connected}
           disabled={sending || !connected}
           draft={draft}
           onDraftChange={changeDraft}
-          onSend={onSend}
+          onSend={send}
           canContinue={false}
           onContinue={cannotContinue}
           onCancel={noAction}
-          onSetOption={noAction}
+          onSetOption={setOption}
         />
       </div>
-    </>
+    </ImageGalleryProvider>
   );
 }

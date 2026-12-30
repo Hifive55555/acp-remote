@@ -13,6 +13,7 @@ import type {
   AppSnapshot,
   ConversationMessageEvent,
   CreateConversationOptions,
+  DraftOptionSelection,
   Message,
   MessageAttachment,
   PromptAttachment,
@@ -926,19 +927,20 @@ function AppContent({
         hostName: connection?.info?.hostname || connection?.label || "",
         harnessKind: harness?.kind || opts.harnessId,
         harnessName: harness?.name || opts.harnessId,
-        create: () => api.createConversation(opts),
+        configure: (selections, change) => api.configureNewConversation(opts, selections, change),
+        create: (initialOptions) => api.createConversation({ ...opts, initialOptions }),
       });
     },
     [api, showPendingConversation, snapshot.connection, snapshot.connections],
   );
 
-  const sendPendingPrompt = useCallback(async (text: string, attachments?: PromptAttachment[]) => {
+  const sendPendingPrompt = useCallback(async (text: string, attachments?: PromptAttachment[], selections?: DraftOptionSelection[]) => {
     const pending = pendingConversationRef.current;
     if (!pending || firstPrompts.current.has(pending.key)) return false;
     firstPrompts.current.set(pending.key, pending);
     setSendingDrafts((keys) => new Set(keys).add(pending.key));
     const result = await sendFirstPrompt(
-      pending.create,
+      () => pending.create(selections),
       (id, body, files) => api.sendPrompt(id, body, files),
       text,
       attachments,

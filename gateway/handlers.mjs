@@ -11,7 +11,9 @@ import {
   validateContinuePayload,
   validateSetPinnedPayload,
   validateCreateConversation,
+  validateConfigureNewConversationPayload,
   validateCreateSharedConversationPayload,
+  validateConfigureSharedConversationPayload,
   validateConfirmPairPayload,
   validateConversationHistoryOptions,
   validateDraftPayload,
@@ -119,6 +121,10 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
       controller.refreshHarnesses(validateOptionalId(profileId, t("server ID"))),
     ),
     "conversation:create": handle((opts) => controller.createConversation(validateCreateConversation(opts))),
+    "conversation:configureNew": handle((input) => {
+      const { options, selections, change } = validateConfigureNewConversationPayload(input);
+      return controller.configureNewConversation(options, selections, change);
+    }),
     "workspace:list": handle((payload) => {
       const { conversationId, path } = validateWorkspaceListPayload(payload);
       return controller.listWorkspaceFiles(conversationId, path);
@@ -260,6 +266,9 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
     }),
     "peer:setSettings": handle((patch) => controller.setPeerSettings(validatePeerSettingsPatch(patch))),
     "peer:contribution": handle((input) => controller.sharedContribution(input)),
+    "peer:configureConversation": handle((input) =>
+      controller.configureSharedConversation(validateConfigureSharedConversationPayload(input)),
+    ),
     "peer:createConversation": handle((input) =>
       controller.createSharedConversation(validateCreateSharedConversationPayload(input)),
     ),

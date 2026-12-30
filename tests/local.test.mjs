@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
-import { validatePromptPayload } from "../electron/lib/ipc-input.mjs";
+import { validateConfigureNewConversationPayload, validateCreateConversation, validatePromptPayload } from "../electron/lib/ipc-input.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -319,6 +319,72 @@ test("composer: setting an option lazily connects without starting a turn", { ti
   assert.equal(snapshot().configOptions.find((option) => option.id === "reasoning_effort").currentValue, "high");
   assert.equal(snapshot().status, "idle");
   assert.equal(conv.messages.length, 0, "connecting for an option change must not add a prompt");
+});
+
+test("composer: draft options load without recording a conversation and apply before the first prompt", { timeout: 120000 }, async (t) => {
+  const { controller, home, stateDir } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const agent = controller.connectionFor("localhost").agent;
+  const request = agent.request.bind(agent);
+  const calls = [];
+  const openProbes = new Set();
+  agent.request = async (method, params, ...rest) => {
+    if (method.startsWith("session.")) calls.push([method, params]);
+    const result = await request(method, params, ...rest);
+    if (method === "session.create") openProbes.add(result.sessionId);
+    if (method === "session.close") assert.ok(openProbes.delete(params.sessionId));
+    return result;
+  };
+
+  const target = { profileId: "localhost", harnessId: "mock", localWorkspace: home };
+  const values = (result) => Object.fromEntries(result.configOptions.map(({ id, currentValue }) => [id, currentValue]));
+  const model = { id: "model", currentValue: "mock-model-pro" };
+  const effort = { id: "reasoning_effort", currentValue: "high" };
+  const loaded = await controller.configureNewConversation(target);
+  assert.ok(loaded.ok, loaded.error);
+  assert.deepEqual(values(loaded), { model: "mock-model", reasoning_effort: "medium" });
+  assert.deepEqual(calls.map(([method]) => method), ["session.create", "session.close"]);
+  assert.notEqual(calls[0][1].cwd, target.localWorkspace);
+  assert.equal(calls[0][1].clientBridge, false);
+
+  const selectedModel = await controller.configureNewConversation(target, [], model);
+  assert.ok(selectedModel.ok, selectedModel.error);
+  const selectedEffort = await controller.configureNewConversation(target, [model], effort);
+  assert.ok(selectedEffort.ok, selectedEffort.error);
+  assert.deepEqual(values(selectedEffort), { model: "mock-model-pro", reasoning_effort: "high" });
+  assert.deepEqual(controller.state.conversations, []);
+  assert.equal(openProbes.size, 0, "every probe is closed before returning");
+  assert.equal(calls.some(([method]) => method === "session.prompt"), false);
+  const stored = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.deepEqual(stored.conversations, []);
+  assert.deepEqual(stored.newConversationDefaults[JSON.stringify(["localhost", "mock"])], [model, effort]);
+  assert.deepEqual(values(await controller.configureNewConversation(target)), values(selectedEffort));
+
+  // A second draft can change the defaults while this draft remains open.
+  assert.ok((await controller.configureNewConversation(target, [], { ...model, currentValue: "mock-model" })).ok);
+  assert.ok((await controller.configureNewConversation(target, [], { ...effort, currentValue: "low" })).ok);
+  calls.length = 0;
+  const created = await controller.createConversation({ ...target, initialOptions: [effort, model] });
+  assert.ok(created.ok, created.error);
+  const sent = await controller.sendPrompt(created.id, "first message");
+  assert.ok(sent.ok, sent.error);
+  await waitFor(() => controller.findConversation(created.id).status === "idle");
+  assert.deepEqual(values(controller.findConversation(created.id)), values(selectedEffort));
+  assert.deepEqual(calls.slice(-3).map(([method, params]) => [method, params.value]), [
+    ["session.setOption", "mock-model-pro"], ["session.setOption", "high"], ["session.prompt", undefined],
+  ]);
+  assert.equal(controller.state.conversations.length, 1);
+});
+
+test("composer: draft option IPC validates and bounds the selections", () => {
+  const options = { harnessId: "mock", localWorkspace: "/tmp/workspace" };
+  const change = { id: "model", currentValue: "mock-model-pro" };
+  assert.deepEqual(validateConfigureNewConversationPayload({ options, change }), { options, selections: [], change });
+  assert.deepEqual(validateCreateConversation({ ...options, initialOptions: [
+    { ...change, currentValue: "mock-model" }, change,
+  ] }), { ...options, initialOptions: [change] });
+  assert.throws(() => validateConfigureNewConversationPayload({ options, change: { id: "model", currentValue: {} } }));
+  assert.throws(() => validateCreateConversation({ ...options, initialOptions: Array(17).fill(change) }));
 });
 
 test("composer: selections persist for reconnect and become defaults for new conversations", { timeout: 120000 }, async (t) => {

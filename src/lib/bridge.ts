@@ -53,6 +53,11 @@ export type AcpRemoteBridge = {
   disconnect(profileId?: string): Promise<ActionResult>;
   refreshHarnesses(profileId?: string): Promise<ActionResult>;
   createConversation(opts: CreateConversationOptions): Promise<ActionResult>;
+  configureNewConversation(
+    options: CreateConversationOptions,
+    selections: import("./types").DraftOptionSelection[],
+    change?: import("./types").DraftOptionSelection,
+  ): Promise<import("./types").DraftOptionsResult>;
   switchConversationHost(conversationId: string, profileId: string): Promise<ActionResult>;
   connectSession(conversationId: string): Promise<ActionResult>;
   sendPrompt(conversationId: string, text: string, attachments?: PromptAttachment[]): Promise<ActionResult & { turnId?: string }>;
@@ -193,11 +198,19 @@ export type AcpRemoteBridge = {
   setPeerApprove(peerId: string, approve: "owner" | "peer"): Promise<ActionResult>;
   setPeerSettings(patch: Partial<PeerSettings>): Promise<ActionResult>;
   sharedContribution(input: PeerInput): Promise<ActionResult & { form?: PeerForm; conversationId?: string }>;
+  configureSharedConversation(input: {
+    peerId: string;
+    workspaceId: string;
+    harnessId?: string;
+    selections?: import("./types").DraftOptionSelection[];
+    change?: import("./types").DraftOptionSelection;
+  }): Promise<import("./types").DraftOptionsResult>;
   createSharedConversation(input: {
     peerId: string;
     workspaceId: string;
     harnessId?: string;
     title?: string;
+    initialOptions?: import("./types").DraftOptionSelection[];
   }): Promise<ActionResult & { conversationId?: string }>;
   onPluginPreview?(callback: (id: string) => void): () => void;
   onState(callback: (snapshot: AppSnapshot) => void): () => void;
@@ -880,6 +893,15 @@ export function createDemoBridge(): AcpRemoteBridge {
     createConversation: async () => {
       return { ok: false, error: t("Demo mode: this is a static UI preview with no real server connection") };
     },
+    configureNewConversation: async (options, selections, change) => {
+      const sample = snapshot.conversations.find((conv) => conv.harnessId === options.harnessId);
+      const selected = new Map([...selections, ...(change ? [change] : [])].map(({ id, currentValue }) => [id, currentValue]));
+      return {
+        ok: true,
+        configOptions: (sample?.configOptions ?? []).map((option) =>
+          selected.has(option.id) ? { ...option, currentValue: selected.get(option.id)! } : option),
+      };
+    },
     sendPrompt: async () => ({ ok: false, error: t("Demo mode: not connected to a real server") }),
     cancelTurn: reply,
     replyPermission: reply,
@@ -1445,6 +1467,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     installPluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
     updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
     sharedContribution: async () => ({ ok: false, error: t("Operation failed") }),
+    configureSharedConversation: async () => ({ ok: true, configOptions: [] }),
     createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),
     onState: (callback) => {
       listeners.add(callback);

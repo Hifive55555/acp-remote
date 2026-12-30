@@ -733,6 +733,25 @@ function configValueAllowed(option, value) {
   return option.choices.some((choice) => choice.value === value);
 }
 
+function modelAndReasoningDefaults(configOptions) {
+  return [modelConfigOption(configOptions), reasoningConfigOption(configOptions)]
+    .filter((option) => typeof option?.currentValue === "string" && option.currentValue)
+    .map(({ id, currentValue }) => ({ id, currentValue }));
+}
+
+async function setDraftSessionOption(agent, sessionId, configOptions, { id, currentValue }) {
+  const option = configOptions.find((entry) => entry.id === id);
+  if (option?.currentValue === currentValue) return configOptions;
+  if (!option?.choices?.some((choice) => choice.value === currentValue)) {
+    throw new Error(t("This Harness option is no longer available. Check your settings and try again."));
+  }
+  const result = await agent.request("session.setOption", { sessionId, configId: id, value: currentValue }, 30000);
+  const updated = cloneConfigOptions(result?.configOptions);
+  return updated.length
+    ? updated
+    : configOptions.map((entry) => entry === option ? { ...entry, currentValue } : entry);
+}
+
 /**
  * Re-apply locally saved config selections after a native session is resumed
  * or recreated. Adapters may return fresh defaults on resume (or omit config
@@ -740,7 +759,10 @@ function configValueAllowed(option, value) {
  * and push it back through session.setOption. Unsupported/stale choices are
  * dropped and the Harness default remains.
  */
-async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput, { onlyModelAndReasoning = false } = {}) {
+async function restoreConversationConfigOptions(agent, sessionId, savedInput, freshInput, {
+  onlyModelAndReasoning = false,
+  requireChoice = false,
+} = {}) {
   const saved = cloneConfigOptions(savedInput);
   const fresh = cloneConfigOptions(freshInput);
   if (!saved.length) return fresh;
@@ -766,6 +788,7 @@ async function restoreConversationConfigOptions(agent, sessionId, savedInput, fr
     const target = current.find((option) => option.id === previous.id);
     if (!target) continue;
     if (onlyModelAndReasoning && target !== modelConfigOption(current) && target !== reasoningConfigOption(current)) continue;
+    if (requireChoice && !target.choices.some((choice) => choice.value === value)) continue;
     if (hasFresh && !configValueAllowed(target, value)) continue;
     // An adapter that omitted options on resume did not report its current
     // state, so push every saved value; otherwise only changed values.
@@ -3011,7 +3034,68 @@ export class Controller extends EventEmitter {
     return { ok: true, id: conv.id };
   }
 
-  async createConversation({ harnessId, profileId, localWorkspace, remoteWorkspace, filesSide, envAllow, title }) {
+  async configureNewConversation({ harnessId, profileId, envAllow }, selections = [], change) {
+    const targetId = profileId || this.state.activeProfileId;
+    const rt = targetId ? this.connectionFor(targetId) : null;
+    if (rt?.status !== "online" || !rt.agent) {
+      return { ok: false, error: t("Host is not connected; reconnect to the server first") };
+    }
+    const harness = rt.info?.harnesses?.find((item) => item.id === harnessId);
+    if (!harness?.available || harness.creatable === false) {
+      return { ok: false, error: t("The specified harness instance is unavailable") };
+    }
+    if ((this.draftOptionProbes ?? 0) >= 4) {
+      return { ok: false, error: t("Too many Harness option requests. Try again in a moment.") };
+    }
+    const local = isLocalProfile(rt.profile);
+    const { agent } = rt;
+    const defaultsKey = newConversationDefaultsKey(rt.profile.id, harnessId);
+    const home = rt.info?.home || (local ? homedir() : "");
+    // ACP options come from session/new. Use a scratch directory and close
+    // the probe without adding a conversation, mounting files or sending a turn.
+    if (!home) return { ok: false, error: t("The Host did not report its home directory") };
+    const cwd = `${home.replace(/[\\/]+$/, "")}/.acp-remote/session-options`;
+    this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
+    let session;
+    try {
+      const sessionEnv = await this.harnessEnvForConversation(rt, harnessId);
+      session = await agent.request(
+        "session.create",
+        sessionCreateParams({ harnessId, local, envAllow }, { cwd, clientBridge: false }, sessionEnv),
+        SESSION_CREATE_TIMEOUT_MS,
+      );
+      let configOptions = cloneConfigOptions(session.configOptions);
+      if (configOptions.length) {
+        configOptions = await restoreConversationConfigOptions(
+          agent, session.sessionId, this.state.newConversationDefaults[defaultsKey], configOptions,
+          { onlyModelAndReasoning: true },
+        );
+        configOptions = await restoreConversationConfigOptions(agent, session.sessionId, selections, configOptions, {
+          requireChoice: true,
+        });
+      }
+      if (change) {
+        const saveDefaults = change.id === modelConfigOption(configOptions)?.id ||
+          change.id === reasoningConfigOption(configOptions)?.id;
+        configOptions = await setDraftSessionOption(agent, session.sessionId, configOptions, change);
+        if (saveDefaults) {
+          const preferences = modelAndReasoningDefaults(configOptions);
+          if (preferences.length) this.state.newConversationDefaults[defaultsKey] = preferences;
+          this.flush();
+        }
+      }
+      return { ok: true, configOptions };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    } finally {
+      if (session?.sessionId) {
+        await agent.request("session.close", { sessionId: session.sessionId }, 10000).catch(() => {});
+      }
+      this.draftOptionProbes -= 1;
+    }
+  }
+
+  async createConversation({ harnessId, profileId, localWorkspace, remoteWorkspace, filesSide, envAllow, title, initialOptions }) {
     const targetId = profileId || this.state.activeProfileId;
     const rt = targetId ? this.connectionFor(targetId) : null;
     if (!rt || rt.status !== "online" || !rt.agent) {
@@ -3207,9 +3291,6 @@ export class Controller extends EventEmitter {
           { onlyModelAndReasoning: true },
         );
       }
-      conv.status = "idle";
-      conv.statusText = null;
-      conv.updatedAt = nowIso();
       this.runtime.set(id, {
         ...sessionComposerState(rt, result),
         hostSessionId: result.sessionId,
@@ -3218,6 +3299,15 @@ export class Controller extends EventEmitter {
         bridgeId: result.bridge?.id || null,
         profileId: conv.profileId,
       });
+      // The model can change which effort levels and other choices exist.
+      const modelId = modelConfigOption(conv.configOptions)?.id;
+      const choices = [...(initialOptions ?? [])].sort((a, b) => Number(b.id === modelId) - Number(a.id === modelId));
+      for (const option of choices) {
+        conv.configOptions = await setDraftSessionOption(rt.agent, result.sessionId, conv.configOptions, option);
+      }
+      conv.status = "idle";
+      conv.statusText = null;
+      conv.updatedAt = nowIso();
       this.flush();
       this.emitState();
       this.broadcastPeerCatalog();
@@ -4255,9 +4345,7 @@ export class Controller extends EventEmitter {
       const model = modelConfigOption(conv.configOptions);
       const reasoning = reasoningConfigOption(conv.configOptions);
       if (configId === model?.id || configId === reasoning?.id) {
-        const preferences = [model, reasoning].filter((option) =>
-          typeof option?.currentValue === "string" && option.currentValue,
-        ).map(({ id, currentValue }) => ({ id, currentValue }));
+        const preferences = modelAndReasoningDefaults(conv.configOptions);
         if (preferences.length) {
           const key = newConversationDefaultsKey(conv.profileId, conv.harnessId);
           this.state.newConversationDefaults[key] = preferences;
