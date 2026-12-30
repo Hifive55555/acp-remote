@@ -913,8 +913,8 @@ export function Sidebar({
                     type="button"
                     className={`conn-icon-btn peer ${peer.online ? "online" : "offline"} ${menuOpen ? "open" : ""}`}
                     data-tone={connectionTone(peer.id)}
-                    data-tooltip={`${peer.name} · ${statusText}`}
-                    aria-label={`${peer.name} · ${statusText}`}
+                    data-tooltip={`${peer.name} · ${statusText} · ID ${peer.deviceId || peer.id}`}
+                    aria-label={`${peer.name} · ${statusText} · ID ${peer.deviceId || peer.id}`}
                     aria-haspopup="menu"
                     aria-expanded={menuOpen}
                     onClick={(event) => actions.toggleMenu("peer", peer.id, event.currentTarget)}
