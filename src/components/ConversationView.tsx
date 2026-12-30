@@ -36,6 +36,7 @@ import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { SessionTodoList } from "./SessionTodoList";
 import { Spinner } from "./ui";
+import { TurnPicker, TURN_PICKER_CLOSE_MS } from "./TurnPicker";
 import { UserMessageAttachments } from "./UserMessageAttachments";
 import { ImageGalleryProvider } from "./ConversationImage";
 import {
@@ -51,6 +52,10 @@ import {
   isTranscriptScrollingUp,
   shouldHandleTranscriptScroll,
 } from "../lib/transcript-scroll";
+import {
+  collectTurnPickerItems,
+  type TurnPickerAnchor,
+} from "../lib/turn-picker";
 
 const SUGGESTIONS = [
   "Explain this project's structure",
@@ -69,15 +74,19 @@ const MessageRow = memo(
     conversationId,
     api,
     onOpenAttachment,
+    turnPickerActive,
+    onUserMessageContextMenu,
   }: {
     message: Message;
     conversationId: string;
     api: AcpRemoteBridge;
     onOpenAttachment: (attachment: MessageAttachment) => void;
+    turnPickerActive: boolean;
+    onUserMessageContextMenu: (messageId: string, anchor: TurnPickerAnchor) => void;
   }) {
     if (message.role === "system") {
       return (
-        <div className="msg system">
+        <div className="msg system" data-message-id={message.id}>
           <div className="sys-text">{message.text}</div>
         </div>
       );
@@ -86,10 +95,34 @@ const MessageRow = memo(
       const attachments = message.attachments ?? [];
       const body = messageTextWithoutAttachmentLines(message.text, attachments);
       return (
-        <div className="msg user">
+        <div
+          className={`msg user${turnPickerActive ? " turn-picker-source" : ""}`}
+          data-message-id={message.id}
+        >
           <div className="msg-body">
             {body ? (
-              <div className="bubble">
+              <div
+                className="bubble"
+                onContextMenu={(event) => {
+                  if (
+                    event.target instanceof Element &&
+                    event.target.closest("a[href]")
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onUserMessageContextMenu(message.id, {
+                    left: rect.left,
+                    right: rect.right,
+                    top: rect.top,
+                    bottom: rect.bottom,
+                    width: rect.width,
+                    height: rect.height,
+                  });
+                }}
+              >
                 {hasRichMarkdown(body) ? <MarkdownBlock text={body} /> : body}
               </div>
             ) : null}
@@ -106,7 +139,7 @@ const MessageRow = memo(
       );
     }
     return (
-      <div className="msg assistant">
+      <div className="msg assistant" data-message-id={message.id}>
         <div className="msg-body">
           <BlockList
             blocks={message.blocks || []}
@@ -125,7 +158,9 @@ const MessageRow = memo(
     messageAttachmentsEqual(previous.message.attachments, next.message.attachments) &&
     previous.conversationId === next.conversationId &&
     previous.api === next.api &&
-    previous.onOpenAttachment === next.onOpenAttachment,
+    previous.onOpenAttachment === next.onOpenAttachment &&
+    previous.turnPickerActive === next.turnPickerActive &&
+    previous.onUserMessageContextMenu === next.onUserMessageContextMenu,
 );
 
 /**
@@ -278,9 +313,15 @@ export function ConversationView({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [hasNewContent, setHasNewContent] = useState(false);
+  const [turnPicker, setTurnPicker] = useState<{
+    messageId: string;
+    anchor: TurnPickerAnchor;
+    closing: boolean;
+  } | null>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const followFrameRef = useRef<number | null>(null);
+  const turnPickerSettleTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const prependAnchorRef = useRef<{
@@ -378,6 +419,10 @@ export function ConversationView({
     () => latestSessionTodoItems(conversation.messages),
     [conversation.messages],
   );
+  const turnPickerItems = useMemo(
+    () => collectTurnPickerItems(conversation.messages),
+    [conversation.messages],
+  );
 
   // Entering a conversation always starts at the newest message before the
   // first paint (the viewer is keyed by conversation id in App).
@@ -401,6 +446,93 @@ export function ConversationView({
     atBottomRef.current = false;
     setShowScrollButton(true);
   }, []);
+
+  const closeTurnPicker = useCallback(() => {
+    setTurnPicker((current) =>
+      current && !current.closing ? { ...current, closing: true } : current,
+    );
+  }, []);
+
+  const handleUserMessageContextMenu = useCallback(
+    (messageId: string, anchor: TurnPickerAnchor) => {
+      setTurnPicker((current) => {
+        if (current) {
+          return current.closing ? current : { ...current, closing: true };
+        }
+        return { messageId, anchor, closing: false };
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!turnPicker?.closing) return;
+    const timer = window.setTimeout(() => {
+      setTurnPicker((current) => (current?.closing ? null : current));
+    }, TURN_PICKER_CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [turnPicker?.closing]);
+
+  const handleTurnPickerSelect = useCallback(
+    (messageId: string) => {
+      const el = transcriptRef.current;
+      if (!el) return;
+      const target = Array.from(
+        el.querySelectorAll<HTMLElement>("[data-message-id]"),
+      ).find((node) => node.dataset.messageId === messageId);
+      if (!target) return;
+      stopFollowing();
+      const containerRect = el.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const top = Math.max(
+        0,
+        Math.min(
+          maxTop,
+          el.scrollTop +
+            (targetRect.top - containerRect.top) -
+            (el.clientHeight - targetRect.height) / 2,
+        ),
+      );
+      programmaticScrollUntilRef.current =
+        performance.now() + SMOOTH_SCROLL_GRACE_MS + 200;
+      el.scrollTo({ top, behavior: "smooth" });
+      if (turnPickerSettleTimerRef.current !== null) {
+        window.clearTimeout(turnPickerSettleTimerRef.current);
+      }
+      turnPickerSettleTimerRef.current = window.setTimeout(() => {
+        turnPickerSettleTimerRef.current = null;
+        // content-visibility rows above the target may have expanded while
+        // scrolling; re-center the target once layout has settled.
+        const currentContainer = el.getBoundingClientRect();
+        const currentTarget = target.getBoundingClientRect();
+        const drift =
+          currentTarget.top +
+          currentTarget.height / 2 -
+          (currentContainer.top + currentContainer.height / 2);
+        if (Math.abs(drift) > 1) {
+          el.scrollBy({ top: drift, behavior: "instant" });
+        }
+        const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (distance <= SCROLL_FOLLOW_THRESHOLD) {
+          atBottomRef.current = true;
+          setShowScrollButton(false);
+          setHasNewContent(false);
+        }
+      }, SMOOTH_SCROLL_GRACE_MS + 100);
+    },
+    [stopFollowing],
+  );
+
+  useEffect(
+    () => () => {
+      if (turnPickerSettleTimerRef.current !== null) {
+        window.clearTimeout(turnPickerSettleTimerRef.current);
+        turnPickerSettleTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = transcriptRef.current;
@@ -765,6 +897,10 @@ export function ConversationView({
                 conversationId={conversationId}
                 api={api}
                 onOpenAttachment={handleOpenAttachment}
+                turnPickerActive={
+                  turnPicker?.messageId === message.id && !turnPicker.closing
+                }
+                onUserMessageContextMenu={handleUserMessageContextMenu}
               />
               {shared && messageActions.length > 0 && <PeerActions api={api} actions={messageActions}
                 peerId={shared.peerId} conversationId={conversationId} messageId={message.id} />}
@@ -939,6 +1075,17 @@ export function ConversationView({
           partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
         />
       </div>
+      {turnPicker ? (
+        <TurnPicker
+          key={`${conversationId}:${turnPicker.messageId}`}
+          items={turnPickerItems}
+          initialMessageId={turnPicker.messageId}
+          anchor={turnPicker.anchor}
+          closing={turnPicker.closing}
+          onClose={closeTurnPicker}
+          onSelect={handleTurnPickerSelect}
+        />
+      ) : null}
     </ImageGalleryProvider>
   );
 }
