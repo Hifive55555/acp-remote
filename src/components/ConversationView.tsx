@@ -301,8 +301,10 @@ export function ConversationView({
   /** True when older messages exist before the loaded window. */
   hasOlderMessages?: boolean;
   /** Load and prepend the next older page (when hasOlderMessages is true). */
+  onForkTurn?: (messageId: string) => Promise<ActionResult>;
   onLoadOlder?: () => Promise<void> | void;
 }) {
+  void onForkTurn;
   const shared = "shared" in conversation ? conversation.shared : null;
   const actions = conversation.peerActions || [];
   const messageActions = actions.filter(a => a.placement === "message");
