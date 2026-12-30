@@ -22,6 +22,7 @@ import {
 } from "../lib/speech";
 import type { ConfigOption, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
+import { ConversationImage } from "./ConversationImage";
 import { Dropdown } from "./Dropdown";
 import "./composer.css";
 
@@ -307,24 +308,23 @@ export const Composer = memo(function Composer({
                   };
                   if (isImageAttachment({ mimeType })) {
                     return (
-                      <button
-                        type="button"
-                        key={index}
-                        className="composer-file-thumb"
-                        data-tooltip={t("Remove {name}", { name })}
-                        aria-label={t("Remove {name}", { name })}
-                        disabled={reading || sending}
-                        onClick={remove}
-                      >
-                        <img
+                      <div className="composer-file-image" key={index}>
+                        <ConversationImage
+                          className="composer-file-thumb"
                           src={`data:${mimeType};base64,${data}`}
-                          alt={name}
-                          draggable={false}
+                          name={name}
                         />
-                        <span className="composer-file-remove" aria-hidden="true">
-                          <X size={11} />
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          className="composer-file-remove"
+                          data-tooltip={t("Remove {name}", { name })}
+                          aria-label={t("Remove {name}", { name })}
+                          disabled={reading || sending}
+                          onClick={remove}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
                     );
                   }
                   return (

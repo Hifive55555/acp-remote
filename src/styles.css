@@ -1617,6 +1617,10 @@ textarea {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: calc(13.5px * var(--ui-font-scale, 1));
+  max-width: 100%;
+}
+.msg.user .bubble .markdown {
+  white-space: normal;
 }
 .message-attachments {
   display: flex;
@@ -1636,7 +1640,7 @@ textarea {
   background: var(--muted);
   color: var(--muted-foreground);
   line-height: 0;
-  cursor: pointer;
+  cursor: zoom-in;
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 .message-attachment-thumb:hover {
@@ -1776,6 +1780,47 @@ textarea {
   border: none;
   padding: 0;
   font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.markdown .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 3px;
+}
+.markdown .katex {
+  word-break: normal;
+}
+.markdown-flowchart {
+  max-width: 100%;
+  margin: 0 0 10px;
+  padding: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.markdown-flowchart img {
+  display: block;
+  height: auto;
+}
+.markdown-flowchart-source small {
+  color: var(--muted-foreground);
+}
+.markdown-image {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: transparent;
+  overflow: hidden;
+  line-height: 0;
+  cursor: zoom-in;
+}
+.markdown-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
 }
 .markdown a {
   color: var(--link);
@@ -5772,19 +5817,31 @@ body.preview-tree-resizing {
 .reply-image-overlay {
   position: fixed;
   inset: 0;
-  z-index: 150;
-  display: grid;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
   place-items: center;
   padding: 24px;
+  background: transparent;
+  color: var(--foreground);
+}
+.reply-image-overlay[open] {
+  display: grid;
+  animation: fade 0.14s ease;
+}
+.reply-image-overlay::backdrop {
   background: var(--overlay);
   backdrop-filter: blur(3px);
-  animation: fade 0.14s ease;
 }
 .reply-image-panel {
   display: flex;
   flex-direction: column;
   width: min(900px, calc(100vw - 48px));
-  height: min(700px, calc(100vh - 48px));
+  height: min(700px, calc(100dvh - 48px));
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 16px;

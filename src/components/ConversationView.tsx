@@ -30,6 +30,7 @@ import { Composer } from "./Composer";
 import { ConversationMetrics } from "./ConversationMetrics";
 import { Dropdown } from "./Dropdown";
 import { ErrorBanner } from "./ErrorBanner";
+import { hasRichMarkdown, MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { Spinner } from "./ui";
@@ -80,7 +81,11 @@ const MessageRow = memo(
       return (
         <div className="msg user">
           <div className="msg-body">
-            {body ? <div className="bubble">{body}</div> : null}
+            {body ? (
+              <div className="bubble">
+                {hasRichMarkdown(body) ? <MarkdownBlock text={body} /> : body}
+              </div>
+            ) : null}
             {attachments.length > 0 ? (
               <UserMessageAttachments
                 api={api}

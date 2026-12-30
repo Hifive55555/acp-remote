@@ -16,12 +16,17 @@ const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const bundledDevDependencies = [
   "@fontsource-variable/inter",
   "@fontsource-variable/jetbrains-mono",
+  "@mermaid-js/diagram-flowchart",
+  "@mermaid-js/mermaid-base",
   "clsx",
+  "katex",
   "lucide-react",
   "react",
   "react-dom",
   "react-markdown",
+  "rehype-katex",
   "remark-gfm",
+  "remark-math",
 ];
 
 const runtimeRoots = [
@@ -86,6 +91,7 @@ function addPackage(packageDir) {
   const dependencies = {
     ...(pkg.dependencies ?? {}),
     ...(pkg.optionalDependencies ?? {}),
+    ...(pkg.peerDependencies ?? {}),
   };
   for (const dependency of Object.keys(dependencies)) {
     let resolved;

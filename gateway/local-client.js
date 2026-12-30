@@ -48,7 +48,7 @@ const ipcRenderer={
 // Route Android back through the same topmost layer as Escape. The IME
 // consumes its own back event before the Activity receives one.
 window.acpBack = () => {
-  const overlay = document.querySelector(".pair-prompt[open], .modal-overlay, .dropdown-menu, .conn-menu")
+  const overlay = document.querySelector(".pair-prompt[open], .reply-image-overlay[open], .modal-overlay, .dropdown-menu, .conn-menu")
   const panel = document.querySelector(".show-left, .show-right")
   const suggestions = !overlay && !panel && document.querySelector(".composer-suggestions")
   const search = !overlay && document.querySelector(".show-left .sidebar-search-input")
