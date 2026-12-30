@@ -1006,7 +1006,6 @@ export function ConversationView({
           partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
         />
       </div>
-<<<<<<< HEAD
       {liveUsageTurn ? (
         <TurnUsageModal
           turn={liveUsageTurn}
@@ -1015,8 +1014,6 @@ export function ConversationView({
         />
       ) : null}
     </>
-=======
     </ImageGalleryProvider>
->>>>>>> feat/beta-chat-feedback
   );
 }
