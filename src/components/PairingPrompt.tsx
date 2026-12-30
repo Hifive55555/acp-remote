@@ -80,6 +80,9 @@ function Prompt({ request, api, notify, dismiss }: Omit<Props, "requests"> & {
       <h2 id="pair-title">{incoming ? t("Pairing requests") : t("Confirm pairing")}</h2>
       <strong dir="auto">{request.peerName}</strong>
       <div className="field-hint">{request.address} · {t("{seconds}s left", { seconds })}</div>
+      {(request.deviceId || request.peerId) && (
+        <div className="field-hint mono">{t("Device ID: {id}", { id: request.deviceId || request.peerId })}</div>
+      )}
       {incoming ? (
         approved ? <>
           <div className="pairing-code">{request.code}</div>
