@@ -282,7 +282,7 @@ export const Composer = memo(function Composer({
   };
 
   // The transcript already explains how to restore access. Keep the history readable.
-  if (android && shared && (!connected || conversation.shared.readOnly)) return null;
+  if (android && shared && (!connected || conversation.shared.mode === "read")) return null;
 
   return (
     <div className="composer-wrap">

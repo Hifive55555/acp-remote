@@ -289,16 +289,17 @@ export function ConversationView({
   latestCallbacks.current = { onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment };
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
-  const connected = shared ? shared.online : connection.status === "online";
+  const offlineQueueAllowed = Boolean(shared && shared.mode === "continue" && !shared.online);
+  const connected = shared ? (shared.online || offlineQueueAllowed) : connection.status === "online";
   const sharedBlock = shared
-    ? !shared.online
+    ? !shared.online && !offlineQueueAllowed
       ? t("Peer computer ({peer}) is offline; this shared conversation is temporarily unavailable", { peer: shared.peerName })
-      : shared.readOnly || shared.mode === "read"
+      : shared.mode === "read"
         ? t("This shared workspace is read-only; you can't send messages to continue the conversation")
         : null
     : null;
   const blockedReason = shared
-    ? conversation.blockedReason || sharedBlock
+    ? (offlineQueueAllowed ? null : conversation.blockedReason || sharedBlock)
     : conversation.blockedReason ||
       (connected ? null : t("Server not connected. Connect to a server first, or switch to another Host"));
   const blocked = Boolean(blockedReason);
@@ -320,7 +321,7 @@ export function ConversationView({
       !connected);
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
-  const sharedReadOnly = Boolean(shared && (shared.readOnly || shared.mode === "read"));
+  const sharedReadOnly = Boolean(shared && shared.mode === "read");
   // `shared.readOnly` also becomes true while the peer is offline; use `mode` to tell
   // "shared read-only" apart from "temporarily offline".
   const sharedModeReadOnly = Boolean(shared && sharedReadOnly && shared.online);
