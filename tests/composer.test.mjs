@@ -12,6 +12,13 @@ import {
   nativeCommands,
   pathSuggestions,
 } from "../src/lib/composer.ts";
+import {
+  compressImageWithCodec,
+  imageAttachmentName,
+  MAX_COMPRESSED_IMAGE_BYTES,
+  MAX_IMAGE_DIMENSION,
+  scaledImageDimensions,
+} from "../src/lib/image-compression.ts";
 import { setLocale } from "../src/lib/i18n.ts";
 
 // These assertions cover the original Chinese UI copy.
@@ -143,4 +150,69 @@ test("composer: pending attachments are cached per conversation and scope", () =
   assert.deepEqual(loadComposerAttachments("cache-conv-b"), []);
   clearComposerAttachments("cache-conv-a", true);
   assert.deepEqual(loadComposerAttachments("cache-conv-a", true), []);
+});
+
+test("image compression: dimensions scale down to the longest-edge limit", () => {
+  assert.deepEqual(scaledImageDimensions(4000, 3000), { width: MAX_IMAGE_DIMENSION, height: 768 });
+  assert.deepEqual(scaledImageDimensions(1000, 800), { width: 1000, height: 800 });
+  assert.deepEqual(scaledImageDimensions(100, 4000), { width: 26, height: MAX_IMAGE_DIMENSION });
+  assert.equal(imageAttachmentName("photo.png", "image/webp"), "photo.webp");
+  assert.equal(imageAttachmentName("photo.jpeg", "image/jpeg"), "photo.jpg");
+  assert.equal(imageAttachmentName("no-extension", "image/webp"), "no-extension.webp");
+  assert.equal(imageAttachmentName("x".repeat(255) + ".png", "image/webp").length, 255);
+});
+
+test("image compression: encode lowers quality and scales until under the byte cap", async () => {
+  const encodedSizes = [];
+  const fakeCodec = {
+    async decode() {
+      return { width: 4000, height: 3000, source: {} };
+    },
+    async encode(_image, width, height, mimeType, quality) {
+      assert.ok(Math.max(width, height) <= MAX_IMAGE_DIMENSION);
+      encodedSizes.push(Math.round(width * height * quality * 3));
+      const bytes = new Uint8Array(encodedSizes.at(-1));
+      return { bytes, mimeType };
+    },
+  };
+  const result = await compressImageWithCodec(
+    new Uint8Array(3 * 1024 * 1024),
+    "image/png",
+    MAX_COMPRESSED_IMAGE_BYTES,
+    fakeCodec,
+  );
+  assert.equal(result.mimeType, "image/webp");
+  assert.ok(result.bytes.length <= MAX_COMPRESSED_IMAGE_BYTES);
+  assert.ok(encodedSizes.length > 1);
+});
+
+test("composer: uploaded images are compressed before attachment validation", async () => {
+  const previousDocument = globalThis.document;
+  const previousCreateImageBitmap = globalThis.createImageBitmap;
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext() {
+      return { fillStyle: "", fillRect() {}, drawImage() {} };
+    },
+    toBlob(callback, mimeType, quality) {
+      const bytes = new Uint8Array(Math.round((this.width * this.height * quality) / 100));
+      callback(new Blob([bytes], { type: mimeType }));
+    },
+  };
+  globalThis.document = { createElement: () => canvas };
+  globalThis.createImageBitmap = async () => ({ width: 4000, height: 3000, close() {} });
+  try {
+    const file = new File([new Uint8Array(3 * 1024 * 1024)], "photo.png", { type: "image/png" });
+    const [attachment] = await addAttachments([], [file], { image: true });
+    assert.equal(attachment.name, "photo.webp");
+    assert.equal(attachment.mimeType, "image/webp");
+    assert.ok(attachment.size > 0 && attachment.size <= MAX_COMPRESSED_IMAGE_BYTES);
+    assert.equal(Buffer.from(attachment.data, "base64").length, attachment.size);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousCreateImageBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = previousCreateImageBitmap;
+  }
 });

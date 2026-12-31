@@ -130,8 +130,8 @@ const messages: Record<string, string> = {
     "给 {harness} 发送消息…（/ 命令，@ 引用文件，Shift+Enter 换行）",
   "Not connected to a server. Connect first": "未连接服务器，请先连接",
   "Add attachment": "添加附件",
-  "Add attachments (up to 4, 2 MiB total, 256 KiB total for UTF-8 text)":
-    "添加附件（最多 4 个，共 2 MiB，UTF-8 文本共 256 KiB）",
+  "Add attachments (up to 4, 2 MiB total, images compressed to at most 256 KiB each, 256 KiB total for UTF-8 text)":
+    "添加附件（最多 4 个，共 2 MiB；图片自动压缩至最长边 1024 px、最多 256 KiB/张；UTF-8 文本共 256 KiB）",
   "Stop generating": "停止生成",
   "Send": "发送",
   "Send message": "发送消息",

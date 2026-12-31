@@ -1,4 +1,8 @@
 import { t } from "./i18n.ts";
+import {
+  compressImageAttachment,
+  MAX_COMPRESSED_IMAGE_BYTES,
+} from "./image-compression.ts";
 import type { Conversation, PromptAttachment, WorkspaceEntry } from "./types";
 
 export type Completion =
@@ -110,6 +114,9 @@ function attachmentMime(file: File) {
 
 export type SelectedFile = PromptAttachment & { size: number };
 
+export const MAX_TOTAL_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+export const MAX_TEXT_ATTACHMENT_BYTES = 256 * 1024;
+
 export function attachmentIssue(
   files: Pick<SelectedFile, "name" | "size" | "mimeType">[],
   caps: Conversation["promptCapabilities"],
@@ -131,9 +138,17 @@ export function attachmentIssue(
     if (mimeType.startsWith("audio/") && !caps.audio) return t("Audio attachments are not supported in the current conversation");
     if (mimeType === "application/pdf" && !caps.embeddedContext) return t("PDF attachments are not supported in the current conversation");
   }
-  if (total > 2 * 1024 * 1024) return t("Total attachment size cannot exceed 2 MiB");
-  if (textBytes > 256 * 1024) return t("Total text attachment size cannot exceed 256 KiB");
+  if (total > MAX_TOTAL_ATTACHMENT_BYTES) return t("Total attachment size cannot exceed 2 MiB");
+  if (textBytes > MAX_TEXT_ATTACHMENT_BYTES) return t("Total text attachment size cannot exceed 256 KiB");
   return null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(binary);
 }
 
 export async function addAttachments(
@@ -144,12 +159,40 @@ export async function addAttachments(
   const metadata = incoming.map((file) => ({
     name: file.name.trim(), size: file.size, mimeType: attachmentMime(file),
   }));
-  const issue = attachmentIssue([...selected, ...metadata], caps);
+  // Images are compressed before the total-size check; their original byte
+  // sizes must not reject a large photo before it gets a chance to shrink.
+  const preflight = metadata.map((info) =>
+    info.mimeType.startsWith("image/") && info.size > 0 ? { ...info, size: 1 } : info,
+  );
+  const issue = attachmentIssue([...selected, ...preflight], caps);
   if (issue) throw new Error(issue);
+  const fixedBytes = [
+    ...selected,
+    ...metadata.filter((info) => !info.mimeType.startsWith("image/")),
+  ].reduce((total, item) => total + item.size, 0);
+  let remainingImages = metadata.filter((info) => info.mimeType.startsWith("image/")).length;
+  let compressedImageBytes = 0;
   const result = [...selected];
   for (const [index, file] of incoming.entries()) {
     const info = metadata[index];
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (info.mimeType.startsWith("image/")) {
+      const remainingBudget = Math.max(0, MAX_TOTAL_ATTACHMENT_BYTES - fixedBytes - compressedImageBytes);
+      const budget = Math.min(
+        MAX_COMPRESSED_IMAGE_BYTES,
+        Math.floor(remainingBudget / Math.max(1, remainingImages)),
+      );
+      remainingImages -= 1;
+      const compressed = await compressImageAttachment(bytes, info.mimeType, info.name, budget);
+      if (compressed) {
+        compressedImageBytes += compressed.size;
+        result.push({ ...compressed, size: compressed.size });
+      } else {
+        compressedImageBytes += info.size;
+        result.push({ ...info, data: bytesToBase64(bytes) });
+      }
+      continue;
+    }
     if (info.mimeType === "text/plain") {
       try {
         new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -158,11 +201,11 @@ export async function addAttachments(
         throw new Error(t("{name} is not UTF-8 text or a supported media attachment", { name: info.name }));
       }
     }
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    }
-    result.push({ ...info, data: btoa(binary) });
+    result.push({ ...info, data: bytesToBase64(bytes) });
+  }
+  const finalIssue = attachmentIssue(result, caps);
+  if (finalIssue) {
+    throw new Error(finalIssue);
   }
   return result;
 }

@@ -478,7 +478,7 @@ export const Composer = memo(function Composer({
                   textareaRef.current?.focus();
                 }} />
               <button type="button" hidden={android && Boolean(unavailable)} className="icon-btn" aria-label={t("Add attachment")}
-                data-tooltip={unavailable ?? t("Add attachments (up to 4, 2 MiB total, 256 KiB total for UTF-8 text)")}
+                data-tooltip={unavailable ?? t("Add attachments (up to 4, 2 MiB total, images compressed to at most 256 KiB each, 256 KiB total for UTF-8 text)")}
                 disabled={locked || Boolean(unavailable)} onClick={() => inputRef.current?.click()}>
                 <Paperclip size={15} />
               </button>

@@ -70,6 +70,7 @@ const messages: Record<string, string> = {
   "Total attachment size cannot exceed 2 MiB": "附件总大小不能超过 2 MiB",
   "Total text attachment size cannot exceed 256 KiB": "文本附件总大小不能超过 256 KiB",
   "{name} is not UTF-8 text or a supported media attachment": "{name} 不是 UTF-8 文本或受支持的媒体附件",
+  "Could not compress image": "无法压缩图片",
 
   // questions.ts
   'Please answer "{field}" first': "请先回答「{field}」",
