@@ -91,6 +91,7 @@ function isolateEnv(t, { home, path } = {}) {
 const DEMO_SETUP = {
   docs: "https://example.com/demo-harness",
   envHint: "例如 DEMO_HOME=/data/demo；不要填写密钥。",
+  envTemplate: "# 示例\n# BASE_URL=https://api.example.com\n# LOG_LEVEL=info",
   install: [
     {
       id: "demo-cli",
@@ -464,6 +465,7 @@ test("Harness settings: command and env overrides are pushed to the selected Hos
 
   const view = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
   assert.equal(view.ok, true, view.error);
+  assert.equal(findFormField(view.view, "env").placeholder, DEMO_SETUP.envTemplate);
   const statusRows = findSection(view.view, "rows").items;
   assert.ok(statusRows.some((row) => row.label === "解析到的命令" && row.value === process.execPath));
   assert.ok(statusRows.some((row) => row.label === "状态" && row.value === "就绪"));

@@ -7088,9 +7088,9 @@ export class Controller extends EventEmitter {
     }
 
     const envHint = setup.envHint
-      ? `${setup.envHint} ${t("Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.")}`
+      ? `${setup.envHint} ${t("Use the template in the field as a starting point. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.")}`
       : t(
-          "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
+          "Use the template in the field as a starting point. One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
         );
     const launchFields = [];
     launchFields.push({
@@ -7134,7 +7134,9 @@ export class Controller extends EventEmitter {
         type: "textarea",
         rows: 3,
         value: serializeHarnessEnv(override?.env),
-        placeholder: "KEY=value\n# comment",
+        placeholder:
+          setup.envTemplate ||
+          t("# Example for a non-secret variable\n# BASE_URL=https://api.example.com\n# LOG_LEVEL=info"),
         hint: envHint,
       },
     );

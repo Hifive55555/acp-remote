@@ -341,6 +341,25 @@ export function normalizeHarnessSetup(raw) {
     }
   }
 
+  if (raw.envTemplate !== undefined && raw.envTemplate !== null) {
+    if (typeof raw.envTemplate !== "string") {
+      return { ok: false, error: t("setup.envTemplate must be a string") };
+    }
+    const envTemplate = raw.envTemplate.trim();
+    if (envTemplate) {
+      if (envTemplate.length > MAX_HARNESS_SETUP_DESCRIPTION_CHARS) {
+        return {
+          ok: false,
+          error: t("setup.envTemplate cannot exceed {max} characters (currently {current})", {
+            max: MAX_HARNESS_SETUP_DESCRIPTION_CHARS,
+            current: envTemplate.length,
+          }),
+        };
+      }
+      setup.envTemplate = envTemplate;
+    }
+  }
+
   if (raw.install !== undefined && raw.install !== null) {
     if (!Array.isArray(raw.install)) {
       return { ok: false, error: t("setup.install must be an array") };
@@ -535,7 +554,7 @@ export function normalizeHarnessSetup(raw) {
     if (install.length) setup.install = install;
   }
 
-  if (!setup.docs && !setup.envHint && !setup.install) return { ok: true, value: undefined };
+  if (!setup.docs && !setup.envHint && !setup.envTemplate && !setup.install) return { ok: true, value: undefined };
   return { ok: true, value: setup };
 }
 

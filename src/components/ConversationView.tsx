@@ -30,7 +30,7 @@ import { PeerActions } from "./PeerActions";
 import { Composer } from "./Composer";
 import { ConversationMetrics } from "./ConversationMetrics";
 import { Dropdown } from "./Dropdown";
-import { ErrorBanner } from "./ErrorBanner";
+import { ErrorBanner, isHarnessCredentialError } from "./ErrorBanner";
 import { hasRichMarkdown, MarkdownBlock } from "./MarkdownBlock";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
@@ -274,6 +274,7 @@ export function ConversationView({
   onRename,
   onToast,
   onSwitchHost,
+  onOpenHarnessSettings,
   previewOpen,
   previewAvailable,
   onTogglePreview,
@@ -300,6 +301,7 @@ export function ConversationView({
   onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
+  onOpenHarnessSettings?: (pluginId: string) => void;
   previewOpen: boolean;
   previewAvailable: boolean;
   onTogglePreview: () => void;
@@ -358,6 +360,10 @@ export function ConversationView({
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
+  const credentialError = conversation.error || "";
+  const needsHarnessCredentials = Boolean(
+    !shared && conversation.pluginId && isHarnessCredentialError(credentialError),
+  );
   const sharedBlock = shared
     ? !shared.online
       ? t("Peer computer ({peer}) is offline; this shared conversation is temporarily unavailable", { peer: shared.peerName })
@@ -1052,6 +1058,11 @@ export function ConversationView({
               error={conversation.error}
               errorCode={conversation.errorCode}
               info={conversation.errorInfo}
+              onConfigureCredentials={
+                needsHarnessCredentials && onOpenHarnessSettings && conversation.pluginId
+                  ? () => onOpenHarnessSettings(conversation.pluginId as string)
+                  : undefined
+              }
             />
           ) : null}
 

@@ -60,6 +60,9 @@ export default {
   "setup.docs cannot exceed {max} characters (currently {current})":
     "setup.docs 不能超过 {max} 个字符（当前 {current}）",
   "setup.envHint must be a string": "setup.envHint 必须是字符串",
+  "setup.envTemplate must be a string": "setup.envTemplate 必须是字符串",
+  "setup.envTemplate cannot exceed {max} characters (currently {current})":
+    "setup.envTemplate 不能超过 {max} 个字符（当前 {current}）",
   "setup.envHint cannot exceed {max} characters (currently {current})":
     "setup.envHint 不能超过 {max} 个字符（当前 {current}）",
   "setup.install must be an array": "setup.install 必须是数组",

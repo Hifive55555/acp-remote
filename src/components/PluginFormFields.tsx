@@ -214,16 +214,29 @@ export function PluginFormFieldControl({
           />
         </div>
       ) : type === "textarea" ? (
-        <textarea
-          id={inputId}
-          className="input"
-          rows={field.rows ?? 3}
-          value={value}
-          placeholder={field.placeholder}
-          required={field.required}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-        />
+        <>
+          <textarea
+            id={inputId}
+            className="input"
+            rows={field.rows ?? 3}
+            value={value}
+            placeholder={field.placeholder}
+            required={field.required}
+            disabled={disabled}
+            onChange={(event) => onChange(event.target.value)}
+          />
+          {field.name === "env" && !value.trim() && field.placeholder ? (
+            <button
+              type="button"
+              className="btn sm"
+              style={{ marginTop: 6 }}
+              disabled={disabled}
+              onClick={() => onChange(field.placeholder || "")}
+            >
+              {t("Insert template")}
+            </button>
+          ) : null}
+        </>
       ) : type === "number" ||
         type === "date" ||
         type === "time" ||

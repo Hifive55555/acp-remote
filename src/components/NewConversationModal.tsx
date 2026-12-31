@@ -9,7 +9,7 @@ import type {
 } from "../lib/types";
 import { baseName, harnessTone } from "../lib/format";
 import { Modal, Spinner } from "./ui";
-import { ErrorBanner } from "./ErrorBanner";
+import { ErrorBanner, isHarnessCredentialError } from "./ErrorBanner";
 import { Dropdown } from "./Dropdown";
 import { PluginPanelView } from "./PluginPanelView";
 import {
@@ -75,6 +75,7 @@ export function NewConversationModal({
   onPrepare,
   onPickDirectory,
   onCreated,
+  onOpenHarnessSettings,
 }: {
   open: boolean;
   connections: Connection[];
@@ -88,6 +89,7 @@ export function NewConversationModal({
   onPrepare: (opts: CreateConversationOptions) => void;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
+  onOpenHarnessSettings?: (pluginId: string) => void;
 }) {
   const onlineConnections = connections.filter((item) => item.status === "online" && item.profileId);
   const pluginSources: ConversationSource[] = [];
@@ -618,7 +620,16 @@ export function NewConversationModal({
         />
       </div>
 
-          {error ? <ErrorBanner error={error} /> : null}
+          {error ? (
+            <ErrorBanner
+              error={error}
+              onConfigureCredentials={
+                pluginSource?.pluginId && isHarnessCredentialError(error) && onOpenHarnessSettings
+                  ? () => onOpenHarnessSettings(pluginSource.pluginId)
+                  : undefined
+              }
+            />
+          ) : null}
           </>
         ) : (
           <div className="hint-box">

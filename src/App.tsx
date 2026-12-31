@@ -1693,6 +1693,7 @@ function AppContent({
               onRename={() => requestRename(selected.id)}
               onToast={showToast}
               onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
+              onOpenHarnessSettings={(pluginId) => openSettings("plugins", pluginId)}
               hasOlderMessages={
                 effectiveSelectedId ? Boolean(messageCache.hasMore[effectiveSelectedId]) : false
               }
@@ -1837,6 +1838,10 @@ function AppContent({
             onPrepare={prepareConversation}
             onPickDirectory={() => api.pickDirectory()}
             onCreated={selectConversation}
+            onOpenHarnessSettings={(pluginId) => {
+              setNewConvOpen(false);
+              openSettings("plugins", pluginId);
+            }}
           />
         </Suspense>
       ) : null}

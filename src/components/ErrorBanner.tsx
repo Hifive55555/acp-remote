@@ -3,6 +3,15 @@ import { useMemo, useState } from "react";
 import { classifyError, type ErrorInfo } from "../../electron/lib/error-info.mjs";
 import { t, useLocale } from "../lib/i18n";
 
+export function isHarnessCredentialError(error?: string | null): boolean {
+  if (!error) return false;
+  return (
+    /plugin harness is missing secrets/i.test(error) ||
+    /authentication required/i.test(error) ||
+    /(?:[A-Z][A-Z0-9_]+_API_KEY|api key).*(?:not configured|missing|required)/i.test(error)
+  );
+}
+
 /**
  * Structured error card: tells the user which layer failed (Harness config,
  * ACP process, model provider, connection, ...), what it means, and keeps the
@@ -13,11 +22,13 @@ export function ErrorBanner({
   errorCode,
   info,
   compact,
+  onConfigureCredentials,
 }: {
   error?: string | null;
   errorCode?: string | null;
   info?: ErrorInfo | null;
   compact?: boolean;
+  onConfigureCredentials?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const locale = useLocale();
@@ -45,6 +56,13 @@ export function ErrorBanner({
         </ul>
       ) : null}
       {resolved.hint ? <div className="error-card-hint">{resolved.hint}</div> : null}
+      {onConfigureCredentials ? (
+        <div style={{ marginTop: 10 }}>
+          <button type="button" className="btn sm" onClick={onConfigureCredentials}>
+            {t("Configure Harness credentials")}
+          </button>
+        </div>
+      ) : null}
       {resolved.detail && resolved.detail !== resolved.title ? (
         <div className="error-card-detail">
           <button type="button" className="error-detail-toggle" onClick={() => setOpen((v) => !v)}>
