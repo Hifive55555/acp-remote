@@ -34,6 +34,17 @@ node scripts/sandbox-ctl.mjs --session qa-<agent> stop
 
 每个验收智能体必须使用自己的 `--session` 名称（例如 `qa-chat`、`qa-plugins`），避免状态文件、端口和窗口互相覆盖。
 
+需要真实对话/工具流但不想准备模型凭据时，可以先构造带模拟 Harness 插件的临时市场：
+
+```sh
+pnpm qa:mock-market --output /tmp/acp-qa-market/public
+node scripts/sandbox-ctl.mjs start --session qa-chat \
+  --artifact release/linux-unpacked/acp-remote \
+  --market /tmp/acp-qa-market/public --locale zh-CN
+```
+
+随后在应用的「设置 → 插件 → 发现插件」安装 `Mock Harness（QA）`，或通过市场安装流程完成。该插件只在临时市场副本中存在，不影响官方市场。
+
 ### 命令接口
 
 ```sh
