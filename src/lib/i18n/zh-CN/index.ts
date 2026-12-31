@@ -10,6 +10,7 @@ import newConversation from "./new-conversation.ts";
 import preview from "./preview.ts";
 import plugins from "./plugins.ts";
 import peers from "./peers.ts";
+import notifications from "./notifications.ts";
 import lib from "./lib.ts";
 import demo from "./demo.ts";
 import shortcuts from "./shortcuts.ts";
@@ -23,6 +24,7 @@ export const zhCN: Record<string, string> = {
   ...preview,
   ...plugins,
   ...peers,
+  ...notifications,
   ...lib,
   ...demo,
   ...mobile,

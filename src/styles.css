@@ -4112,6 +4112,147 @@ textarea.input {
   word-break: break-word;
 }
 
+/* Conversation notifications ----------------------------------------------- */
+.notification-center {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 85;
+  width: min(380px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.notification-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  pointer-events: auto;
+  padding: 2px;
+  margin: -2px;
+}
+.notification-list.expanded {
+  max-height: min(70dvh, calc(100dvh - 96px));
+  padding-right: 4px;
+}
+.notification-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  pointer-events: auto;
+  animation: pop 0.16s ease;
+}
+.notification-card.approval {
+  border-color: color-mix(in oklab, var(--warn) 45%, var(--border));
+}
+.notification-card.error {
+  border-color: color-mix(in oklab, var(--destructive) 45%, var(--border));
+}
+.notification-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.notification-icon {
+  flex: none;
+  margin-top: 2px;
+}
+.notification-icon.warn {
+  color: var(--warn);
+}
+.notification-icon.error {
+  color: var(--destructive);
+}
+.notification-icon.ok {
+  color: var(--ok);
+}
+.notification-heading {
+  flex: 1;
+  min-width: 0;
+}
+.notification-kind {
+  font-weight: 600;
+  line-height: 1.35;
+}
+.notification-conversation {
+  margin-top: 1px;
+  color: var(--muted-foreground);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.notification-close {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  margin: -3px -4px 0 0;
+}
+.notification-message {
+  border-radius: 9px;
+  border: 1px solid color-mix(in oklab, var(--destructive) 28%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 5%, var(--card));
+  padding: 8px 10px;
+}
+.notification-error-title {
+  font-weight: 550;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.notification-error-detail {
+  margin-top: 3px;
+  color: var(--muted-foreground);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.notification-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.notification-card .perm-card {
+  max-width: none;
+  margin: 0;
+  padding: 10px 11px;
+  box-shadow: none;
+}
+.notification-overflow {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.notification-overflow .link-btn {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  text-align: left;
+}
+.notification-clear {
+  color: var(--muted-foreground);
+}
+
 .link-btn {
   border: none;
   background: none;

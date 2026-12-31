@@ -192,6 +192,16 @@
   border-radius: 999px;
 }
 
+.app-shell.narrow .notification-center {
+  top: calc(58px + env(safe-area-inset-top, 0px));
+  right: 8px;
+  width: calc(100vw - 16px);
+  max-height: calc(100dvh - 70px);
+}
+.app-shell.narrow .notification-list.expanded {
+  max-height: calc(100dvh - 130px);
+}
+
 .app-shell.narrow .peer-pairing-card {
   flex-wrap: wrap;
   align-items: flex-start;
