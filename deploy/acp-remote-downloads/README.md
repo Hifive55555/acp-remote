@@ -20,6 +20,18 @@ Quota Commons 成员门户，不混入桌面应用下载。
   `/var/www/acp-remote-dl/apt/acp-remote-archive-keyring.asc`。
 - `/var/lib/acp-remote-downloads/state.json`：GitHub API ETag 与上次同步结果。
 
+## Windows 增量下载
+
+Windows NSIS 更新器用当前安装包 URL 推导旧版 `.exe.blockmap` 的地址。
+Nginx 优先在通道目录读取 blockmap，缺失时到对应版本的镜像目录读取。
+其他文件仍按当前通道提供。镜像需要保留旧版 blockmap，旧版完整安装包
+由客户端的更新缓存提供。若旧版未镜像、客户端缓存不可用，或增量结果校验失败，
+客户端会下载完整安装包。
+
+升级已有服务器时，把 `nginx-location.conf` 里的新版 location 同步到站点配置，
+执行 `nginx -t && systemctl reload nginx`。已有客户端可以直接受益。
+在开发机运行 `sh scripts/test-downloads-nginx.sh` 可用 Docker 验证路由和 Range 请求。
+
 ## 路径约定
 
 - 稳定版应用：`https://api.hi55555.cn/dl/acp-remote/stable/`

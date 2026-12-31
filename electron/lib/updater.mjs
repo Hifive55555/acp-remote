@@ -371,6 +371,8 @@ export function createUpdateManager({
     autoUpdater.setFeedURL?.({
       provider: "generic",
       url: updateFeedUrl(currentVersion, feedBaseUrl),
+      // Keep per-range progress reporting enabled. Differential downloads are
+      // still used through the installer blockmap.
       useMultipleRangeRequest: false,
     });
     autoUpdater.autoDownload = false;

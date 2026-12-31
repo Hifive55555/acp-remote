@@ -11,7 +11,7 @@ import {createBridgeHandlers} from './handlers.mjs'
 const root=dirname(dirname(fileURLToPath(import.meta.url)))
 const text=p=>readFileSync(join(root,p),'utf8')
 const types={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.woff2':'font/woff2','.svg':'image/svg+xml','.png':'image/png'}
-export async function serve(controller,stateDir,{platform=process.platform}={}){
+export async function serve(controller,stateDir,{platform=process.platform,sourceApk}={}){
   if (platform === "android") controller.peerLazyHistory = true;
   const handlers=createBridgeHandlers({controller,stateDir,updateState:{platform,disabled:true,supported:false,status:'unsupported',currentVersion:JSON.parse(text('package.json')).version}})
   const prefix='/'+randomBytes(24).toString('hex')+'/'
@@ -22,7 +22,7 @@ export async function serve(controller,stateDir,{platform=process.platform}={}){
     Object.assign(handlers, androidUpdates(stateDir, JSON.parse(text("package.json")).version, data => {
       const message = JSON.stringify({key: "update-state", data});
       for (const ws of sockets.clients) if (ws.readyState === 1) ws.send(message);
-    }));
+    }, fetch, sourceApk));
   }
   let host
   const http=createServer((req,res)=>{

@@ -17,6 +17,7 @@ files:
   - gateway/local*.js
   - gateway/local.mjs
   - gateway/android-update.mjs
+  - gateway/android-blockmap.mjs
   - gateway/handlers.mjs
   - gateway/native.mjs
   - package.json
@@ -53,6 +54,10 @@ win:
       arch:
         - x64
 nsis:
+  # Keep the blockmap sidecar so electron-updater can fetch only changed
+  # ranges from the previous installer. The generic mirror must publish both
+  # the .exe and its matching .exe.blockmap asset.
+  differentialPackage: true
   oneClick: false
   allowToChangeInstallationDirectory: true
   shortcutName: ACP Remote

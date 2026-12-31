@@ -104,6 +104,18 @@ jobs:
       - name: Verify packaged app is complete
         run: node scripts/check-asar-imports.mjs
 
+      - name: Verify Windows differential update artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $installer = "release/acp-remote-${version}-win-x64-setup.exe"
+          foreach ($file in @($installer, "$installer.blockmap")) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+              throw "Missing or empty Windows update artifact $file"
+            }
+          }
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
@@ -177,11 +189,16 @@ jobs:
       - name: Build Android APK
         run: sh android/build.sh
 
+      - name: Build Android incremental update map
+        run: node scripts/build-android-blockmap.mjs ACP-Remote-Android.apk
+
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: packages-android
-          path: ACP-Remote-Android.apk
+          path: |
+            ACP-Remote-Android.apk
+            ACP-Remote-Android.apk.blockmap.json
           if-no-files-found: error
 
   publish:

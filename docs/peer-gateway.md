@@ -19,7 +19,9 @@
 
 打开会话栏 → 设置 → 关于 → 检查更新。手机使用下载站的 beta 渠道（含正式版），按版本号检查。发现新版后点「下载更新」，完成校验后点「安装更新」。首次安装可能需要在系统设置中允许此来源，然后返回再次点按安装。安装由 Android 系统确认。签名不一致、包名不匹配、版本号未递增或校验失败时不会安装。旧客户端需先手动安装一次支持更新的 APK。
 
-发布新版需同步提升 package.json 的版本与 AndroidManifest.xml 的 versionName 和 versionCode，并沿用原签名。安装包与 SHA256SUMS.txt 必须一起发布。
+支持增量更新的客户端会读取已安装的 APK，复用相同的字节，只下载新版缺失的部分。应用核对重建后的完整 APK 的 SHA-256，再交给系统安装。如果缺少分块清单、服务器不支持字节范围请求、节省有限或校验失败，应用会自动下载完整 APK。旧客户端第一次升级仍需下载完整 APK。
+
+发布新版需同步提升 `package.json` 的版本与 `AndroidManifest.xml` 的 `versionName` 和 `versionCode`，并沿用原签名。发布流程在 APK 签名后生成 `ACP-Remote-Android.apk.blockmap.json`，将它与完整 APK 一起发布并写入 `SHA256SUMS.txt`。下载站需要保留 APK 的 HTTP Range 支持。
 
 ## 范围
 
