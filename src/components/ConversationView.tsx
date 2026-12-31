@@ -362,7 +362,7 @@ export function ConversationView({
   const connected = shared ? shared.online : connection.status === "online";
   const credentialError = conversation.error || "";
   const needsHarnessCredentials = Boolean(
-    !shared && conversation.pluginId && isHarnessCredentialError(credentialError),
+    !shared && isHarnessCredentialError(credentialError),
   );
   const sharedBlock = shared
     ? !shared.online
