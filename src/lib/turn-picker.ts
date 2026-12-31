@@ -31,6 +31,18 @@ export function collectTurnPickerItems(messages: readonly Message[]): TurnPicker
   return items;
 }
 
+/** Filter user prompts by a case-insensitive text query, preserving their order. */
+export function filterTurnPickerItems(
+  items: readonly TurnPickerItem[],
+  query: string,
+): TurnPickerItem[] {
+  const normalized = query.trim().toLocaleLowerCase();
+  if (!normalized) return [...items];
+  return items.filter((item) =>
+    item.text.toLocaleLowerCase().includes(normalized),
+  );
+}
+
 /**
  * Brightness fades as a turn moves away from the focused turn, both above and
  * below it. Font metrics stay constant so changing focus never reflows rows.
@@ -44,15 +56,77 @@ export function turnPickerBrightness(distance: number): number {
   return TURN_PICKER_BRIGHTNESS[index];
 }
 
-/** A wheel gesture moves exactly one turn and stops at either end. */
-export function stepTurnIndex(
-  current: number,
-  wheelDeltaY: number,
-  total: number,
+export const TURN_PICKER_WHEEL_STEP = 100;
+export const TURN_PICKER_WHEEL_DISCRETE_MIN = 40;
+export const TURN_PICKER_WHEEL_MAX_STEPS = 6;
+
+/** Normalize wheel deltas from pixel, line, and page modes to pixels. */
+export function normalizeTurnPickerWheelDelta(
+  deltaY: number,
+  deltaMode = 0,
 ): number {
-  if (total <= 0) return 0;
-  const step = wheelDeltaY > 0 ? 1 : wheelDeltaY < 0 ? -1 : 0;
-  return Math.min(total - 1, Math.max(0, current + step));
+  if (!Number.isFinite(deltaY)) return 0;
+  const scale = deltaMode === 1 ? 33 : deltaMode === 2 ? 400 : 1;
+  return deltaY * scale;
+}
+
+/**
+ * Convert wheel input into turn steps. A normal wheel notch moves one turn;
+ * fast repeated notches or a fast trackpad swipe move multiple turns in
+ * proportion to the accumulated deltas, while slow trackpad input accumulates
+ * until it reaches one step. The result is always clamped to the list bounds.
+ */
+export function applyTurnPickerWheel({
+  index,
+  accumulator,
+  delta,
+  total,
+}: {
+  index: number;
+  accumulator: number;
+  delta: number;
+  total: number;
+}): { index: number; accumulator: number } {
+  if (total <= 0) return { index: 0, accumulator: 0 };
+  const clampedIndex = Math.min(
+    total - 1,
+    Math.max(0, Math.trunc(Number.isFinite(index) ? index : 0)),
+  );
+  if (!Number.isFinite(delta) || delta === 0) {
+    return { index: clampedIndex, accumulator };
+  }
+  let nextAccumulator = Number.isFinite(accumulator) ? accumulator : 0;
+  const direction = Math.sign(delta);
+  if (nextAccumulator !== 0 && Math.sign(nextAccumulator) !== direction) {
+    nextAccumulator = 0;
+  }
+  const magnitude = Math.abs(delta);
+  if (magnitude >= TURN_PICKER_WHEEL_DISCRETE_MIN) {
+    const steps = Math.min(
+      TURN_PICKER_WHEEL_MAX_STEPS,
+      Math.max(1, Math.floor(magnitude / TURN_PICKER_WHEEL_STEP)),
+    );
+    return {
+      index: Math.min(total - 1, Math.max(0, clampedIndex + direction * steps)),
+      accumulator: 0,
+    };
+  }
+  nextAccumulator += delta;
+  const count = Math.trunc(Math.abs(nextAccumulator) / TURN_PICKER_WHEEL_STEP);
+  if (count < 1) return { index: clampedIndex, accumulator: nextAccumulator };
+  const steps = Math.min(TURN_PICKER_WHEEL_MAX_STEPS, count);
+  return {
+    index: Math.min(
+      total - 1,
+      Math.max(
+        0,
+        clampedIndex + Math.sign(nextAccumulator) * steps,
+      ),
+    ),
+    accumulator:
+      nextAccumulator -
+      Math.sign(nextAccumulator) * count * TURN_PICKER_WHEEL_STEP,
+  };
 }
 
 /** Index of the item whose center is closest to the viewport center. */

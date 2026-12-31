@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  applyTurnPickerWheel,
   collectTurnPickerItems,
+  filterTurnPickerItems,
   nearestTurnIndex,
+  normalizeTurnPickerWheelDelta,
   placeTurnPicker,
-  stepTurnIndex,
+  TURN_PICKER_WHEEL_STEP,
   turnPickerBrightness,
 } from "../src/lib/turn-picker.ts";
 
@@ -28,6 +31,36 @@ test("turn picker: collects user prompts in order and strips attachment lines", 
   ]);
 });
 
+test("turn picker: search filters prompts case-insensitively and preserves order", () => {
+  const items = [
+    { id: "u1", text: "Fix the sidebar layout", attachments: 0 },
+    { id: "u2", text: "写测试并验证", attachments: 0 },
+    { id: "u3", text: "Update README", attachments: 1 },
+    { id: "u4", text: "", attachments: 1 },
+  ];
+  assert.deepEqual(
+    filterTurnPickerItems(items, "  SIDEBAR ").map((item) => item.id),
+    ["u1"],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "更新").map((item) => item.id),
+    [],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "测试").map((item) => item.id),
+    ["u2"],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "E").map((item) => item.id),
+    ["u1", "u3"],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "").map((item) => item.id),
+    ["u1", "u2", "u3", "u4"],
+  );
+  assert.notEqual(filterTurnPickerItems(items, ""), items);
+});
+
 test("turn picker: focused text is brightest and brightness fades both ways", () => {
   const focused = turnPickerBrightness(0);
   assert.equal(focused, 1);
@@ -42,14 +75,49 @@ test("turn picker: focused text is brightest and brightness fades both ways", ()
   assert.equal(turnPickerBrightness(99), turnPickerBrightness(5));
 });
 
-test("turn picker: one wheel gesture moves exactly one turn and clamps at the ends", () => {
-  assert.equal(stepTurnIndex(2, 1, 5), 3);
-  assert.equal(stepTurnIndex(2, 120, 5), 3);
-  assert.equal(stepTurnIndex(2, -120, 5), 1);
-  assert.equal(stepTurnIndex(2, 0, 5), 2);
-  assert.equal(stepTurnIndex(0, -1, 5), 0);
-  assert.equal(stepTurnIndex(4, 1, 5), 4);
-  assert.equal(stepTurnIndex(0, 1, 0), 0);
+test("turn picker: a normal wheel notch moves one turn, while fast scrolling moves farther", () => {
+  const step = (index, accumulator, delta, total = 10) =>
+    applyTurnPickerWheel({ index, accumulator, delta, total });
+
+  // One mouse notch (100/120px) or one line-mode notch moves exactly one turn.
+  assert.deepEqual(step(2, 0, 100), { index: 3, accumulator: 0 });
+  assert.deepEqual(step(2, 0, 120), { index: 3, accumulator: 0 });
+  assert.deepEqual(step(2, 0, -120), { index: 1, accumulator: 0 });
+  assert.equal(normalizeTurnPickerWheelDelta(3, 1), 99);
+  assert.deepEqual(
+    step(2, 0, normalizeTurnPickerWheelDelta(3, 1)),
+    { index: 3, accumulator: 0 },
+  );
+
+  // Repeated notches move one turn each; coalesced/large deltas move multiple.
+  let state = { index: 1, accumulator: 0 };
+  for (let notch = 0; notch < 4; notch += 1) {
+    state = step(state.index, state.accumulator, 100);
+  }
+  assert.equal(state.index, 5);
+  assert.equal(step(1, 0, 300).index, 4);
+  assert.equal(step(5, 0, -250).index, 3);
+  assert.equal(step(2, 0, 0).index, 2);
+
+  // Slow trackpad input accumulates until it reaches one wheel step.
+  const small = TURN_PICKER_WHEEL_STEP * 0.3;
+  let slow = step(1, 0, small);
+  assert.equal(slow.index, 1);
+  assert.ok(Math.abs(slow.accumulator - small) < 1e-9);
+  slow = step(slow.index, slow.accumulator, small);
+  assert.equal(slow.index, 1);
+  slow = step(slow.index, slow.accumulator, small);
+  assert.equal(slow.index, 1);
+  slow = step(slow.index, slow.accumulator, small);
+  assert.equal(slow.index, 2);
+  assert.ok(Math.abs(slow.accumulator - TURN_PICKER_WHEEL_STEP * 0.2) < 1e-9);
+
+  // Reversing direction clears the leftover accumulator.
+  assert.deepEqual(step(3, 60, -70), { index: 2, accumulator: 0 });
+  // Steps clamp at either end.
+  assert.equal(step(0, 0, -120).index, 0);
+  assert.equal(step(9, 0, 120).index, 9);
+  assert.deepEqual(step(0, 0, 100, 0), { index: 0, accumulator: 0 });
 });
 
 test("turn picker: highlight follows the item nearest the viewport center", () => {
