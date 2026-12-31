@@ -277,6 +277,7 @@ export function groupConversationsByWorkspace(
 export function filterConversationsByQuery<T extends Conversation & { shared?: SharedConversation["shared"] }>(
   conversations: T[],
   query: string,
+  tags: { id: string; name: string }[] = [],
 ): T[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return conversations;
@@ -293,11 +294,64 @@ export function filterConversationsByQuery<T extends Conversation & { shared?: S
       conv.hostName,
       conv.harnessLabel,
       conv.harnessKind,
+      ...(conv.tagIds || []).map((id) => tags.find((tag) => tag.id === id)?.name || id),
     ]
       .join("\n")
       .toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
+}
+
+export type ConversationGroupMode = "workspace" | "workspace-tag" | "tag-workspace";
+
+/**
+ * Build the three sidebar organization modes from the same conversation set.
+ * The compound modes intentionally use virtual groups so a multi-tagged
+ * conversation can appear under each relevant tag without duplicating data.
+ */
+export function groupConversationsForSidebar(
+  conversations: Conversation[],
+  profiles: ServerProfile[] = [],
+  tags: { id: string; name: string; color?: string }[] = [],
+  mode: ConversationGroupMode = "workspace",
+): WorkspaceConversationGroup[] {
+  if (mode === "workspace") return groupConversationsByWorkspace(conversations, profiles);
+  const byId = new Map(tags.map((tag) => [tag.id, tag]));
+  const groups = new Map<string, WorkspaceConversationGroup>();
+  for (const conv of conversations) {
+    const local = Boolean(conv.local);
+    const workspacePath = local ? conv.workspaceLocal || "" : filesPathOf(conv);
+    const workspaceKey = workspaceGroupKey(local, conv.profileId, workspacePath);
+    const workspaceName = baseName(workspacePath) || t("Untitled workspace");
+    const workspaceProfile = profiles.find((profile) => profile.id === conv.profileId);
+    const workspaceMachine = local ? t("Local") : workspaceProfile?.name || conv.hostName || t("Server");
+    const tagEntries = (conv.tagIds || [])
+      .map((id) => byId.get(id))
+      .filter((tag): tag is { id: string; name: string; color?: string } => Boolean(tag));
+    const entries: { id: string; name: string; color?: string }[] = tagEntries.length
+      ? tagEntries
+      : [{ id: "__untagged", name: t("Untagged") }];
+    for (const tag of entries) {
+      const key = mode === "workspace-tag" ? `${workspaceKey}|tag:${tag.id}` : `tag:${tag.id}|${workspaceKey}`;
+      const name = mode === "workspace-tag" ? `${workspaceName} · ${tag.name}` : tag.name;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          key,
+          workspacePath,
+          profileId: conv.profileId || null,
+          filesSide: local ? "A" : conv.filesSide === "B" ? "B" : "A",
+          name,
+          machine: mode === "workspace-tag" ? workspaceMachine : workspaceName,
+          local,
+          conversations: [],
+        };
+        groups.set(key, group);
+      }
+      group.conversations.push(conv);
+    }
+  }
+  return sortWorkspaceGroups(groups);
 }
 
 /**

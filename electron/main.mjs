@@ -412,6 +412,24 @@ function registerIpc() {
     const { conversationId, title } = validateRenamePayload(payload);
     return controller.renameConversation(conversationId, title);
   });
+  handle("conversation:setTags", (payload) => {
+    const conversationId = validateId(payload?.conversationId, t("conversation ID"));
+    const tagIds = Array.isArray(payload?.tagIds) ? payload.tagIds : [];
+    return controller.setConversationTags(conversationId, tagIds);
+  });
+  handle("conversation:setArchived", (payload) => {
+    const conversationId = validateId(payload?.conversationId, t("conversation ID"));
+    return controller.setConversationArchived(conversationId, Boolean(payload?.archived));
+  });
+  handle("tag:create", (payload) => {
+    if (!payload || typeof payload.name !== "string") throw new Error(t("Tag name must be a string"));
+    return controller.createConversationTag(payload.name, payload.color);
+  });
+  handle("tag:update", (payload) => {
+    const tagId = validateId(payload?.tagId, t("tag ID"));
+    return controller.updateConversationTag(tagId, payload);
+  });
+  handle("tag:delete", (tagId) => controller.deleteConversationTag(validateId(tagId, t("tag ID"))));
   handle("conversation:fork", (payload) => {
     const { conversationId, messageId } = validateForkConversationPayload(payload);
     return controller.forkConversation(conversationId, messageId);

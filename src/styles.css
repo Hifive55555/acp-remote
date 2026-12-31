@@ -217,6 +217,35 @@ textarea {
   gap: 4px;
   flex: none;
 }
+.sidebar-view-select {
+  max-width: 112px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.sidebar-view-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 12px 7px;
+}
+.sidebar-filter-chip {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  padding: 3px 7px;
+  font-size: 10px;
+  cursor: pointer;
+}
+.sidebar-filter-chip.active,
+.sidebar-filter-chip:hover {
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+  color: var(--foreground);
+}
 .sidebar-collapse-btn {
   width: 26px;
   height: 26px;
@@ -892,6 +921,23 @@ textarea {
   align-items: center;
   gap: 6px;
 }
+.chat-item-tags {
+  display: flex;
+  gap: 4px;
+  overflow: hidden;
+  margin: 2px 0 0 9px;
+  max-width: 100%;
+}
+.chat-item-tag,
+.chat-item-tag-more {
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 1px 5px;
+  font-size: 9px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.chat-item-tag-more { color: var(--muted-foreground); border-color: var(--border); }
 .chat-item-title-text {
   min-width: 0;
   overflow: hidden;

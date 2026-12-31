@@ -337,6 +337,16 @@ export type ConversationMarker = {
   badge?: string;
 };
 
+export type ConversationTag = {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: string;
+  updatedAt?: string;
+  /** System tags are owned by the core and cannot be renamed or removed. */
+  system?: boolean;
+};
+
 export type Conversation = {
   capabilityVersion?: number;
   peerActions?: PeerContribution[];
@@ -369,6 +379,10 @@ export type Conversation = {
   unread?: boolean;
   /** Pinned conversations stay at the top of their workspace list. */
   pinned?: boolean;
+  /** User and plugin-assigned tag definitions. */
+  tagIds?: string[];
+  /** ISO timestamp when the conversation was archived. */
+  archivedAt?: string | null;
   /** The last turn was interrupted by an error or lost connection and can be continued. */
   interrupted?: boolean;
   /** Whether the hidden/visible continuation instruction was already sent in this interruption chain. */
@@ -529,6 +543,7 @@ export type AppSnapshot = {
   /** Connection state for every saved Host profile (profiles can stay connected simultaneously). */
   connections: Connection[];
   conversations: Conversation[];
+  tags: ConversationTag[];
   sshAliases: SshAlias[];
   loadError: string | null;
   peers: PeerInfo[];
@@ -1025,6 +1040,7 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   connection: EMPTY_CONNECTION,
   connections: [],
   conversations: [],
+  tags: [],
   sshAliases: [],
   loadError: null,
   peers: [],

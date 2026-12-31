@@ -1131,6 +1131,48 @@ function AppContent({
     [api, showToast],
   );
 
+  const archiveConversation = useCallback(
+    async (id: string, archived: boolean) => {
+      const result = await api.setConversationArchived(id, archived);
+      if (!result.ok) showToast(result.error || t("Operation failed"), true);
+      else {
+        if (archived && selectedId === id) {
+          const next = snapshot.conversations.find((item) => item.id !== id && !item.archivedAt) ?? null;
+          setSelectedId(next?.id ?? null);
+          savePreference("acp-remote-selected", next?.id ?? null);
+        }
+        showToast(archived ? t("Conversation archived") : t("Conversation restored"));
+      }
+    },
+    [api, selectedId, snapshot.conversations, showToast],
+  );
+
+  const editConversationTags = useCallback(
+    async (id: string) => {
+      const conv = snapshot.conversations.find((item) => item.id === id);
+      if (!conv) return;
+      const current = (conv.tagIds || [])
+        .map((tagId) => snapshot.tags.find((tag) => tag.id === tagId)?.name)
+        .filter(Boolean)
+        .join(", ");
+      const input = window.prompt(t("Enter comma-separated tags"), current);
+      if (input === null) return;
+      const names = [...new Set(input.split(",").map((name) => name.trim()).filter(Boolean))];
+      const ids: string[] = [];
+      for (const name of names) {
+        const existing = snapshot.tags.find((tag) => tag.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+        if (existing) ids.push(existing.id);
+        else {
+          const created = await api.createConversationTag(name);
+          if (created.ok && created.tag) ids.push(created.tag.id);
+        }
+      }
+      const result = await api.setConversationTags(id, ids);
+      if (!result.ok) showToast(result.error || t("Failed to update tags"), true);
+    },
+    [api, snapshot.conversations, snapshot.tags, showToast],
+  );
+
   const reconnect = useCallback((profileId: string) => {
     const profile = snapshot.profiles.find((p) => p.id === profileId);
     if (profile) void connectProfile(profile);
@@ -1575,6 +1617,8 @@ function AppContent({
         }
         onOpenSettings={openSettings}
         onDelete={(id) => void deleteConversation(id)}
+        onArchive={(id, archived) => void archiveConversation(id, archived)}
+        onEditTags={(id) => void editConversationTags(id)}
         onRename={requestRename}
         onPin={(id, pinned) => void pinConversation(id, pinned)}
         onReconnect={(profileId) => void reconnect(profileId)}
