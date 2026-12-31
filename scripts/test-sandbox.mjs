@@ -159,5 +159,6 @@ child.once("exit", async (code, signal) => {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.once(signal, () => {
     if (!child.killed) child.kill(signal);
+    void cleanup(0);
   });
 }
