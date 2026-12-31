@@ -713,6 +713,25 @@ export type PluginMarketEntry = {
   incompatibleReason: string | null;
 };
 
+export type PluginMarketUpdateResult = {
+  id: string;
+  ok: boolean;
+  installed?: boolean;
+  updated?: boolean;
+  version?: string;
+  sha256?: string;
+  message?: string;
+  cancelled?: boolean;
+  error?: string;
+};
+
+export type PluginMarketUpdateProgress = {
+  current: number;
+  total: number;
+  pluginId: string;
+  name: string;
+};
+
 export type PluginFormFieldOption = {
   value: string;
   label: string;

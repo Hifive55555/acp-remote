@@ -534,3 +534,17 @@ export function validatePluginMarketPayload(payload) {
   const source = requireObject(payload, t("plugin market arguments"));
   return requireString(source.pluginId, t("plugin ID"), { maxLength: MAX_NAME });
 }
+
+/** Payload for plugin:marketUpdateAll. */
+export function validatePluginMarketBatchPayload(payload) {
+  const source = requireObject(payload, t("plugin market arguments"));
+  if (!Array.isArray(source.pluginIds)) {
+    throw new Error(t("Invalid argument: {label}", { label: t("plugin IDs") }));
+  }
+  if (source.pluginIds.length > 64) {
+    throw new Error(t("Argument too long: {label}", { label: t("plugin IDs") }));
+  }
+  return source.pluginIds.map((pluginId) =>
+    requireString(pluginId, t("plugin ID"), { maxLength: MAX_NAME }),
+  );
+}

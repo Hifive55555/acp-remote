@@ -10,6 +10,8 @@ import type {
   QuestionReplyAction,
   PeerSettings, PeerForm, PeerInput,
   PluginMarketEntry,
+  PluginMarketUpdateProgress,
+  PluginMarketUpdateResult,
   PluginConnectionView,
   PluginConversationFormView,
   PluginPanelView,
@@ -167,6 +169,12 @@ export type AcpRemoteBridge = {
   updatePluginFromMarket(
     pluginId: string,
   ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
+  updatePluginsFromMarket(
+    pluginIds: string[],
+  ): Promise<ActionResult & { results?: PluginMarketUpdateResult[] }>;
+  onPluginMarketUpdateProgress?(
+    callback: (progress: PluginMarketUpdateProgress) => void,
+  ): () => void;
   // Peer / LAN collaboration -------------------------------------------------
   peerGateway?(options?: {address:string}|null): Promise<{active:boolean;online?:boolean;address?:string;nodes:{id:string;name:string;enabled:boolean;platform:string}[];error?:string}>;
   scanPeers(): Promise<ActionResult>;
@@ -1391,6 +1399,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     },
     installPluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
     updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
+    updatePluginsFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
     sharedContribution: async () => ({ ok: false, error: t("Operation failed") }),
     createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),
     onState: (callback) => {

@@ -5785,6 +5785,15 @@ export class Controller extends EventEmitter {
     return result;
   }
 
+  async updatePluginsFromMarket(pluginIds, options) {
+    const result = await this.pluginManager.updateMarketPlugins(pluginIds, options);
+    if (result.ok && result.results?.length) {
+      await this.syncPluginHarnesses();
+      this.emitState();
+    }
+    return result;
+  }
+
   /**
    * Bootstrap the local Host: detect already-installed Harness CLIs, install
    * the matching official market plugins, then install missing ACP adapters
