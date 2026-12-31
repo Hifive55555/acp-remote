@@ -1176,6 +1176,7 @@ export function ConversationView({
           onCancel={handleCancel}
           onSetOption={handleSetOption}
           connected={connected}
+          onOpenHarnessSettings={onOpenHarnessSettings}
         />
         <ConversationMetrics
           messages={conversation.messages}

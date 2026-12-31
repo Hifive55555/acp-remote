@@ -31,12 +31,13 @@ import type {
 import { useComposerSuggestions } from "./ComposerSuggestions";
 import { ConversationImage } from "./ConversationImage";
 import { Dropdown, type DropdownOption } from "./Dropdown";
+import { isHarnessCredentialError } from "./ErrorBanner";
 import "./composer.css";
 
 type ComposerConversation = Pick<Conversation,
   "id" | "status" | "harnessKind" | "harnessLabel" | "hostName" | "configOptions" | "agentInfo" |
   "availableCommands" | "hostSessionActive" | "capabilityVersion" | "promptCapabilities" |
-  "cancelling" | "interrupted"
+  "cancelling" | "interrupted" | "pluginId"
 >;
 
 function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
@@ -111,6 +112,7 @@ export const Composer = memo(function Composer({
   canContinue,
   onCancel,
   onSetOption,
+  onOpenHarnessSettings,
   connected,
   blockedReason,
   listWorkspaceFiles,
@@ -128,6 +130,7 @@ export const Composer = memo(function Composer({
   canContinue: boolean;
   onCancel: () => void;
   onSetOption: (configId: string, value: string) => void;
+  onOpenHarnessSettings?: (pluginId: string) => void;
   connected: boolean;
   blockedReason?: string | null;
   /** Draft conversations list workspace files through a provisional scope. */
@@ -427,6 +430,16 @@ export const Composer = memo(function Composer({
           {(fileIssue || error) && (
             <div className="composer-hint" role="alert">
               {fileIssue || error}
+              {!fileIssue && error && conversation.pluginId && onOpenHarnessSettings && isHarnessCredentialError(error) ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  style={{ marginLeft: 8 }}
+                  onClick={() => onOpenHarnessSettings(conversation.pluginId as string)}
+                >
+                  {t("Configure Harness credentials")}
+                </button>
+              ) : null}
               {!fileIssue && <button type="button" className="icon-btn" aria-label={t("Dismiss message")} onClick={() => setError("")}><X size={13} /></button>}
             </div>
           )}
