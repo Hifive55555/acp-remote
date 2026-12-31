@@ -1,12 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BookOpen, ChevronRight, MessageSquarePlus, Puzzle, Server, X } from "lucide-react";
+import { BookOpen, ChevronRight, MessageSquarePlus, PackageOpen, Puzzle, Server, X } from "lucide-react";
 import { t } from "../../lib/i18n";
 import { closeTutorial, startTutorial, type Guide } from "./store";
 import { getGuides } from "./guides";
 import "./tutorial.css";
 
-const icons = { intro: BookOpen, conversation: MessageSquarePlus, servers: Server, plugins: Puzzle };
+const icons = { intro: BookOpen, harness: PackageOpen, conversation: MessageSquarePlus, servers: Server, plugins: Puzzle };
 
 function findTarget(selector: string) {
   return Array.from(document.querySelectorAll<HTMLElement>(selector))

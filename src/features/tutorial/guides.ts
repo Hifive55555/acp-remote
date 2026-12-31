@@ -32,6 +32,34 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
         },
       ],
     },
+    harness: {
+      title: t("Set up your first AI tool"),
+      steps: [
+        {
+          selector: "[data-guide=settings]",
+          title: t("Open settings"),
+          body: t("ACP Remote connects to a Host first. The built-in local Host is ready on a fresh installation, so we can install an AI tool next."),
+          action: t("Open settings"),
+        },
+        {
+          selector: "[data-guide=plugins]",
+          title: t("Open Plugins"),
+          body: t("Harness plugins describe how ACP Remote starts an AI tool. Install one from the official plugin market to begin."),
+          action: t("Open Plugins"),
+        },
+        {
+          selector: "[data-guide=market]",
+          title: t("Choose a Harness plugin"),
+          body: t("Browse the Harness category and install one tool. ACP Remote will prefer a command already on the Host and can fall back to its managed tools directory."),
+          action: t("Browse the market"),
+        },
+        {
+          selector: "[data-guide=market]",
+          title: t("Finish the installation"),
+          body: t("After installing a plugin, open its Harness setup page to install missing components, choose the execution environment, and complete the tool's own sign-in step."),
+        },
+      ],
+    },
     servers: {
       title: t("Connect an SSH server"),
       steps: [

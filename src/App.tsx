@@ -385,7 +385,11 @@ function AppContent({
     const replaced = "messages" in event;
     let nextMessages: Message[];
     if ("delta" in event) {
-      if (revision <= currentRevision) return;
+      // `delta.baseRevision` names the message-list revision that the
+      // renderer must currently have. The event's `revision` is already the
+      // next revision, so comparing it with `currentRevision` here would
+      // reject every valid delta after the revision above was recorded.
+      if (event.delta.baseRevision !== currentRevision) return invalidate();
       const merged = applyDelta(currentMessages, event.delta, currentRevision);
       if (!merged) return invalidate();
       nextMessages = merged;

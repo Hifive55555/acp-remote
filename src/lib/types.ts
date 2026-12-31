@@ -10,6 +10,10 @@ export type HarnessInstance = {
   /** Plugin connection/scope this harness belongs to (for plugin-scoped sidebars). */
   pluginConnectionId?: string | null;
   command: string;
+  /** Command resolution mode selected for this Host. */
+  environment?: "auto" | "system" | "managed";
+  /** Which source won command resolution on the Host. */
+  environmentSource?: "system" | "managed" | "auto";
   args?: string[];
   versionArgs?: string[];
   available: boolean;
@@ -28,6 +32,16 @@ export type HostInfo = {
   platform: string;
   arch: string;
   node: string;
+  nodeRuntime?: {
+    environment?: "auto" | "system" | "managed";
+    source?: "system" | "managed";
+    available?: boolean;
+    node?: string | null;
+    npm?: string | null;
+    version?: string | null;
+    managedDir?: string | null;
+  } | null;
+  managedProfiles?: { id: string; directory?: string }[];
   home: string;
   hostVersion: string;
   harnesses: HarnessInstance[];
@@ -274,6 +288,41 @@ export type ConfigOption = {
   choices: ConfigOptionChoice[];
 };
 
+/** A client-owned Harness provider/model configuration snapshot. */
+export type HarnessProfile = {
+  schemaVersion: number;
+  id: string;
+  hostId: string;
+  pluginId: string;
+  harnessId: string;
+  name: string;
+  route: string;
+  provider: string | null;
+  model: string;
+  label: string;
+  runtimeId: string | null;
+  credentialRef: string | null;
+  selections: DraftOptionSelection[];
+  revision: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type HarnessHealth = {
+  key: string;
+  hostId: string;
+  pluginId: string;
+  harnessId: string;
+  status: "unknown" | "checking" | "healthy" | "degraded" | "unavailable";
+  checkedAt: string | null;
+  runtime: { source: string | null; version: string | null; available: boolean };
+  cli: { available: boolean; version: string | null; command: string | null; error: string | null };
+  acp: { initialized: boolean; models: number; providers: string[]; error: string | null };
+  profileId: string | null;
+  profileRevision: string | null;
+  error: string | null;
+};
+
 export type DraftOptionSelection = { id: string; currentValue: string };
 
 export type Usage = {
@@ -367,6 +416,11 @@ export type Conversation = {
   harnessId: string;
   harnessKind: string;
   harnessLabel: string;
+  /** Client-owned provider/model profile used when the native session started. */
+  harnessProfileId?: string | null;
+  harnessProfileRevision?: string | null;
+  harnessProvider?: string | null;
+  harnessModel?: string | null;
   /** Undefined on conversations created before the files/env split (treated as A + AB). */
   filesSide?: FilesSide;
   envAllow?: EnvAllow;
@@ -552,6 +606,10 @@ export type AppSnapshot = {
   pendingPeerPairings: PendingPeerPairing[];
   peerSettings: PeerSettings;
   networkProxy: NetworkProxySettings;
+  /** Host-scoped managed Harness profiles. */
+  harnessProfiles?: Record<string, { activeProfileId: string | null; profiles: HarnessProfile[] }>;
+  /** Last explicit Harness health probes, keyed by Host/plugin/Harness. */
+  harnessHealth?: Record<string, HarnessHealth>;
   plugins?: PluginInfo[];
 };
 

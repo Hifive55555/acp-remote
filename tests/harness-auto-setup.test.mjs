@@ -513,7 +513,7 @@ test("Harness auto-setup: detects a local CLI, installs its plugin and ACP adapt
   assert.equal(readFileSync(npmLog, "utf8").trim().split("\n").length, 1);
 });
 
-test("Harness auto-update: upgrading a plugin refreshes an outdated ACP adapter", {
+test("Harness auto-update: system PATH selection avoids installing a managed duplicate", {
   skip: process.platform === "win32",
   timeout: 180000,
 }, async (t) => {
@@ -576,16 +576,18 @@ test("Harness auto-update: upgrading a plugin refreshes an outdated ACP adapter"
   });
   assert.equal(updated.ok, true, updated.error);
   assert.equal(updated.updated, true);
-  assert.equal(updated.harnessUpdates.length, 1);
-  assert.equal(updated.harnessUpdates[0].ok, true);
+  assert.deepEqual(updated.harnessUpdates, []);
   const managedDir = join(home, ".acp-remote", "harness-tools", CODEX_PLUGIN_ID, "codex");
   const managedCommand = join(managedDir, "node_modules", ".bin", "codex-acp");
   hostHarness = controller
     .connectionFor(profileId)
     .info.harnesses.find((harness) => harness.id === "codex");
-  assert.equal(hostHarness.command, managedCommand);
-  assert.equal(hostHarness.version, "codex-acp 2.17.0");
-  assert.equal(readFileSync(npmLog, "utf8").trim().split("\n").length, 1);
+  // Automatic environment resolution keeps an existing system CLI selected.
+  // Plugin updates do not install a managed duplicate while that CLI is ready.
+  assert.equal(hostHarness.command, join(binDir, "codex-acp"));
+  assert.equal(hostHarness.version, "codex-acp 0.16.0");
+  assert.equal(existsSync(managedCommand), false);
+  assert.equal(existsSync(npmLog), false);
 
   writeMarketIndex(marketDir, [
     writeMarketPackage(
@@ -600,9 +602,5 @@ test("Harness auto-update: upgrading a plugin refreshes an outdated ACP adapter"
   assert.equal(upToDateAdapter.ok, true, upToDateAdapter.error);
   assert.equal(upToDateAdapter.updated, true);
   assert.deepEqual(upToDateAdapter.harnessUpdates, []);
-  assert.equal(
-    readFileSync(npmLog, "utf8").trim().split("\n").length,
-    1,
-    "a plugin update does not reinstall an adapter that satisfies the configured version",
-  );
+  assert.equal(existsSync(npmLog), false, "system PATH selection does not install a managed duplicate");
 });

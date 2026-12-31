@@ -329,6 +329,20 @@ test(
           command: "fake-harness",
         }),
         syncEntry(pluginId, {
+          id: "managed-harness",
+          kind: "managed-harness",
+          name: "Managed Harness",
+          command: "fake-harness",
+          environment: "managed",
+        }),
+        syncEntry(pluginId, {
+          id: "priority-harness",
+          kind: "priority-harness",
+          name: "Priority Harness",
+          command: "priority-harness",
+          environment: "auto",
+        }),
+        syncEntry(pluginId, {
           id: "home-tool",
           kind: "home-tool",
           name: "Home Tool",
@@ -364,6 +378,8 @@ test(
       ok: true,
       harnesses: [
         harnessId,
+        "managed-harness",
+        "priority-harness",
         "home-tool",
         "brace-tool",
         "tilde-tool",
@@ -377,6 +393,10 @@ test(
     const missing = beforeById.get(harnessId);
     assert.equal(missing.available, false);
     assert.match(missing.error, /Command not found: fake-harness/);
+    const managedMissing = beforeById.get("managed-harness");
+    assert.equal(managedMissing.available, false);
+    assert.match(managedMissing.error, /ACP Remote managed tools/);
+    assert.equal(beforeById.get("priority-harness").available, false);
     const dirCommand = beforeById.get("dir-command");
     assert.equal(dirCommand.available, false, "a directory is not runnable as a Harness");
     assert.match(dirCommand.error, /Command is a directory/);
@@ -518,6 +538,36 @@ test(
     assert.equal(installedHarness.available, true);
     assert.equal(installedHarness.command, join(managedBin, "fake-harness"));
     assert.equal(installedHarness.version, "fake-harness 1.2.3");
+
+    const managedInstall = await host.request("harness.install", {
+      pluginId,
+      harnessId: "managed-harness",
+      packages: ["fake-harness@1.2.3"],
+      // Keep this subprocess test offline. The Harness still uses the
+      // managed command environment, while npm itself uses the test's fake
+      // system runtime for installation.
+      environment: "system",
+    });
+    assert.equal(managedInstall.ok, true);
+    const afterManaged = await host.request("harness.list");
+    const managedHarness = new Map(afterManaged.harnesses.map((harness) => [harness.id, harness])).get("managed-harness");
+    assert.equal(managedHarness.available, true);
+    assert.equal(managedHarness.environment, "managed");
+
+    await host.request("harness.install", {
+      pluginId,
+      harnessId: "priority-harness",
+      packages: ["priority-harness@1.2.3"],
+    });
+    const systemPriority = writeExecutable(
+      join(binDir, "priority-harness"),
+      versionStubSource("priority-harness 9.9.9"),
+    );
+    const afterPriority = await host.request("harness.list");
+    const priorityHarness = new Map(afterPriority.harnesses.map((harness) => [harness.id, harness])).get("priority-harness");
+    assert.equal(priorityHarness.available, true);
+    assert.equal(priorityHarness.command, systemPriority);
+    assert.equal(priorityHarness.version, "priority-harness 9.9.9");
     assert.equal(installedHarness.error, undefined);
 
     // A failed npm run reports EINTERNAL with the sanitized/truncated output
@@ -649,6 +699,9 @@ test(
           kind: harnessId,
           name: "Fake Harness",
           command: "fake-harness",
+          // Exercise the explicit system-runtime failure path. The default
+          // auto mode intentionally prepares ACP Remote's managed Node.js.
+          environment: "system",
         }),
       ],
     });

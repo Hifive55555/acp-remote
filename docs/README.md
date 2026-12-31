@@ -20,4 +20,4 @@
 
 ## 技术参考
 
-[客户端与 Host 协议](protocol.md) · [插件系统](plugins.md) · [可插拔节点网络](pluggable-network.md) · [国际化](i18n.md) · [Windows 支持计划](windows-support-plan.md) · [快捷键与配套管理（草案）](keyboard-shortcuts-plan.md)
+[客户端与 Host 协议](protocol.md) · [插件系统](plugins.md) · [托管 Harness 与隔离 Profile 架构决策](DECISION-2026-12-31-managed-harness-profiles.md) · [可插拔节点网络](pluggable-network.md) · [国际化](i18n.md) · [Windows 支持计划](windows-support-plan.md) · [快捷键与配套管理（草案）](keyboard-shortcuts-plan.md)

@@ -269,14 +269,15 @@ export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
       ? localize(activeLocale, "Harness configuration file could not be parsed; the process exited")
       : ERROR_KINDS[kind].title;
   } else if (
-    pick(message, /invalid api key|unauthorized|authentication failed|rate ?limit|quota|insufficient|billing|payment required/i) ||
+    pick(message, /\bauth\b|invalid api key|unauthorized|authentication failed|rate ?limit|quota|insufficient|billing|payment required/i) ||
     pick(message, /model.*(?:not found|not supported|unsupported|unavailable|invalid)/i) ||
     /\b(?:401|402|403|429|500|502|503|504)\b/.test(lower) ||
     pick(message, /upstream|bad gateway|provider/i)
   ) {
     kind = "provider";
   } else if (
-    normalizedCode === "EACP_UNSUPPORTED" ||
+    normalizedCode === "EACP_UNSUPPORTED" &&
+    !pick(message, /auth|unauthori[sz]ed|api key|invalid key|credential|401|403/i) ||
     pick(
       message,
       /未找到命令|harness 不可用|选择的 harness 实例不存在|没有这个会话使用的 harness|harness.*不支持|不支持.*harness|command not found|harness.*unavailable|selected harness instance does not exist|no harness\b|harness.*does not support|does not support.*harness|harness.*not support|unsupported.*harness/i,

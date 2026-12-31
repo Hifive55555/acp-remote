@@ -748,6 +748,12 @@ export function sshSpawn(profile, command, extraOptions = [], { binary } = {}) {
 
 /** Minimum Node.js major version required on the remote server. */
 export const MIN_NODE_MAJOR = 18;
+/** Node version ACP Remote bootstraps when a remote Host has no usable Node. */
+const configuredManagedRemoteNodeVersion = process.env.ACP_REMOTE_NODE_VERSION;
+export const MANAGED_REMOTE_NODE_VERSION =
+  /^\d+\.\d+\.\d+$/.test(configuredManagedRemoteNodeVersion || "")
+    ? configuredManagedRemoteNodeVersion
+    : "22.14.0";
 
 /**
  * Parse a Node.js version string (`v22.12.0`, `18.19.0`, ...). Returns null
@@ -793,19 +799,92 @@ export function checkNodeVersion(raw, { minimumMajor = MIN_NODE_MAJOR } = {}) {
   return { ok: true, version };
 }
 
-/** Probe the remote server: shell, node, and sync tools. */
+/**
+ * Probe and, when necessary, bootstrap the remote Host runtime. The bootstrap
+ * is deliberately POSIX-shell based because this is the only code path that
+ * runs before host/host.mjs exists on the remote machine. It installs one
+ * fixed Node distribution under ~/.acp-remote/runtimes/node and then returns
+ * that absolute executable path to HostAgent.
+ */
 export async function probeServer(profile, { exec = sshExec } = {}) {
+  const version = String(MANAGED_REMOTE_NODE_VERSION).replace(/[^0-9A-Za-z.+-]/g, "");
   const script = [
     "printf 'ACP_REMOTE_PROBE\\n'",
     "printf 'uname='; uname -sm 2>/dev/null || true",
     "NODE_BIN=$(command -v node 2>/dev/null || bash -lc 'command -v node' 2>/dev/null || true)",
+    `if [ -n "$NODE_BIN" ]; then
+  NODE_MAJOR=$("$NODE_BIN" -p 'process.versions.node.split(".")[0]' 2>/dev/null || true)
+  case "$NODE_MAJOR" in
+    ''|[!0-9]*) NODE_BIN= ;;
+    0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17) NODE_BIN= ;;
+  esac
+fi`,
+    `if [ -z "$NODE_BIN" ]; then
+  OS=$(uname -s 2>/dev/null || true)
+  ARCH=$(uname -m 2>/dev/null || true)
+  case "$OS:$ARCH" in
+    Linux:x86_64|Linux:amd64) TARGET_OS=linux; TARGET_ARCH=x64 ;;
+    Linux:aarch64|Linux:arm64) TARGET_OS=linux; TARGET_ARCH=arm64 ;;
+    Linux:armv7l|Linux:armv7*) TARGET_OS=linux; TARGET_ARCH=armv7l ;;
+    Darwin:x86_64|Darwin:amd64) TARGET_OS=darwin; TARGET_ARCH=x64 ;;
+    Darwin:arm64|Darwin:aarch64) TARGET_OS=darwin; TARGET_ARCH=arm64 ;;
+    *) TARGET_OS=; TARGET_ARCH= ;;
+  esac
+  if [ -n "$TARGET_OS" ] && [ -n "$TARGET_ARCH" ]; then
+    NODE_VERSION=${JSON.stringify(version)}
+    NODE_BASE="node-v$NODE_VERSION-$TARGET_OS-$TARGET_ARCH"
+    NODE_ROOT="$HOME/.acp-remote/runtimes/node/$NODE_VERSION/$TARGET_OS-$TARGET_ARCH"
+    NODE_DIR="$NODE_ROOT/$NODE_BASE"
+    CACHED_NODE="$NODE_DIR/bin/node"
+    if [ -x "$CACHED_NODE" ]; then NODE_BIN="$CACHED_NODE"; fi
+    if [ -z "$NODE_BIN" ] && command -v tar >/dev/null 2>&1; then
+      ARCHIVE="$NODE_BASE.tar.gz"
+      URL="https://nodejs.org/dist/v$NODE_VERSION/$ARCHIVE"
+      TMP_ROOT="$HOME/.acp-remote/runtimes/node/.bootstrap-$$"
+      mkdir -p "$TMP_ROOT" "$NODE_ROOT" 2>/dev/null || true
+      ARCHIVE_PATH="$TMP_ROOT/$ARCHIVE"
+      if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --max-time 600 "$URL" -o "$ARCHIVE_PATH" >/dev/null 2>&1
+      elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 600 -O "$ARCHIVE_PATH" "$URL" >/dev/null 2>&1
+      else
+        rm -rf "$TMP_ROOT"
+        ARCHIVE_PATH=
+      fi
+      if [ -s "$ARCHIVE_PATH" ]; then
+        SUMS_PATH="$TMP_ROOT/SHASUMS256.txt"
+        if command -v curl >/dev/null 2>&1; then
+          curl -fsSL --connect-timeout 15 --max-time 60 "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$SUMS_PATH" >/dev/null 2>&1
+        elif command -v wget >/dev/null 2>&1; then
+          wget -q -T 60 -O "$SUMS_PATH" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" >/dev/null 2>&1
+        fi
+        EXPECTED_SUM=$(awk -v file="$ARCHIVE" '$2 == file || $2 == "*" file { print $1; exit }' "$SUMS_PATH" 2>/dev/null || true)
+        ACTUAL_SUM=
+        if [ -n "$EXPECTED_SUM" ] && command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SUM=$(sha256sum "$ARCHIVE_PATH" 2>/dev/null | awk '{print $1}')
+        elif [ -n "$EXPECTED_SUM" ] && command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SUM=$(shasum -a 256 "$ARCHIVE_PATH" 2>/dev/null | awk '{print $1}')
+        fi
+        if [ -n "$EXPECTED_SUM" ] && [ "$EXPECTED_SUM" = "$ACTUAL_SUM" ] && tar -xzf "$ARCHIVE_PATH" -C "$TMP_ROOT" >/dev/null 2>&1 && [ -x "$TMP_ROOT/$NODE_BASE/bin/node" ]; then
+          rm -rf "$NODE_DIR"
+          mv "$TMP_ROOT/$NODE_BASE" "$NODE_DIR" 2>/dev/null || true
+          if [ -x "$NODE_DIR/bin/node" ]; then NODE_BIN="$NODE_DIR/bin/node"; fi
+        fi
+      fi
+      rm -rf "$TMP_ROOT"
+    fi
+  fi
+fi`,
     "printf 'node=%s\\n' \"$NODE_BIN\"",
     "if [ -n \"$NODE_BIN\" ]; then printf 'nodeVersion='; \"$NODE_BIN\" -v 2>/dev/null || true; fi",
     "printf 'rsync=%s\\n' \"$(command -v rsync 2>/dev/null || true)\"",
     "printf 'tar=%s\\n' \"$(command -v tar 2>/dev/null || true)\"",
-    "printf 'home=%s\\n' \"$HOME\"",
+    "home=${HOME:-}; printf 'home=%s\\n' \"$home\"",
   ].join("; ");
-  const result = await exec(profile, script, { timeoutMs: 30000 });
+  // A first-time bootstrap may download and unpack a Node archive. Keep the
+  // normal probe fast when Node exists, while allowing the bounded download
+  // path to complete.
+  const result = await exec(profile, script, { timeoutMs: 11 * 60 * 1000 });
   if (!result.stdout.includes("ACP_REMOTE_PROBE")) {
     return {
       ok: false,

@@ -65,6 +65,18 @@ import {
   MAX_HARNESS_ENV_ENTRIES,
   MAX_HARNESS_ENV_VALUE_CHARS,
 } from "./plugin-protocol.mjs";
+import {
+  activeProfileForScope,
+  defaultProfileId,
+  profileFromConfigOptions,
+  profileScopeKey,
+  profilesForScope,
+  sanitizeHarnessProfiles,
+  removeHarnessProfile,
+  setActiveHarnessProfile,
+  updateHarnessProfile,
+  upsertHarnessProfile,
+} from "./harness-profiles.mjs";
 
 const STATUS_LABELS = {
   idle: "Ready",
@@ -166,6 +178,12 @@ function reasoningConfigOption(configOptions) {
 // each Host. Preserve its exact option IDs and route values in that scope.
 function newConversationDefaultsKey(profileId, harnessId) {
   return JSON.stringify([profileId, harnessId]);
+}
+
+function harnessProfileSelections(profile) {
+  return Array.isArray(profile?.selections)
+    ? profile.selections.map(({ id, currentValue }) => ({ id, currentValue }))
+    : [];
 }
 
 function sanitizeNewConversationDefaults(input) {
@@ -544,6 +562,9 @@ function isPlainObject(value) {
 function cloneHarnessOverride(override) {
   if (!override) return undefined;
   const copy = {};
+  if (override.environment === "auto" || override.environment === "system" || override.environment === "managed") {
+    copy.environment = override.environment;
+  }
   if (override.command) copy.command = override.command;
   if (override.args?.length) copy.args = [...override.args];
   if (override.env && Object.keys(override.env).length) copy.env = { ...override.env };
@@ -554,6 +575,9 @@ function cloneHarnessOverride(override) {
 function sanitizeHarnessOverrideEntry(raw) {
   if (!isPlainObject(raw)) return undefined;
   const out = {};
+  if (raw.environment === "auto" || raw.environment === "system" || raw.environment === "managed") {
+    out.environment = raw.environment;
+  }
   if (typeof raw.command === "string") {
     const command = raw.command.trim();
     if (
@@ -632,6 +656,49 @@ function sanitizeHarnessAutoInstallState(raw) {
   return out;
 }
 
+function sanitizeHarnessHealth(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (Object.keys(out).length >= 256 || !key || !isPlainObject(value)) continue;
+    const status = ["unknown", "checking", "healthy", "degraded", "unavailable"].includes(value.status)
+      ? value.status
+      : "unknown";
+    const text = (item, max = 512) => typeof item === "string" && item.length <= max && !/[\0\r\n]/.test(item) ? item : null;
+    out[key] = {
+      key,
+      hostId: text(value.hostId, 256) || "",
+      pluginId: text(value.pluginId, 256) || "",
+      harnessId: text(value.harnessId, 256) || "",
+      status,
+      checkedAt: text(value.checkedAt, 64),
+      runtime: {
+        source: text(value.runtime?.source, 32),
+        version: text(value.runtime?.version, 128),
+        available: value.runtime?.available === true,
+      },
+      cli: {
+        available: value.cli?.available === true,
+        version: text(value.cli?.version, 256),
+        command: text(value.cli?.command, 1024),
+        error: text(value.cli?.error, 1000),
+      },
+      acp: {
+        initialized: value.acp?.initialized === true,
+        models: Number.isInteger(value.acp?.models) && value.acp.models >= 0 ? Math.min(value.acp.models, 256) : 0,
+        providers: Array.isArray(value.acp?.providers)
+          ? value.acp.providers.filter((item) => typeof item === "string").slice(0, 64)
+          : [],
+        error: text(value.acp?.error, 1000),
+      },
+      profileId: text(value.profileId, 256),
+      profileRevision: text(value.profileRevision, 256),
+      error: text(value.error, 1500),
+    };
+  }
+  return out;
+}
+
 /**
  * Merge per-Host launch overrides into a Harness descriptor before syncing it
  * to that Host. Overrides never mutate the plugin's contribution and never
@@ -640,6 +707,7 @@ function sanitizeHarnessAutoInstallState(raw) {
 function applyHarnessOverride(harness, override) {
   if (!override) return harness;
   const next = { ...harness, args: [...(harness.args || [])] };
+  if (override.environment) next.environment = override.environment;
   if (!next.adapter && override.command) next.command = override.command;
   if (override.args?.length) next.args = [...next.args, ...override.args];
   if (override.env) {
@@ -660,6 +728,9 @@ function parseHarnessOverrideForm(values, baseHarness) {
   const baseEnv = isPlainObject(baseHarness?.env) ? baseHarness.env : {};
 
   const commandInput = typeof raw.command === "string" ? raw.command.trim() : "";
+  const environment = raw.environment === "system" || raw.environment === "managed" || raw.environment === "auto"
+    ? raw.environment
+    : "auto";
   if (commandInput.length > MAX_HARNESS_COMMAND_CHARS) {
     return {
       ok: false,
@@ -739,6 +810,7 @@ function parseHarnessOverrideForm(values, baseHarness) {
   }
 
   const override = {};
+  if (environment !== "auto") override.environment = environment;
   if (commandInput) override.command = commandInput;
   if (args.length) override.args = args;
   if (Object.keys(env).length) override.env = env;
@@ -1163,6 +1235,8 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
       cwd: conv.workspaceRemote,
       envAllow: "AB",
       clientBridge: false,
+      ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
+      ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
       ...envParams,
       ...extra,
     };
@@ -1174,6 +1248,8 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
     cwd: conv.workspaceRemote,
     envAllow: env,
     clientBridge: files === "A" && env !== "B",
+    ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
+    ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
     ...envParams,
     ...extra,
   };
@@ -1745,6 +1821,10 @@ export class Controller extends EventEmitter {
       harnessSettings: {},
       /** key -> ISO timestamp of the last automatic npm install attempt. */
       harnessAutoInstall: {},
+      /** Host/plugin/Harness scoped provider and model profiles. */
+      harnessProfiles: {},
+      /** Last explicit health probe for each Host/plugin/Harness scope. */
+      harnessHealth: {},
       /** [profileId, harnessId] -> model and thought level last chosen in a chat. */
       newConversationDefaults: Object.create(null),
       /** Network proxy for the plugin host and the local Host/adapters. */
@@ -1828,6 +1908,8 @@ export class Controller extends EventEmitter {
             : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
           harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
+          harnessProfiles: sanitizeHarnessProfiles(parsed.harnessProfiles),
+          harnessHealth: sanitizeHarnessHealth(parsed.harnessHealth),
           newConversationDefaults: sanitizeNewConversationDefaults(parsed.newConversationDefaults),
           networkProxy: normalizeNetworkProxy(parsed.networkProxy),
         };
@@ -1843,6 +1925,8 @@ export class Controller extends EventEmitter {
         tags: [],
         harnessSettings: {},
         harnessAutoInstall: {},
+        harnessProfiles: {},
+        harnessHealth: {},
         newConversationDefaults: Object.create(null),
         networkProxy: { ...DEFAULT_NETWORK_PROXY },
       };
@@ -1889,6 +1973,9 @@ export class Controller extends EventEmitter {
         }
       }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
+      for (const key of ["harnessProfileId", "harnessProfileRevision", "harnessProvider", "harnessModel"]) {
+        if (typeof conv[key] !== "string" || !conv[key] || /[\0\r\n]/.test(conv[key])) delete conv[key];
+      }
       const marker = normalizeConversationMarker(conv.marker);
       if (marker) conv.marker = marker;
       else delete conv.marker;
@@ -2250,6 +2337,8 @@ export class Controller extends EventEmitter {
       loadError: this.storageError || this.lastLoadError || null,
       plugins: this.pluginManager.list(),
       networkProxy: { ...this.state.networkProxy },
+      harnessProfiles: sanitizeHarnessProfiles(this.state.harnessProfiles),
+      harnessHealth: sanitizeHarnessHealth(this.state.harnessHealth),
       ...this.peerSnapshotFields(),
     };
   }
@@ -2277,6 +2366,8 @@ export class Controller extends EventEmitter {
       loadError: this.storageError || this.lastLoadError || null,
       plugins: this.pluginManager.list(),
       networkProxy: { ...this.state.networkProxy },
+      harnessProfiles: sanitizeHarnessProfiles(this.state.harnessProfiles),
+      harnessHealth: sanitizeHarnessHealth(this.state.harnessHealth),
       ...peerFields,
       sharedConversations: (peerFields.sharedConversations || []).map((conv) =>
         this.rendererConversation(conv, { shared: true }),
@@ -3322,6 +3413,166 @@ export class Controller extends EventEmitter {
     return { ok: true, id: conv.id };
   }
 
+  harnessProfileScope(profileId, harness) {
+    return profileScopeKey({
+      hostId: profileId,
+      pluginId: harness?.pluginId || "core",
+      harnessId: harness?.id || harness?.kind || "",
+    });
+  }
+
+  harnessProfileDefaults(profileId, harness) {
+    const profile = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
+    return harnessProfileSelections(profile);
+  }
+
+  ensureConversationProfileBinding(conv, harness) {
+    if (conv.harnessProfileId) return;
+    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(conv.profileId, harness));
+    conv.harnessProfileId = active?.id || defaultProfileId({
+      hostId: conv.profileId,
+      pluginId: harness?.pluginId || "core",
+      harnessId: harness?.id || harness?.kind || conv.harnessId,
+    });
+    if (active) {
+      conv.harnessProfileRevision = active.revision;
+      conv.harnessProvider = active.provider;
+      conv.harnessModel = active.model;
+    }
+  }
+
+  rememberHarnessProfile(profileId, harness, configOptions) {
+    const profile = profileFromConfigOptions({
+      hostId: profileId,
+      pluginId: harness?.pluginId || "core",
+      harnessId: harness?.id || harness?.kind || "",
+      configOptions,
+      runtimeId: harness?.version ? `${harness.environmentSource || "unknown"}:${harness.version}` : null,
+      now: nowIso(),
+    });
+    if (!profile) return null;
+    const result = upsertHarnessProfile(this.state.harnessProfiles, profile);
+    if (result.changed) this.state.harnessProfiles = result.store;
+    return result.profile;
+  }
+
+  harnessProfilesFor(profileId, harness) {
+    return profilesForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
+  }
+
+  harnessHealthKey(profileId, harness) {
+    return this.harnessProfileScope(profileId, harness);
+  }
+
+  harnessHealthFor(profileId, harness) {
+    return sanitizeHarnessHealth(this.state.harnessHealth)[this.harnessHealthKey(profileId, harness)] || null;
+  }
+
+  setHarnessHealth(profileId, harness, value) {
+    const key = this.harnessHealthKey(profileId, harness);
+    this.state.harnessHealth = {
+      ...sanitizeHarnessHealth(this.state.harnessHealth),
+      [key]: { ...value, key },
+    };
+  }
+
+  async runHarnessHealthCheck(profileId, harness) {
+    const rt = profileId ? this.connections.get(profileId) : null;
+    const key = this.harnessHealthKey(profileId, harness);
+    const checking = {
+      key,
+      hostId: profileId || "",
+      pluginId: harness?.pluginId || "core",
+      harnessId: harness?.id || harness?.kind || "",
+      status: "checking",
+      checkedAt: nowIso(),
+      runtime: { source: rt?.info?.nodeRuntime?.source || null, version: rt?.info?.nodeRuntime?.version || null, available: rt?.info?.nodeRuntime?.available === true },
+      cli: { available: false, version: null, command: null, error: null },
+      acp: { initialized: false, models: 0, providers: [], error: null },
+      profileId: null,
+      profileRevision: null,
+      error: null,
+    };
+    this.setHarnessHealth(profileId, harness, checking);
+    this.emitState();
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      const result = { ...checking, status: "unavailable", checkedAt: nowIso(), error: t("Host is not connected") };
+      this.setHarnessHealth(profileId, harness, result);
+      this.flush();
+      this.emitState();
+      return { ok: false, error: result.error };
+    }
+    const hostHarness = (rt.info?.harnesses || []).find((item) => item?.id === harness?.id);
+    checking.cli = {
+      available: hostHarness?.available === true,
+      version: hostHarness?.version || null,
+      command: hostHarness?.command || null,
+      error: hostHarness?.error || null,
+    };
+    if (!hostHarness?.available) {
+      const result = { ...checking, status: "unavailable", checkedAt: nowIso(), error: hostHarness?.error || t("Harness is not available on the Host") };
+      this.setHarnessHealth(profileId, harness, result);
+      this.flush();
+      this.emitState();
+      return { ok: false, error: result.error };
+    }
+    let temporarySessionId = null;
+    try {
+      const profiles = this.harnessProfilesFor(profileId, harness);
+      const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness)) || profiles[0] || null;
+      const profileBinding = active || {
+        id: defaultProfileId({ hostId: profileId, pluginId: harness?.pluginId || "core", harnessId: harness?.id || "" }),
+        revision: null,
+      };
+      const env = await this.harnessEnvForConversation(rt, harness.id);
+      const cwd = join(rt.info?.home || homedir(), ".acp-remote", "health", randomUUID());
+      const result = await rt.agent.request("session.create", {
+        harnessId: harness.id,
+        cwd,
+        envAllow: "B",
+        clientBridge: false,
+        env,
+        profileId: profileBinding.id,
+        ...(profileBinding.revision ? { profileRevision: profileBinding.revision } : {}),
+      }, 120000);
+      temporarySessionId = result?.sessionId || null;
+      const options = Array.isArray(result?.configOptions) ? result.configOptions : [];
+      const modelOptions = options.filter((item) => item?.category === "model" || item?.id === "model");
+      const providers = [...new Set(modelOptions.flatMap((item) => (item.choices || []).map((choice) => {
+        const value = typeof choice?.value === "string" ? choice.value : "";
+        const index = value.indexOf(":");
+        return index > 0 ? value.slice(0, index) : "";
+      }).filter(Boolean)))].slice(0, 64);
+      const health = {
+        ...checking,
+        status: "healthy",
+        checkedAt: nowIso(),
+        cli: checking.cli,
+        acp: { initialized: true, models: modelOptions.reduce((sum, item) => sum + (Array.isArray(item.choices) ? item.choices.length : 0), 0), providers, error: null },
+        profileId: result?.profile?.id || profileBinding.id,
+        profileRevision: result?.profile?.revision || profileBinding.revision || null,
+      };
+      this.setHarnessHealth(profileId, harness, health);
+      return { ok: true, health };
+    } catch (error) {
+      const message = errorMessage(error);
+      const result = {
+        ...checking,
+        status: "degraded",
+        checkedAt: nowIso(),
+        cli: checking.cli,
+        acp: { initialized: false, models: 0, providers: [], error: message },
+        error: message,
+      };
+      this.setHarnessHealth(profileId, harness, result);
+      return { ok: false, error: message, health: result };
+    } finally {
+      if (temporarySessionId) await rt.agent.request("session.close", { sessionId: temporarySessionId }, 10000).catch(() => {});
+      this.flush();
+      this.emitState();
+    }
+  }
+
   async configureNewConversation({ harnessId, profileId, envAllow }, selections = [], change) {
     const targetId = profileId || this.state.activeProfileId;
     const rt = targetId ? this.connectionFor(targetId) : null;
@@ -3354,8 +3605,12 @@ export class Controller extends EventEmitter {
       );
       let configOptions = cloneConfigOptions(session.configOptions);
       if (configOptions.length) {
+        const savedProfileDefaults = this.harnessProfileDefaults(rt.profile.id, harness);
         configOptions = await restoreConversationConfigOptions(
-          agent, session.sessionId, this.state.newConversationDefaults[defaultsKey], configOptions,
+          agent,
+          session.sessionId,
+          this.state.newConversationDefaults[defaultsKey] || savedProfileDefaults,
+          configOptions,
           { onlyModelAndReasoning: true },
         );
         configOptions = await restoreConversationConfigOptions(agent, session.sessionId, selections, configOptions, {
@@ -3369,6 +3624,7 @@ export class Controller extends EventEmitter {
         if (saveDefaults) {
           const preferences = modelAndReasoningDefaults(configOptions);
           if (preferences.length) this.state.newConversationDefaults[defaultsKey] = preferences;
+          this.rememberHarnessProfile(rt.profile.id, harness, configOptions);
           this.flush();
         }
       }
@@ -3418,7 +3674,9 @@ export class Controller extends EventEmitter {
         ),
       };
     }
-    const defaults = this.state.newConversationDefaults[newConversationDefaultsKey(rt.profile.id, harnessId)];
+    const defaults =
+      this.state.newConversationDefaults[newConversationDefaultsKey(rt.profile.id, harnessId)] ||
+      this.harnessProfileDefaults(rt.profile.id, harness);
     const local = isLocalProfile(rt.profile);
     // Localhost: workspace and environment are the same machine. Files and
     // env are stored as A/A and the host runs the harness directly here.
@@ -3551,6 +3809,7 @@ export class Controller extends EventEmitter {
       lastSyncedAt: null,
       messages: [],
     };
+    this.ensureConversationProfileBinding(conv, harness);
     this.attachConversationHistory(conv, []);
     this.state.conversations.unshift(conv);
     if (mountKeyAdded) {
@@ -3577,6 +3836,10 @@ export class Controller extends EventEmitter {
         sessionCreateParams(conv, {}, sessionEnv),
         120000,
       );
+      if (result.profile?.id) {
+        conv.harnessProfileId = result.profile.id;
+        conv.harnessProfileRevision = result.profile.revision || conv.harnessProfileRevision || null;
+      }
       conv.nativeSessionId = result.nativeSessionId || null;
       setNativeSessionEntry(conv, conv.profileId, {
         nativeSessionId: conv.nativeSessionId,
@@ -3608,6 +3871,10 @@ export class Controller extends EventEmitter {
       for (const option of choices) {
         conv.configOptions = await setDraftSessionOption(rt.agent, result.sessionId, conv.configOptions, option);
       }
+      // The session was already started with its bound bootstrap/default
+      // Profile. Keep that immutable binding for native continuation while
+      // making the selected route the default for the next conversation.
+      this.rememberHarnessProfile(rt.profile.id, harness, conv.configOptions);
       conv.status = "idle";
       conv.statusText = null;
       conv.updatedAt = nowIso();
@@ -3661,6 +3928,8 @@ export class Controller extends EventEmitter {
       throw new Error(t("Host is not connected; reconnect to the server first"));
     }
     if (this.syncConversationHarness(conv, rt)) this.flush();
+    const boundHarness = (rt.info?.harnesses || []).find((item) => item?.id === conv.harnessId);
+    this.ensureConversationProfileBinding(conv, boundHarness);
     const profileId = conv.profileId;
     const agent = rt.agent;
     const startupError = () => {
@@ -3711,6 +3980,10 @@ export class Controller extends EventEmitter {
         // A deleted or disconnected conversation must not be resurrected.
         await agent.request("session.close", { sessionId: result.sessionId }, 5000).catch(() => {});
         throw new Error(aborted);
+      }
+      if (result.profile?.id) {
+        conv.harnessProfileId = result.profile.id;
+        conv.harnessProfileRevision = result.profile.revision || conv.harnessProfileRevision || null;
       }
       if (!resumed && conv.nativeSessionId) {
         this.pushSystemMessage(
@@ -4828,6 +5101,10 @@ export class Controller extends EventEmitter {
           const key = newConversationDefaultsKey(conv.profileId, conv.harnessId);
           this.state.newConversationDefaults[key] = preferences;
         }
+        const harness = (rt.info?.harnesses || []).find((item) => item?.id === conv.harnessId);
+        // Existing native sessions keep their Profile binding. The updated
+        // route is persisted for future sessions through the active Profile.
+        this.rememberHarnessProfile(conv.profileId, harness, conv.configOptions);
       }
       this.publishPeerCapabilities(conv);
       conv.updatedAt = nowIso();
@@ -5445,6 +5722,10 @@ export class Controller extends EventEmitter {
       local: Boolean(conv.local),
       harnessId: conv.harnessId || null,
       harnessKind: conv.harnessKind || null,
+      harnessProfileId: conv.harnessProfileId || null,
+      harnessProfileRevision: conv.harnessProfileRevision || null,
+      harnessProvider: conv.harnessProvider || null,
+      harnessModel: conv.harnessModel || null,
       nativeSessionId: conv.nativeSessionId || null,
       pluginId: conv.pluginId || null,
       pluginConnectionId: conv.pluginConnectionId || null,
@@ -6446,6 +6727,9 @@ export class Controller extends EventEmitter {
       !isAdapter && typeof override?.command === "string" && override.command.trim() !== ""
         ? override.command
         : "";
+    const environment = override?.environment === "system" || override?.environment === "managed"
+      ? override.environment
+      : "auto";
     const hostName = profile?.name || (profile ? profileLabel(profile) : t("Unknown"));
     const hostPlatform = target.rt?.info?.platform || null;
     const installSupported = Boolean(
@@ -6457,6 +6741,11 @@ export class Controller extends EventEmitter {
     const commandLine = isAdapter
       ? harness.adapter.entry
       : [harness.command, ...(harness.args || [])].filter(Boolean).join(" ");
+    const managedProfiles = profileId ? this.harnessProfilesFor(profileId, harness) : [];
+    const activeManagedProfile = profileId
+      ? activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness))
+      : null;
+    const health = profileId ? this.harnessHealthFor(profileId, harness) : null;
 
     const controls = [];
     if (this.state.profiles.length > 1) {
@@ -6554,6 +6843,13 @@ export class Controller extends EventEmitter {
         label: t("Resolved command"),
         value: hostHarness?.command || t("Not synced on this Host"),
       });
+      const runtime = target.rt?.info?.nodeRuntime;
+      rows.push({
+        label: t("Node.js runtime"),
+        value: runtime?.available
+          ? `${runtime.source === "managed" ? t("ACP Remote managed runtime") : t("System runtime")}${runtime.version ? ` · ${runtime.version}` : ""}`
+          : t("Will be downloaded automatically when needed"),
+      });
       rows.push({ label: t("Version"), value: hostHarness?.version || "—" });
       rows.push({
         label: t("Status"),
@@ -6569,8 +6865,35 @@ export class Controller extends EventEmitter {
       value: override ? t("Customized") : t("Plugin defaults"),
     });
     rows.push({
+      label: t("Execution environment"),
+      value: environment === "managed"
+        ? t("ACP Remote managed tools")
+        : environment === "system"
+          ? t("System PATH")
+          : t("Automatic (system PATH first, managed fallback)"),
+    });
+    rows.push({
       label: t("Managed tools directory"),
       value: managedHarnessToolsDir(pluginId, harness.id),
+    });
+    rows.push({
+      label: t("Managed profiles"),
+      value: managedProfiles.length
+        ? managedProfiles.map((item) => `${item.label}${item.provider ? ` · ${item.provider}` : ""}`).join(" / ")
+        : t("Created automatically after selecting a model"),
+    });
+    if (online && Array.isArray(target.rt?.info?.managedProfiles)) {
+      rows.push({
+        label: t("Profiles found on Host"),
+        value: String(target.rt.info.managedProfiles.length),
+        hint: t("These are isolated ACP Remote Profile directories detected on this Host."),
+      });
+    }
+    rows.push({
+      label: t("Health"),
+      value: health
+        ? `${health.status}${health.checkedAt ? ` · ${new Date(health.checkedAt).toLocaleString()}` : ""}${health.error ? ` · ${health.error}` : ""}`
+        : t("Not checked yet"),
     });
 
     const actions = [];
@@ -6589,6 +6912,7 @@ export class Controller extends EventEmitter {
     }
     if (online) {
       actions.push({ id: "probe", label: t("Recheck") });
+      actions.push({ id: "health", label: t("Check health"), primary: true });
     }
     if (setup.docs) {
       actions.push({
@@ -6604,6 +6928,35 @@ export class Controller extends EventEmitter {
     const sections = [];
     for (const notice of notices) sections.push({ type: "notice", ...notice });
     sections.push({ type: "rows", title: t("Harness status"), items: rows });
+
+    if (managedProfiles.length) {
+      sections.push({
+        type: "list",
+        title: t("Profiles"),
+        hint: t("Profiles are isolated by Host, plugin, Harness and provider/model route. The active Profile is used for new sessions."),
+        items: managedProfiles.map((item) => ({
+          id: item.id,
+          title: `${item.name}${item.id === activeManagedProfile?.id ? ` · ${t("Active")}` : ""}`,
+          subtitle: `${item.label}${item.provider ? ` · ${item.provider}` : ""}${item.model ? ` · ${item.model}` : ""}`,
+          meta: item.revision.slice(0, 12),
+          action: item.id === activeManagedProfile?.id
+            ? { id: "profile-save", label: t("Edit"), values: { profileId: item.id, profileName: item.name, credentialRef: item.credentialRef || "" } }
+            : { id: "profile-active", label: t("Use for new sessions"), values: { profileId: item.id } },
+        })),
+      });
+      sections.push({
+        type: "form",
+        id: "profile-save",
+        title: t("Profile metadata"),
+        hint: t("Credential reference is a label only. Secret values stay in the plugin secret store or Host environment and are never written to Profile state."),
+        submitLabel: t("Save Profile"),
+        fields: [
+          { name: "profileId", label: t("Profile"), type: "select", value: activeManagedProfile?.id || managedProfiles[0].id, options: managedProfiles.map((item) => ({ value: item.id, label: item.name })) },
+          { name: "profileName", label: t("Profile name"), value: activeManagedProfile?.name || "" },
+          { name: "credentialRef", label: t("Credential reference"), value: activeManagedProfile?.credentialRef || "", hint: t("Optional reference such as openai-main or deepseek-team. It does not contain the key.") },
+        ],
+      });
+    }
 
     if (install.length) {
       const customCommandBroken = Boolean(customCommand);
@@ -6655,6 +7008,20 @@ export class Controller extends EventEmitter {
           "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
         );
     const launchFields = [];
+    launchFields.push({
+      name: "environment",
+      label: t("Execution environment"),
+      type: "select",
+      value: environment,
+      options: [
+        { value: "auto", label: t("Automatic (system PATH first, managed fallback)") },
+        { value: "system", label: t("System PATH only") },
+        { value: "managed", label: t("ACP Remote managed tools only") },
+      ],
+      hint: t(
+        "Automatic uses an executable already available on the Host first, then the ACP Remote managed tools directory. Managed mode ignores the system PATH.",
+      ),
+    });
     if (!isAdapter) {
       launchFields.push({
         name: "command",
@@ -6753,6 +7120,47 @@ export class Controller extends EventEmitter {
     const actionId = typeof action?.id === "string" ? action.id : "";
     const values = isPlainObject(action?.values) ? action.values : {};
 
+    if (actionId === "health") {
+      if (!profileId) return { ok: false, error: t("Missing Host") };
+      return this.runHarnessHealthCheck(profileId, harness);
+    }
+    if (actionId === "profile-active" || actionId === "profile-delete" || actionId === "profile-save") {
+      if (!profileId) return { ok: false, error: t("Missing Host") };
+      const scope = this.harnessProfileScope(profileId, harness);
+      const profileIdValue = typeof values.profileId === "string" ? values.profileId : "";
+      if (!profileIdValue) return { ok: false, error: t("Missing Profile") };
+      if (actionId === "profile-active") {
+        const result = setActiveHarnessProfile(this.state.harnessProfiles, scope, profileIdValue);
+        if (!result.changed) return { ok: false, error: t("Profile does not exist") };
+        this.state.harnessProfiles = result.store;
+        this.flush();
+        this.emitState();
+        return { ok: true };
+      }
+      if (actionId === "profile-delete") {
+        const result = removeHarnessProfile(this.state.harnessProfiles, scope, profileIdValue);
+        if (!result.changed) return { ok: false, error: t("Profile does not exist") };
+        this.state.harnessProfiles = result.store;
+        this.flush();
+        this.emitState();
+        return { ok: true };
+      }
+      const name = typeof values.profileName === "string" ? values.profileName.trim() : "";
+      if (!name || name.length > 200 || /[\0\r\n]/.test(name)) {
+        return { ok: false, error: t("Profile name is invalid") };
+      }
+      const credentialRef = typeof values.credentialRef === "string" ? values.credentialRef.trim() : "";
+      const result = updateHarnessProfile(this.state.harnessProfiles, scope, profileIdValue, {
+        name,
+        credentialRef: credentialRef || null,
+      });
+      if (!result.changed) return { ok: false, error: t("Profile does not exist") };
+      this.state.harnessProfiles = result.store;
+      this.flush();
+      this.emitState();
+      return { ok: true };
+    }
+
     if (actionId === "save") {
       if (!profileId) return { ok: false, error: t("Missing Host") };
       const parsed = parseHarnessOverrideForm(values, harness);
@@ -6789,7 +7197,12 @@ export class Controller extends EventEmitter {
       try {
         const installed = await rt.agent.request(
           "harness.install",
-          { pluginId, harnessId: harness.id, packages: component.packages },
+          {
+            pluginId,
+            harnessId: harness.id,
+            packages: component.packages,
+            environment: target.override?.environment || "auto",
+          },
           660000,
         );
         if (!installed || installed.ok !== true) {
@@ -6889,7 +7302,14 @@ export class Controller extends EventEmitter {
         try {
           const installed = await rt.agent.request(
             "harness.install",
-            { pluginId, harnessId: item.harnessId, packages: item.packages },
+            {
+              pluginId,
+              harnessId: item.harnessId,
+              packages: item.packages,
+              environment: override?.environment ||
+                rt.info?.harnesses?.find((entry) => entry?.id === item.harnessId)?.environment ||
+                "managed",
+            },
             660000,
           );
           this.state.harnessAutoInstall[key] = nowIso();
@@ -7176,6 +7596,10 @@ function publicHostInfo(info) {
     hostVersion: info.hostVersion,
     protocol: info.protocol ?? null,
     capabilities: info.capabilities ?? null,
+    nodeRuntime: info.nodeRuntime || null,
+    managedProfiles: Array.isArray(info.managedProfiles)
+      ? info.managedProfiles.map((item) => ({ id: item.id, directory: item.directory || null }))
+      : [],
     harnesses: (info.harnesses || []).map((h) => ({
       id: h.id,
       kind: h.kind,
@@ -7189,6 +7613,7 @@ function publicHostInfo(info) {
       version: h.version,
       error: h.error || null,
       supportsOnlyA: Boolean(h.supportsOnlyA),
+      environment: h.environment || "auto",
       ...(h.creatable === false ? { creatable: false } : {}),
     })),
     warnings: info.warnings || [],

@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { AppSnapshot } from "../../lib/types";
 
-const SEEN_KEY = "acp-remote-tutorial-v1-seen";
-export type Guide = "intro" | "servers" | "conversation" | "plugins";
+const SEEN_KEY = "acp-remote-tutorial-v2-seen";
+export type Guide = "intro" | "harness" | "servers" | "conversation" | "plugins";
 type Run = Guide | "library" | null;
 let current: Run = null;
 const listeners = new Set<() => void>();
@@ -39,5 +39,5 @@ export function offerIntro(snapshot: AppSnapshot) {
   }
   if (snapshot.profiles.some(p => p.mode !== "local" && p.id !== "localhost")
     || snapshot.conversations.length || snapshot.sharedConversations?.length || snapshot.peers?.length) return;
-  startTutorial("intro");
+  startTutorial("harness");
 }

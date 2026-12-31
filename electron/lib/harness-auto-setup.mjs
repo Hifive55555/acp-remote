@@ -237,6 +237,10 @@ export function planHarnessAutoInstall(
   for (const harness of context.harnesses || []) {
     const hostHarness = byId.get(harness.id);
     if (!hostHarness) continue;
+    // A system PATH command is already authoritative for automatic/system
+    // environments. Do not repeatedly install or refresh a managed fallback
+    // while the user has a working system CLI selected by auto resolution.
+    if (hostHarness.environmentSource === "system") continue;
     // Command harnesses report unavailable when their binary is missing.
     // Adapter harnesses always run under Host Node; when they declare setup
     // packages, a missing version probe means the external CLI is not ready.

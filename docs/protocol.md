@@ -1,6 +1,6 @@
-# 客户端 ↔ Host 协议（Protocol v2）
+# 客户端 ↔ Host 协议（Protocol v2，Beta11）
 
-> 适用版本：Host `0.7.0`（`protocol: 2`），桌面客户端当前版本。
+> Beta11 是破坏式更新。适用版本为 Beta11 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.7.0` 的历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
 > 协议以 `host/host.mjs` 的实现为准；本文档把线上格式固定下来，方便以后用 Rust 重写 Host、做独立可执行 Host，或接入 Android / Web 客户端。
 
 客户端（电脑 A）与 Host（服务器 B，或本机 localhost 模式下由客户端拉起的 Host）之间只有一条 stdio 连接，上面跑的就是这份协议。以下所有方法名、通知名和 RPC 名都来自 `host/host.mjs`，未在代码中实现的名字不在本文档中。
@@ -189,6 +189,12 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
     "home": "/root",
     "hostVersion": "0.7.0",
     "protocol": 2,
+    "nodeRuntime": {
+      "environment": "auto",
+      "source": "managed",
+      "available": true,
+      "version": "22.14.0"
+    },
     "capabilities": {
       "localExec": { "shell": "bash" },
       "clientBridge": true,
@@ -239,6 +245,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `hostVersion` | string | Host 版本；本版本为 `"0.7.0"`。 |
 | `protocol` | integer | 协议版本；本版本为 `2`。0.3.0 之前的 Host 没有这个字段。 |
 | `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除；0.6.0 增加 `harnessInstall`，0.7.0 增加 `sessionContinue`。字段见 3.4。 |
+| `nodeRuntime` | object | Host 当前可用的 Node/npm 运行时。`source` 为 `system` 或 `managed`，`available: false` 表示安装阶段会按需准备托管运行时。 |
 | `harnesses` | array | 发现的 Harness 实例，字段同 `harness.list`。Host 0.5.0 起所有条目都是插件贡献的 `source: "plugin"`。 |
 | `warnings` | array | 非致命提示（例如插件 Harness 注册表解析失败、条目无效或冲突被跳过）。 |
 
@@ -344,6 +351,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `name` | 显示名。 |
 | `source` | `"plugin"`（由 `harness.sync` 部署的插件 Harness；Host 0.5.0 起所有 Harness 都是该来源，不再有 `"builtin"` / `"custom"`）。 |
 | `command` | 找到时的可执行路径；找不到时为展开 HOME 后的命令名（Windows 上可能是 `dsh.cmd` 的完整路径）。命令型 Harness 的 `command` 在查找前会把 `$HOME`、`${HOME}` 与前导 `~/`（或 `~\`）展开为 Host 用户主目录（纯字符串替换，不经过 shell，其它变量/通配符/命令替换不展开）；适配器型 Harness 的 `command` 不受此影响，始终是 Host 解析到的 Node 可执行文件。启动命令与参数已解析到 `command`/`args`。 |
+| `environment` | 命令型 Harness 的解析模式。`auto` 先查 Host 连接建立时的系统 PATH，再查 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/node_modules/.bin`；`system` 只查系统 PATH；`managed` 只查 ACP Remote 托管目录。缺省值为 `auto`。 |
 | `args` | 启动参数数组。适配器型插件 Harness 为 `[适配器入口绝对路径, ...描述符 args]`。 |
 | `available` | 是否找到可执行文件/适配器入口可用；`false` 时 `error` 给出原因（如 `未找到命令 dsh`、`命令是目录，不是可执行文件`、`命令没有执行权限`）。命令型 Harness 只接受普通可执行文件（POSIX 需有执行位）；目录、无执行权限文件或驱动路径不会被当作可用。插件适配器入口缺失时该项在发现阶段被跳过，而不是以 `available: false` 出现。 |
 | `version` | 版本字符串，可能为 `null`。插件 Harness 声明 `version` 时优先使用；适配器型未声明时用 `node <入口> ...versionArgs` 探测（没有 `versionArgs` 则为 `null`）；命令型用 `versionArgs`（默认 `["--version"]`）探测，`--version` 不可用时回退读取已安装包的 `package.json` 版本。 |
@@ -456,6 +464,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   - **`$HOME` 展开**：`harness.args` 与 `harness.onlyA.args` 里每个字符串中的 `$HOME` / `${HOME}` 会在启动前替换为 Host 用户主目录（`os.homedir()`）。只做这两个变量的字面替换，不经过 shell，也不展开其它变量/通配符/命令替换。
   - `envAllow`（可选）：`"A"`、`"B"`、`"AB"`。Host 只在 `"A"` 时强制“仅 A”：要求 `supportsOnlyA` 为真，否则 `EUNSUPPORTED`；启动前确保 `~/.acp-remote/patches/only-a.yml` 存在；若 Harness 带 `onlyA` 策略，则先展开 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`（仅在此分支生效）。Host 不再按 `kind` 特判，也不会自动追加 `--patch`：官方 `official.harness-dsh` 插件在 `onlyA.args` 中显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`。其它值不会阻止 Harness 使用 B 的原生工具——是否启用桥接由客户端通过 `clientBridge` 决定。
   - `env`（可选）：会话级环境变量对象（用于注入插件 `secrets` 解析结果）。非对象返回 `EINVAL`；键必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串，最多 100 项；无效或超额条目被忽略。Host 不记录这些值。
+  - `profileId` / `profileRevision`（可选）：客户端管理的 Harness Profile 标识与内容修订。Host 为每个 Profile 建立隔离的 `~/.acp-remote/profiles/` 配置目录，并通过 `ACP_REMOTE_PROFILE_DIR`、`ACP_REMOTE_PROFILE_REVISION` 传给 Harness；Codex 和 DSH 还会分别在未显式指定时得到 `CODEX_HOME`、`DSH_HOME`。同一 Host、插件和 Harness 之外的 Profile 不共享目录。
   - `clientBridge`（可选，默认 `true`）：是否为本会话启动 `acp_remote_a` 桥接。传 `false` 时（本机会话）不启动 MCP 端点、不发桥接 RPC。
 - **result**：
 
@@ -468,6 +477,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
   "availableCommands": [{ "name": "review", "description": "审查代码", "input": { "hint": "文件路径" } }],
   "availableCommandsVersion": 0,
   "configOptions": [{ "id": "model", "name": "模型", "type": "select", "currentValue": "...", "choices": [] }],
+  "profile": { "id": "profile-...", "revision": "a1b2c3d4...", "directory": "/home/user/.acp-remote/profiles/..." },
   "initResult": { "...": "ACP initialize 原始结果" },
   "bridge": { "id": "b-<uuid>", "tools": ["a_shell", "a_read_file", "a_write_file", "a_list_dir"] }
 }
@@ -478,6 +488,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - `availableCommands` 是新建或恢复会话时收到的最后一份命令列表。若尚无通知，使用建会响应中的同名字段。两者都没有时省略该字段，显式空数组表示清空命令。Host 最多按 4 个原生会话 id 暂存命令，只返回与当前会话匹配的列表。每份列表最多 256 条，按名称去重。名称不可为空或含空白、控制字符，最多 128 字符。描述和可选的 `input.hint` 分别截取前 512 和 256 字符。
 - 会话建立后，Host 通过 `session.event` 转发 `{sessionUpdate:"available_commands_update", availableCommands, availableCommandsVersion}`。版本号从创建结果的 0 开始，每次更新加 1，仅在同一 Host 会话内比较。即使 `turnId` 为 `null`，也应按新版本替换整个列表，空列表即清空。
 - **环境变量合并**（低 → 高）：Host 进程环境（含启动时加载的 `~/.acp-remote/env`） < Harness 的 `env` < `onlyA.env`（仅 `envAllow === "A"`） < 本次请求的 `env`。Harness 进程启动后环境不可变；Host 不把这些值写入日志或落盘。
+- **Profile 环境**：`profileId` 对应的目录由 Host 创建并限制为用户私有权限。Profile 内容由客户端状态管理，Host 只接收标识和修订，不保存模型 API key；插件的 `secrets` 仍通过现有会话环境注入流程处理。
 - **only-A patch 副作用**：每次 `envAllow === "A"` 的会话启动前，Host 都会创建/刷新 `~/.acp-remote/patches/only-a.yml`（禁用 DSH 原生工具插件的 profile overlay）；该文件由 Host 维护，不随插件同步，也不写入插件目录。Host 不按 Harness `kind` 判断，也不会自动向 Harness 参数追加 `--patch`；需要该 overlay 的 Harness 应在 `onlyA.args` 中用 `$HOME` 引用它（官方 `official.harness-dsh` 即如此）。
 - **错误**：`EINVAL`（缺参数、cwd 无法创建、`env` 非对象）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
 

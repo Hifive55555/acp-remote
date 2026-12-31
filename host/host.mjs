@@ -104,6 +104,11 @@ const ZH_CN = {
     "插件 {pluginId} 的 Harness {id} 缺少适配器入口文件 {entry}，已跳过",
   "Plugin {pluginId} harness {id} is missing a command, skipped": "插件 {pluginId} 的 Harness {id} 缺少命令，已跳过",
   "Command not found: {command}": "未找到命令 {command}",
+  "Command not found in {environment}: {command}": "在 {environment} 中未找到命令 {command}",
+  "ACP Remote managed tools": "ACP Remote 托管环境",
+  "Host PATH or ACP Remote managed tools": "Host PATH 或 ACP Remote 托管环境",
+  "harness {id} environment must be auto, system, or managed":
+    "Harness {id} 的 environment 必须是 auto、system 或 managed",
   "Command is a directory, not an executable: {command}": "命令是目录，不是可执行文件：{command}",
   "Command is not executable (missing execute permission): {command}":
     "命令没有执行权限：{command}",
@@ -167,6 +172,14 @@ const ZH_CN = {
     "harness.install.packages 包含无效的包名: {spec}",
   "npm is not available on this Host; install Node.js/npm first":
     "Host 上没有可用的 npm，请先安装 Node.js/npm",
+  "npm is not available on this Host and the ACP Remote managed runtime could not be prepared":
+    "Host 上没有可用的 Node.js/npm，且 ACP Remote 托管运行时无法准备，请先安装 Node.js/npm",
+  "ACP Remote does not provide a Node.js runtime for this platform":
+    "ACP Remote 尚未为此平台提供 Node.js 运行时",
+  "Failed to download the ACP Remote Node.js runtime: {error}":
+    "下载 ACP Remote Node.js 运行时失败：{error}",
+  "Failed to unpack the ACP Remote Node.js runtime: {error}":
+    "解压 ACP Remote Node.js 运行时失败：{error}",
   "Failed to run npm ({command}): {error}": "无法运行 npm（{command}）: {error}",
   "npm install timed out after {seconds} seconds": "npm install 在 {seconds} 秒后超时",
   "npm install exited with code {code}": "npm install 退出码为 {code}",
@@ -814,8 +827,12 @@ function pathCommandProblem(command) {
   return null;
 }
 
-function whichSync(command) {
-  const resolved = resolveCommandOnPath(command, { isFile: isExecutableCommandFile });
+function whichSync(command, { includeManaged = true } = {}) {
+  const envPath = includeManaged ? (process.env.PATH || "") : originalHostPath;
+  const resolved = resolveCommandOnPath(command, {
+    envPath,
+    isFile: isExecutableCommandFile,
+  });
   if (resolved) return resolved;
   // Fall back to a login shell: npm/nix global bins often live on the profile
   // PATH, which a non-interactive SSH session may not include. Windows has no
@@ -827,6 +844,7 @@ function whichSync(command) {
       timeout: 5000,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, PATH: envPath },
     }).trim();
     const candidate = out.split("\n").pop() || "";
     return candidate && isExecutableCommandFile(candidate) ? candidate : null;
@@ -836,6 +854,7 @@ function whichSync(command) {
         timeout: 5000,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, PATH: envPath },
       }).trim();
       const candidate = out.split("\n").pop() || "";
       return candidate && isExecutableCommandFile(candidate) ? candidate : null;
@@ -843,6 +862,47 @@ function whichSync(command) {
       return null;
     }
   }
+}
+
+function normalizeHarnessEnvironment(value) {
+  return value === "system" || value === "managed" || value === "auto" ? value : "auto";
+}
+
+/** Resolve a command according to the user's selected Host environment. */
+function resolveHarnessCommand(command, pluginId, harnessId, environment = "auto") {
+  const expanded = expandHomePath(command);
+  const mode = normalizeHarnessEnvironment(environment);
+  const systemTarget = mode === "managed" ? null : whichSync(expanded, { includeManaged: false });
+  if (systemTarget) return { target: systemTarget, source: "system" };
+  if (mode === "system") return { target: null, source: "system" };
+
+  const name = basename(expanded).replace(/\.(?:cmd|bat|exe|sh)$/i, "");
+  const managedBin = join(harnessToolDir(pluginId, harnessId), "node_modules", ".bin");
+  const managedCandidate = join(managedBin, name);
+  const managedTarget = resolveCommandOnPath(managedCandidate, {
+    envPath: "",
+    isFile: isExecutableCommandFile,
+  });
+  if (managedTarget) return { target: managedTarget, source: "managed", managedBin };
+  return { target: null, source: mode === "managed" ? "managed" : "auto", managedBin };
+}
+
+function applyHarnessEnvironmentPath(env, harness) {
+  const mode = normalizeHarnessEnvironment(harness?.environment);
+  const managedBin = typeof harness?.managedBinDir === "string" ? harness.managedBinDir : "";
+  const managedNodeBin = managedNodeRuntime()?.dir || "";
+  const basePath = originalHostPath || env.PATH || "";
+  const separator = process.platform === "win32" ? ";" : ":";
+  const pathKey = findPathEnvKey(env, process.platform);
+  if (mode === "system" || !managedBin) {
+    env[pathKey] = basePath;
+    return env;
+  }
+  const parts = mode === "managed"
+    ? [managedNodeBin, managedBin, basePath]
+    : [basePath, managedNodeBin, managedBin];
+  env[pathKey] = [...new Set(parts.filter(Boolean).flatMap((item) => item.split(separator)))].join(separator);
+  return env;
 }
 
 /** Env keys loaded from ~/.acp-remote/env; excluded from npm child processes. */
@@ -1182,6 +1242,8 @@ function discoverPluginHarnesses() {
         ...(rawHarness.creatable === false ? { creatable: false } : {}),
         adapterPath,
         versionArgs: declaredVersionArgs,
+        environment: normalizeHarnessEnvironment(rawHarness.environment),
+        managedBinDir: join(harnessToolDir(pluginId, id), "node_modules", ".bin"),
       };
     } else {
       if (typeof rawHarness.command !== "string" || !rawHarness.command) {
@@ -1193,7 +1255,9 @@ function discoverPluginHarnesses() {
       // Command-type Harness paths may use $HOME/${HOME} or a leading ~/. Expand
       // them before lookup; this is plain string substitution, never a shell.
       const expandedCommand = expandHomePath(rawHarness.command);
-      const target = whichSync(expandedCommand);
+      const environment = normalizeHarnessEnvironment(rawHarness.environment);
+      const resolved = resolveHarnessCommand(rawHarness.command, pluginId, id, environment);
+      const target = resolved.target;
       const available = Boolean(target);
       const versionArgs = declaredVersionArgs.length ? declaredVersionArgs : ["--version"];
       let version = declaredVersion;
@@ -1212,11 +1276,19 @@ function discoverPluginHarnesses() {
         supportsOnlyA: Boolean(onlyA),
         ...(rawHarness.creatable === false ? { creatable: false } : {}),
         versionArgs,
+        environment,
+        environmentSource: resolved.source,
+        ...(resolved.managedBin ? { managedBinDir: resolved.managedBin } : {}),
       };
       if (!available) {
         harness.error =
           pathCommandProblem(expandedCommand) ||
-          t("Command not found: {command}", { command: expandedCommand });
+          (environment === "managed"
+            ? t("Command not found in {environment}: {command}", {
+                environment: t("ACP Remote managed tools"),
+                command: expandedCommand,
+              })
+            : t("Command not found: {command}", { command: expandedCommand }));
       }
     }
     if (onlyA) harness.onlyA = onlyA;
@@ -1534,6 +1606,10 @@ function normalizePluginHarnessStrict(raw, index) {
   }
   const secrets = normalizePluginSecretsStrict(raw.secrets);
   const adapter = normalizePluginAdapterStrict(raw.adapter);
+  const environment = raw.environment === undefined ? "auto" : raw.environment;
+  if (environment !== "auto" && environment !== "system" && environment !== "managed") {
+    throw invalidHarnessSync(t("harness {id} environment must be auto, system, or managed", { id: raw.id }));
+  }
   let command;
   if (adapter) {
     if (raw.command !== undefined) {
@@ -1554,6 +1630,7 @@ function normalizePluginHarnessStrict(raw, index) {
   };
   if (raw.description !== undefined) harness.description = raw.description;
   if (command !== undefined) harness.command = command;
+  harness.environment = environment;
   if (versionArgs.length) harness.versionArgs = versionArgs;
   if (version !== undefined) harness.version = version;
   let pluginConnectionId;
@@ -1767,6 +1844,192 @@ function deployPluginHarnesses(entries) {
 // ---------------------------------------------------------------------------
 
 const harnessToolsRootDir = () => join(homedir(), ".acp-remote", "harness-tools");
+const harnessProfilesRootDir = () => join(homedir(), ".acp-remote", "profiles");
+
+function managedHarnessProfileDir(profileId) {
+  if (typeof profileId !== "string" || !profileId.trim()) return null;
+  // Profile IDs come from the desktop, so keep the on-disk name independent
+  // from path syntax and platform-specific reserved names.
+  const digest = createHash("sha256").update(profileId.trim()).digest("hex").slice(0, 32);
+  const root = harnessProfilesRootDir();
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  try { chmodSync(root, 0o700); } catch { /* best effort */ }
+  const dir = join(root, digest);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { chmodSync(dir, 0o700); } catch { /* best effort */ }
+  return dir;
+}
+
+function listManagedHarnessProfiles() {
+  const root = harnessProfilesRootDir();
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^[a-f0-9]{32}$/.test(entry.name))
+      .slice(0, 256)
+      .map((entry) => ({ id: entry.name, directory: join(root, entry.name) }));
+  } catch {
+    return [];
+  }
+}
+
+function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision) {
+  const dir = managedHarnessProfileDir(profileId);
+  if (!dir) return null;
+  const env = { ...(sessionHarness.env || {}) };
+  env.ACP_REMOTE_PROFILE_DIR = dir;
+  if (profileRevision) env.ACP_REMOTE_PROFILE_REVISION = String(profileRevision);
+  // These are the supported per-process configuration roots for the two
+  // official CLIs. An explicit plugin setting remains authoritative.
+  if (sessionHarness.kind === "codex" && !env.CODEX_HOME) env.CODEX_HOME = dir;
+  if (sessionHarness.kind === "dsh" && !env.DSH_HOME) {
+    mkdirSync(join(dir, "profiles", "acp"), { recursive: true, mode: 0o700 });
+    env.DSH_HOME = dir;
+  }
+  sessionHarness.env = env;
+  return dir;
+}
+
+// ACP Remote owns a small Node.js runtime cache so Harness installation does
+// not require Node/npm to be preinstalled on a fresh Host. The runtime is
+// selected with the same auto/system/managed policy as Harness commands.
+const MANAGED_NODE_VERSION = process.env.ACP_REMOTE_NODE_VERSION || "22.14.0";
+const MANAGED_NODE_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const MANAGED_NODE_MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const managedNodeRootDir = () => join(homedir(), ".acp-remote", "runtimes", "node");
+let managedNodeInstallPromise = null;
+
+function nodeRuntimeTarget({ platform = process.platform, arch = process.arch, version = MANAGED_NODE_VERSION } = {}) {
+  const osName = platform === "win32" ? "win" : platform === "darwin" ? "darwin" : platform === "linux" ? "linux" : null;
+  const nodeArch = arch === "x64" || arch === "arm64" ? arch : arch === "arm" && platform === "linux" ? "armv7l" : null;
+  if (!osName || !nodeArch) return null;
+  const base = `node-v${version}-${osName}-${nodeArch}`;
+  const archive = `${base}.${platform === "win32" ? "zip" : "tar.gz"}`;
+  const root = join(managedNodeRootDir(), version, `${osName}-${nodeArch}`);
+  const dir = join(root, base);
+  const bin = platform === "win32" ? join(dir, "node.exe") : join(dir, "bin", "node");
+  const npm = platform === "win32" ? join(dir, "npm.cmd") : join(dir, "bin", "npm");
+  return { version, osName, nodeArch, base, archive, url: `https://nodejs.org/dist/v${version}/${archive}`, root, dir, node: bin, npm };
+}
+
+function executableFile(candidate) {
+  try {
+    const info = statSync(candidate);
+    return info.isFile() && (process.platform === "win32" || (info.mode & 0o111) !== 0);
+  } catch {
+    return false;
+  }
+}
+
+function systemNodeRuntime() {
+  // The Host is already running under Node. Test sandboxes and SSH launchers
+  // often expose npm without putting the current node executable on PATH, so
+  // process.execPath is a valid system runtime fallback.
+  const node = whichSync("node", { includeManaged: false }) ||
+    (process.execPath && executableFile(process.execPath) ? process.execPath : null);
+  const npm = whichSync("npm", { includeManaged: false });
+  return node && npm ? { source: "system", node, npm, version: process.version } : null;
+}
+
+function managedNodeRuntime() {
+  const target = nodeRuntimeTarget();
+  return target && executableFile(target.node) && executableFile(target.npm)
+    ? { source: "managed", node: target.node, npm: target.npm, version: target.version, dir: dirname(target.node) }
+    : null;
+}
+
+function normalizeRuntimeEnvironment(value) {
+  return value === "system" || value === "managed" || value === "auto" ? value : "auto";
+}
+
+export function nodeRuntimeInfo(environment = "auto") {
+  const mode = normalizeRuntimeEnvironment(environment);
+  const system = mode === "managed" ? null : systemNodeRuntime();
+  const managed = mode === "system" ? null : managedNodeRuntime();
+  const selected = system || managed;
+  return {
+    environment: mode,
+    source: selected?.source || (mode === "system" ? "system" : "managed"),
+    available: Boolean(selected),
+    node: selected?.node || null,
+    npm: selected?.npm || null,
+    version: selected?.version || null,
+    managedDir: managed?.dir || nodeRuntimeTarget()?.root || null,
+  };
+}
+
+async function downloadManagedNodeRuntime() {
+  const target = nodeRuntimeTarget();
+  if (!target) throw acpError("EUNSUPPORTED", t("ACP Remote does not provide a Node.js runtime for this platform"));
+  const existing = managedNodeRuntime();
+  if (existing) return existing;
+  if (managedNodeInstallPromise) return managedNodeInstallPromise;
+  managedNodeInstallPromise = (async () => {
+    const archiveDir = join(managedNodeRootDir(), ".downloads");
+    const archivePath = join(archiveDir, target.archive);
+    mkdirSync(archiveDir, { recursive: true });
+    let response;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), MANAGED_NODE_DOWNLOAD_TIMEOUT_MS);
+      try {
+        response = await fetch(target.url, { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const length = Number(response.headers.get("content-length") || 0);
+      if (length > MANAGED_NODE_MAX_ARCHIVE_BYTES) throw new Error("archive is too large");
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length > MANAGED_NODE_MAX_ARCHIVE_BYTES) throw new Error("archive is too large");
+      writeFileSync(archivePath, bytes, { mode: 0o600 });
+    } catch (error) {
+      throw acpError("EINTERNAL", t("Failed to download the ACP Remote Node.js runtime: {error}", { error: error?.message || String(error) }));
+    }
+    const tempRoot = join(managedNodeRootDir(), `.extract-${process.pid}-${Date.now()}`);
+    mkdirSync(tempRoot, { recursive: true });
+    try {
+      if (target.archive.endsWith(".tar.gz")) {
+        await execFileAsync("tar", ["-xzf", archivePath, "-C", tempRoot]);
+      } else {
+        try {
+          await execFileAsync("tar", ["-xf", archivePath, "-C", tempRoot]);
+        } catch {
+          await execFileAsync("unzip", ["-q", archivePath, "-d", tempRoot]);
+        }
+      }
+      const finalRoot = target.root;
+      mkdirSync(finalRoot, { recursive: true });
+      rmSync(target.dir, { recursive: true, force: true });
+      renameSync(join(tempRoot, target.base), target.dir);
+      if (process.platform !== "win32") {
+        try { chmodSync(join(finalRoot, "bin", "node"), 0o755); } catch { /* best effort */ }
+        try { chmodSync(join(finalRoot, "bin", "npm"), 0o755); } catch { /* best effort */ }
+      }
+      const runtime = managedNodeRuntime();
+      if (!runtime) throw new Error("downloaded runtime is incomplete");
+      return runtime;
+    } catch (error) {
+      throw acpError("EINTERNAL", t("Failed to unpack the ACP Remote Node.js runtime: {error}", { error: error?.message || String(error) }));
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  })().finally(() => { managedNodeInstallPromise = null; });
+  return managedNodeInstallPromise;
+}
+
+async function resolveNodeRuntime(environment = "auto", { install = true } = {}) {
+  const mode = normalizeRuntimeEnvironment(environment);
+  const info = nodeRuntimeInfo(mode);
+  if (info.available) return mode === "system" ? systemNodeRuntime() : mode === "managed" ? managedNodeRuntime() : systemNodeRuntime() || managedNodeRuntime();
+  if (mode === "system" || !install) return null;
+  return downloadManagedNodeRuntime();
+}
+
+// Keep the Host's original PATH so an automatic Harness launch can prefer a
+// command installed by the user and only fall back to ACP Remote's managed
+// tools directory. The managed directory remains on PATH for child tools and
+// backwards compatibility, while launch resolution itself uses this baseline.
+const originalHostPath = process.env.PATH || process.env.Path || "";
 
 /** Managed install directory for one plugin Harness (ids are pre-validated). */
 function harnessToolDir(pluginId, harnessId) {
@@ -1957,7 +2220,8 @@ function validateHarnessInstallParams(params) {
     }
     normalized.push(spec);
   }
-  return { pluginId, harnessId, packages: normalized };
+  const environment = normalizeRuntimeEnvironment(params.environment);
+  return { pluginId, harnessId, packages: normalized, environment };
 }
 
 // npm child processes get a minimal allowlisted environment: no API keys or
@@ -2154,14 +2418,21 @@ function runNpmInstall(command, args, { cwd, timeoutMs, env = process.env } = {}
 }
 
 async function installHarnessPackages(params) {
-  const { pluginId, harnessId, packages } = validateHarnessInstallParams(params);
-  const npm = whichSync("npm");
-  if (!npm) {
+  const { pluginId, harnessId, packages, environment } = validateHarnessInstallParams(params);
+  const synced = readPluginHarnessRegistry().entries.find(
+    (entry) => entry?.pluginId === pluginId && entry?.harness?.id === harnessId,
+  );
+  const effectiveEnvironment = params?.environment === undefined
+    ? normalizeRuntimeEnvironment(synced?.harness?.environment)
+    : environment;
+  const runtime = await resolveNodeRuntime(effectiveEnvironment, { install: true });
+  if (!runtime?.npm) {
     throw acpError(
       "EUNSUPPORTED",
-      t("npm is not available on this Host; install Node.js/npm first"),
+      t("npm is not available on this Host and the ACP Remote managed runtime could not be prepared"),
     );
   }
+  const npm = runtime.npm;
   const npmEnv = npmInstallEnv(npm);
   const npmSecrets = npmSecretValues();
   const dir = harnessToolDir(pluginId, harnessId);
@@ -2238,6 +2509,9 @@ async function installHarnessPackages(params) {
   refreshManagedHarnessPath({ managedHarnessKeys: managedKeys });
   harnessDiscoveryCache = null;
   toolProbeCache.clear();
+  // Keep the install response stable. Runtime details are already exposed by
+  // hello.harnesses and should not make callers depend on local executable
+  // paths.
   return { ok: true, dir, packages: [...packages] };
 }
 
@@ -2859,6 +3133,7 @@ class AcpSession {
     // process.env carries the managed harness-tools .bin dirs (refreshed at
     // startup and after harness.install), so installed CLIs resolve here too.
     const env = withNodeEnvProxy({ ...process.env, ...(this.harness.env || {}) });
+    applyHarnessEnvironmentPath(env, this.harness);
     const spec = buildSpawnSpec(this.harness.command, this.harness.args || []);
     // POSIX: detached puts the harness in its own process group so the whole
     // tree can be signalled with process.kill(-pid). Windows uses taskkill /T.
@@ -4167,6 +4442,8 @@ async function handleRequest(msg) {
             hostVersion: HOST_VERSION,
             protocol: HOST_PROTOCOL,
             capabilities: hostCapabilities({ hasSshfs }),
+            nodeRuntime: nodeRuntimeInfo("auto"),
+            managedProfiles: listManagedHarnessProfiles(),
             harnesses,
             warnings,
           },
@@ -4344,7 +4621,7 @@ async function handleRequest(msg) {
         return;
       }
       case "session.create": {
-        const { harnessId, cwd, resumeNativeId, envAllow } = params;
+        const { harnessId, cwd, resumeNativeId, envAllow, profileId, profileRevision } = params;
         if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", t("Missing harnessId"));
         if (typeof cwd !== "string" || !cwd) throw acpError("EINVAL", t("Missing cwd"));
         let sessionEnv;
@@ -4392,6 +4669,7 @@ async function handleRequest(msg) {
         };
         if (Object.keys(mergedEnv).length) sessionHarness.env = mergedEnv;
         else delete sessionHarness.env;
+        const profileDir = applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision);
         // Files-on-B workspaces may not exist yet; create the directory for them.
         try {
           mkdirSync(cwd, { recursive: true });
@@ -4459,6 +4737,9 @@ async function handleRequest(msg) {
               availableCommandsVersion: session.availableCommandsVersion,
               initResult: init ?? null,
               bridge: bridgeId ? { id: bridgeId, tools: A_TOOLS.map((t) => t.name) } : null,
+              profile: profileDir
+                ? { id: profileId, revision: profileRevision || null, directory: profileDir }
+                : null,
             },
           });
         } catch (error) {

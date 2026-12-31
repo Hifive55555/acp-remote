@@ -578,6 +578,10 @@ export function normalizePluginHarness(plugin, raw) {
     );
   }
   const kind = raw.kind;
+  const environment = raw.environment === undefined ? null : raw.environment;
+  if (environment !== null && environment !== "auto" && environment !== "system" && environment !== "managed") {
+    return failOne(t("environment must be auto, system, or managed"));
+  }
   if (typeof raw.name !== "string" || !raw.name.trim()) {
     return failOne(t("name must be a non-empty string"));
   }
@@ -837,6 +841,7 @@ export function normalizePluginHarness(plugin, raw) {
   const harness = { id, kind, name };
   if (description !== undefined) harness.description = description;
   if (command !== undefined) harness.command = command;
+  if (environment) harness.environment = environment;
   harness.args = args;
   if (versionArgs.length) harness.versionArgs = versionArgs;
   if (version !== undefined) harness.version = version;
@@ -869,6 +874,7 @@ function cloneHarnessDescriptor(harness) {
   if (harness.creatable === false) clone.creatable = false;
   if (harness.adapter) clone.adapter = { ...harness.adapter };
   if (harness.secrets) clone.secrets = { ...harness.secrets };
+  if (harness.environment) clone.environment = harness.environment;
   return clone;
 }
 

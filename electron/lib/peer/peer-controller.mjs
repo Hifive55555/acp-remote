@@ -2484,6 +2484,27 @@ const peerMethods = {
     return { ok: true, action: queue.at(-1) };
   },
 
+  removeFailedPrompt(conversationId, opId) {
+    if (!opId) return false;
+    const queue = this.peerActionQueues.get(conversationId);
+    const action = queue?.find((item) => item.kind === "prompt" && item.opId === opId);
+    if (!action) return false;
+    const conv = this.sharedConversations.get(conversationId);
+    if (conv && Array.isArray(conv.messages)) {
+      const ids = new Set([action.userMessageId, action.assistantMessageId].filter(Boolean));
+      if (ids.size) {
+        const next = conv.messages.filter((message) => !ids.has(message?.id));
+        if (next.length !== conv.messages.length) {
+          conv.messages = next;
+          if (typeof this.emitConversationMessagesReset === "function") {
+            this.emitConversationMessagesReset(conversationId);
+          }
+        }
+      }
+    }
+    return true;
+  },
+
   isPeerDisconnectedError(error) {
     return error?.code === "EDISCONNECTED" || /connection was lost|Not connected to the other computer|连接已断开|尚未连接/.test(errorMessage(error));
   },
@@ -2709,6 +2730,7 @@ const peerMethods = {
         return { retry: true };
       }
       if (error?.code === "EBUSY" || error?.code === "ECONFLICT") {
+        this.removeFailedPrompt(conversationId, opId);
         conv.running = false;
         conv.status = "error";
         conv.statusText = null;
@@ -2717,6 +2739,11 @@ const peerMethods = {
         this.emitState();
         return { conflict: true };
       }
+      // The optimistic pair is only kept for a disconnected action that can
+      // still be replayed. Any other terminal owner-side failure means the
+      // computer never accepted this prompt, so do not leave a ghost message
+      // visible on Android.
+      this.removeFailedPrompt(conversationId, opId);
       conv.running = false;
       conv.status = "error";
       conv.statusText = null;

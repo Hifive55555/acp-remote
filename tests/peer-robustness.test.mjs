@@ -356,6 +356,7 @@ test("offline replay removes a conflicting operation and reports a local conflic
   assert.equal(fake.peerActionQueues.has(id), false, "conflicting actions do not replay forever");
   assert.equal(conv.status, "error");
   assert.match(String(conv.error), /冲突|conflict/i);
+  assert.equal(conv.messages.length, 0, "a rejected optimistic prompt is removed from the mirror");
 });
 
 test("owner deduplicates a replayed operation by its stable operation id", async () => {

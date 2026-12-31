@@ -18,10 +18,10 @@
 
 - 客户端可以是 **Linux 或 Windows**（本版本按这两个平台设计；macOS 未作为目标平台验证）。下面要求针对服务器 B，与客户端平台无关。
 - 已配置好的 SSH 登录（**密钥登录、非交互**；不支持密码登录），你可以在 `~/.ssh/config` 里定义一个 `Host` 别名，或直接填写 IP/端口/私钥路径。
-- Node.js **>= 18**（服务器上 `command -v node` 能找到）。
+- 首次连接不要求服务器 PATH 中已有 Node.js。客户端会在 SSH 探测阶段按固定版本下载并校验 ACP Remote 托管 Node.js 到 `~/.acp-remote/runtimes/node/`。若网络策略阻止下载，也可以预先提供 Node.js **>= 18**。
 - `sshfs` 与 `/dev/fuse`，用于把电脑 A 的工作区挂载到 B（仅“文件 A + 允许 B 环境”的会话需要；**仅 Linux 客户端可用**，Windows 客户端不支持共享挂载）。
 - **服务器 B 本身要求是 Linux**；本版本不支持 Windows 服务器。
-- 要使用的 Harness 命令已安装在服务器上并可直接运行；**Harness 条目全部由插件市场提供**（Host 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses.json`）。在客户端的「设置 → 插件 → 插件市场」安装并启用对应官方插件后，条目才会出现；只安装命令不会自动出现 Harness。自动扫描本机 Harness 并安装插件/适配器只针对本机 Host；连接远程服务器 B 时，仍需在服务器上准备命令，并在插件设置里手动安装或填写命令路径。新版还可在插件的「Harness 设置」里查看目标 Host 的检测状态、一键安装 npm 分发的 CLI/ACP 适配器，并按 Host 覆盖启动命令、参数与环境变量（Host 0.6.0+；见 [docs/plugins.md](plugins.md) §4.12）：
+- Harness 条目全部由插件市场提供（Host 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses.json`）。在客户端的「设置 → 插件 → 插件市场」安装并启用对应官方插件后，条目才会出现。官方插件可以选择 ACP Remote 托管运行环境，客户端会将 CLI 安装到服务器的 `~/.acp-remote/harness-tools/`，并把每个模型 Profile 的配置隔离到 `~/.acp-remote/profiles/`。兼容模式下仍可使用服务器 PATH 中的命令。新版还可在插件的「Harness 设置」里查看目标 Host 的检测状态、一键安装 npm 分发的 CLI/ACP 适配器，并按 Host 选择运行环境、覆盖启动命令、参数与环境变量（见 [docs/plugins.md](plugins.md) §4.12）：
   - DSH：`dsh --profile acp`（服务器 PATH 或常见配置目录中能找到 `dsh`）← 插件 `official.harness-dsh`
   - Codex：`codex-acp`（官方适配器 `@agentclientprotocol/codex-acp`，自带兼容的 Codex 运行时；或手动安装后把 `codex-acp` 放入 PATH）← 插件 `official.harness-codex`
   - Claude：`claude-agent-acp`（官方适配器 `@agentclientprotocol/claude-agent-acp`，自带兼容的 Claude CLI；或手动安装后放入 PATH）← 插件 `official.harness-claude`
@@ -38,7 +38,7 @@
   - Auggie CLI：`auggie --acp` ← 插件 `official.harness-auggie`
   - Mistral Vibe：`vibe-acp` ← 插件 `official.harness-mistral-vibe`
   - Factory Droid：`droid exec --output-format acp-daemon` ← 插件 `official.harness-factory-droid`
-  - 适配器型插件 Harness：无需在服务器上单独安装，适配器文件由客户端在 `hello` 后通过 `harness.sync` 部署到服务器的 `~/.acp-remote/harness-connections/host-<随机串>/plugin-harnesses/<pluginId>/`，由服务器上的 Node 运行（Host 不会执行 `npm install`）；命令型插件 Harness（如上述 16 个官方 Harness 插件）仍需服务器上能运行其 `command`。
+  - 适配器型插件 Harness：无需在服务器上单独安装，适配器文件由客户端在 `hello` 后通过 `harness.sync` 部署到服务器的 `~/.acp-remote/harness-connections/host-<随机串>/plugin-harnesses/<pluginId>/`，由服务器上的 Node 运行（Host 不会执行 `npm install`）；命令型插件 Harness（如上述 16 个官方 Harness 插件）在 `managed` 模式下由客户端安装并维护对应 CLI，在 `system` 模式下仍需服务器上能运行其 `command`。
 - **DSH 的 API 密钥**：Harness 进程继承远程 SSH 会话的环境。如果 `dsh` 在你的服务器上需要 `DEEPSEEK_API_KEY`，把它放到服务器的 `~/.acp-remote/env`（每行 `KEY=VALUE`，支持 `#` 注释和引号），例如：
 
   ```sh
