@@ -5,6 +5,7 @@
 // Closing the app tears down the HTTP server and removes the temporary tree.
 
 import { createServer } from "node:http";
+import { rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -159,6 +160,7 @@ child.once("exit", async (code, signal) => {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.once(signal, () => {
     if (!child.killed) child.kill(signal);
+    if (!options.keep) rmSync(sandboxRoot, { recursive: true, force: true });
     void cleanup(0);
   });
 }
