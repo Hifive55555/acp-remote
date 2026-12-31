@@ -130,6 +130,39 @@ export function validateWorkspaceListPayload(payload) {
   };
 }
 
+/** Payload for workspace:listDraft (a draft workspace scope and optional relative path). */
+export function validateDraftWorkspaceListPayload(payload) {
+  const source = requireObject(payload, t("workspace list arguments"));
+  const scopeSource = requireObject(source.scope, t("workspace list arguments"));
+  let scope;
+  if (scopeSource.peerId !== undefined || scopeSource.workspaceId !== undefined) {
+    scope = {
+      peerId: validateId(scopeSource.peerId, t("peer ID")),
+      workspaceId: requireString(scopeSource.workspaceId, t("workspace ID"), { maxLength: MAX_ID }),
+    };
+  } else {
+    scope = {
+      ...(scopeSource.profileId !== undefined && scopeSource.profileId !== null
+        ? { profileId: validateOptionalId(scopeSource.profileId, t("server ID")) }
+        : {}),
+      ...(scopeSource.workspacePath !== undefined && scopeSource.workspacePath !== null
+        ? {
+            workspacePath: requireString(scopeSource.workspacePath, t("workspace path"), {
+              maxLength: MAX_PATH,
+              allowEmpty: true,
+            }),
+          }
+        : {}),
+      filesSide: scopeSource.filesSide === "B" ? "B" : "A",
+      local: scopeSource.local === true,
+    };
+  }
+  return {
+    scope,
+    path: optionalString(source.path, t("file path"), { maxLength: MAX_PATH, allowEmpty: true }) || "",
+  };
+}
+
 /** Payload for workspace:read (a conversation id and a relative file path). */
 export function validateWorkspaceReadPayload(payload) {
   const source = requireObject(payload, t("workspace file arguments"));

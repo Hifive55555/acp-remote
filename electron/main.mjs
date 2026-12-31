@@ -44,6 +44,7 @@ import {
   validatePluginMarketPayload,
   validateConversationHistoryOptions,
   validateWorkspaceListPayload,
+  validateDraftWorkspaceListPayload,
   validateWorkspaceReadPayload,
   validateMessageAttachmentPayload,
   validateDraftPayload,
@@ -346,6 +347,10 @@ function registerIpc() {
   handle("workspace:list", (payload) => {
     const { conversationId, path } = validateWorkspaceListPayload(payload);
     return controller.listWorkspaceFiles(conversationId, path);
+  });
+  handle("workspace:listDraft", (payload) => {
+    const { scope, path } = validateDraftWorkspaceListPayload(payload);
+    return controller.listDraftWorkspaceFiles(scope, path);
   });
   handle("workspace:read", (payload) => {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { normalizeConversationMarker } from "../electron/lib/conversation-marker.mjs";
+import { resolveHarnessMarker } from "../src/lib/harness-marker.ts";
 import {
   WORKSPACE_SESSION_AUTO_MAX,
   WORKSPACE_SESSION_PAGE_SIZE,
@@ -162,6 +164,40 @@ test("sidebar search: filters conversations by title, workspace, host, and Harne
     ["beta"],
   );
   assert.deepEqual(filterConversationsByQuery(items, "sidebar login"), []);
+});
+
+test("sidebar sessions: plugin markers validate and resolve provider icon plus badge", () => {
+  assert.deepEqual(
+    normalizeConversationMarker({ icon: " Codex ", badge: "SmartRouter" }),
+    { icon: "codex", badge: "smartrouter" },
+  );
+  assert.deepEqual(
+    normalizeConversationMarker({ icon: "claude", badge: "unknown" }),
+    { icon: "claude" },
+  );
+  assert.equal(normalizeConversationMarker({ icon: "../codex", badge: "http://evil" }), null);
+  assert.equal(normalizeConversationMarker(null), null);
+
+  assert.deepEqual(resolveHarnessMarker("smartrouter-conn-1", { icon: "claude", badge: "smartrouter" }), {
+    kind: "claude",
+    iconFile: "claude.svg",
+    badgeFile: "smartrouter.svg",
+  });
+  assert.deepEqual(resolveHarnessMarker("smartrouter-conn-1", { icon: "codex", badge: "smartrouter" }), {
+    kind: "codex",
+    iconFile: "codex.png",
+    badgeFile: "smartrouter.svg",
+  });
+  assert.deepEqual(
+    resolveHarnessMarker("smartrouter-conn-1", { icon: "antigravity", badge: "smartrouter" }),
+    { kind: "antigravity", iconFile: "antigravity.svg", badgeFile: "smartrouter.svg" },
+  );
+  // Unknown marker keys are ignored; SmartRouter falls back to its letter marker.
+  assert.deepEqual(resolveHarnessMarker("smartrouter-conn-1", { icon: "evil", badge: "evil" }), {
+    kind: "smartrouter",
+    iconFile: "",
+    badgeFile: "",
+  });
 });
 
 test("sidebar sessions: SmartRouter harnesses use the banana tone", () => {

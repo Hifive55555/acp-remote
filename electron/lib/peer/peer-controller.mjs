@@ -34,6 +34,12 @@ function remoteOptions(conv) {
   return (conv.configOptions || []).filter(o => remoteOptionIds.has(o.id));
 }
 
+function remoteCommands(commands) {
+  return Array.isArray(commands)
+    ? commands.filter(c => !/^(logout|login|permissions|sandbox|approvals)$/i.test(c.name))
+    : null;
+}
+
 function validateRemoteDraftOptions(input, change) {
   let selections;
   let next;
@@ -419,8 +425,7 @@ const peerMethods = {
     return {
       capabilityVersion: 1,
       hostSessionActive: active,
-      availableCommands: Array.isArray(commands)
-        ? commands.filter(c => !/^(logout|login|permissions|sandbox|approvals)$/i.test(c.name)) : null,
+      availableCommands: remoteCommands(commands),
       promptCapabilities: active ? rt.promptCapabilities ?? null : null,
       configOptions: remoteOptions(conv),
       peerActions: this.peerContributions(conv, "session"),
@@ -899,7 +904,15 @@ const peerMethods = {
       const result = await this.configureNewConversation(target, selections, change);
       this.peerConversationCreateTarget(params, ctx);
       if (!result.ok) throw new PeerError("EINTERNAL", result.error || t("Failed to apply the setting"));
-      return { ok: true, configOptions: remoteOptions(result) };
+      return {
+        ok: true,
+        configOptions: remoteOptions(result),
+        ...(Array.isArray(result.availableCommands)
+          ? { availableCommands: remoteCommands(result.availableCommands) ?? [] }
+          : {}),
+        ...(result.promptCapabilities ? { promptCapabilities: result.promptCapabilities } : {}),
+        ...(result.agentInfo ? { agentInfo: result.agentInfo } : {}),
+      };
     } finally {
       probes.delete(ctx.peerId);
     }
@@ -1801,7 +1814,15 @@ const peerMethods = {
       if (!Array.isArray(result?.configOptions)) {
         return { ok: false, error: t("Failed to apply the setting") };
       }
-      return { ok: true, configOptions: remoteOptions(result) };
+      return {
+        ok: true,
+        configOptions: remoteOptions(result),
+        ...(Array.isArray(result.availableCommands)
+          ? { availableCommands: result.availableCommands }
+          : {}),
+        ...(result.promptCapabilities ? { promptCapabilities: result.promptCapabilities } : {}),
+        ...(result.agentInfo ? { agentInfo: result.agentInfo } : {}),
+      };
     } catch (error) {
       // Older peers have no draft configuration RPC. The draft can still send.
       if (error?.code === "ENOTFOUND") return { ok: true, configOptions: [] };

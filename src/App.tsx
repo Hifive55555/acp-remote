@@ -3,6 +3,7 @@ import { readPreference, savePreference } from "./lib/preferences";
 import { AndroidHome, AndroidNewConversation } from "./components/AndroidHome";
 import { applyDelta, dropPages, trimCache, type MessageCache } from "./lib/message-cache";
 import { MobileTopBar } from "./components/MobileTopBar";
+import { NotificationCenter } from "./components/NotificationCenter";
 import { offerIntro, useTutorialRun } from "./features/tutorial/store";
 import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -75,6 +76,13 @@ import {
   type ShortcutOverrides,
 } from "./lib/shortcuts";
 import { classifyError, type ErrorInfo } from "../electron/lib/error-info.mjs";
+import {
+  createNotificationTracker,
+  diffConversationNotifications,
+  mergeNotifications,
+  pruneNotifications,
+  type ConversationNotification,
+} from "./lib/conversation-notifications";
 
 type Toast = { text: string; error?: boolean; info?: ErrorInfo | null };
 
@@ -322,8 +330,14 @@ function AppContent({
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [notifications, setNotifications] = useState<ConversationNotification[]>([]);
   const androidNoticeCount = useRef(0);
-  const previousAndroidStatuses = useRef(new Map<string, string>());
+  const notificationTracker = useRef(createNotificationTracker());
+  const notificationSeeded = useRef(false);
+  const allConversations = useMemo(
+    () => [...snapshot.conversations, ...snapshot.sharedConversations],
+    [snapshot.conversations, snapshot.sharedConversations],
+  );
 
   const themePacks = useMemo(() => collectThemePacks(snapshot.plugins), [snapshot.plugins]);
   const colorTheme = useMemo(
@@ -684,12 +698,66 @@ function AppContent({
     setPendingConversation(null);
     setSelectedId(id);
     setFullscreenSidebar(null);
+    setNotifications((current) =>
+      current.some((notification) => notification.conversationId === id)
+        ? current.filter((notification) => notification.conversationId !== id)
+        : current,
+    );
     if (android) {
       androidNoticeCount.current = 0;
       androidBars()?.clearNotifications?.();
     }
     savePreference("acp-remote-selected", id);
   }, [android]);
+
+  const dismissNotification = useCallback((id: string) => {
+    setNotifications((current) =>
+      current.some((notification) => notification.id === id)
+        ? current.filter((notification) => notification.id !== id)
+        : current,
+    );
+  }, []);
+
+  const clearFinishedNotifications = useCallback(() => {
+    setNotifications((current) =>
+      current.some((notification) => notification.kind !== "approval")
+        ? current.filter((notification) => notification.kind === "approval")
+        : current,
+    );
+  }, []);
+
+  const openNotificationConversation = useCallback(
+    (conversationId: string) => selectConversation(conversationId),
+    [selectConversation],
+  );
+
+  const replyNotificationPermission = useCallback(
+    async (conversationId: string, requestId: string, optionId: string | null) => {
+      try {
+        const result = await api.replyPermission(conversationId, requestId, optionId);
+        if (!result.ok) {
+          showToast(result.error || t("Failed to reply to the permission request"), true);
+          return;
+        }
+        setNotifications((current) =>
+          current.filter(
+            (notification) =>
+              !(
+                notification.kind === "approval" &&
+                notification.conversationId === conversationId &&
+                notification.requestId === requestId
+              ),
+          ),
+        );
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : t("Failed to reply to the permission request"),
+          true,
+        );
+      }
+    },
+    [api, showToast],
+  );
 
   const selectedMeta = useMemo(
     () =>
@@ -1206,41 +1274,43 @@ function AppContent({
     else setPreviewOpen(false);
   }, [layout.narrow]);
 
-  // Android users often leave the app in the background while a remote turn
-  // runs. A native notification gives completion and interruption a durable
-  // signal, while the regular toast keeps the same feedback when the app is
-  // visible. The first snapshot only seeds the status map to avoid startup
-  // notifications for old conversations.
+  // Detect completed turns, conversation errors and new approval requests from
+  // snapshot transitions. The notification center handles priority, overflow
+  // and de-duplication; Android also forwards notices to the native shade so
+  // sessions running in the background are not missed. The first snapshot only
+  // seeds the tracker (but surfaces approvals that are still pending).
   useEffect(() => {
-    if (!android || !loaded) return;
-    const all = [...snapshot.conversations, ...snapshot.sharedConversations];
-    const previous = previousAndroidStatuses.current;
-    const notices: { message: string; interrupted: boolean }[] = [];
-    for (const conversation of all) {
-      const now = conversation.status;
-      const before = previous.get(conversation.id);
-      if (before && ["running", "starting", "syncing", "syncing-back"].includes(before)) {
-        const finished = !["running", "starting", "syncing", "syncing-back"].includes(now);
-        if (finished) {
-          const interrupted = now === "error" || now === "disconnected" || Boolean(conversation.interrupted);
-          notices.push({
-            interrupted,
-            message: interrupted
-              ? t("Session interrupted: {title}", { title: conversation.title })
-              : t("Session completed: {title}", { title: conversation.title }),
-          });
-        }
-      }
-      previous.set(conversation.id, now);
+    if (!loaded) return;
+    const seed = !notificationSeeded.current;
+    notificationSeeded.current = true;
+    const incoming = diffConversationNotifications(notificationTracker.current, allConversations, { seed });
+    if (incoming.length === 0) return;
+    setNotifications((current) => mergeNotifications(current, incoming));
+    if (android) {
+      androidNoticeCount.current += incoming.length;
+      const message =
+        incoming.length === 1
+          ? incoming[0].kind === "error"
+            ? incoming[0].interrupted
+              ? t("Session interrupted: {title}", { title: incoming[0].title })
+              : t("Session error: {title}", { title: incoming[0].title })
+            : incoming[0].kind === "approval"
+              ? t("Approval needed: {title}", { title: incoming[0].title })
+              : t("Session completed: {title}", { title: incoming[0].title })
+          : t("{count} conversations need attention", { count: incoming.length });
+      androidBars()?.notify?.("ACP Remote", message, androidNoticeCount.current);
     }
-    if (notices.length === 0) return;
-    androidNoticeCount.current += notices.length;
-    const message = notices.length === 1
-      ? notices[0].message
-      : t("{count} sessions finished", { count: notices.length });
-    androidBars()?.notify?.("ACP Remote", message, androidNoticeCount.current);
-    showToast(message, notices.some((notice) => notice.interrupted));
-  }, [android, loaded, showToast, snapshot.conversations, snapshot.sharedConversations]);
+  }, [allConversations, android, loaded]);
+
+  // Drop notices whose approval was already answered/expired, or whose
+  // conversation moved on to another turn or vanished.
+  useEffect(() => {
+    if (!loaded) return;
+    setNotifications((current) => {
+      const next = pruneNotifications(current, allConversations);
+      return next === current ? current : next;
+    });
+  }, [allConversations, loaded]);
 
   // Horizontal swipes provide a quick way to enter and leave the two mobile
   // sidebars without occupying another toolbar button.
@@ -1724,6 +1794,14 @@ function AppContent({
       ) : null}
 
       <PairingPrompt requests={snapshot.pendingPeerPairings} api={api} notify={showToast} />
+      <NotificationCenter
+        notifications={notifications}
+        conversations={allConversations}
+        onDismiss={dismissNotification}
+        onClearFinished={clearFinishedNotifications}
+        onOpenConversation={openNotificationConversation}
+        onReplyPermission={replyNotificationPermission}
+      />
       {toast ? (
         <div className={`toast ${toast.error ? "error" : ""}`} role={toast.error ? "alert" : "status"}>
           {toast.error ? <AlertTriangle size={14} /> : null}

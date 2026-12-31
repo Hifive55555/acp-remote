@@ -159,6 +159,7 @@ export default {
     "此会话的工作区在服务器「{origin}」上，服务器当前未连接；请重新连接后再查看文件",
   "This conversation has no readable workspace directory": "此会话没有可读取的工作区目录",
   "Missing conversation": "缺少会话",
+  "Missing workspace": "缺少工作区",
   "Missing file path": "缺少文件路径",
   "Missing secret name": "缺少密钥名",
   "Secret value must be a string": "密钥值必须是字符串",

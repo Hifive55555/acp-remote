@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
-import { validateConfigureNewConversationPayload, validateCreateConversation, validatePromptPayload } from "../electron/lib/ipc-input.mjs";
+import {
+  validateConfigureNewConversationPayload,
+  validateCreateConversation,
+  validateDraftWorkspaceListPayload,
+  validatePromptPayload,
+} from "../electron/lib/ipc-input.mjs";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -319,6 +324,87 @@ test("composer: setting an option lazily connects without starting a turn", { ti
   assert.equal(snapshot().configOptions.find((option) => option.id === "reasoning_effort").currentValue, "high");
   assert.equal(snapshot().status, "idle");
   assert.equal(conv.messages.length, 0, "connecting for an option change must not add a prompt");
+});
+
+test("composer: model and reasoning options can change while a turn is running", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic", {
+    extraArgs: ["--prompt-delay-ms", "300"],
+  });
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const conv = controller.findConversation(created.id);
+  const snapshot = () => controller.getRendererSnapshot().conversations.find((item) => item.id === created.id);
+  const valueOf = (id) => snapshot().configOptions.find((option) => option.id === id)?.currentValue;
+
+  const sent = await controller.sendPrompt(created.id, "keep the turn running");
+  assert.ok(sent.ok, sent.error);
+  assert.equal(conv.status, "running");
+
+  const [model, reasoning] = await Promise.all([
+    controller.setOption(created.id, "model", "mock-model-pro"),
+    controller.setOption(created.id, "reasoning_effort", "high"),
+  ]);
+  assert.ok(model.ok, model.error);
+  assert.ok(reasoning.ok, reasoning.error);
+  assert.equal(valueOf("model"), "mock-model-pro");
+  assert.equal(valueOf("reasoning_effort"), "high");
+  assert.equal(conv.status, "running", "changing options must not interrupt the active turn");
+
+  await waitFor(() => conv.status === "idle");
+  assert.deepEqual(valueOf("model"), "mock-model-pro");
+  assert.deepEqual(valueOf("reasoning_effort"), "high");
+});
+
+test("composer: new-conversation draft probe loads commands and lists workspace files", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "composer");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-draft-files-"));
+  writeFileSync(join(workspace, "my-test-file.ts"), "export {};\n");
+  writeFileSync(join(workspace, "README.md"), "# Draft\n");
+
+  const probe = await controller.configureNewConversation({
+    harnessId: "mock",
+    profileId: "localhost",
+    localWorkspace: workspace,
+    filesSide: "A",
+    envAllow: "A",
+  });
+  assert.ok(probe.ok, probe.error);
+  assert.ok(Array.isArray(probe.availableCommands), "draft probe returns commands");
+  assert.deepEqual(
+    probe.availableCommands.map((command) => command.name),
+    ["review"],
+  );
+  assert.equal(probe.agentInfo?.name, "qc-mock-acp-agent");
+  assert.equal(probe.promptCapabilities?.attachments, true);
+  assert.equal(controller.state.conversations.length, 0, "draft probe must not create a conversation");
+
+  const listing = await controller.listDraftWorkspaceFiles(
+    { profileId: "localhost", workspacePath: workspace, filesSide: "A", local: true },
+    "",
+  );
+  assert.equal(listing.ok, true, listing.error);
+  assert.deepEqual(
+    listing.entries.map((entry) => entry.name),
+    ["my-test-file.ts", "README.md"],
+  );
+  const missing = await controller.listDraftWorkspaceFiles({ profileId: "localhost", workspacePath: workspace }, "missing");
+  assert.equal(missing.ok, false);
+  const unset = await controller.listDraftWorkspaceFiles({ profileId: "localhost", workspacePath: "", filesSide: "B" }, "");
+  assert.deepEqual(unset, { ok: true, path: "", entries: [] });
+
+  assert.deepEqual(
+    validateDraftWorkspaceListPayload({
+      scope: { project: "ignored", peerId: "peer-1", workspaceId: "ws-1", filesSide: "B", local: true },
+      path: "src",
+    }),
+    {
+      scope: { peerId: "peer-1", workspaceId: "ws-1" },
+      path: "src",
+    },
+  );
+  assert.throws(() => validateDraftWorkspaceListPayload({ scope: { peerId: "peer-1" } }));
 });
 
 test("composer: draft options load without recording a conversation and apply before the first prompt", { timeout: 120000 }, async (t) => {

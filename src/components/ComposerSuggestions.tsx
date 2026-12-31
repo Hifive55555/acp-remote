@@ -5,14 +5,20 @@ import { commandSuggestions, completionAt, nativeCommands, pathSuggestions, type
 import { t } from "../lib/i18n";
 import type { Conversation, WorkspaceListResult } from "../lib/types";
 
-function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
+function useDirectory(
+  api: AcpRemoteBridge,
+  id: string,
+  directory?: string,
+  listFiles?: (directory: string) => Promise<WorkspaceListResult>,
+) {
   const [result, setResult] = useState<WorkspaceListResult>();
   useEffect(() => {
     setResult(undefined);
     if (directory == null) return;
     let cancelled = false;
     const timer = setTimeout(() => {
-      api.listWorkspaceFiles(id, directory).then(
+      const pending = listFiles ? listFiles(directory) : api.listWorkspaceFiles(id, directory);
+      pending.then(
         (response) => { if (!cancelled) setResult({ ...response, path: directory }); },
         () => { if (!cancelled) setResult({ ok: false, path: directory, error: t("Couldn't list workspace files") }); },
       );
@@ -21,12 +27,12 @@ function useDirectory(api: AcpRemoteBridge, id: string, directory?: string) {
       clearTimeout(timer);
       cancelled = true;
     };
-  }, [api, id, directory]);
+  }, [api, id, directory, listFiles]);
   return result?.path === directory ? result : undefined;
 }
 
 export function useComposerSuggestions({
-  api, conversation, textarea, draft, onDraftChange, pending = false,
+  api, conversation, textarea, draft, onDraftChange, pending = false, listFiles, commandsLoading = false,
 }: {
   api: AcpRemoteBridge;
   conversation: Pick<Conversation,
@@ -37,17 +43,27 @@ export function useComposerSuggestions({
   draft: string;
   onDraftChange: (text: string) => void;
   pending?: boolean;
+  /** Override workspace listing for draft conversations without a conversation id. */
+  listFiles?: (directory: string) => Promise<WorkspaceListResult>;
+  /** True while the draft probe is still discovering the Harness command list. */
+  commandsLoading?: boolean;
 }) {
   const id = useId();
   const nextCaret = useRef<number | null>(null);
   const [caret, setCaret] = useState<number | null>(null);
   const [index, setIndex] = useState(0);
-  const completion = pending || caret == null ? null : completionAt(draft, caret);
-  const listing = useDirectory(api, conversation.id, completion?.kind === "path" ? completion.directory : undefined);
+  const completion = caret == null ? null : completionAt(draft, caret);
+  const listing = useDirectory(
+    api,
+    conversation.id,
+    completion?.kind === "path" ? completion.directory : undefined,
+    listFiles,
+  );
   const commands = nativeCommands(conversation);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
-  const lazy = conversation.hostSessionActive === false && (!("shared" in conversation) || conversation.capabilityVersion === 1);
+  const lazy = !pending && conversation.hostSessionActive === false &&
+    (!("shared" in conversation) || conversation.capabilityVersion === 1);
   const loading = connecting || conversation.status === "starting";
   const connect = async () => {
     if (loading) return;
@@ -122,7 +138,9 @@ export function useComposerSuggestions({
       aria-label={completion?.kind === "path" ? t("Workspace files") : t("Commands")}
       onMouseDown={(event) => event.preventDefault()}>
       {completion?.kind === "command" && !items.length && (
-        lazy ? <button type="button" role="option" aria-selected disabled={loading} onClick={() => void connect()}>
+        commandsLoading ? <div className="composer-hint" role="status">
+          {t("Loading Harness commands…")}
+        </div> : lazy ? <button type="button" role="option" aria-selected disabled={loading} onClick={() => void connect()}>
           {loading ? t("Loading Harness commands…") : t("Connect session and load native commands")}
           {connectError && <span>{connectError}</span>}
         </button> : <div className="composer-hint" role="status">

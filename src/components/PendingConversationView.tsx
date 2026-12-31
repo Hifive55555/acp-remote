@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { draftStorageKey, loadDraft, saveDraft } from "../lib/drafts";
 import { t } from "../lib/i18n";
 import { shortenPath } from "../lib/format";
 import type { PendingConversation } from "../lib/new-conversation";
-import type { ConfigOption, DraftOptionSelection, PromptAttachment } from "../lib/types";
+import type {
+  ConfigOption,
+  DraftOptionSelection,
+  DraftOptionsResult,
+  DraftWorkspaceScope,
+  PromptAttachment,
+  WorkspaceListResult,
+} from "../lib/types";
 import { Composer } from "./Composer";
 import { ImageGalleryProvider } from "./ConversationImage";
 
@@ -20,6 +27,10 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
 }) {
   const [draft, setDraft] = useState(() => loadDraft(pending.key, "workspace"));
   const [options, setOptions] = useState<ConfigOption[]>([]);
+  const [sessionInfo, setSessionInfo] = useState<Pick<
+    DraftOptionsResult,
+    "availableCommands" | "promptCapabilities" | "agentInfo"
+  > | null>(null);
   const [loading, setLoading] = useState(false);
   const [changing, setChanging] = useState(false);
   const [optionError, setOptionError] = useState("");
@@ -29,7 +40,17 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
   useEffect(() => {
     selections.current = [];
     setOptions([]);
+    setSessionInfo(null);
   }, [configure]);
+
+  const absorbResult = useCallback((result: DraftOptionsResult) => {
+    setOptions(result.configOptions ?? []);
+    setSessionInfo({
+      availableCommands: result.availableCommands,
+      promptCapabilities: result.promptCapabilities,
+      agentInfo: result.agentInfo ?? null,
+    });
+  }, []);
 
   const request = useRef(0);
   useEffect(() => {
@@ -43,14 +64,14 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
     }).then((result) => {
       if (!result || revision !== request.current) return;
       if (!result.ok) throw new Error(result.error || t("Could not load Harness options"));
-      setOptions(result.configOptions ?? []);
+      absorbResult(result);
     }).catch((error) => {
       if (revision === request.current) setOptionError(error instanceof Error ? error.message : t("Could not load Harness options"));
     }).finally(() => {
       if (revision === request.current) setLoading(false);
     });
     return () => { request.current += 1; };
-  }, [configure, connected, refresh]);
+  }, [absorbResult, configure, connected, refresh]);
 
   const setOption = useCallback(async (id: string, currentValue: string) => {
     if (!configure || !connected || loading || changing || sending) return;
@@ -68,13 +89,13 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           ? [{ id: option.id, currentValue: option.currentValue }]
           : [],
       );
-      setOptions(updated);
+      absorbResult(result);
     } catch (error) {
       if (revision === request.current) setOptionError(error instanceof Error ? error.message : t("Failed to update setting"));
     } finally {
       if (revision === request.current) setChanging(false);
     }
-  }, [configure, connected, loading, changing, sending]);
+  }, [absorbResult, configure, connected, loading, changing, sending]);
 
   const send = useCallback((text: string, files?: PromptAttachment[]) =>
     onSend(text, files, selections.current), [onSend]);
@@ -82,6 +103,21 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
     setDraft(text);
     saveDraft(pending.key, text, "workspace");
   }, [pending.key]);
+  const workspaceScope = useMemo<DraftWorkspaceScope>(() =>
+    pending.peerId && pending.workspaceId
+      ? { peerId: pending.peerId, workspaceId: pending.workspaceId }
+      : {
+          profileId: pending.profileId,
+          local: pending.local,
+          filesSide: pending.filesSide,
+          workspacePath: pending.workspacePath,
+        },
+  [pending.peerId, pending.workspaceId, pending.profileId, pending.local, pending.filesSide, pending.workspacePath]);
+  const listWorkspaceFiles = useCallback(
+    (directory: string): Promise<WorkspaceListResult> =>
+      api.listDraftWorkspaceFiles(workspaceScope, directory),
+    [api, workspaceScope],
+  );
   return (
     <ImageGalleryProvider>
       <div className="transcript-wrap">
@@ -99,7 +135,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           </div>
         </div>
       </div>
-      <div className="conversation-composer">
+      <div className="conversation-composer pending-conversation-composer">
         {(loading || changing) && (
           <p className="composer-hint" role="status">{t(changing ? "Updating Harness options…" : "Loading Harness options…")}</p>
         )}
@@ -121,7 +157,12 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
             harnessLabel: pending.harnessName,
             hostName: pending.hostName,
             configOptions: options,
-            agentInfo: null,
+            agentInfo: sessionInfo?.agentInfo ?? null,
+            availableCommands: sessionInfo?.availableCommands,
+            promptCapabilities: sessionInfo?.promptCapabilities,
+            // A draft has no live session yet; the probe already supplied its
+            // command catalog, so don't show the lazy "connect session" action.
+            hostSessionActive: true,
           }}
           connected={connected}
           disabled={sending || !connected}
@@ -132,6 +173,8 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           onContinue={cannotContinue}
           onCancel={noAction}
           onSetOption={setOption}
+          listWorkspaceFiles={listWorkspaceFiles}
+          commandsLoading={loading}
         />
       </div>
     </ImageGalleryProvider>

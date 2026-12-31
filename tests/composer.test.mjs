@@ -66,6 +66,25 @@ test("composer: path completions use the current mention and quote paths with sp
   }
 });
 
+test("composer: file mentions match anywhere in the name, not only the prefix", () => {
+  const entries = [
+    { type: "file", name: "app.test.ts", path: "app.test.ts" },
+    { type: "file", name: "README.md", path: "README.md" },
+    { type: "file", name: "my-test-utils.ts", path: "my-test-utils.ts" },
+    { type: "directory", name: "testing", path: "testing" },
+    { type: "file", name: "CONTEST.md", path: "CONTEST.md" },
+  ];
+  assert.deepEqual(
+    pathSuggestions(entries, "test").map((item) => item.name),
+    ["app.test.ts", "my-test-utils.ts", "testing", "CONTEST.md"],
+  );
+  assert.deepEqual(
+    pathSuggestions(entries, "README").map((item) => item.name),
+    ["README.md"],
+  );
+  assert.deepEqual(pathSuggestions(entries, "missing"), []);
+});
+
 test("composer: encode selected UTF-8 text and supported media as raw base64", async () => {
   const text = new File(["你好"], "代码.ts", { type: "application/typescript" });
   const png = new File([Uint8Array.of(0, 128, 255)], "image.png");

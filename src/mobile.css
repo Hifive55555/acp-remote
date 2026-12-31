@@ -87,9 +87,10 @@
 
 /* Conversation: more room for messages, less secondary detail. */
 .app-shell.narrow .transcript {
-  padding: 14px 12px 10px;
+  padding: 0 12px 10px;
 }
 .app-shell.narrow .transcript-inner {
+  padding-top: 14px;
   gap: 14px;
 }
 .app-shell.narrow .msg.user .msg-body {
@@ -189,6 +190,16 @@
   width: 40px;
   height: 40px;
   border-radius: 999px;
+}
+
+.app-shell.narrow .notification-center {
+  top: calc(58px + env(safe-area-inset-top, 0px));
+  right: 8px;
+  width: calc(100vw - 16px);
+  max-height: calc(100dvh - 70px);
+}
+.app-shell.narrow .notification-list.expanded {
+  max-height: calc(100dvh - 130px);
 }
 
 .app-shell.narrow .peer-pairing-card {

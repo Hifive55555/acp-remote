@@ -39,3 +39,19 @@ export function shouldHandleTranscriptScroll({
   if (now >= programmaticUntil) return true;
   return scrollingUp && !nearBottom;
 }
+
+/**
+ * Auto-follow only applies while a turn is streaming and the viewport is at
+ * the bottom. Once the session ends (or is otherwise not streaming), leave
+ * the transcript exactly where it is instead of snapping on later layout
+ * changes such as images loading or the window resizing.
+ */
+export function isTranscriptFollowActive({
+  running,
+  atBottom,
+}: {
+  running: boolean;
+  atBottom: boolean;
+}): boolean {
+  return running && atBottom;
+}

@@ -331,6 +331,12 @@ export type PeerInput = {
   peerId: string; key: string; conversationId: string; workspaceId?: string; messageId?: string;
   revision?: string; values?: Record<string, string>;
 };
+/** Plugin-provided sidebar marker: upstream/base icon plus a corner badge. */
+export type ConversationMarker = {
+  icon?: string;
+  badge?: string;
+};
+
 export type Conversation = {
   capabilityVersion?: number;
   peerActions?: PeerContribution[];
@@ -367,6 +373,8 @@ export type Conversation = {
   interrupted?: boolean;
   /** Whether the hidden/visible continuation instruction was already sent in this interruption chain. */
   continuationInstructionSent?: boolean;
+  /** Optional plugin-provided sidebar marker override (e.g. provider icon + badge). */
+  marker?: ConversationMarker | null;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;
@@ -915,7 +923,23 @@ export type ActionResult = {
   conversationId?: string;
 };
 
-export type DraftOptionsResult = ActionResult & { configOptions?: ConfigOption[] };
+export type DraftOptionsResult = ActionResult & {
+  configOptions?: ConfigOption[];
+  /** Commands discovered by the draft probe, so new conversations can autocomplete them. */
+  availableCommands?: Conversation["availableCommands"];
+  promptCapabilities?: Conversation["promptCapabilities"];
+  agentInfo?: Conversation["agentInfo"];
+};
+
+/** Workspace location for listing @-mention files before a conversation exists. */
+export type DraftWorkspaceScope =
+  | { peerId: string; workspaceId: string }
+  | {
+      profileId?: string;
+      workspacePath?: string;
+      filesSide?: FilesSide;
+      local?: boolean;
+    };
 
 /** Per-conversation composer drafts loaded from the main process. */
 export type DraftsResult = ActionResult & { drafts?: Record<string, string> };
