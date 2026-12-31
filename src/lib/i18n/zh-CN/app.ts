@@ -46,6 +46,7 @@ const messages: Record<string, string> = {
 
   // AppSettingsModal.tsx
   Appearance: "外观",
+  Conversations: "会话",
   Language: "语言",
   Network: "网络",
   "Proxy mode": "代理模式",
@@ -78,6 +79,12 @@ const messages: Record<string, string> = {
   "About & updates": "关于与更新",
   "Failed to read system fonts": "读取系统字体失败",
   "ACP Remote Settings": "ACP Remote 设置",
+  "Conversation organization": "会话组织方式",
+  Workspaces: "工作区",
+  "Workspaces · tags": "工作区 · 标签",
+  "Tags · workspaces": "标签 · 工作区",
+  "This controls the conversation list organization. Tag details remain hidden in the list for now.":
+    "此选项控制会话列表的组织方式。当前列表中不显示标签详情。",
   Done: "完成",
   "Settings categories": "设置分类",
   Theme: "主题",
