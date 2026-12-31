@@ -31,7 +31,7 @@ import java.util.zip.*;
 
 // One embedded controller per Android process, shared across Activity restarts.
 public final class MainActivity extends Activity {
-    private static native int runNode(String entry);
+    private static native int runNode(String entry, String sourceApk);
     private static volatile String error;
     private static boolean started;
     private FrameLayout root;
@@ -594,7 +594,7 @@ public final class MainActivity extends Activity {
             System.loadLibrary("node");
             System.loadLibrary("acp");
             installed=true;
-            int code=runNode(new File(runtime,"gateway/mobile.mjs").getAbsolutePath());
+            int code=runNode(new File(runtime,"gateway/mobile.mjs").getAbsolutePath(), app.getApplicationInfo().sourceDir);
             error="本机会话服务退出，状态码 "+code;
         }catch(Throwable e){error=e.toString();}
     }

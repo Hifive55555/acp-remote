@@ -14,7 +14,7 @@ try{
   const owner=new Controller({androidPlugins:true,statePath:join(stateDir,'state.json'),locale:'zh-CN',hostScriptPath:join(root,'host/host.mjs')})
   owner.load()
   if(owner.peerStore.settings.name===(await import("node:os")).hostname())owner.peerStore.setSettings({name:'Android'})
-  const url=await serve(owner,stateDir,{platform:'android'})
+  const url=await serve(owner,stateDir,{platform:'android',sourceApk:process.argv[2]})
   writeFileSync(ready+'.tmp',url,{mode:0o600})
   renameSync(ready+'.tmp',ready)
 }catch(e){writeFileSync(ready,'ACP Remote 启动失败 '+String(e.stack||e))}

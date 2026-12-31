@@ -10,7 +10,7 @@ ACP_MOBILE=1 node_modules/.bin/vite build
 sh android/native.sh
 cp .local/node-mobile/package/LICENSE "$out/assets/nodejs-mobile-LICENSE.txt"
 cp android/*-LICENSE.txt "$out/assets/"
-jar cMf "$out/assets/runtime.zip" package.json dist electron/lib electron/preload.cjs host/host.mjs gateway/vendor/ws gateway/mobile.mjs gateway/android-update.mjs gateway/native.mjs gateway/local.mjs gateway/local-client.js gateway/handlers.mjs LICENSE THIRD-PARTY-NOTICES.md
+jar cMf "$out/assets/runtime.zip" package.json dist electron/lib electron/preload.cjs host/host.mjs gateway/vendor/ws gateway/mobile.mjs gateway/android-update.mjs gateway/android-blockmap.mjs gateway/native.mjs gateway/local.mjs gateway/local-client.js gateway/handlers.mjs LICENSE THIRD-PARTY-NOTICES.md
 "$bt/aapt2" compile --dir android/res -o "$out/res.zip"
 "$bt/aapt2" link -I "$jar" --manifest android/AndroidManifest.xml -A "$out/assets" -o "$out/app.apk" "$out/res.zip"
 javac --release 8 -encoding UTF-8 -classpath "$jar" -d "$out/full" android/MainActivity.java android/UpdateProvider.java

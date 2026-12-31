@@ -57,3 +57,9 @@ node --test tests/harness-market.test.mjs
 - **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查更新服务器；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。更新清单和安装包来自 `https://api.hi55555.cn/dl/acp-remote/<通道>/`，构建时 `publish` 配置为 generic provider；服务器上的 `acp-remote-downloads.timer` 每 5 分钟把 GitHub Release 的新产物同步到该目录。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
 - **发布签名**：GPG 签名密钥只存在于 GitHub Actions Secret（`GPG_PRIVATE_KEY`、`GPG_PASSPHRASE`）和仓库外的离线备份中，公钥与验证方式见 [signing/README.md](../signing/README.md)。签名密钥丢失或过期时按该文件的轮换步骤处理。
 - 当前构建未做 Windows 代码签名。
+
+### Windows 和 Android 增量更新
+
+- Windows 使用 electron-updater 的 NSIS 增量下载。客户端从当前用户的安装器缓存复制未变化的数据，并通过 HTTP Range 下载变化的部分。发布需保留安装器及其 `.exe.blockmap`。下载站还需让通道路径访问已镜像的旧块表。缺少本地安装器、块表不匹配或增量校验失败时，客户端自动下载全量安装器。
+- Android 发布流程从最终签名的 APK 生成 `ACP-Remote-Android.apk.blockmap.json`，并将它和 APK 一起纳入 `SHA256SUMS.txt`。客户端读取设备上已安装的 APK，复用匹配的数据块并下载其余字节，最后校验重建文件的 SHA-256。完成后仍由系统安装器验证签名并安装。缺少块表、减量不足或增量下载失败时，自动下载全量 APK。已安装旧版客户端需要先完成一次常规更新，之后才能使用这条路径。
+- 上线验证可选两份应用改动较小的相邻发行包。Windows 在同一账户安装旧版后通过设置下载新版，确认下载站对旧块表返回 200，对安装器的 Range 请求返回 206。Android 从带有增量更新代码的版本发起更新，确认 APK 请求使用 Range 并完成应用内安装。再单独模拟块表缺失或 Range 请求失败，确认全量回退仍可安装。
