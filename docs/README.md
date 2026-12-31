@@ -7,7 +7,7 @@
 - [安装包、APT 和签名校验](install.md)
 - [Windows 使用与排错](windows.md)
 - [本机与远程连接、服务器要求、助手启动命令](remote.md)
-- [本地 Beta11 沙箱测试](test-sandbox.md)
+- [本地 Beta12 沙箱测试](test-sandbox.md)
 
 ## 使用助手
 

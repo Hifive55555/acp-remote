@@ -37,7 +37,7 @@ const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 const OFFICIAL_HARNESS_PLUGINS = [
   {
     id: "official.harness-codex",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "codex",
       kind: "codex",
@@ -52,7 +52,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-claude",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "claude",
       kind: "claude",
@@ -67,7 +67,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-antigravity",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "antigravity",
       kind: "antigravity",
@@ -82,7 +82,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-gemini",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "gemini",
       kind: "gemini",
@@ -97,7 +97,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-qwen",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "qwen",
       kind: "qwen",
@@ -112,7 +112,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kimi",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "kimi",
       kind: "kimi",
@@ -127,7 +127,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-opencode",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "opencode",
       kind: "opencode",
@@ -142,7 +142,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cursor",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "cursor",
       kind: "cursor",
@@ -157,7 +157,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-copilot",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "copilot",
       kind: "copilot",
@@ -172,7 +172,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-kiro",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "kiro",
       kind: "kiro",
@@ -187,7 +187,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-goose",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "goose",
       kind: "goose",
@@ -202,7 +202,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-cline",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "cline",
       kind: "cline",
@@ -217,7 +217,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-auggie",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "auggie",
       kind: "auggie",
@@ -233,7 +233,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-mistral-vibe",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "mistral-vibe",
       kind: "mistral-vibe",
@@ -248,7 +248,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-factory-droid",
-    version: "0.3.0",
+    version: "0.3.1",
     harness: {
       id: "factory-droid",
       kind: "factory-droid",
@@ -267,7 +267,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.6.0",
+    version: "0.6.1",
     harness: {
       id: "dsh",
       kind: "dsh",
@@ -558,7 +558,7 @@ test("all 16 official harness plugins install from the built market and appear a
   }
   const isolatedPath = [binDir, realPath].filter(Boolean).join(delimiter);
   isolateEnv(t, { home, path: isolatedPath });
-  // Beta11 official Harnesses are managed by ACP Remote. Put deterministic
+  // Beta12 official Harnesses are managed by ACP Remote. Put deterministic
   // stubs in each managed bin directory so this test exercises managed PATH
   // resolution instead of silently validating the legacy system PATH mode.
   for (const expected of STUB_HARNESS_PLUGINS) {
@@ -577,7 +577,7 @@ test("all 16 official harness plugins install from the built market and appear a
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-market-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.11" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.12" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -779,7 +779,7 @@ test("official harness stubs use PATH discovery and start with their declared ar
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.11" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.12" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -850,7 +850,7 @@ test("official harness stubs use PATH discovery and start with their declared ar
   );
   const dshInstallList = dshSettings.view.sections.find((section) => section.type === "list");
   assert.ok(dshInstallList, "the DSH settings page renders the install list");
-  const dshForm = dshSettings.view.sections.find((section) => section.type === "form");
+  const dshForm = dshSettings.view.sections.find((section) => section.type === "form" && section.id === "save");
   assert.equal(
     dshForm.fields.some((field) => field.name === "command"),
     false,
@@ -960,7 +960,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-dsh-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.11" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.12" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -1125,7 +1125,7 @@ test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-bet
   assert.equal(listed.ok, true, listed.error);
   const marketById = new Map(listed.plugins.map((entry) => [entry.id, entry]));
   for (const expected of OFFICIAL_HARNESS_PLUGINS) {
-    const minimum = "0.1.0-beta.11";
+    const minimum = "0.1.0-beta.12";
     const escapedMinimum = minimum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const entry = marketById.get(expected.id);
     assert.ok(entry, `market index includes ${expected.id}`);

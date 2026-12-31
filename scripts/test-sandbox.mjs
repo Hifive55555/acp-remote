@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
-const defaultArtifact = join(repoRoot, "release", "acp-remote-0.1.0-beta.11-linux-x86_64.AppImage");
+const defaultArtifact = join(repoRoot, "release", "acp-remote-0.1.0-beta.12-linux-x86_64.AppImage");
 const defaultMarket = resolve(repoRoot, "..", "acp-remote-extensions", "public");
 
 function parseArgs(argv) {
@@ -104,7 +104,7 @@ function startMarketServer(marketDir) {
 const options = parseArgs(process.argv.slice(2));
 await assertFile(options.artifact, "AppImage");
 const market = await assertMarket(options.market);
-const sandboxRoot = await mkdtemp(join(tmpdir(), "acp-remote-beta11-sandbox-"));
+const sandboxRoot = await mkdtemp(join(tmpdir(), "acp-remote-beta12-sandbox-"));
 const home = join(sandboxRoot, "home");
 const userData = join(sandboxRoot, "electron-user-data");
 const config = join(home, ".config");
@@ -125,7 +125,7 @@ const environment = {
 };
 delete environment.ELECTRON_RUN_AS_NODE;
 
-console.log(`ACP Remote Beta11 sandbox`);
+console.log(`ACP Remote Beta12 sandbox`);
 console.log(`AppImage       ${options.artifact}`);
 console.log(`Local market   ${market.indexPath}`);
 console.log(`Market URL     ${marketUrl}`);

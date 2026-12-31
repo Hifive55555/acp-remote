@@ -1,6 +1,6 @@
-# 客户端 ↔ Host 协议（Protocol v2，Beta11）
+# 客户端 ↔ Host 协议（Protocol v2，Beta12）
 
-> Beta11 是破坏式更新。适用版本为 Beta11 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.7.0` 的历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
+> Beta12 是破坏式更新。适用版本为 Beta12 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.7.0` 的历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
 > 协议以 `host/host.mjs` 的实现为准；本文档把线上格式固定下来，方便以后用 Rust 重写 Host、做独立可执行 Host，或接入 Android / Web 客户端。
 
 客户端（电脑 A）与 Host（服务器 B，或本机 localhost 模式下由客户端拉起的 Host）之间只有一条 stdio 连接，上面跑的就是这份协议。以下所有方法名、通知名和 RPC 名都来自 `host/host.mjs`，未在代码中实现的名字不在本文档中。
