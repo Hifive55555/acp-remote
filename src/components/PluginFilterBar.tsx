@@ -82,6 +82,7 @@ export function PluginFilterBar({
               <button
                 type="button"
                 key={item}
+                data-guide={item === "harness" ? "market-harness" : undefined}
                 className={`plugin-category-filter${category === item ? " active" : ""}`}
                 aria-pressed={category === item}
                 onClick={() => onCategoryChange(item)}

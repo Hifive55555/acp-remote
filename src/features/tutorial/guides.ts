@@ -1,7 +1,7 @@
 import { t } from "../../lib/i18n";
 import type { Guide } from "./store";
 
-export type Step = { selector: string; title: string; body: string; action?: string; actionKind?: "click" | "fillHello"; optional?: boolean };
+export type Step = { selector: string; title: string; body: string; action?: string; actionKind?: "click" | "fillHello" | "waitForInstall"; optional?: boolean };
 
 export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
   return {
@@ -48,16 +48,16 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           action: t("Open Plugins"),
         },
         {
-          selector: "[data-guide=market]",
+          selector: "[data-guide=market-harness]",
           title: t("Browse Harness plugins"),
           body: t("Open the Harness category in the official plugin market, then choose the AI tool you want to install."),
-          action: t("Browse the market"),
+          action: t("Show Harness plugins"),
         },
         {
-          selector: "[data-guide=install]",
-          title: t("Install the selected Harness"),
-          body: t("Click Install on the Harness you chose. The plugin and its managed CLI or ACP adapter will be installed into this sandbox Host."),
-          action: t("Install Harness"),
+          selector: "[data-guide=harness-choice]",
+          title: t("Choose and install a Harness"),
+          body: t("Choose the Harness you want to use, then click its Install button. Review and trust that plugin when prompted. The tutorial will continue after the installation succeeds."),
+          actionKind: "waitForInstall",
         },
         {
           selector: "[data-guide=harness-settings]",

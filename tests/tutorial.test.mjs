@@ -90,8 +90,8 @@ test("Harness tutorial opens the market before installing and includes credentia
   const selectors = [
     '[data-guide=settings]',
     '[data-guide=plugins]',
-    '[data-guide=market]',
-    '[data-guide=install]',
+    '[data-guide=market-harness]',
+    '[data-guide=harness-choice]',
     '[data-guide=harness-settings]',
     '[data-guide=credential-save], [data-guide=profile-save]',
   ];
@@ -101,7 +101,7 @@ test("Harness tutorial opens the market before installing and includes credentia
     assert.ok(next > previous, `Harness tutorial keeps ${selector} in order`);
     previous = next;
   }
-  assert.match(harness, /action: t\("Browse the market"\)/);
-  assert.match(harness, /action: t\("Install Harness"\)/);
+  assert.match(harness, /action: t\("Show Harness plugins"\)/);
+  assert.match(harness, /actionKind: "waitForInstall"/);
   assert.match(harness, /selector: "\[data-guide=credential-save\], \[data-guide=profile-save\]"[\s\S]*?optional: true/);
 });

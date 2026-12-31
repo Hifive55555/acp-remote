@@ -93,10 +93,14 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     document.addEventListener("transitionend", update);
     document.addEventListener("animationend", update);
     const advance = () => {
-      if (step?.action && step.actionKind !== "fillHello" && guide && index < guide.steps.length - 1) setIndex(index + 1);
+      if (step?.action && step.actionKind !== "fillHello" && step.actionKind !== "waitForInstall" && guide && index < guide.steps.length - 1) setIndex(index + 1);
+    };
+    const installed = () => {
+      if (step?.actionKind === "waitForInstall" && guide && index < guide.steps.length - 1) setIndex(index + 1);
     };
     const dismiss = (event: PointerEvent) => {
       const node = event.target as Node;
+      if (step?.actionKind === "waitForInstall") return;
       if (!card.contains(node) && !target.contains(node)) closeTutorial();
     };
     const escape = (event: KeyboardEvent) => {
@@ -106,7 +110,8 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       closeTutorial();
       target.focus({ preventScroll: true });
     };
-    if (step?.actionKind !== "fillHello") target.addEventListener("click", advance);
+    if (step?.actionKind !== "fillHello" && step?.actionKind !== "waitForInstall") target.addEventListener("click", advance);
+    if (step?.actionKind === "waitForInstall") window.addEventListener("acp-remote:plugin-market-installed", installed);
     document.addEventListener("pointerdown", dismiss, true);
     window.addEventListener("keydown", escape, true);
     if (run === "library") card.querySelector<HTMLElement>(".guide-row")?.focus({ preventScroll: true });
@@ -119,6 +124,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       document.removeEventListener("transitionend", update);
       document.removeEventListener("animationend", update);
       target.removeEventListener("click", advance);
+      window.removeEventListener("acp-remote:plugin-market-installed", installed);
       document.removeEventListener("pointerdown", dismiss, true);
       window.removeEventListener("keydown", escape, true);
     };
@@ -143,7 +149,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
           </div>
           <div className="guide-actions">
             {(!last || step.action) && <button className="btn ghost sm" onClick={closeTutorial}>{t("Skip guide")}</button>}
-            <button className="btn primary sm" onClick={() => {
+            {step.actionKind !== "waitForInstall" && <button className="btn primary sm" onClick={() => {
               if (blocked) startTutorial("servers");
               else if (step.actionKind === "fillHello") {
                 if (fillHelloPrompt(target) && guide && index < guide.steps.length - 1) setIndex(index + 1);
@@ -153,7 +159,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
               else setIndex(index + 1);
             }}>
               {blocked ? t("Open server guide") : step.action ?? (last ? t("End guide") : t("Next step"))}
-            </button>
+            </button>}
           </div>
         </>
       ) : (Object.keys(icons) as Guide[]).map(id => {

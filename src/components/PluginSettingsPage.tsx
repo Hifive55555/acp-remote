@@ -261,6 +261,11 @@ export function PluginSettingsPage({
                 ? t("Installed v{version}", { version: result.version })
                 : t("Operation complete")),
         );
+        window.dispatchEvent(
+          new CustomEvent("acp-remote:plugin-market-installed", {
+            detail: { id: entry.id, updated: Boolean(result.updated) },
+          }),
+        );
         await refreshMarket();
       }
     } catch (err) {
@@ -1019,7 +1024,7 @@ export function PluginSettingsPage({
         {!hasMarketFilters && available.length > 0 && <div className="plugin-local-actions">
           {([["productivity",t("Work smarter")],["appearance",t("Start with a theme")],["harness",t("Connect a harness")]] as const)
             .filter(([key]) => marketCategoryCounts[key] > 0)
-            .map(([key,label]) => <button className="btn sm" type="button" key={key} onClick={() => setMarketCategoryAndPage(key)}>{label}</button>)}
+            .map(([key,label]) => <button className="btn sm" type="button" key={key} data-guide={key === "harness" ? "market-harness" : undefined} onClick={() => setMarketCategoryAndPage(key)}>{label}</button>)}
         </div>}
         <PluginFilterBar
           locale={locale}
@@ -1088,7 +1093,7 @@ export function PluginSettingsPage({
               const category = getPluginCategory(entry);
               const tags = getPluginMarketTags(entry);
               return (
-                <div className={`plugin-card market ${entry.compatible ? "" : "invalid"}`} key={entry.id}>
+                <div className={`plugin-card market ${entry.compatible ? "" : "invalid"}`} key={entry.id} data-guide={category === "harness" ? "harness-choice" : undefined}>
                   <div className="plugin-main">
                     <span className="plugin-icon">
                       <Download size={16} />
