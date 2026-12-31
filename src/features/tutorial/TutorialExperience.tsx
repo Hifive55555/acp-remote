@@ -122,7 +122,12 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       closeTutorial();
       target.focus({ preventScroll: true });
     };
-    if (step?.actionKind !== "fillHello" && step?.actionKind !== "waitForInstall") target.addEventListener("click", advance);
+    if (
+      step?.actionKind !== "fillHello" &&
+      step?.actionKind !== "waitForInstall" &&
+      step?.actionKind !== "waitForCredential" &&
+      step?.actionKind !== "waitForHealth"
+    ) target.addEventListener("click", advance);
     if (step?.actionKind === "waitForInstall") window.addEventListener("acp-remote:plugin-market-installed", installed);
     if (step?.actionKind === "waitForCredential" || step?.actionKind === "waitForHealth") {
       window.addEventListener("acp-remote:plugin-action-complete", actionCompleted);
@@ -165,7 +170,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
           </div>
           <div className="guide-actions">
             {(!last || step.action) && <button className="btn ghost sm" onClick={closeTutorial}>{t("Skip guide")}</button>}
-            {!(["waitForInstall", "waitForCredential", "waitForHealth"] as const).includes(step.actionKind as "waitForInstall" | "waitForCredential" | "waitForHealth") && <button className="btn primary sm" onClick={() => {
+            {step.actionKind !== "waitForInstall" && step.actionKind !== "waitForCredential" && <button className="btn primary sm" onClick={() => {
               if (blocked) startTutorial("servers");
               else if (step.actionKind === "fillHello") {
                 if (fillHelloPrompt(target) && guide && index < guide.steps.length - 1) setIndex(index + 1);
