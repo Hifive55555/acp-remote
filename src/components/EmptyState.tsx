@@ -152,7 +152,7 @@ export function EmptyState({
   }
 
   return (
-    <div className="empty-main">
+    <div className="empty-main" data-guide="empty-workspace">
       <div className="hero">
         <div className="hero-mark">
           <Sparkles size={22} />

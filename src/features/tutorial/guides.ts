@@ -1,7 +1,7 @@
 import { t } from "../../lib/i18n";
 import type { Guide } from "./store";
 
-export type Step = { selector: string; title: string; body: string; action?: string; actionKind?: "click" | "fillHello" | "waitForInstall"; optional?: boolean };
+export type Step = { selector: string; title: string; body: string; action?: string; actionKind?: "click" | "fillHello" | "waitForInstall" | "waitForCredential" | "waitForHealth"; optional?: boolean };
 
 export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
   return {
@@ -36,6 +36,11 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
       title: t("Set up your first AI tool"),
       steps: [
         {
+          selector: "[data-guide=empty-workspace]",
+          title: t("This is a new workspace"),
+          body: t("No conversation has been created yet. We will prepare the Harness and its Profile first, then create the first conversation at the end of this guide."),
+        },
+        {
           selector: "[data-guide=settings]",
           title: t("Open settings"),
           body: t("ACP Remote connects to a Host first. The built-in local Host is ready on a fresh installation, so we can install an AI tool next."),
@@ -69,13 +74,25 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           selector: "[data-guide=credential-save], [data-guide=profile-save]",
           title: t("Configure the credential"),
           body: t("Enter the API key or sign-in credential required by this Harness, then save it. Secret values stay in the plugin secret store and are injected only when the Harness starts."),
+          actionKind: "waitForCredential",
           optional: true,
         },
         {
           selector: "[data-guide=health]",
           title: t("Run a health check"),
-          body: t("Run the health check after saving credentials. Resolve any missing runtime, CLI, ACP or provider error before continuing."),
+          body: t("Run the health check after saving credentials. The check may take a few seconds because it starts a temporary ACP session. The result will remain visible even when the provider or model still needs configuration."),
           action: t("Check health"),
+          actionKind: "waitForHealth",
+        },
+        {
+          selector: "[data-guide=health-status]",
+          title: t("Read the health result"),
+          body: t("Healthy means the runtime, CLI and ACP session are ready. Degraded or unavailable shows the exact reason. A provider or model error can be fixed in the first conversation, where choosing a model creates the isolated Profile."),
+        },
+        {
+          selector: "[data-guide=profile-status]",
+          title: t("Understand the managed Profile"),
+          body: t("The Profile is created after you choose a provider and model in the first conversation. It is isolated by Host and Harness, and later settings can rename it or switch the active Profile."),
         },
         {
           selector: "[data-guide=close-settings]",
@@ -98,7 +115,7 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
         {
           selector: "[data-guide=model]",
           title: t("Choose a model"),
-          body: t("Choose the model for this conversation. The selected route is saved in the active Profile and can be changed later."),
+          body: t("Choose the provider and model for this conversation. This creates or updates the isolated Profile for the selected Host and Harness, and the route can be changed later."),
           optional: true,
         },
         {
@@ -110,7 +127,7 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
         {
           selector: "[data-guide=options]",
           title: t("Confirm conversation options"),
-          body: t("The model and thinking choices are now attached to this conversation and its active Profile."),
+          body: t("The provider, model and thinking choices are now attached to this conversation and its active Profile. This is the Profile that the Harness health check and future sessions will use."),
         },
         {
           selector: "[data-guide=message]",

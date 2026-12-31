@@ -95,6 +95,18 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     const advance = () => {
       if (step?.action && step.actionKind !== "fillHello" && step.actionKind !== "waitForInstall" && guide && index < guide.steps.length - 1) setIndex(index + 1);
     };
+    const actionCompleted = (event: Event) => {
+      const detail = (event as CustomEvent<{ actionId?: string; ok?: boolean }>).detail;
+      const expected = step?.actionKind === "waitForCredential"
+        ? "credential-save"
+        : step?.actionKind === "waitForHealth"
+          ? "health"
+          : null;
+      const canAdvance = step?.actionKind === "waitForHealth" || detail?.ok === true;
+      if (expected && detail?.actionId === expected && canAdvance && guide && index < guide.steps.length - 1) {
+        setIndex(index + 1);
+      }
+    };
     const installed = () => {
       if (step?.actionKind === "waitForInstall" && guide && index < guide.steps.length - 1) setIndex(index + 1);
     };
@@ -112,6 +124,9 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     };
     if (step?.actionKind !== "fillHello" && step?.actionKind !== "waitForInstall") target.addEventListener("click", advance);
     if (step?.actionKind === "waitForInstall") window.addEventListener("acp-remote:plugin-market-installed", installed);
+    if (step?.actionKind === "waitForCredential" || step?.actionKind === "waitForHealth") {
+      window.addEventListener("acp-remote:plugin-action-complete", actionCompleted);
+    }
     document.addEventListener("pointerdown", dismiss, true);
     window.addEventListener("keydown", escape, true);
     if (run === "library") card.querySelector<HTMLElement>(".guide-row")?.focus({ preventScroll: true });
@@ -125,6 +140,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       document.removeEventListener("animationend", update);
       target.removeEventListener("click", advance);
       window.removeEventListener("acp-remote:plugin-market-installed", installed);
+      window.removeEventListener("acp-remote:plugin-action-complete", actionCompleted);
       document.removeEventListener("pointerdown", dismiss, true);
       window.removeEventListener("keydown", escape, true);
     };
@@ -149,7 +165,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
           </div>
           <div className="guide-actions">
             {(!last || step.action) && <button className="btn ghost sm" onClick={closeTutorial}>{t("Skip guide")}</button>}
-            {step.actionKind !== "waitForInstall" && <button className="btn primary sm" onClick={() => {
+            {!(["waitForInstall", "waitForCredential", "waitForHealth"] as const).includes(step.actionKind as "waitForInstall" | "waitForCredential" | "waitForHealth") && <button className="btn primary sm" onClick={() => {
               if (blocked) startTutorial("servers");
               else if (step.actionKind === "fillHello") {
                 if (fillHelloPrompt(target) && guide && index < guide.steps.length - 1) setIndex(index + 1);

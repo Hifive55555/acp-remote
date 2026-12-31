@@ -6927,7 +6927,16 @@ export class Controller extends EventEmitter {
       value: health
         ? `${health.status}${health.checkedAt ? ` · ${new Date(health.checkedAt).toLocaleString()}` : ""}${health.error ? ` · ${health.error}` : ""}`
         : t("Not checked yet"),
+      guide: "health-status",
     });
+    if (!managedProfiles.length) {
+      rows.push({
+        label: t("Profile"),
+        value: t("Created after choosing a model in the first conversation"),
+        hint: t("The first model/provider choice creates an isolated Profile for this Host and Harness."),
+        guide: "profile-status",
+      });
+    }
     if (secretEntries.length) {
       rows.push({
         label: t("Credentials"),

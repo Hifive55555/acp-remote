@@ -917,7 +917,7 @@ export type PluginPanelControl = {
 
 export type PluginPanelSection =
   | { type: "metrics"; title?: string; items: { label: string; value: string; hint?: string }[] }
-  | { type: "rows"; title?: string; items: { label: string; value: string; hint?: string }[] }
+  | { type: "rows"; title?: string; items: { label: string; value: string; hint?: string; guide?: string }[] }
   | { type: "bars"; title?: string; items: { label: string; ratio: number | null; caption?: string }[] }
   | { type: "gauges"; title?: string; hint?: string; items: PluginGaugeItem[] }
   | {

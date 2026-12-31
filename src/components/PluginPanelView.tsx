@@ -26,6 +26,24 @@ function inputKey(value: Record<string, unknown>): string {
   }
 }
 
+function announcePluginAction(
+  pluginId: string,
+  panelId: string,
+  actionId: string,
+  result: { ok?: boolean; error?: string | null },
+) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("acp-remote:plugin-action-complete", {
+    detail: {
+      pluginId,
+      panelId,
+      actionId,
+      ok: result.ok === true,
+      error: result.error || null,
+    },
+  }));
+}
+
 function PanelForm({
   section,
   onSubmit,
@@ -226,13 +244,17 @@ export function PluginPanelView({
           if (result.ok) onActionComplete?.();
           return null;
         }
-        if (!result.ok) return result.error || t("Failed to save");
+        if (!result.ok) {
+          announcePluginAction(pluginId, panelId, section.id, result);
+          return result.error || t("Failed to save");
+        }
         if (result.conversationId && onConversationOpen) {
           onConversationOpen(result.conversationId);
           return null;
         }
         setFormResetKey((key) => key + 1);
         await load(actionInput);
+        announcePluginAction(pluginId, panelId, section.id, result);
         onActionComplete?.();
         return null;
       } catch (err) {
@@ -282,6 +304,7 @@ export function PluginPanelView({
           return;
         }
         if (!result.ok) {
+          announcePluginAction(pluginId, panelId, actionId, result);
           setError(result.error || t("Plugin action failed"));
           return;
         }
@@ -291,6 +314,7 @@ export function PluginPanelView({
         }
         setFormResetKey((key) => key + 1);
         await load(actionInput);
+        announcePluginAction(pluginId, panelId, actionId, result);
         onActionComplete?.();
       } catch (err) {
         if (inputKey(inputRef.current) !== actionKey) return;
@@ -361,7 +385,7 @@ export function PluginPanelView({
             {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
             <div className="plugin-rows">
               {section.items.map((item, itemIndex) => (
-                <div className="plugin-row" key={`${item.label}-${itemIndex}`}>
+                <div className="plugin-row" data-guide={item.guide} key={`${item.label}-${itemIndex}`}>
                   <div className="plugin-row-main">
                     <div className="plugin-row-label">{item.label}</div>
                     {item.hint ? <div className="plugin-row-hint">{item.hint}</div> : null}

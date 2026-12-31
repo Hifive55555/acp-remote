@@ -243,6 +243,8 @@ export default {
   "Created automatically after selecting a model": "选择模型后自动创建",
   "Health": "健康状态",
   "Not checked yet": "尚未检查",
+  "Created after choosing a model in the first conversation": "在第一次会话中选择模型后创建",
+  "The first model/provider choice creates an isolated Profile for this Host and Harness.": "第一次选择模型或供应商后，会为此 Host 和 Harness 创建隔离的 Profile。",
   "Check health": "检查健康状态",
   "Profiles": "Profile 列表",
   "Profiles are isolated by Host, plugin, Harness and provider/model route. The active Profile is used for new sessions.": "Profile 按 Host、插件、Harness 和供应商/模型路由隔离。活动 Profile 用于新会话。",

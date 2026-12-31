@@ -88,6 +88,7 @@ test("Harness tutorial opens the market before installing and includes credentia
   const source = readFileSync(fileURLToPath(new URL("../src/features/tutorial/guides.ts", import.meta.url)), "utf8");
   const harness = source.slice(source.indexOf("    harness:"), source.indexOf("    servers:"));
   const selectors = [
+    '[data-guide=empty-workspace]',
     '[data-guide=settings]',
     '[data-guide=plugins]',
     '[data-guide=market-harness]',
@@ -103,5 +104,7 @@ test("Harness tutorial opens the market before installing and includes credentia
   }
   assert.match(harness, /action: t\("Show Harness plugins"\)/);
   assert.match(harness, /actionKind: "waitForInstall"/);
-  assert.match(harness, /selector: "\[data-guide=credential-save\], \[data-guide=profile-save\]"[\s\S]*?optional: true/);
+  assert.match(harness, /selector: "\[data-guide=credential-save\], \[data-guide=profile-save\]"[\s\S]*?actionKind: "waitForCredential"[\s\S]*?optional: true/);
+  assert.match(harness, /actionKind: "waitForHealth"/);
+  assert.match(harness, /selector: "\[data-guide=profile-status\]"/);
 });
