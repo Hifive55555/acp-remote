@@ -88,6 +88,46 @@ const HARNESS_AUTO_INSTALL_RETRY_MS = 24 * 60 * 60 * 1000;
 // They mirror the renderer IPC limits so plugins cannot bypass input bounds.
 const PLUGIN_CREATE_TITLE_MAX_CHARS = 500;
 const PLUGIN_PROMPT_MAX_CHARS = 2_000_000;
+
+const DEFAULT_TAG_COLOR = "#7c8cf8";
+const TAG_COLORS = ["#7c8cf8", "#3ba7ff", "#28b889", "#f0a43c", "#e56b8a", "#a479d8", "#7d8796"];
+
+function normalizeTagName(value) {
+  return String(value ?? "").trim().replace(/\s+/g, " ").slice(0, 64);
+}
+
+function normalizeTagColor(value) {
+  const color = String(value ?? "").trim();
+  return /^#[0-9a-f]{6}$/i.test(color) ? color : DEFAULT_TAG_COLOR;
+}
+
+function normalizeTagDefinition(tag, fallbackIndex = 0) {
+  if (!tag || typeof tag !== "object") return null;
+  const name = normalizeTagName(tag.name);
+  if (!name) return null;
+  const now = new Date().toISOString();
+  return {
+    id: typeof tag.id === "string" && tag.id ? tag.id : `tag-${randomUUID()}`,
+    name,
+    color: normalizeTagColor(tag.color || TAG_COLORS[fallbackIndex % TAG_COLORS.length]),
+    createdAt: typeof tag.createdAt === "string" ? tag.createdAt : now,
+    ...(typeof tag.updatedAt === "string" ? { updatedAt: tag.updatedAt } : {}),
+    ...(tag.system ? { system: true } : {}),
+  };
+}
+
+function ensureSystemTags(tags) {
+  const list = Array.isArray(tags) ? tags.filter(Boolean) : [];
+  if (!list.some((tag) => tag.id === "system:archived")) {
+    list.push(normalizeTagDefinition({
+      id: "system:archived",
+      name: t("已归档", "Archived"),
+      color: "#7d8796",
+      system: true,
+    }, list.length));
+  }
+  return list;
+}
 const CONVERSATION_ID_MAX_CHARS = 512;
 // Limits for plugin model calls (ctx.models.complete). The plugin supplies the
 // prompt; the core starts a temporary Harness session and returns its text.
@@ -1684,6 +1724,7 @@ export class Controller extends EventEmitter {
       /** Profiles the user wants connected; all of them are reconnected on startup. */
       connectedProfileIds: [],
       conversations: [],
+      tags: [],
       /** profileId -> pluginId -> harnessId -> { command?, args?, env? } launch overrides. */
       harnessSettings: {},
       /** key -> ISO timestamp of the last automatic npm install attempt. */
@@ -1766,6 +1807,9 @@ export class Controller extends EventEmitter {
             ? parsed.connectedProfileIds.filter((id) => typeof id === "string")
             : null,
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+          tags: Array.isArray(parsed.tags)
+            ? parsed.tags.map((tag, index) => normalizeTagDefinition(tag, index)).filter(Boolean)
+            : [],
           harnessSettings: sanitizeHarnessSettingsState(parsed.harnessSettings),
           harnessAutoInstall: sanitizeHarnessAutoInstallState(parsed.harnessAutoInstall),
           newConversationDefaults: sanitizeNewConversationDefaults(parsed.newConversationDefaults),
@@ -1780,6 +1824,7 @@ export class Controller extends EventEmitter {
         activeProfileId: null,
         connectedProfileIds: [],
         conversations: [],
+        tags: [],
         harnessSettings: {},
         harnessAutoInstall: {},
         newConversationDefaults: Object.create(null),
@@ -1788,6 +1833,9 @@ export class Controller extends EventEmitter {
       this.lastLoadError = t("Cannot read the conversation index. Saving is disabled: {error}", { error: errorMessage(error) });
     }
     this.ensureLocalProfile();
+    this.state.tags = ensureSystemTags(Array.isArray(this.state.tags)
+      ? this.state.tags.map((tag, index) => normalizeTagDefinition(tag, index)).filter(Boolean)
+      : []);
     // v2: the built-in localhost server is the default. Existing installs
     // switch to it once; afterwards the user's last choice is remembered.
     if (previousVersion < 2) this.state.activeProfileId = LOCAL_PROFILE_ID;
@@ -2181,6 +2229,7 @@ export class Controller extends EventEmitter {
       // several connected Hosts at once and let a conversation switch Host.
       connections: this.state.profiles.map((profile) => this.connectionSnapshot(profile.id)),
       conversations: this.state.conversations.map((conv) => this.publicConversation(conv)),
+      tags: this.state.tags.map((tag) => ({ ...tag })),
       sshAliases: listSshAliases(),
       loadError: this.storageError || this.lastLoadError || null,
       plugins: this.pluginManager.list(),
@@ -2207,6 +2256,7 @@ export class Controller extends EventEmitter {
       // Never touch conv.messages here: local conversations carry only their
       // metadata and messageCount, so emitting state does not load logs.
       conversations: this.state.conversations.map((conv) => this.rendererConversation(conv)),
+      tags: this.state.tags.map((tag) => ({ ...tag })),
       sshAliases: listSshAliases(),
       loadError: this.storageError || this.lastLoadError || null,
       plugins: this.pluginManager.list(),
@@ -3459,6 +3509,8 @@ export class Controller extends EventEmitter {
       configOptions: [],
       unread: false,
       pinned: false,
+      tagIds: [],
+      archivedAt: null,
       interrupted: false,
       continuationInstructionSent: false,
       usage: null,
@@ -4875,6 +4927,89 @@ export class Controller extends EventEmitter {
     return { ok: true };
   }
 
+  setConversationArchived(conversationId, archived) {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (archived && (conv.status === "running" || conv.status === "starting")) {
+      return { ok: false, error: t("A running conversation cannot be archived") };
+    }
+    conv.archivedAt = archived ? new Date().toISOString() : null;
+    const archiveTagId = "system:archived";
+    const tagIds = new Set(Array.isArray(conv.tagIds) ? conv.tagIds : []);
+    if (archived) tagIds.add(archiveTagId);
+    else tagIds.delete(archiveTagId);
+    conv.tagIds = [...tagIds];
+    if (archived) conv.pinned = false;
+    this.flush();
+    this.emitState();
+    return { ok: true };
+  }
+
+  setConversationTags(conversationId, tagIds) {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    const requested = Array.isArray(tagIds) ? tagIds.filter((id) => typeof id === "string") : [];
+    const valid = new Set(this.state.tags.map((tag) => tag.id));
+    conv.tagIds = [...new Set(requested.filter((id) => valid.has(id)))];
+    if (conv.archivedAt && !conv.tagIds.includes("system:archived")) conv.tagIds.push("system:archived");
+    this.flush();
+    this.emitState();
+    this.emitPluginEvent("conversation.tags.changed", {
+      conversationId,
+      conversation: this.pluginConversationSnapshot(conv),
+    });
+    return { ok: true };
+  }
+
+  createConversationTag(name, color) {
+    const normalized = normalizeTagName(name);
+    if (!normalized) return { ok: false, error: t("Tag name cannot be empty") };
+    if (this.state.tags.some((tag) => tag.name.toLocaleLowerCase() === normalized.toLocaleLowerCase())) {
+      return { ok: false, error: t("A tag with this name already exists") };
+    }
+    const tag = normalizeTagDefinition({ name: normalized, color }, this.state.tags.length);
+    this.state.tags.push(tag);
+    this.flush();
+    this.emitState();
+    return { ok: true, tag };
+  }
+
+  updateConversationTag(tagId, patch = {}) {
+    const tag = this.state.tags.find((item) => item.id === tagId);
+    if (!tag) return { ok: false, error: t("Tag not found") };
+    if (tag.system) return { ok: false, error: t("This tag is managed by the system") };
+    const name = patch.name === undefined ? tag.name : normalizeTagName(patch.name);
+    if (!name) return { ok: false, error: t("Tag name cannot be empty") };
+    if (this.state.tags.some((item) => item.id !== tagId && item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+      return { ok: false, error: t("A tag with this name already exists") };
+    }
+    tag.name = name;
+    if (patch.color !== undefined) tag.color = normalizeTagColor(patch.color);
+    tag.updatedAt = new Date().toISOString();
+    this.flush();
+    this.emitState();
+    return { ok: true };
+  }
+
+  deleteConversationTag(tagId) {
+    const index = this.state.tags.findIndex((tag) => tag.id === tagId);
+    if (index < 0) return { ok: false, error: t("Tag not found") };
+    if (this.state.tags[index].system) return { ok: false, error: t("This tag is managed by the system") };
+    this.state.tags.splice(index, 1);
+    for (const conv of this.state.conversations) {
+      if (Array.isArray(conv.tagIds)) conv.tagIds = conv.tagIds.filter((id) => id !== tagId);
+    }
+    this.flush();
+    this.emitState();
+    return { ok: true };
+  }
+
   async renameConversation(conversationId, title) {
     if (isPeerConversationId(conversationId)) {
       return {
@@ -5248,6 +5383,7 @@ export class Controller extends EventEmitter {
     }
     if (method === "conversations.list") {
       return {
+        tags: this.state.tags.map((tag) => ({ ...tag })),
         conversations: this.state.conversations.map((conv) => ({
           id: conv.id,
           title: conv.title,
@@ -5268,8 +5404,20 @@ export class Controller extends EventEmitter {
           createdAt: conv.createdAt,
           updatedAt: conv.updatedAt,
           messageCount: this.conversationMessageCount(conv) ?? 0,
+          tagIds: Array.isArray(conv.tagIds) ? [...conv.tagIds] : [],
+          archivedAt: conv.archivedAt || null,
         })),
       };
+    }
+    if (method === "tags.list") {
+      return { tags: this.state.tags.map((tag) => ({ ...tag })) };
+    }
+    if (method === "tags.create") {
+      return this.createConversationTag(input.name, input.color);
+    }
+    if (method === "conversations.tags.set") {
+      const conversationId = typeof input.conversationId === "string" ? input.conversationId : "";
+      return this.setConversationTags(conversationId, input.tagIds);
     }
     if (method === "conversations.sync") {
       return this.syncPluginConversations(pluginId, input);

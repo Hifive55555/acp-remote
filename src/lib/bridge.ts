@@ -77,6 +77,11 @@ export type AcpRemoteBridge = {
   continueConversation(conversationId: string, text?: string): Promise<ActionResult>;
   deleteConversation(conversationId: string): Promise<ActionResult>;
   renameConversation(conversationId: string, title: string): Promise<ActionResult>;
+  setConversationTags(conversationId: string, tagIds: string[]): Promise<ActionResult>;
+  setConversationArchived(conversationId: string, archived: boolean): Promise<ActionResult>;
+  createConversationTag(name: string, color?: string): Promise<ActionResult & { tag?: import("./types").ConversationTag }>;
+  updateConversationTag(tagId: string, patch: { name?: string; color?: string }): Promise<ActionResult>;
+  deleteConversationTag(tagId: string): Promise<ActionResult>;
   /** Copy a conversation up to and including the turn containing messageId. */
   forkConversation(conversationId: string, messageId: string): Promise<ActionResult & { id?: string }>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
@@ -335,10 +340,15 @@ export function createDemoBridge(): AcpRemoteBridge {
         ],
       },
     },
+    tags: [
+      { id: "demo-tag-ui", name: t("UI"), color: "#3ba7ff", createdAt: now },
+      { id: "demo-tag-design", name: t("Design"), color: "#28b889", createdAt: now },
+    ],
     conversations: [
       {
         id: "demo-conv",
         title: "acp-remote",
+        tagIds: ["demo-tag-ui"],
         createdAt: now,
         updatedAt: now,
         profileId: "demo",
@@ -931,6 +941,54 @@ export function createDemoBridge(): AcpRemoteBridge {
         sharedConversations: snapshot.sharedConversations.map((conv) =>
           conv.id === conversationId ? { ...conv, pinned } : conv,
         ),
+      };
+      emit();
+      return { ok: true };
+    },
+    setConversationTags: async (conversationId, tagIds) => {
+      if (!snapshot.conversations.some((conv) => conv.id === conversationId)) {
+        return { ok: false, error: t("Conversation not found") };
+      }
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, tagIds: [...new Set(tagIds)] } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    setConversationArchived: async (conversationId, archived) => {
+      if (!snapshot.conversations.some((conv) => conv.id === conversationId)) {
+        return { ok: false, error: t("Conversation not found") };
+      }
+      snapshot = {
+        ...snapshot,
+        conversations: snapshot.conversations.map((conv) =>
+          conv.id === conversationId ? { ...conv, archivedAt: archived ? new Date().toISOString() : null, pinned: archived ? false : conv.pinned } : conv,
+        ),
+      };
+      emit();
+      return { ok: true };
+    },
+    createConversationTag: async (name, color) => {
+      const normalized = name.trim();
+      if (!normalized) return { ok: false, error: t("Tag name cannot be empty") };
+      const tag = { id: `demo-tag-${Date.now().toString(36)}`, name: normalized, color: color || "#7c8cf8", createdAt: new Date().toISOString() };
+      snapshot = { ...snapshot, tags: [...snapshot.tags, tag] };
+      emit();
+      return { ok: true, tag };
+    },
+    updateConversationTag: async (tagId, patch) => {
+      snapshot = { ...snapshot, tags: snapshot.tags.map((tag) => tag.id === tagId ? { ...tag, ...patch } : tag) };
+      emit();
+      return { ok: true };
+    },
+    deleteConversationTag: async (tagId) => {
+      snapshot = {
+        ...snapshot,
+        tags: snapshot.tags.filter((tag) => tag.id !== tagId),
+        conversations: snapshot.conversations.map((conv) => ({ ...conv, tagIds: (conv.tagIds || []).filter((id) => id !== tagId) })),
       };
       emit();
       return { ok: true };

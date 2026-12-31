@@ -47,6 +47,15 @@ contextBridge.exposeInMainWorld("acpRemote", {
   deleteConversation: (conversationId) => ipcRenderer.invoke("conversation:delete", conversationId),
   renameConversation: (conversationId, title) =>
     ipcRenderer.invoke("conversation:rename", { conversationId, title }),
+  setConversationTags: (conversationId, tagIds) =>
+    ipcRenderer.invoke("conversation:setTags", { conversationId, tagIds }),
+  setConversationArchived: (conversationId, archived) =>
+    ipcRenderer.invoke("conversation:setArchived", { conversationId, archived }),
+  createConversationTag: (name, color) =>
+    ipcRenderer.invoke("tag:create", { name, color }),
+  updateConversationTag: (tagId, patch) =>
+    ipcRenderer.invoke("tag:update", { tagId, ...patch }),
+  deleteConversationTag: (tagId) => ipcRenderer.invoke("tag:delete", tagId),
   forkConversation: (conversationId, messageId) =>
     ipcRenderer.invoke("conversation:fork", { conversationId, messageId }),
   listWorkspaceFiles: (conversationId, path) =>

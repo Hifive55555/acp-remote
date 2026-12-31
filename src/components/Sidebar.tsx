@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Archive,
   ChevronDown,
   ChevronRight,
   Laptop,
@@ -32,14 +33,16 @@ import type {
   Connection,
   Conversation,
   ConversationMarker,
+  ConversationTag,
   PeerInfo,
   ServerProfile,
 } from "../lib/types";
 import {
   WORKSPACE_SESSION_PAGE_SIZE,
   filterConversationsByQuery,
-  groupConversationsByWorkspace,
   groupSharedConversations,
+  groupConversationsForSidebar,
+  type ConversationGroupMode,
   statusLabel,
   workspaceSessionWatermark,
 } from "../lib/format";
@@ -109,6 +112,8 @@ type SidebarActions = {
   newConversation: (target?: NewConversationTarget) => void;
   openSettings: (tab?: SettingsTab, pluginId?: string) => void;
   deleteConversation: (id: string) => void;
+  archiveConversation: (id: string, archived: boolean) => void;
+  editConversationTags: (id: string) => void;
   renameConversation: (id: string) => void;
   pinConversation: (id: string, pinned: boolean) => void;
   toggleConversationMenu: (id: string, anchor: HTMLElement) => void;
@@ -304,11 +309,13 @@ type ConversationRowProps = {
   active: boolean;
   unread: boolean;
   pinned: boolean;
+  archived: boolean;
   menu: { x: number; y: number } | null;
   shared: boolean;
   harnessName: string;
   harnessKind: string;
   marker?: ConversationMarker | null;
+  tags?: ConversationTag[];
   harnessMarker: HarnessMarkerStyle;
   time: ReturnType<typeof sidebarConversationTime>;
   actions: SidebarActions;
@@ -322,11 +329,13 @@ const ConversationRow = memo(
     active,
     unread,
     pinned,
+    archived,
     menu,
     shared,
     harnessName,
     harnessKind,
     marker,
+    tags = [],
     harnessMarker,
     time,
     actions,
@@ -361,6 +370,16 @@ const ConversationRow = memo(
                 {title}
               </span>
             </span>
+            {tags.length > 0 && (
+              <span className="chat-item-tags" aria-label={t("Conversation tags")}>
+                {tags.slice(0, 2).map((tag) => (
+                  <span key={tag.id} className="chat-item-tag" style={{ borderColor: tag.color, color: tag.color }}>
+                    {tag.name}
+                  </span>
+                ))}
+                {tags.length > 2 && <span className="chat-item-tag-more">+{tags.length - 2}</span>}
+              </span>
+            )}
         </button>
         <div className="chat-item-end">
           {time.relative && (
@@ -423,15 +442,41 @@ const ConversationRow = memo(
             <button
               type="button"
               role="menuitem"
-              className="dropdown-option context-menu-item danger"
+              className="dropdown-option context-menu-item"
               onClick={() => {
                 actions.closeConversationMenu();
-                actions.deleteConversation(id);
+                actions.editConversationTags(id);
               }}
             >
-              <Trash2 size={12} aria-hidden="true" />
-              {t("Delete conversation")}
+              <MessageSquare size={12} aria-hidden="true" />
+              {t("Edit tags")}
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="dropdown-option context-menu-item"
+              onClick={() => {
+                actions.closeConversationMenu();
+                actions.archiveConversation(id, !archived);
+              }}
+            >
+              <Archive size={12} aria-hidden="true" />
+              {archived ? t("Restore conversation") : t("Archive conversation")}
+            </button>
+            {archived && (
+              <button
+                type="button"
+                role="menuitem"
+                className="dropdown-option context-menu-item danger"
+                onClick={() => {
+                  actions.closeConversationMenu();
+                  actions.deleteConversation(id);
+                }}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+                {t("Delete conversation permanently")}
+              </button>
+            )}
           </ContextMenu>
         ) : null}
       </div>
@@ -440,10 +485,12 @@ const ConversationRow = memo(
   (previous, next) =>
     previous.id === next.id &&
     previous.title === next.title &&
+    previous.tags?.map((tag) => tag.id).join(",") === next.tags?.map((tag) => tag.id).join(",") &&
     previous.status === next.status &&
     previous.active === next.active &&
     previous.unread === next.unread &&
     previous.pinned === next.pinned &&
+    previous.archived === next.archived &&
     previous.menu === next.menu &&
     previous.shared === next.shared &&
     previous.harnessName === next.harnessName &&
@@ -465,6 +512,8 @@ export function Sidebar({
   onNew,
   onOpenSettings,
   onDelete,
+  onArchive,
+  onEditTags,
   onRename,
   onPin,
   onReconnect,
@@ -495,6 +544,8 @@ export function Sidebar({
   onNew: (target?: NewConversationTarget) => void;
   onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
   onDelete: (id: string) => void;
+  onArchive: (id: string, archived: boolean) => void;
+  onEditTags: (id: string) => void;
   onRename: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onReconnect: (profileId: string) => void;
@@ -529,7 +580,7 @@ export function Sidebar({
   };
 }) {
   const android = api.platform === "android";
-  const { connections, conversations, profiles, sharedConversations, peers, peerSettings } = snapshot;
+  const { connections, conversations, profiles, sharedConversations, peers, peerSettings, tags } = snapshot;
   const [pluginScope, setPluginScope] = useState<PluginConnectionScope>(null);
   const [sidebarRefreshToken, setSidebarRefreshToken] = useState(0);
   const [openMenu, setOpenMenu] = useState<{
@@ -557,6 +608,8 @@ export function Sidebar({
     onNew,
     onOpenSettings,
     onDelete,
+    onArchive,
+    onEditTags,
     onRename,
     onPin,
     onReconnect,
@@ -570,6 +623,8 @@ export function Sidebar({
     onNew,
     onOpenSettings,
     onDelete,
+    onArchive,
+    onEditTags,
     onRename,
     onPin,
     onReconnect,
@@ -584,6 +639,8 @@ export function Sidebar({
       newConversation: (target) => latestHandlers.current.onNew(target),
       openSettings: (tab, pluginId) => latestHandlers.current.onOpenSettings(tab, pluginId),
       deleteConversation: (id) => latestHandlers.current.onDelete(id),
+      archiveConversation: (id, archived) => latestHandlers.current.onArchive(id, archived),
+      editConversationTags: (id) => latestHandlers.current.onEditTags(id),
       renameConversation: (id) => latestHandlers.current.onRename(id),
       pinConversation: (id, pinned) => latestHandlers.current.onPin(id, pinned),
       toggleConversationMenu: (id, anchor) => {
@@ -677,6 +734,8 @@ export function Sidebar({
   }, [sessionWatermarks]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [groupMode, setGroupMode] = useState<ConversationGroupMode>("workspace");
+  const [showArchived, setShowArchived] = useState(false);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pendingSearchFocus = useRef(false);
@@ -715,17 +774,21 @@ export function Sidebar({
   }, []);
 
   const searching = searchQuery.trim().length > 0;
+  const visibleScopedConversations = useMemo(
+    () => scopedConversations.filter((conv) => showArchived ? Boolean(conv.archivedAt) : !conv.archivedAt),
+    [scopedConversations, showArchived],
+  );
   const filteredConversations = useMemo(
-    () => filterConversationsByQuery(scopedConversations, searchQuery),
-    [scopedConversations, searchQuery],
+    () => filterConversationsByQuery(visibleScopedConversations, searchQuery, tags),
+    [visibleScopedConversations, searchQuery, tags],
   );
   const localGroups = useMemo(
-    () => groupConversationsByWorkspace(filteredConversations, profiles),
-    [filteredConversations, profiles, locale],
+    () => groupConversationsForSidebar(filteredConversations, profiles, tags, groupMode),
+    [filteredConversations, profiles, tags, groupMode, locale],
   );
   const sharedGroups = useMemo(
-    () => pluginScope ? [] : groupSharedConversations(filterConversationsByQuery(sharedConversations, searchQuery)),
-    [pluginScope, sharedConversations, searchQuery, locale],
+    () => pluginScope ? [] : groupSharedConversations(filterConversationsByQuery(sharedConversations, searchQuery, tags)),
+    [pluginScope, sharedConversations, searchQuery, tags, locale],
   );
   const groups = [...localGroups, ...sharedGroups];
   const visiblePending = !searching ? pendingConversation : null;
@@ -872,6 +935,17 @@ export function Sidebar({
             >
               <Search size={15} />
             </button>
+            <select
+              className="sidebar-view-select"
+              aria-label={t("Conversation organization")}
+              value={groupMode}
+              onChange={(event) => setGroupMode(event.target.value as ConversationGroupMode)}
+              data-tooltip={t("Conversation organization")}
+            >
+              <option value="workspace">{t("Workspaces")}</option>
+              <option value="workspace-tag">{t("Workspaces · tags")}</option>
+              <option value="tag-workspace">{t("Tags · workspaces")}</option>
+            </select>
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"
@@ -1040,6 +1114,26 @@ export function Sidebar({
             ) : null}
           </div>
         ) : null}
+        <div className="sidebar-view-controls">
+          <button
+            type="button"
+            className={`sidebar-filter-chip ${showArchived ? "active" : ""}`}
+            onClick={() => setShowArchived((value) => !value)}
+          >
+            <Archive size={12} /> {showArchived ? t("Showing archived") : t("Show archived")}
+          </button>
+          {tags.slice(0, 6).map((tag) => (
+            <button
+              type="button"
+              key={tag.id}
+              className="sidebar-filter-chip"
+              style={{ color: tag.color, borderColor: tag.color }}
+              onClick={() => setSearchQuery(tag.name)}
+            >
+              {tag.name}
+            </button>
+          ))}
+        </div>
 
         <div className="chat-list">
           {standaloneDraft && (
@@ -1153,11 +1247,13 @@ export function Sidebar({
                             active={conv.id === selectedId}
                             unread={Boolean(conv.unread)}
                             pinned={Boolean(conv.pinned)}
+                            archived={Boolean(conv.archivedAt)}
                             menu={rowMenu?.id === conv.id ? rowMenu : null}
                             shared={shared}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             marker={conv.marker}
+                            tags={(conv.tagIds || []).map((id) => tags.find((tag) => tag.id === id)).filter(Boolean) as ConversationTag[]}
                             harnessMarker={harnessMarker}
                             time={sidebarConversationTime(conv, now)}
                             actions={actions}

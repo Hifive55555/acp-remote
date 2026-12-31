@@ -597,6 +597,8 @@ function makeContext(state) {
       rename: (conversationId, title) =>
         callCore(id, "conversations.rename", { conversationId, title }),
       list: () => callCore(id, "conversations.list", {}),
+      setTags: (conversationId, tagIds) =>
+        callCore(id, "conversations.tags.set", { conversationId, tagIds }),
       sync: (input) =>
         callCore(id, "conversations.sync", input && typeof input === "object" ? input : {}),
       create: (input) => {
@@ -629,6 +631,10 @@ function makeContext(state) {
       },
       remove: (conversationId) =>
         callCore(id, "conversations.remove", { conversationId }),
+    }),
+    tags: Object.freeze({
+      list: () => callCore(id, "tags.list", {}),
+      create: (name, color) => callCore(id, "tags.create", { name, color }),
     }),
     panels: Object.freeze({
       register: (panel) => registerContribution("panels", panel),
