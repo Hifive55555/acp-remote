@@ -6637,6 +6637,11 @@ body.preview-tree-resizing {
 .conversation-composer > .composer-wrap {
   padding-bottom: 0;
 }
+/* The pending view has no metrics row below the composer, so keep the
+   default bottom breathing room instead of letting it touch the window edge. */
+.pending-conversation-composer > .composer-wrap {
+  padding-bottom: 18px;
+}
 .conversation-metrics-wrap {
   padding: 6px 20px 12px;
 }

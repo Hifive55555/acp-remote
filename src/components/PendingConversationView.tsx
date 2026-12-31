@@ -99,7 +99,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           </div>
         </div>
       </div>
-      <div className="conversation-composer">
+      <div className="conversation-composer pending-conversation-composer">
         {(loading || changing) && (
           <p className="composer-hint" role="status">{t(changing ? "Updating Harness options…" : "Loading Harness options…")}</p>
         )}
