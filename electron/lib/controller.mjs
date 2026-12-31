@@ -3208,6 +3208,17 @@ export class Controller extends EventEmitter {
       return {};
     }
     const resolved = this.pluginManager.resolveHarnessEnv(harness.pluginId, harness.secrets);
+    if (resolved?.missing?.length && harness.env && typeof harness.env === "object") {
+      // Older Beta11 builds allowed a declared secret to remain in the
+      // plaintext launch override. Accept that existing value during the
+      // upgrade path so Retry works without forcing the user to re-save it.
+      for (const envName of resolved.missing) {
+        const value = harness.env[envName];
+        if (typeof value !== "string" || !value.trim()) continue;
+        resolved.env[envName] = value;
+      }
+      resolved.missing = resolved.missing.filter((envName) => !Object.prototype.hasOwnProperty.call(resolved.env, envName));
+    }
     if (resolved?.missing?.length) {
       throw new Error(t("Plugin Harness is missing secrets: {secrets}", { secrets: resolved.missing.join(", ") }));
     }
