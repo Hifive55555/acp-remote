@@ -6102,6 +6102,11 @@ body.preview-tree-resizing {
   overflow: auto;
   padding: 16px;
   background: var(--muted);
+  touch-action: none;
+  cursor: grab;
+}
+.preview-image-scroll.is-zoomed:active {
+  cursor: grabbing;
 }
 .preview-image {
   display: block;
@@ -6219,27 +6224,32 @@ body.preview-tree-resizing {
   font-variant-numeric: tabular-nums;
 }
 .reply-image-panel-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
-  gap: 4px;
 }
 .reply-image-nav {
-  flex: none;
-  align-self: center;
+  position: absolute;
+  z-index: 2;
+  top: 50%;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 52px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--card) 88%, transparent);
+  width: 40px;
+  height: 64px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
   color: var(--foreground);
   cursor: pointer;
+  transform: translateY(-50%);
+  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
+.reply-image-nav.previous { left: 8px; }
+.reply-image-nav.next { right: 8px; }
 .reply-image-nav:hover:not(:disabled),
 .reply-image-nav:focus-visible:not(:disabled) {
-  background: var(--accent);
+  background: color-mix(in srgb, var(--card) 58%, transparent);
 }
 .reply-image-nav:disabled {
   opacity: 0.35;

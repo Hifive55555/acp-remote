@@ -1,5 +1,5 @@
 import { Shrink, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   MAX_IMAGE_SCALE,
   MIN_IMAGE_SCALE,
@@ -12,7 +12,7 @@ import { t, useLocale } from "../lib/i18n";
 
 type ImageSize = { width: number; height: number };
 
-/** Image preview with fit/actual-size modes, buttons, Ctrl + wheel and double-click zoom. */
+/** Image preview with wheel/pinch zoom, drag panning and double-click zoom. */
 export function ImagePreview({
   name,
   mimeType,
@@ -31,6 +31,9 @@ export function ImagePreview({
   const imageRef = useRef<HTMLImageElement>(null);
   /** Scroll centre as a fraction of the scrollable canvas, kept while zooming. */
   const pendingAnchor = useRef<{ x: number; y: number } | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const panStart = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+  const pinchStart = useRef<{ distance: number; scale: number } | null>(null);
 
   const fitScale = natural ? fitImageScale(natural, viewport) : 1;
   const scale = zoomMode === "fit" ? fitScale : clampImageScale(manualScale);
@@ -74,15 +77,18 @@ export function ImagePreview({
     return () => image.removeEventListener("load", sync);
   }, [src]);
 
-  const rememberScrollCenter = useCallback(() => {
+  const rememberScrollAnchor = useCallback((clientX?: number, clientY?: number) => {
     const element = scrollRef.current;
     if (!element) return;
+    const rect = element.getBoundingClientRect();
+    const x = clientX === undefined ? element.clientWidth / 2 : clientX - rect.left;
+    const y = clientY === undefined ? element.clientHeight / 2 : clientY - rect.top;
     pendingAnchor.current = {
       x: element.scrollWidth
-        ? (element.scrollLeft + element.clientWidth / 2) / element.scrollWidth
+        ? (element.scrollLeft + x) / element.scrollWidth
         : 0.5,
       y: element.scrollHeight
-        ? (element.scrollTop + element.clientHeight / 2) / element.scrollHeight
+        ? (element.scrollTop + y) / element.scrollHeight
         : 0.5,
     };
   }, []);
@@ -98,12 +104,20 @@ export function ImagePreview({
         setManualScale(next);
         return;
       }
-      rememberScrollCenter();
+      rememberScrollAnchor();
       setZoomMode("manual");
       setManualScale(next);
     },
-    [rememberScrollCenter, scale],
+    [rememberScrollAnchor, scale],
   );
+
+  const setManualZoomAt = useCallback((nextScale: number, clientX?: number, clientY?: number) => {
+    const next = clampImageScale(nextScale);
+    if (Math.abs(next - scale) < 0.0001) return;
+    rememberScrollAnchor(clientX, clientY);
+    setZoomMode("manual");
+    setManualScale(next);
+  }, [rememberScrollAnchor, scale]);
 
   const zoomIn = useCallback(() => {
     setManualZoom(zoomImageScale(scale, 1));
@@ -141,15 +155,66 @@ export function ImagePreview({
     const element = scrollRef.current;
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       if (event.deltaY === 0) return;
-      if (event.deltaY < 0) zoomIn();
-      else zoomOut();
+      const direction = event.deltaY < 0 ? 1 : -1;
+      setManualZoomAt(zoomImageScale(scale, direction), event.clientX, event.clientY);
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, [zoomIn, zoomOut]);
+  }, [scale, setManualZoomAt]);
+
+  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const element = scrollRef.current;
+    if (!element) return;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    element.setPointerCapture?.(event.pointerId);
+    if (pointers.current.size === 2) {
+      const [first, second] = [...pointers.current.values()];
+      pinchStart.current = {
+        distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
+        scale,
+      };
+      panStart.current = null;
+      event.preventDefault();
+      return;
+    }
+    if (pointers.current.size === 1) {
+      panStart.current = {
+        x: event.clientX,
+        y: event.clientY,
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      };
+    }
+  }, [scale]);
+
+  const onPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const element = scrollRef.current;
+    if (!element || !pointers.current.has(event.pointerId)) return;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.current.size >= 2) {
+      const [first, second] = [...pointers.current.values()];
+      const distance = Math.max(1, Math.hypot(first.x - second.x, first.y - second.y));
+      const start = pinchStart.current;
+      if (start) setManualZoomAt(start.scale * distance / start.distance);
+      event.preventDefault();
+      return;
+    }
+    const start = panStart.current;
+    if (!start) return;
+    element.scrollLeft = start.left - (event.clientX - start.x);
+    element.scrollTop = start.top - (event.clientY - start.y);
+    event.preventDefault();
+  }, [setManualZoomAt]);
+
+  const onPointerEnd = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const element = scrollRef.current;
+    pointers.current.delete(event.pointerId);
+    if (element?.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
+    if (pointers.current.size < 2) pinchStart.current = null;
+    if (pointers.current.size === 0) panStart.current = null;
+  }, []);
 
   return (
     <div className="preview-image-view">
@@ -196,7 +261,14 @@ export function ImagePreview({
           </button>
         </div>
       </div>
-      <div className="preview-image-scroll" ref={scrollRef}>
+      <div
+        className={`preview-image-scroll${scale > fitScale + 0.001 ? " is-zoomed" : ""}`}
+        ref={scrollRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
+      >
         <img
           ref={imageRef}
           className="preview-image"
