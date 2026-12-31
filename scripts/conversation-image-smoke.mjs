@@ -52,11 +52,82 @@ const server = await createServer({
   }],
 });
 let browser;
+
+async function imageGeometry(dialog) {
+  return dialog.locator(".preview-image").evaluate(image => {
+    const { left, top, width, height } = image.getBoundingClientRect();
+    return { left, top, width, height };
+  });
+}
+
+async function waitForImageGeometry(dialog, { height, differentTop }) {
+  await dialog.page().waitForFunction(({ height, differentTop }) => {
+    const bounds = document.querySelector(".reply-image-overlay[open] .preview-image")?.getBoundingClientRect();
+    return bounds &&
+      (height === undefined || bounds.height > height) &&
+      (differentTop === undefined || Math.abs(bounds.top - differentTop) > 5);
+  }, { height, differentTop });
+}
+
+async function checkMouseGestures(page, dialog, fitted) {
+  const viewport = await dialog.locator(".preview-image-scroll").boundingBox();
+  const x = viewport.x + viewport.width / 2;
+  const y = viewport.y + viewport.height / 2 + 45;
+  await page.mouse.move(x, y);
+  await page.mouse.wheel(0, -180);
+  await waitForImageGeometry(dialog, { height: fitted.height + 10 });
+  const zoomed = await imageGeometry(dialog);
+  const anchor = (y - fitted.top) / fitted.height;
+  assert.ok(Math.abs(zoomed.top + anchor * zoomed.height - y) <= 2, "wheel keeps the point under the cursor");
+  await page.mouse.down();
+  await page.mouse.move(x, y - 30, { steps: 5 });
+  await page.mouse.up();
+  await waitForImageGeometry(dialog, { differentTop: zoomed.top });
+  const panned = await imageGeometry(dialog);
+  assert.ok(panned.top < zoomed.top - 5);
+  await page.mouse.wheel(0, 180);
+  await page.waitForFunction(height => {
+    const image = document.querySelector(".reply-image-overlay[open] .preview-image");
+    return image?.getBoundingClientRect().height < height - 10;
+  }, zoomed.height);
+  await dialog.locator(".preview-image").dblclick();
+  await waitForImageGeometry(dialog, { height: fitted.height + 10 });
+  await dialog.locator(".preview-image").dblclick();
+  assert.equal(await dialog.getByRole("button", { name: "Fit to window" }).getAttribute("aria-pressed"), "true");
+}
+
+async function checkTouchGestures(page, dialog, fittedHeight) {
+  const cdp = await page.context().newCDPSession(page);
+  const viewport = await dialog.locator(".preview-image-scroll").boundingBox();
+  const x = Math.round(viewport.x + viewport.width / 2);
+  const y = Math.round(viewport.y + viewport.height / 2);
+  const send = (type, offsets) => cdp.send("Input.dispatchTouchEvent", {
+    type, touchPoints: offsets.map(([dy, id]) => ({ x, y: y + dy, id })),
+  });
+  try {
+    await send("touchStart", [[-40, 0]]);
+    await send("touchStart", [[-40, 0], [40, 1]]);
+    await send("touchMove", [[-90, 0], [90, 1]]);
+    await send("touchEnd", []);
+    await waitForImageGeometry(dialog, { height: fittedHeight + 10 });
+    const zoomed = await imageGeometry(dialog);
+    assert.equal(await page.evaluate(() => visualViewport.scale), 1, "pinch stays inside the image viewer");
+    await send("touchStart", [[0, 0]]);
+    await send("touchMove", [[-35, 0]]);
+    await send("touchMove", [[-70, 0]]);
+    await send("touchEnd", []);
+    await waitForImageGeometry(dialog, { differentTop: zoomed.top });
+    assert.ok((await imageGeometry(dialog)).top < zoomed.top - 5);
+  } finally {
+    await cdp.detach();
+  }
+}
+
 try {
   await server.listen();
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM, headless: true });
-  for (const viewport of [{ width: 1152, height: 780 }, { width: 360, height: 600 }]) {
-    const page = await browser.newPage({ viewport, locale: "en-US" });
+  for (const [viewport, hasTouch] of [[{ width: 1152, height: 780 }, false], [{ width: 360, height: 600 }, true]]) {
+    const page = await browser.newPage({ viewport, locale: "en-US", isMobile: hasTouch, hasTouch });
     const errors = [];
     page.setDefaultTimeout(5000);
     page.on("pageerror", error => errors.push(error.message));
@@ -78,9 +149,26 @@ try {
       const limit = panel.getBoundingClientRect();
       return bounds.height > 0 && bounds.top >= limit.top && bounds.bottom <= limit.bottom;
     });
+    const fitted = await imageGeometry(dialog);
+    const navStyle = await next.evaluate(button => {
+      const { position, backgroundColor } = getComputedStyle(button);
+      const body = button.closest(".reply-image-panel-body");
+      const view = body.querySelector(".preview-image-view");
+      return {
+        position,
+        backgroundColor,
+        widthDifference: Math.abs(body.getBoundingClientRect().width - view.getBoundingClientRect().width),
+      };
+    });
+    assert.equal(navStyle.position, "absolute");
+    assert.equal(navStyle.backgroundColor, "rgba(0, 0, 0, 0)");
+    assert.ok(navStyle.widthDifference < 1, "navigation leaves the full width available to the image");
+    if (hasTouch) await checkTouchGestures(page, dialog, fitted.height);
+    else await checkMouseGestures(page, dialog, fitted);
     await page.evaluate(() => window.loadOlder());
     await previous.click();
     assert.equal(await title.innerText(), "Older");
+    assert.equal(await dialog.getByRole("button", { name: "Fit to window" }).getAttribute("aria-pressed"), "true");
     await page.keyboard.press("ArrowRight");
     assert.equal(await title.innerText(), "First");
     await next.click();

@@ -1,5 +1,5 @@
 import { Shrink, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import {
   MAX_IMAGE_SCALE,
   MIN_IMAGE_SCALE,
@@ -11,15 +11,27 @@ import {
 import { t, useLocale } from "../lib/i18n";
 
 type ImageSize = { width: number; height: number };
+type Point = { x: number; y: number };
+type ZoomAnchor = { imagePoint: Point; clientPoint: Point };
 
-/** Image preview with fit/actual-size modes, buttons, Ctrl + wheel and double-click zoom. */
+function measurePinch(points: Iterable<Point>) {
+  const [a, b] = Array.from(points);
+  return {
+    distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+    center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+  };
+}
+
+/** Image preview with wheel/pinch zoom, drag panning and double-click zoom. */
 export function ImagePreview({
   name,
   mimeType,
   base64,
   src: source,
+  gestures = false,
 }: {
   name: string;
+  gestures?: boolean;
 } & ({ mimeType: string; base64: string; src?: never } | { src: string; mimeType?: never; base64?: never })) {
   useLocale();
   const src = source ?? `data:${mimeType};base64,${base64}`;
@@ -29,8 +41,9 @@ export function ImagePreview({
   const [manualScale, setManualScale] = useState(1);
   const scrollRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
-  /** Scroll centre as a fraction of the scrollable canvas, kept while zooming. */
-  const pendingAnchor = useRef<{ x: number; y: number } | null>(null);
+  const pendingAnchor = useRef<ZoomAnchor | null>(null);
+  const pointers = useRef(new Map<number, Point>());
+  const pinchStart = useRef<{ distance: number; scale: number; imagePoint: Point } | null>(null);
 
   const fitScale = natural ? fitImageScale(natural, viewport) : 1;
   const scale = zoomMode === "fit" ? fitScale : clampImageScale(manualScale);
@@ -74,35 +87,45 @@ export function ImagePreview({
     return () => image.removeEventListener("load", sync);
   }, [src]);
 
-  const rememberScrollCenter = useCallback(() => {
+  const readZoomAnchor = useCallback((point?: Point): ZoomAnchor | null => {
     const element = scrollRef.current;
-    if (!element) return;
-    pendingAnchor.current = {
-      x: element.scrollWidth
-        ? (element.scrollLeft + element.clientWidth / 2) / element.scrollWidth
-        : 0.5,
-      y: element.scrollHeight
-        ? (element.scrollTop + element.clientHeight / 2) / element.scrollHeight
-        : 0.5,
+    const bounds = imageRef.current?.getBoundingClientRect();
+    if (!element || !bounds?.width || !bounds.height) return null;
+    const viewport = element.getBoundingClientRect();
+    const clientPoint = point ?? {
+      x: viewport.left + element.clientWidth / 2,
+      y: viewport.top + element.clientHeight / 2,
+    };
+    return {
+      imagePoint: {
+        x: (clientPoint.x - bounds.left) / bounds.width,
+        y: (clientPoint.y - bounds.top) / bounds.height,
+      },
+      clientPoint,
     };
   }, []);
 
+  const applyZoomAnchor = useCallback(({ imagePoint, clientPoint }: ZoomAnchor) => {
+    const element = scrollRef.current;
+    const bounds = imageRef.current?.getBoundingClientRect();
+    if (!element || !bounds) return;
+    element.scrollLeft += bounds.left + imagePoint.x * bounds.width - clientPoint.x;
+    element.scrollTop += bounds.top + imagePoint.y * bounds.height - clientPoint.y;
+  }, []);
+
   const setManualZoom = useCallback(
-    (nextScale: number) => {
+    (nextScale: number, anchor = readZoomAnchor()) => {
       const next = clampImageScale(nextScale);
-      if (Math.abs(next - scale) < 0.0001) {
-        // Mode can change without a scale change (fit happens to be 100%);
-        // drop any pending anchor so a later resize never applies it.
-        pendingAnchor.current = null;
-        setZoomMode("manual");
-        setManualScale(next);
-        return;
+      if (next === scale) {
+        // The centre of a pinch can move without changing its scale.
+        if (anchor) applyZoomAnchor(anchor);
+      } else {
+        pendingAnchor.current = anchor;
       }
-      rememberScrollCenter();
       setZoomMode("manual");
       setManualScale(next);
     },
-    [rememberScrollCenter, scale],
+    [applyZoomAnchor, readZoomAnchor, scale],
   );
 
   const zoomIn = useCallback(() => {
@@ -123,33 +146,60 @@ export function ImagePreview({
   }, [setManualZoom]);
 
   useLayoutEffect(() => {
-    const element = scrollRef.current;
     const anchor = pendingAnchor.current;
-    if (!element || !anchor) return;
     pendingAnchor.current = null;
-    element.scrollLeft = Math.max(
-      0,
-      anchor.x * element.scrollWidth - element.clientWidth / 2,
-    );
-    element.scrollTop = Math.max(
-      0,
-      anchor.y * element.scrollHeight - element.clientHeight / 2,
-    );
-  }, [scale, natural]);
+    if (anchor) applyZoomAnchor(anchor);
+  }, [scale, natural, applyZoomAnchor]);
+
+  const handleWheel = useEffectEvent((event: WheelEvent) => {
+    if (!gestures && !event.ctrlKey && !event.metaKey) return;
+    if (event.deltaY === 0) return;
+    event.preventDefault();
+    const direction = event.deltaY < 0 ? 1 : -1;
+    const anchor = gestures ? readZoomAnchor({ x: event.clientX, y: event.clientY }) : readZoomAnchor();
+    setManualZoom(zoomImageScale(scale, direction), anchor);
+  });
 
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      if (event.deltaY === 0) return;
-      if (event.deltaY < 0) zoomIn();
-      else zoomOut();
-    };
+    const onWheel = (event: WheelEvent) => handleWheel(event);
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, [zoomIn, zoomOut]);
+  }, []);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || pointers.current.size >= 2) return;
+    // Capture on the original target so double-click still reaches the image.
+    (event.target as Element).setPointerCapture(event.pointerId);
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.current.size === 2) {
+      const { distance, center } = measurePinch(pointers.current.values());
+      const anchor = readZoomAnchor(center);
+      if (anchor) pinchStart.current = { distance, scale, imagePoint: anchor.imagePoint };
+    }
+  };
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const previous = pointers.current.get(event.pointerId);
+    if (!previous) return;
+    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.current.size === 2) {
+      const start = pinchStart.current;
+      if (start) {
+        const { distance, center } = measurePinch(pointers.current.values());
+        setManualZoom(start.scale * distance / start.distance, { imagePoint: start.imagePoint, clientPoint: center });
+      }
+    } else {
+      event.currentTarget.scrollLeft += previous.x - event.clientX;
+      event.currentTarget.scrollTop += previous.y - event.clientY;
+    }
+    event.preventDefault();
+  };
+
+  const onPointerEnd = (event: PointerEvent<HTMLDivElement>) => {
+    if (pointers.current.delete(event.pointerId)) pinchStart.current = null;
+  };
 
   return (
     <div className="preview-image-view">
@@ -196,7 +246,15 @@ export function ImagePreview({
           </button>
         </div>
       </div>
-      <div className="preview-image-scroll" ref={scrollRef}>
+      <div
+        className={`preview-image-scroll${gestures ? " has-gestures" : ""}${scale > fitScale + 0.001 ? " is-zoomed" : ""}`}
+        ref={scrollRef}
+        onPointerDown={gestures ? onPointerDown : undefined}
+        onPointerMove={gestures ? onPointerMove : undefined}
+        onPointerUp={gestures ? onPointerEnd : undefined}
+        onPointerCancel={gestures ? onPointerEnd : undefined}
+        onLostPointerCapture={gestures ? onPointerEnd : undefined}
+      >
         <img
           ref={imageRef}
           className="preview-image"
