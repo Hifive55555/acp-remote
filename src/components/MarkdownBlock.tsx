@@ -5,8 +5,11 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import { t, useLocale } from "../lib/i18n";
+import { hasRichMarkdown, normalizeLatexMathDelimiters } from "../lib/markdown-math";
 import { ConversationImage } from "./ConversationImage";
 import { MermaidDiagram } from "./MermaidDiagram";
+
+export { hasRichMarkdown };
 
 /** Handler for relative Markdown links; provided by the surrounding view. */
 export const MarkdownFileLinkContext = createContext<((href: string) => void) | null>(null);
@@ -72,10 +75,6 @@ const REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
 ];
 const COMPONENTS: Components = { a: MarkdownAnchor, img: MarkdownImage, pre: MarkdownPre };
 
-/** Keep ordinary user prompts in their existing plain-text presentation. */
-export const hasRichMarkdown = (text: string) =>
-  /(?<!\\)[$](?![\s$])[^$\r\n]+[$](?!\d)|^[ \t]*([$]{2,}|(?:`{3,}|~{3,})(?:mermaid|math)\b)/m.test(text);
-
 /**
  * Small content-addressed cache of rendered Markdown trees. Finished messages
  * rarely change, but IPC snapshots hand the renderer fresh objects every
@@ -88,24 +87,25 @@ const cache = new Map<string, { element: ReactElement; chars: number }>();
 let cachedChars = 0;
 
 function renderMarkdown(text: string): ReactElement {
-  const hit = cache.get(text);
+  const source = normalizeLatexMathDelimiters(text);
+  const hit = cache.get(source);
   if (hit) {
     // Refresh insertion order so the Map behaves as an LRU.
-    cache.delete(text);
-    cache.set(text, hit);
+    cache.delete(source);
+    cache.set(source, hit);
     return hit.element;
   }
   // `Markdown` is a plain synchronous function component (no hooks), so it is
   // safe to call directly and cache the resulting element tree.
   const element = Markdown({
-    children: text,
+    children: source,
     remarkPlugins: REMARK_PLUGINS,
     rehypePlugins: REHYPE_PLUGINS,
     components: COMPONENTS,
   });
-  if (text.length <= MAX_CACHE_CHARS) {
-    cache.set(text, { element, chars: text.length });
-    cachedChars += text.length;
+  if (source.length <= MAX_CACHE_CHARS) {
+    cache.set(source, { element, chars: source.length });
+    cachedChars += source.length;
     while (cache.size > MAX_CACHE_ENTRIES || cachedChars > MAX_CACHE_CHARS) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
