@@ -6699,6 +6699,15 @@ export class Controller extends EventEmitter {
     return result;
   }
 
+  async updatePluginsFromMarket(pluginIds, options) {
+    const result = await this.pluginManager.updateMarketPlugins(pluginIds, options);
+    if (result.ok && result.results?.length) {
+      await this.syncPluginHarnesses();
+      this.emitState();
+    }
+    return result;
+  }
+
   /**
    * After a market plugin update, compare each contributed Harness's reported
    * version with the updated setup requirements and refresh outdated/missing

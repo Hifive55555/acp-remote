@@ -26,6 +26,7 @@ pnpm test
 - `tests/smartrouter.test.mjs`：SmartRouter 插件端到端——连接栏/多 Key 切换、会话镜像与新建、模型/思考强度等会话选项、隔离运行选项在适配器重启后的持久化、额度面板与刷新、旧版本从「新对话」创建的会话按原生会话 ID 收编并保留工作区/标题、删除关联会话后归档网关会话且不再复活，以及从构建市场安装（0.7.0）。`tests/smartrouter-plugin-extra.test.mjs` 覆盖 0.7.0 插件功能：选中会话 `selectedHarness` 下的侧栏卡片/额度面板/项目设置目标、标题栏 `headerActions`、`new-session` 表单来源（选连接/对话类型/项目、创建项目并开会话、统一底部提交）、`projects` 设置页逐行显示项目和工作区并通过行内目录选择动作绑定本机文件夹（Linux 写 `linux-folders.json`、Windows 路径写网关）、按会话隔离运行选项的 Key 级聚合与插件重载后的恢复、重命名回写、回合结束后自动同步历史、移除连接、`TodoWrite`/`text.compact`/附件名历史导入。`tests/smartrouter-adapter-extra.test.mjs` 覆盖适配器能力：`AskUserQuestion` → 提问表单、`ExitPlanMode` 计划审批、普通 permission 带 `updatedInput`、`TodoWrite` → 任务计划、`usage_update`、`availableCommands`、附件上传与首次派发/重连的回合结束判定；SmartRouter Harness 由插件贡献，不再写 `~/.acp-remote/harnesses.json`。
 - `tests/plugin-sidebar-refresh.test.mjs`：插件侧栏卡片刷新逻辑——会话运行状态识别（`starting`/`running`）、回合结束时触发刷新、流式期间不重复触发与空输入安全。
 - `tests/plugins.test.mjs` 的模型调用用例：插件通过 `ctx.models.complete` 启动临时 Harness 会话生成文本（默认使用会话当前模型，可指定模型），验证临时会话不进入会话列表、不向原会话追加消息，以及模型调用失败回落本地规则。
+- `tests/plugins.test.mjs` 的插件市场批量更新用例：一键更新多个插件只重载扩展宿主一次，取消个别插件不触发额外重载，激活失败会回滚旧版本并统一再重载一次。
 
 对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟两台对称的电脑，覆盖双工自动连接/同步、按方向只读与审批、按方向断开/重连与取消配对）：
 

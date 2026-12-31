@@ -94,6 +94,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   listPluginMarket: () => ipcRenderer.invoke("plugin:marketList"),
   installPluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketInstall", { pluginId }),
   updatePluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketUpdate", { pluginId }),
+  updatePluginsFromMarket: (pluginIds) =>
+    ipcRenderer.invoke("plugin:marketUpdateAll", { pluginIds }),
   peerGateway: (...args) => ipcRenderer.invoke("peer:gateway", ...args),
   scanPeers: () => ipcRenderer.invoke("peer:scan"),
   beginPeerPair: (input) => ipcRenderer.invoke("peer:beginPair", input),
@@ -129,5 +131,10 @@ contextBridge.exposeInMainWorld("acpRemote", {
     const listener = (_event, event) => callback(event);
     ipcRenderer.on("conversation-message", listener);
     return () => ipcRenderer.removeListener("conversation-message", listener);
+  },
+  onPluginMarketUpdateProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on("plugin:marketUpdateProgress", listener);
+    return () => ipcRenderer.removeListener("plugin:marketUpdateProgress", listener);
   },
 });

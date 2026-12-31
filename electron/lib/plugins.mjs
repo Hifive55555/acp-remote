@@ -2512,15 +2512,14 @@ export class PluginManager {
     }
   }
 
-  async installMarketPlugin(pluginId, { enable = true, confirm } = {}) {
-    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
-    if (this.marketBusy.has(pluginId)) {
-      return { ok: false, error: t("This plugin is already being installed or updated") };
-    }
-    this.marketBusy.add(pluginId);
+  /**
+   * Validate, download, and replace a market plugin's package directory without
+   * scanning or restarting the extension host. Callers commit the batch with a
+   * single scan/restart/activation pass.
+   */
+  async stageMarketPlugin(pluginId, index, { enable = true, confirm, requireInstalled = false } = {}) {
     let stagingDir = null;
     try {
-      const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       const entry = index.plugins.find((item) => item.id === pluginId);
       if (this.android && (!entry?.platforms?.includes("android") || !this.isOfficialMarketPlugin(pluginId))) {
         return { ok: false, error: t("Plugin not found in the plugin market") };
@@ -2551,6 +2550,9 @@ export class PluginManager {
         };
       }
       const existing = this.plugins.find((item) => item.id === pluginId) || null;
+      if (requireInstalled && !existing) {
+        return { ok: false, error: t("Plugin is not installed yet") };
+      }
       if (existing?.development) {
         return { ok: false, error: t("Detach the development folder before installing from the market") };
       }
@@ -2687,26 +2689,71 @@ export class PluginManager {
         this.enabled[entry.id] = true;
         this.saveState();
       }
+      return {
+        ok: true,
+        installed: true,
+        updated: Boolean(existing),
+        version: entry.version,
+        sha256: downloaded.sha256,
+        staging: {
+          pluginId,
+          entry,
+          existing,
+          index,
+          stagingDir,
+          backupDir,
+          targetDir,
+        },
+      };
+    } catch (error) {
+      if (stagingDir) {
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+  }
+
+  async installMarketPlugin(pluginId, { enable = true, confirm } = {}) {
+    if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
+    if (this.marketBusy.has(pluginId)) {
+      return { ok: false, error: t("This plugin is already being installed or updated") };
+    }
+    this.marketBusy.add(pluginId);
+    let stagingDir = null;
+    try {
+      const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      const stagedResult = await this.stageMarketPlugin(pluginId, index, { enable, confirm });
+      const staged = stagedResult.staging;
+      if (!staged) {
+        const outcome = { ...stagedResult };
+        delete outcome.staging;
+        return outcome;
+      }
+      stagingDir = staged.stagingDir;
       this.scan();
       const started = await this.restart();
-      const current = this.plugins.find(p => p.id === entry.id);
+      const current = this.plugins.find(p => p.id === pluginId);
       if (!current || !current.valid || (current.enabled && (!started.ok || current.status !== "active"))) {
         const reason = current?.error || started.error || t("Activation failed");
-        if (backupDir) {
+        if (staged.backupDir) {
           // Keep the previous package even if a file lock prevents restoration.
-          const recovery = backupDir;
-          const failed = join(stagingDir, "failed");
+          const recovery = staged.backupDir;
+          const failed = join(staged.stagingDir, "failed");
           stagingDir = null;
           try {
-            renameSync(targetDir, failed);
-            renameSync(recovery, targetDir);
+            renameSync(staged.targetDir, failed);
+            renameSync(recovery, staged.targetDir);
           } catch (error) {
             throw new Error(t("Restore failed. Backup at {path}: {error}", { path: recovery, error: error.message }));
           }
           stagingDir = dirname(recovery);
           // A withdrawn build must not automatically run again.
-          if (index.revoked.some(r => r.id === existing?.id && r.version === existing.version)) {
-            this.enabled[entry.id] = false;
+          if (staged.index.revoked.some(r => r.id === staged.existing?.id && r.version === staged.existing.version)) {
+            this.enabled[staged.entry.id] = false;
             this.saveState();
           }
           this.scan();
@@ -2718,9 +2765,9 @@ export class PluginManager {
       return {
         ok: true,
         installed: true,
-        updated: Boolean(existing),
-        version: entry.version,
-        sha256: downloaded.sha256,
+        updated: Boolean(staged.existing),
+        version: staged.entry.version,
+        sha256: stagedResult.sha256,
       };
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
@@ -2734,6 +2781,136 @@ export class PluginManager {
         }
       }
     }
+  }
+
+  async updateMarketPlugins(pluginIds, { confirm, onProgress } = {}) {
+    const ids = Array.isArray(pluginIds)
+      ? [...new Set(pluginIds.filter((pluginId) => typeof pluginId === "string" && pluginId))]
+      : [];
+    if (!ids.length) return { ok: true, results: [] };
+    let index;
+    try {
+      index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+    } catch (error) {
+      return { ok: false, error: error?.message ? String(error.message) : String(error) };
+    }
+    const results = ids.map((pluginId) => ({ id: pluginId, ok: false }));
+    const stagedItems = [];
+    const busyIds = [];
+    try {
+      for (let position = 0; position < ids.length; position += 1) {
+        const pluginId = ids[position];
+        const installed = this.plugins.find((item) => item.id === pluginId);
+        const marketEntry = index.plugins.find((item) => item.id === pluginId);
+        const name = marketEntry
+          ? localizedField(marketEntry.locales, "name", this.locale, marketEntry.name)
+          : installed?.name || pluginId;
+        if (typeof onProgress === "function") {
+          try {
+            onProgress({ current: position + 1, total: ids.length, pluginId, name });
+          } catch {
+            /* progress reporting is best-effort */
+          }
+        }
+        if (!installed) {
+          results[position] = { id: pluginId, ok: false, error: t("Plugin is not installed yet") };
+          continue;
+        }
+        if (this.marketBusy.has(pluginId)) {
+          results[position] = {
+            id: pluginId,
+            ok: false,
+            error: t("This plugin is already being installed or updated"),
+          };
+          continue;
+        }
+        this.marketBusy.add(pluginId);
+        busyIds.push(pluginId);
+        const stagedResult = await this.stageMarketPlugin(pluginId, index, {
+          enable: false,
+          confirm,
+          requireInstalled: true,
+        });
+        const staged = stagedResult.staging;
+        if (!staged) {
+          const outcome = { ...stagedResult };
+          delete outcome.staging;
+          results[position] = { id: pluginId, ...outcome };
+          continue;
+        }
+        const result = {
+          id: pluginId,
+          ok: true,
+          installed: true,
+          updated: Boolean(staged.existing),
+          version: staged.entry.version,
+          sha256: stagedResult.sha256,
+        };
+        results[position] = result;
+        stagedItems.push({ staged, result });
+      }
+      if (stagedItems.length) {
+        this.scan();
+        const started = await this.restart();
+        let restoredAny = false;
+        for (const { staged, result } of stagedItems) {
+          const current = this.plugins.find((plugin) => plugin.id === staged.entry.id);
+          if (!current || !current.valid || (current.enabled && (!started.ok || current.status !== "active"))) {
+            const reason = current?.error || started.error || t("Activation failed");
+            if (staged.backupDir) {
+              const recovery = staged.backupDir;
+              const failed = join(staged.stagingDir, "failed");
+              try {
+                if (existsSync(staged.targetDir)) renameSync(staged.targetDir, failed);
+                renameSync(recovery, staged.targetDir);
+              } catch (error) {
+                staged.stagingDir = null;
+                result.ok = false;
+                result.updated = false;
+                result.error = t("Restore failed. Backup at {path}: {error}", {
+                  path: recovery,
+                  error: error.message,
+                });
+                continue;
+              }
+              if (index.revoked.some((r) => r.id === staged.existing?.id && r.version === staged.existing.version)) {
+                this.enabled[staged.entry.id] = false;
+                this.saveState();
+              }
+              result.ok = false;
+              result.updated = false;
+              result.error = t("Previous package restored. Update failed: {error}", { error: reason });
+              restoredAny = true;
+            } else {
+              result.ok = false;
+              result.updated = false;
+              result.error = t("Installed but failed to activate: {error}", { error: reason });
+            }
+          }
+        }
+        if (restoredAny) {
+          this.scan();
+          await this.restart();
+        }
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: error?.message ? String(error.message) : String(error),
+        results,
+      };
+    } finally {
+      for (const pluginId of busyIds) this.marketBusy.delete(pluginId);
+      for (const { staged } of stagedItems) {
+        if (!staged.stagingDir) continue;
+        try {
+          rmSync(staged.stagingDir, { recursive: true, force: true });
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+    }
+    return { ok: true, results };
   }
 
   async updateMarketPlugin(pluginId, { confirm } = {}) {

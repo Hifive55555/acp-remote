@@ -592,6 +592,116 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   manager.dispose();
 });
 
+test("plugin market batch update restarts once, skips cancelled plugins, and rolls back activation failures", async (t) => {
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-batch-"));
+  const ids = ["test.batch-one", "test.batch-two"];
+  const manifestFor = (id, version) => ({
+    id,
+    name: id,
+    version,
+    description: "batch update test",
+    apiVersion: 1,
+    engines: { acpRemote: ">=0.1.0-beta.1" },
+  });
+  const writeBatch = (version, sources = {}) => {
+    writeMarketIndex(
+      marketDir,
+      ids.map((id) =>
+        writeMarketPackage(
+          marketDir,
+          manifestFor(id, version),
+          sources[id] || "export default function activate() {}\n",
+        ),
+      ),
+    );
+  };
+  writeBatch("1.0.0");
+  const server = await startMarketServer(marketDir);
+  t.after(() => server.close());
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-batch-state-"));
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0-beta.1",
+    marketUrl: server.url,
+  });
+  t.after(() => manager.dispose());
+  manager.load();
+  await manager.waitReady();
+  for (const id of ids) {
+    const installed = await manager.installMarketPlugin(id, { confirm: () => true });
+    assert.equal(installed.ok, true, installed.error);
+  }
+  const originalRestart = manager.restart.bind(manager);
+  let restarts = 0;
+  manager.restart = async () => {
+    restarts += 1;
+    return originalRestart();
+  };
+
+  writeBatch("1.1.0");
+  const progress = [];
+  const batch = await manager.updateMarketPlugins(ids, {
+    confirm: () => true,
+    onProgress: (item) => progress.push(item),
+  });
+  assert.equal(batch.ok, true, batch.error);
+  assert.equal(restarts, 1, "the whole batch restarts the plugin host once");
+  assert.deepEqual(
+    batch.results.map((item) => [item.id, item.ok, item.updated, item.version]),
+    [
+      ["test.batch-one", true, true, "1.1.0"],
+      ["test.batch-two", true, true, "1.1.0"],
+    ],
+  );
+  assert.deepEqual(
+    progress.map((item) => [item.current, item.total, item.pluginId]),
+    [
+      [1, 2, "test.batch-one"],
+      [2, 2, "test.batch-two"],
+    ],
+  );
+  for (const id of ids) {
+    const plugin = manager.list().find((item) => item.id === id);
+    assert.equal(plugin.version, "1.1.0");
+    assert.equal(plugin.status, "active");
+  }
+
+  // Cancelling an update skips that plugin without an extra host restart.
+  writeBatch("1.2.0");
+  restarts = 0;
+  const cancelled = await manager.updateMarketPlugins(ids, {
+    confirm: (info) => info.id === "test.batch-one",
+  });
+  assert.equal(cancelled.ok, true, cancelled.error);
+  assert.equal(restarts, 1);
+  assert.equal(cancelled.results[0].ok, true);
+  assert.equal(cancelled.results[0].version, "1.2.0");
+  assert.equal(cancelled.results[1].ok, false);
+  assert.equal(cancelled.results[1].cancelled, true);
+  assert.equal(manager.list().find((item) => item.id === "test.batch-one").version, "1.2.0");
+  assert.equal(manager.list().find((item) => item.id === "test.batch-two").version, "1.1.0");
+
+  // A plugin that fails activation in the batch is rolled back; the rest stay
+  // updated, and one rollback restart commits the restored version.
+  writeBatch("1.3.0", {
+    "test.batch-two": "export default function activate() { throw new Error('boom'); }\n",
+  });
+  restarts = 0;
+  const rolledBack = await manager.updateMarketPlugins(ids, { confirm: () => true });
+  assert.equal(rolledBack.ok, true, rolledBack.error);
+  assert.equal(restarts, 2, "one activation restart plus one rollback restart");
+  assert.equal(rolledBack.results[0].ok, true);
+  assert.equal(rolledBack.results[0].version, "1.3.0");
+  assert.equal(rolledBack.results[1].ok, false);
+  assert.match(rolledBack.results[1].error || "", /restored|恢复/i);
+  assert.equal(manager.list().find((item) => item.id === "test.batch-one").version, "1.3.0");
+  const restored = manager.list().find((item) => item.id === "test.batch-two");
+  assert.equal(restored.version, "1.1.0");
+  assert.equal(restored.status, "active");
+});
+
 test("removing an installed plugin deletes its files but keeps plugin data", async (t) => {
   const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-remove-market-"));
   const manifest = {

@@ -42,6 +42,7 @@ import {
   validatePluginViewPayload,
   validatePluginActionPayload,
   validatePluginMarketPayload,
+  validatePluginMarketBatchPayload,
   validateConversationHistoryOptions,
   validateWorkspaceListPayload,
   validateDraftWorkspaceListPayload,
@@ -493,6 +494,16 @@ function registerIpc() {
   );
   handle("plugin:marketUpdate", (payload) =>
     controller.updatePluginFromMarket(validatePluginMarketPayload(payload), { confirm: confirmMarketPlugin }),
+  );
+  handle("plugin:marketUpdateAll", (payload) =>
+    controller.updatePluginsFromMarket(validatePluginMarketBatchPayload(payload), {
+      confirm: confirmMarketPlugin,
+      onProgress: (progress) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("plugin:marketUpdateProgress", progress);
+        }
+      },
+    }),
   );
   handle("app:updateState", () => updateManager?.getState() ?? null);
   handle("app:updateCheck", () => updateManager?.check() ?? { ok: false, error: t("Update service unavailable") });

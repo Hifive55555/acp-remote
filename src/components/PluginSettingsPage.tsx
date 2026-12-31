@@ -44,7 +44,8 @@ type BatchUpdateProgress = {
 };
 
 type BatchUpdateOutcome = {
-  entry: PluginMarketEntry;
+  id: string;
+  name: string;
   status: "updated" | "skipped" | "failed";
   error?: string;
 };
@@ -222,6 +223,17 @@ export function PluginSettingsPage({
   }, [locale]);
 
   useEffect(() => {
+    return api.onPluginMarketUpdateProgress?.((progress) => {
+      if (!progress) return;
+      setBatchProgress({
+        current: progress.current,
+        total: progress.total,
+        name: progress.name,
+      });
+    });
+  }, [api]);
+
+  useEffect(() => {
     setSelectedSettingId(null);
   }, [selectedPluginId]);
 
@@ -260,82 +272,82 @@ export function PluginSettingsPage({
 
   const runUpdateAll = async (targets: PluginMarketEntry[]) => {
     if (batchUpdating || marketBusyId || marketLoading || targets.length === 0) return;
+    const targetNames = new Map(targets.map((entry) => [entry.id, entry.name]));
     setBatchUpdating(true);
     setRecentId(null);
     setError(null);
     setMarketError(null);
     setMarketMessage(null);
-    const outcomes: BatchUpdateOutcome[] = [];
+    setBatchProgress({ current: 1, total: targets.length, name: targets[0].name });
+    let outcomes: BatchUpdateOutcome[] = [];
     try {
-      for (let index = 0; index < targets.length; index += 1) {
-        const entry = targets[index];
-        setMarketBusyId(entry.id);
-        setBatchProgress({
-          current: index + 1,
-          total: targets.length,
-          name: entry.name,
-        });
-        try {
-          const result = await api.updatePluginFromMarket(entry.id);
-          if (result.cancelled) {
-            outcomes.push({ entry, status: "skipped" });
-          } else if (result.ok) {
-            outcomes.push({ entry, status: "updated" });
-          } else {
-            outcomes.push({
-              entry,
-              status: "failed",
-              error: result.error || t("Operation failed"),
-            });
-          }
-        } catch (err) {
-          outcomes.push({
-            entry,
-            status: "failed",
-            error: errorMessage(err),
-          });
-        }
+      let result;
+      try {
+        result = await api.updatePluginsFromMarket(targets.map((entry) => entry.id));
+      } finally {
+        setMarketBusyId(null);
+        setBatchProgress(null);
       }
-      setMarketBusyId(null);
-      setBatchProgress(null);
+      if (!result.ok) {
+        setMarketError(result.error || t("Operation failed"));
+        return;
+      }
+      outcomes = (result.results ?? []).map((item) => {
+        const status: BatchUpdateOutcome["status"] =
+          item.cancelled || (item.ok && item.updated === false)
+            ? "skipped"
+            : item.ok
+              ? "updated"
+              : "failed";
+        return {
+          id: item.id,
+          name: targetNames.get(item.id) || item.id,
+          status,
+          error: item.error,
+        };
+      });
+      // The backend commits the whole batch with one plugin-host restart and
+      // state emission; refresh the market catalog once afterwards.
       await refreshMarket();
+      const summary = pluginUpdateBatchSummary(outcomes);
+      const parts: string[] = [];
+      if (summary.updated > 0) {
+        parts.push(
+          t(
+            summary.updated === 1 ? "Updated 1 plugin." : "Updated {count} plugins.",
+            { count: summary.updated },
+          ),
+        );
+      }
+      if (summary.skipped > 0) {
+        parts.push(
+          t(
+            summary.skipped === 1 ? "Skipped 1 plugin." : "Skipped {count} plugins.",
+            { count: summary.skipped },
+          ),
+        );
+      }
+      if (parts.length > 0) setMarketMessage(parts.join(" "));
+      const failures = outcomes.filter((outcome) => outcome.status === "failed");
+      if (failures.length > 0) {
+        const details = failures
+          .map((outcome) => `${outcome.name}: ${outcome.error || t("Operation failed")}`)
+          .join(locale === "zh-CN" ? "；" : "; ");
+        setMarketError(
+          t(
+            failures.length === 1
+              ? "Failed to update 1 plugin: {details}"
+              : "Failed to update {count} plugins: {details}",
+            { count: failures.length, details },
+          ),
+        );
+      }
+    } catch (err) {
+      setMarketError(errorMessage(err));
     } finally {
       setMarketBusyId(null);
       setBatchProgress(null);
       setBatchUpdating(false);
-    }
-    const summary = pluginUpdateBatchSummary(outcomes);
-    const parts: string[] = [];
-    if (summary.updated > 0) {
-      parts.push(
-        t(
-          summary.updated === 1 ? "Updated 1 plugin." : "Updated {count} plugins.",
-          { count: summary.updated },
-        ),
-      );
-    }
-    if (summary.skipped > 0) {
-      parts.push(
-        t(
-          summary.skipped === 1 ? "Skipped 1 plugin." : "Skipped {count} plugins.",
-          { count: summary.skipped },
-        ),
-      );
-    }
-    if (parts.length > 0) setMarketMessage(parts.join(" "));
-    const failures = outcomes.filter((outcome) => outcome.status === "failed");
-    if (failures.length > 0) {
-      const details = failures
-        .map((outcome) => `${outcome.entry.name}: ${outcome.error || t("Operation failed")}`)
-        .join(locale === "zh-CN" ? "；" : "; ");
-      setMarketError(
-        t(
-          failures.length === 1
-            ? "Failed to update 1 plugin: {details}"
-            : "Failed to update {count} plugins: {details}",
-          { count: failures.length, details },
-        ),
-      );
     }
   };
 
