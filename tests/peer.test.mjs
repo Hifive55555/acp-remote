@@ -8,7 +8,7 @@ import {gateway, disconnectGateway} from "../gateway/native.mjs";
 // Tests use A and B/C as peers; there is no owner/guest role anymore.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { hostname as osHostname, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -1327,7 +1327,8 @@ test("peer: shared drafts load and apply owner-approved options before the first
   await connectLocal(guest);
   await connectLocal(owner);
   await createLocalConversation(guest, { prompt: "" });
-  await createLocalConversation(owner, { prompt: "" });
+  const { ws: ownerWorkspace } = await createLocalConversation(owner, { prompt: "" });
+  writeFileSync(join(ownerWorkspace, "owner-note.txt"), "shared note\n");
   const [aPort, bPort] = await distinctFreePorts();
   const { aPeer } = await pairDuplex({ a: guest, b: owner, aPort, bPort });
   const input = { peerId: aPeer.id, workspaceId: owner.peerWorkspaces()[0].id, harnessId: "mock" };
@@ -1336,6 +1337,18 @@ test("peer: shared drafts load and apply owner-approved options before the first
   const loaded = await guest.configureSharedConversation(input);
   assert.equal(loaded.ok, true, loaded.error);
   assert.deepEqual(config(loaded), { model: "mock-model", reasoning_effort: "medium" });
+  assert.deepEqual(
+    loaded.availableCommands?.map((command) => command.name),
+    ["review"],
+    "shared draft probe returns owner-approved commands",
+  );
+  assert.equal(loaded.agentInfo?.name, "qc-mock-acp-agent");
+  const draftListing = await guest.listDraftWorkspaceFiles(
+    { peerId: aPeer.id, workspaceId: input.workspaceId },
+    "",
+  );
+  assert.equal(draftListing.ok, true, draftListing.error);
+  assert.ok(draftListing.entries.some((entry) => entry.name === "owner-note.txt"));
 
   const selections = [{ id: "model", currentValue: "mock-model-pro" }, { id: "reasoning_effort", currentValue: "high" }];
   const preview = await guest.configureSharedConversation({ ...input, selections });

@@ -20,7 +20,14 @@ import {
   startNativeSpeech,
   stopNativeSpeech,
 } from "../lib/speech";
-import type { ConfigOption, ConfigOptionChoice, Conversation, PromptAttachment, SharedConversation } from "../lib/types";
+import type {
+  ConfigOption,
+  ConfigOptionChoice,
+  Conversation,
+  PromptAttachment,
+  SharedConversation,
+  WorkspaceListResult,
+} from "../lib/types";
 import { useComposerSuggestions } from "./ComposerSuggestions";
 import { ConversationImage } from "./ConversationImage";
 import { Dropdown, type DropdownOption } from "./Dropdown";
@@ -106,6 +113,8 @@ export const Composer = memo(function Composer({
   onSetOption,
   connected,
   blockedReason,
+  listWorkspaceFiles,
+  commandsLoading,
 }: {
   api: AcpRemoteBridge;
   conversation: ComposerConversation | (ComposerConversation & Pick<SharedConversation, "shared">);
@@ -121,6 +130,9 @@ export const Composer = memo(function Composer({
   onSetOption: (configId: string, value: string) => void;
   connected: boolean;
   blockedReason?: string | null;
+  /** Draft conversations list workspace files through a provisional scope. */
+  listWorkspaceFiles?: (directory: string) => Promise<WorkspaceListResult>;
+  commandsLoading?: boolean;
 }) {
   useLocale();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -162,6 +174,7 @@ export const Composer = memo(function Composer({
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
     api, conversation, textarea: textareaRef, draft, onDraftChange, pending,
+    listFiles: listWorkspaceFiles, commandsLoading,
   });
 
   useEffect(() => {
@@ -509,7 +522,10 @@ export const Composer = memo(function Composer({
                     <Dropdown
                       className="composer-select"
                       value={option.currentValue ?? ""}
-                      disabled={running || busy || sending || blocked}
+                      // Harnesses support ACP session/set_config_option mid-turn;
+                      // only block while the session is still starting or the
+                      // prompt submission is in flight.
+                      disabled={busy || sending || blocked}
                       ariaLabel={option.name}
                       searchLabel={model ? t("Search models…") : undefined}
                       emptyLabel={model ? t("No matching models") : undefined}
@@ -581,6 +597,8 @@ export const Composer = memo(function Composer({
   previous.onContinue === next.onContinue &&
   previous.onCancel === next.onCancel &&
   previous.onSetOption === next.onSetOption &&
+  previous.listWorkspaceFiles === next.listWorkspaceFiles &&
+  previous.commandsLoading === next.commandsLoading &&
   previous.conversation.status === next.conversation.status &&
   previous.conversation.cancelling === next.conversation.cancelling &&
   previous.conversation.interrupted === next.conversation.interrupted &&

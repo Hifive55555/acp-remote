@@ -51,6 +51,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("conversation:fork", { conversationId, messageId }),
   listWorkspaceFiles: (conversationId, path) =>
     ipcRenderer.invoke("workspace:list", { conversationId, path }),
+  listDraftWorkspaceFiles: (scope, path) =>
+    ipcRenderer.invoke("workspace:listDraft", { scope, path }),
   readWorkspaceFile: (conversationId, path) =>
     ipcRenderer.invoke("workspace:read", { conversationId, path }),
   revealWorkspaceFile: (conversationId, path) =>

@@ -923,7 +923,23 @@ export type ActionResult = {
   conversationId?: string;
 };
 
-export type DraftOptionsResult = ActionResult & { configOptions?: ConfigOption[] };
+export type DraftOptionsResult = ActionResult & {
+  configOptions?: ConfigOption[];
+  /** Commands discovered by the draft probe, so new conversations can autocomplete them. */
+  availableCommands?: Conversation["availableCommands"];
+  promptCapabilities?: Conversation["promptCapabilities"];
+  agentInfo?: Conversation["agentInfo"];
+};
+
+/** Workspace location for listing @-mention files before a conversation exists. */
+export type DraftWorkspaceScope =
+  | { peerId: string; workspaceId: string }
+  | {
+      profileId?: string;
+      workspacePath?: string;
+      filesSide?: FilesSide;
+      local?: boolean;
+    };
 
 /** Per-conversation composer drafts loaded from the main process. */
 export type DraftsResult = ActionResult & { drafts?: Record<string, string> };

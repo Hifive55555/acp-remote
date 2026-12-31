@@ -1612,6 +1612,22 @@ function sessionComposerState(rt, result) {
   };
 }
 
+/**
+ * Some adapters (DSH) announce their command catalog in a session/update
+ * notification right after the session/new response. Wait briefly for that
+ * snapshot while a draft probe session is still open; other adapters already
+ * include commands in the create result or use static hints.
+ */
+async function waitForPendingCommands(rt, sessionId, timeoutMs = 800) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const snapshot = rt.pendingCommands?.get(sessionId);
+    if (snapshot) return snapshot;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return null;
+}
+
 function checkPromptCapabilities(caps, attachments) {
   if (!attachments.length) return;
   if (!caps?.attachments) throw new Error(t("This Host does not support attachments; reconnect and update the Host"));
@@ -3306,7 +3322,19 @@ export class Controller extends EventEmitter {
           this.flush();
         }
       }
-      return { ok: true, configOptions };
+      let composer = sessionComposerState(rt, session);
+      if (!Array.isArray(composer.availableCommands) && session.agentInfo?.name === "deepseek-harness-acp") {
+        const late = await waitForPendingCommands(rt, session.sessionId);
+        if (late) composer = { ...composer, ...late };
+      }
+      rt.pendingCommands?.delete(session.sessionId);
+      return {
+        ok: true,
+        configOptions,
+        availableCommands: composer.availableCommands,
+        promptCapabilities: composer.promptCapabilities,
+        agentInfo: session.agentInfo || null,
+      };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     } finally {
@@ -5034,7 +5062,78 @@ export class Controller extends EventEmitter {
     if (typeof root !== "string" || !root) {
       return { ok: false, error: t("This conversation has no readable workspace directory") };
     }
-    return { ok: true, remote: false, root };
+  return { ok: true, remote: false, root };
+  }
+
+  /**
+   * List workspace files for a draft conversation that has not been created
+   * yet (so @-mentions work in the new-conversation composer). Reads the local
+   * workspace directly, asks the target Host for files on server B, or asks a
+   * paired computer about a shared workspace.
+   */
+  async listDraftWorkspaceFiles(scope, relativePath = "") {
+    if (!scope || typeof scope !== "object") {
+      return { ok: false, error: t("Missing workspace") };
+    }
+    const requested = typeof relativePath === "string" ? relativePath : "";
+    if (typeof scope.peerId === "string" && scope.peerId && typeof scope.workspaceId === "string" && scope.workspaceId) {
+      if (!this.peerClient?.isConnected(scope.peerId)) {
+        return {
+          ok: false,
+          error: t("The other computer is offline; only cached history is available. Reconnect to continue."),
+        };
+      }
+      try {
+        const result = await this.peerClient.request(
+          scope.peerId,
+          "workspace.list",
+          { workspaceId: scope.workspaceId, path: requested },
+          30000,
+        );
+        return {
+          ok: true,
+          path: result?.path ?? "",
+          entries: Array.isArray(result?.entries) ? result.entries : [],
+        };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
+    }
+    const workspacePath = typeof scope.workspacePath === "string" ? scope.workspacePath.trim() : "";
+    if (!workspacePath) return { ok: true, path: "", entries: [] };
+    if (!scope.local && normalizeFilesSide(scope.filesSide) === "B") {
+      const profileId = scope.profileId || this.state.activeProfileId;
+      const rt = profileId ? this.connectionFor(profileId) : null;
+      if (!rt || rt.status !== "online" || !rt.agent) {
+        return {
+          ok: false,
+          error: t(
+            'This conversation\'s workspace is on server "{origin}", which is currently disconnected; reconnect before viewing files',
+            { origin: this.conversationOriginName({ profileId }) },
+          ),
+        };
+      }
+      try {
+        const result = await rt.agent.request(
+          "workspace.list",
+          { root: workspacePath, path: requested },
+          30000,
+        );
+        return {
+          ok: true,
+          path: result?.path ?? "",
+          entries: Array.isArray(result?.entries) ? result.entries : [],
+        };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
+    }
+    try {
+      const result = await listWorkspaceDirectory(workspacePath, requested);
+      return { ok: true, path: result.path, entries: result.entries };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
   }
 
   async listWorkspaceFiles(conversationId, relativePath = "") {

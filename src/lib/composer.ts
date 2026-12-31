@@ -81,9 +81,9 @@ export function commandSuggestions(commands: Commands, query: string): Suggestio
 
 export function pathSuggestions(entries: WorkspaceEntry[], query: string): Suggestion[] {
   const items: Suggestion[] = [];
-  const prefix = query.toLowerCase();
+  const needle = query.toLowerCase();
   for (const { name, type, path } of entries) {
-    if (!name.toLowerCase().startsWith(prefix) || /["\\\x00-\x1f]/.test(path)) continue;
+    if (!name.toLowerCase().includes(needle) || /["\\\x00-\x1f]/.test(path)) continue;
     const quote = /\s/.test(path) ? '"' : "";
     const insert = "@" + quote + path + (type === "directory" ? "/" : quote);
     items.push({

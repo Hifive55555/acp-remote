@@ -17,6 +17,7 @@ import type {
   PluginSidebarContext,
   PluginSidebarView,
   PromptAttachment,
+  DraftWorkspaceScope,
   ServerProfile,
   SystemFontsResult,
   UpdateState,
@@ -80,6 +81,8 @@ export type AcpRemoteBridge = {
   /** Copy a conversation up to and including the turn containing messageId. */
   forkConversation(conversationId: string, messageId: string): Promise<ActionResult & { id?: string }>;
   listWorkspaceFiles(conversationId: string, path: string): Promise<WorkspaceListResult>;
+  /** List files for an @-mention in a draft conversation before it is created. */
+  listDraftWorkspaceFiles(scope: DraftWorkspaceScope, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
   /** Read a stored attachment of a sent user message for preview. */
   readMessageAttachment(conversationId: string, attachmentId: string): Promise<WorkspaceReadResult>;
@@ -1007,6 +1010,12 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, id };
     },
     listWorkspaceFiles: async (_conversationId, path = "") => {
+      const normalized = String(path || "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+|\/+$/g, "");
+      return { ok: true, path: normalized, entries: demoWorkspaceEntries(normalized) };
+    },
+    listDraftWorkspaceFiles: async (_scope, path = "") => {
       const normalized = String(path || "")
         .replace(/\\/g, "/")
         .replace(/^\/+|\/+$/g, "");
