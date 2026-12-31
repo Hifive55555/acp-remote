@@ -7265,7 +7265,44 @@ export class Controller extends EventEmitter {
       if (!profileId) return { ok: false, error: t("Missing Host") };
       const parsed = parseHarnessOverrideForm(values, harness);
       if (!parsed.ok) return { ok: false, error: parsed.error };
-      return this.saveHarnessSettings(pluginId, profileId, harness, parsed.value);
+      // Users often paste `DEEPSEEK_API_KEY=...` into the environment editor
+      // even though Harness-declared secrets have a dedicated credential form.
+      // Accept that input, move it into the encrypted plugin secret store, and
+      // keep the launch override free of plaintext credentials.
+      const secretEntries = secretEntriesForHarness(harness);
+      const migrated = [];
+      let override = parsed.value;
+      if (override?.env && secretEntries.size) {
+        const nextEnv = { ...override.env };
+        for (const [envName, secretKey] of secretEntries) {
+          if (!Object.prototype.hasOwnProperty.call(nextEnv, envName)) continue;
+          const value = nextEnv[envName];
+          if (typeof value !== "string" || !value.trim()) continue;
+          let previous;
+          try {
+            previous = this.pluginManager.getSecret(pluginId, secretKey);
+          } catch {
+            previous = undefined;
+          }
+          this.pluginManager.setSecret(pluginId, secretKey, value);
+          migrated.push({ secretKey, previous });
+          delete nextEnv[envName];
+        }
+        override = { ...override };
+        if (Object.keys(nextEnv).length) override.env = nextEnv;
+        else delete override.env;
+        if (!Object.keys(override).length) override = undefined;
+      }
+      const result = await this.saveHarnessSettings(pluginId, profileId, harness, override);
+      if (!result.ok && migrated.length) {
+        for (const item of migrated) {
+          if (typeof item.previous === "string") this.pluginManager.setSecret(pluginId, item.secretKey, item.previous);
+          else this.pluginManager.deleteSecret(pluginId, item.secretKey);
+        }
+        this.flush();
+        this.emitState();
+      }
+      return result;
     }
     if (actionId === "reset") {
       if (!profileId) return { ok: false, error: t("Missing Host") };
