@@ -997,6 +997,7 @@ function AppContent({
         workspacePath,
         workspaceName: baseName(workspacePath || "") || t("Untitled workspace"),
         hostName: connection?.info?.hostname || connection?.label || "",
+        pluginId: harness?.pluginId || undefined,
         harnessKind: harness?.kind || opts.harnessId,
         harnessName: harness?.name || opts.harnessId,
         configure: (selections, change) => api.configureNewConversation(opts, selections, change),
@@ -1672,6 +1673,7 @@ function AppContent({
               : !pendingConversation.profileId || snapshot.connections.some((item) => item.profileId === pendingConversation.profileId && item.status === "online")}
             sending={sendingDrafts.has(pendingConversation.key)}
             onSend={sendPendingPrompt}
+            onOpenHarnessSettings={(pluginId) => openSettings("plugins", pluginId)}
           />
         ) : selected ? (
           selectedMessagesLoaded ? (

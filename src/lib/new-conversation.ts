@@ -13,6 +13,7 @@ export type PendingConversation = {
   peerId?: string;
   workspaceId?: string;
   hostName: string;
+  pluginId?: string;
   harnessKind: string;
   harnessName: string;
   configure?: (selections: DraftOptionSelection[], change?: DraftOptionSelection) => Promise<DraftOptionsResult>;

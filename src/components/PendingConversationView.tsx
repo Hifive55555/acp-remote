@@ -14,16 +14,18 @@ import type {
 } from "../lib/types";
 import { Composer } from "./Composer";
 import { ImageGalleryProvider } from "./ConversationImage";
+import { isHarnessCredentialError } from "./ErrorBanner";
 
 const noAction = () => {};
 const cannotContinue = async () => false;
 
-export function PendingConversationView({ api, pending, connected, sending, onSend }: {
+export function PendingConversationView({ api, pending, connected, sending, onSend, onOpenHarnessSettings }: {
   api: AcpRemoteBridge;
   pending: PendingConversation;
   connected: boolean;
   sending: boolean;
   onSend: (text: string, files?: PromptAttachment[], selections?: DraftOptionSelection[]) => Promise<boolean>;
+  onOpenHarnessSettings?: (pluginId: string) => void;
 }) {
   const [draft, setDraft] = useState(() => loadDraft(pending.key, "workspace"));
   const [options, setOptions] = useState<ConfigOption[]>([]);
@@ -142,6 +144,16 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
         {optionError && (
           <div className="composer-hint" role="alert">
             {optionError}
+            {pending.pluginId && onOpenHarnessSettings && isHarnessCredentialError(optionError) ? (
+              <button
+                type="button"
+                className="btn sm"
+                style={{ marginLeft: 8 }}
+                onClick={() => onOpenHarnessSettings(pending.pluginId as string)}
+              >
+                {t("Configure Harness credentials")}
+              </button>
+            ) : null}
             <button type="button" className="btn sm" onClick={() => setRefresh((value) => value + 1)}>
               {t("Retry")}
             </button>
@@ -156,6 +168,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
             harnessKind: pending.harnessKind,
             harnessLabel: pending.harnessName,
             hostName: pending.hostName,
+            pluginId: pending.pluginId,
             configOptions: options,
             agentInfo: sessionInfo?.agentInfo ?? null,
             availableCommands: sessionInfo?.availableCommands,
@@ -173,6 +186,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           onContinue={cannotContinue}
           onCancel={noAction}
           onSetOption={setOption}
+          onOpenHarnessSettings={pending.pluginId ? onOpenHarnessSettings : undefined}
           listWorkspaceFiles={listWorkspaceFiles}
           commandsLoading={loading}
         />
