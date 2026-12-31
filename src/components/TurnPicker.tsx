@@ -284,7 +284,7 @@ export function TurnPicker({
               type="button"
               className={`turn-picker-item${focused ? " focused" : ""}`}
               aria-current={focused ? "true" : undefined}
-              title={item.text || undefined}
+              data-tooltip={displayText || undefined}
               style={{ opacity }}
               onClick={() => handleItemClick(index, item.id)}
             >
