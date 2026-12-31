@@ -63,6 +63,7 @@ export type AcpRemoteBridge = {
   ): Promise<import("./types").DraftOptionsResult>;
   switchConversationHost(conversationId: string, profileId: string): Promise<ActionResult>;
   connectSession(conversationId: string): Promise<ActionResult>;
+  refreshConversationOptions(conversationId: string): Promise<ActionResult>;
   sendPrompt(conversationId: string, text: string, attachments?: PromptAttachment[]): Promise<ActionResult & { turnId?: string }>;
   cancelTurn(conversationId: string): Promise<ActionResult>;
   replyPermission(conversationId: string, requestId: string, optionId: string | null): Promise<ActionResult>;
@@ -913,6 +914,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     refreshHarnesses: reply,
     switchConversationHost: demoUnavailable,
     connectSession: demoUnavailable,
+    refreshConversationOptions: demoUnavailable,
     createConversation: async () => {
       return { ok: false, error: t("Demo mode: this is a static UI preview with no real server connection") };
     },

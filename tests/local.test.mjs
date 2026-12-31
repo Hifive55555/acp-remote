@@ -462,6 +462,59 @@ test("composer: draft options load without recording a conversation and apply be
   assert.equal(controller.state.conversations.length, 1);
 });
 
+test("composer: refreshConversationOptions reloads the Harness catalog without losing the selection", { timeout: 120000 }, async (t) => {
+  const { controller, home } = await localController(t, "basic");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
+  assert.ok(created.ok, created.error);
+  const conv = controller.findConversation(created.id);
+  const nativeSessionId = conv.nativeSessionId;
+  assert.equal(typeof nativeSessionId, "string");
+  const before = conv.configOptions.find((option) => option.id === "model");
+  assert.equal(before.choices.length, 2);
+  const selected = await controller.setOption(created.id, "model", "mock-model-pro");
+  assert.ok(selected.ok, selected.error);
+
+  const agent = controller.connectionFor("localhost").agent;
+  const originalRequest = agent.request.bind(agent);
+  const calls = [];
+  let addChoice = false;
+  agent.request = async (method, params, ...rest) => {
+    calls.push([method, params]);
+    const result = await originalRequest(method, params, ...rest);
+    if ((method === "session.create" || method === "session.setOption") && addChoice) {
+      const model = result.configOptions?.find((option) => option.id === "model");
+      if (model && !model.choices.some((choice) => choice.value === "mock-model-new")) {
+        model.choices.push({ value: "mock-model-new", name: "Mock Model New" });
+      }
+    }
+    return result;
+  };
+
+  addChoice = true;
+  const refreshed = await controller.refreshConversationOptions(created.id);
+  assert.ok(refreshed.ok, refreshed.error);
+  const after = controller.findConversation(created.id);
+  const model = after.configOptions.find((option) => option.id === "model");
+  assert.ok(model.choices.some((choice) => choice.value === "mock-model-new"));
+  assert.equal(model.currentValue, "mock-model-pro");
+  assert.equal(after.nativeSessionId, nativeSessionId);
+  assert.ok(calls.some(([method]) => method === "session.close"));
+  assert.ok(calls.some(([method, params]) =>
+    method === "session.create" && params.resumeNativeId === nativeSessionId));
+
+  const live = controller.runtime.get(created.id).hostSessionId;
+  calls.length = 0;
+  const unchanged = await controller.refreshConversationOptions(created.id);
+  assert.ok(unchanged.ok, unchanged.error);
+  assert.equal(calls.some(([method, params]) =>
+    method === "session.close" && params.sessionId === live), false,
+  "an unchanged probe keeps the live session");
+  assert.equal(calls.some(([method, params]) =>
+    method === "session.create" && params.resumeNativeId === nativeSessionId), false,
+  "an unchanged probe does not resume the live session again");
+});
+
 test("composer: draft option IPC validates and bounds the selections", () => {
   const options = { harnessId: "mock", localWorkspace: "/tmp/workspace" };
   const change = { id: "model", currentValue: "mock-model-pro" };

@@ -375,6 +375,9 @@ function registerIpc() {
   handle("conversation:connect", (conversationId) =>
     controller.connectSession(validateId(conversationId, t("conversation ID"))),
   );
+  handle("conversation:refreshOptions", (conversationId) =>
+    controller.refreshConversationOptions(validateId(conversationId, t("conversation ID"))),
+  );
   handle("conversation:prompt", (payload) => {
     const { conversationId, text, attachments } = validatePromptPayload(payload);
     return controller.sendPrompt(conversationId, text, attachments);

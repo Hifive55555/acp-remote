@@ -1,4 +1,4 @@
-import { Cpu, Loader2, Mic, Paperclip, Play, Send, Square, X } from "lucide-react";
+import { Cpu, Loader2, Mic, Paperclip, Play, RefreshCw, Send, Square, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import {
@@ -153,6 +153,7 @@ export const Composer = memo(function Composer({
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
   const [continuing, setContinuing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [speechPhase, setSpeechPhase] = useState<"idle" | "starting" | "listening" | "transcribing">("idle");
   const speechRangeRef = useRef<{ base: string; start: number; end: number } | null>(null);
@@ -161,6 +162,7 @@ export const Composer = memo(function Composer({
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
   const speechBusy = speechPhase !== "idle";
+  const refreshingRef = useRef(false);
   const speechSupported = android && hasNativeSpeech();
   const speechUsable = speechSupported && nativeSpeechAvailable();
   const caps = conversation.promptCapabilities;
@@ -243,6 +245,22 @@ export const Composer = memo(function Composer({
       setError(e instanceof Error ? e.message : t("Failed to send"));
     } finally {
       setContinuing(false);
+    }
+  };
+
+  const refreshOptions = async () => {
+    if (pending || shared || refreshingRef.current || busy || running || sending || blocked) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    setError("");
+    try {
+      const result = await api.refreshConversationOptions(conversationId);
+      if (!result.ok) throw new Error(result.error || t("Could not refresh model list"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("Could not refresh model list"));
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
     }
   };
 
@@ -543,6 +561,11 @@ export const Composer = memo(function Composer({
                       ariaLabel={option.name}
                       searchLabel={model ? t("Search models…") : undefined}
                       emptyLabel={model ? t("No matching models") : undefined}
+                      onBeforeOpen={
+                        model && !pending && !shared && !busy && !running && !sending && !blocked
+                          ? () => refreshOptions()
+                          : undefined
+                      }
                       options={
                         option.choices.length === 0 && option.currentValue != null
                           ? [{ value: String(option.currentValue), label: String(option.currentValue) }]
@@ -550,6 +573,18 @@ export const Composer = memo(function Composer({
                       }
                       onChange={(value) => onSetOption(option.id, value)}
                     />
+                    {model && !pending && !shared ? (
+                      <button
+                        type="button"
+                        className="icon-btn composer-refresh-models"
+                        aria-label={t("Refresh model list")}
+                        data-tooltip={refreshing ? t("Refreshing model list…") : t("Refresh model list")}
+                        disabled={busy || running || sending || blocked || refreshing}
+                        onClick={() => void refreshOptions()}
+                      >
+                        {refreshing ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+                      </button>
+                    ) : null}
                   </span>
                 );
               })}

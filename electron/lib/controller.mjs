@@ -218,6 +218,26 @@ function configOptionChoices(option) {
   return [];
 }
 
+/** Compare option catalogs without their per-session current selections. */
+function configOptionsShape(configOptions) {
+  const list = Array.isArray(configOptions) ? configOptions : [];
+  return JSON.stringify(list.map((option) => ({
+    id: option.id,
+    name: option.name,
+    type: option.type,
+    category: option.category,
+    choices: configOptionChoices(option).map((choice) => {
+      const group = choice?.group;
+      return {
+        value: choice?.value,
+        name: choice?.name,
+        description: choice?.description ?? null,
+        group: group && typeof group === "object" ? group.id ?? null : group ?? null,
+      };
+    }),
+  })));
+}
+
 /** Resolve a user-facing model id/name to one of the Harness's choices. */
 function findModelChoice(option, wanted) {
   const choices = configOptionChoices(option);
@@ -4097,6 +4117,99 @@ export class Controller extends EventEmitter {
     }
     const conv = this.findConversation(conversationId);
     if (!conv) return { ok: false, error: t("Conversation not found") };
+    return this.startConversationSession(conv);
+  }
+
+  /**
+   * Read a fresh config-option catalog from the conversation's Harness using a
+   * disposable session. The live session is left alone unless a refresh
+   * actually replaces it.
+   */
+  async probeConversationHarnessOptions(conv, rt) {
+    const harness = (rt.info?.harnesses || []).find((item) => item && item.id === conv.harnessId);
+    if (!harness?.available) {
+      return { ok: false, error: t("The specified Harness instance is unavailable") };
+    }
+    const local = isLocalProfile(rt.profile);
+    const home = rt.info?.home || (local ? homedir() : "");
+    if (!home) return { ok: false, error: t("The Host did not report its home directory") };
+    const cwd = `${home.replace(/[\\/]+$/, "")}/.acp-remote/session-options`;
+    if ((this.draftOptionProbes ?? 0) >= 4) {
+      return { ok: false, error: t("Too many Harness option requests. Try again in a moment.") };
+    }
+    this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
+    let session;
+    try {
+      const sessionEnv = await this.harnessEnvForConversation(rt, conv.harnessId);
+      session = await rt.agent.request(
+        "session.create",
+        sessionCreateParams(
+          { harnessId: conv.harnessId, local, envAllow: conv.envAllow },
+          { cwd, clientBridge: false },
+          sessionEnv,
+        ),
+        SESSION_CREATE_TIMEOUT_MS,
+      );
+      return { ok: true, configOptions: cloneConfigOptions(session.configOptions) };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    } finally {
+      if (session?.sessionId) {
+        await rt.agent.request("session.close", { sessionId: session.sessionId }, 10000).catch(() => {});
+      }
+      this.draftOptionProbes -= 1;
+    }
+  }
+
+  /**
+   * Re-read a conversation's Harness config options (model catalog, reasoning
+   * efforts, permissions, commands) by reconnecting its Harness session. The
+   * native session is resumed, so history is preserved; saved selections are
+   * re-applied when the Harness still advertises them.
+   */
+  async refreshConversationOptions(conversationId) {
+    if (isPeerConversationId(conversationId)) {
+      return { ok: false, error: t("Shared conversations are managed by the other computer") };
+    }
+    const conv = this.findConversation(conversationId);
+    if (!conv) return { ok: false, error: t("Conversation not found") };
+    if (this.deletingConversations.has(conv)) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    const existing = this.runtime.get(conv.id);
+    if (existing?.running) return { ok: false, error: t("The current turn is still running") };
+    if (existing?.starting || conv.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    const rt = this.connectionFor(conv.profileId);
+    if (!rt || rt.status !== "online" || !rt.agent) {
+      return { ok: false, error: t("Host is not connected; reconnect to the server first") };
+    }
+    const probe = await this.probeConversationHarnessOptions(conv, rt);
+    if (!probe.ok) return { ok: false, error: probe.error };
+    if (configOptionsShape(probe.configOptions) === configOptionsShape(conv.configOptions)) {
+      return { ok: true };
+    }
+    // The probe yields to the Host; a turn, a reconnect or a deletion may have
+    // started while it was running. Do not replace a session that is no longer
+    // the idle one we inspected.
+    if (this.deletingConversations.has(conv) || this.findConversation(conv.id) !== conv) {
+      return { ok: false, error: t("Conversation is being deleted") };
+    }
+    const current = this.runtime.get(conv.id);
+    if (current?.running) return { ok: false, error: t("The current turn is still running") };
+    if (current?.starting || conv.status === "starting") {
+      return { ok: false, error: t("The current conversation is starting; please wait") };
+    }
+    if (rt.status !== "online" || !rt.agent || this.connectionFor(conv.profileId)?.agent !== rt.agent) {
+      return { ok: false, error: t("Host is not connected; reconnect to the server first") };
+    }
+    const hostSessionId = current?.hostSessionId || existing?.hostSessionId;
+    if (hostSessionId) {
+      await rt.agent.request("session.close", { sessionId: hostSessionId }, 10000).catch(() => {});
+    }
+    this.runtime.delete(conv.id);
+    this.endedHostSessionIds.delete(conv.id);
     return this.startConversationSession(conv);
   }
 

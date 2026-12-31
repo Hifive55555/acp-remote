@@ -137,6 +137,9 @@ const messages: Record<string, string> = {
   "Send message": "发送消息",
   "Search models…": "搜索模型…",
   "No matching models": "没有匹配的模型",
+  "Refresh model list": "刷新模型列表",
+  "Refreshing model list…": "正在刷新模型列表…",
+  "Could not refresh model list": "无法刷新模型列表",
   "Continue conversation": "继续会话",
 
   // ComposerSuggestions

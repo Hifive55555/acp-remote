@@ -150,6 +150,9 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
     "conversation:connect": handle((conversationId) =>
       controller.connectSession(validateId(conversationId, t("conversation ID"))),
     ),
+    "conversation:refreshOptions": handle((conversationId) =>
+      controller.refreshConversationOptions(validateId(conversationId, t("conversation ID"))),
+    ),
     "conversation:prompt": handle((payload) => {
       const { conversationId, text, attachments } = validatePromptPayload(payload);
       return controller.sendPrompt(conversationId, text, attachments);

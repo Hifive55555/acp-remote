@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Loader2, Search } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -36,6 +36,7 @@ export function Dropdown({
   style,
   searchLabel,
   emptyLabel,
+  onBeforeOpen,
 }: {
   value: string;
   options: DropdownOption[];
@@ -50,8 +51,11 @@ export function Dropdown({
   /** Label and placeholder for an optional search field. */
   searchLabel?: string;
   emptyLabel?: string;
+  /** Wait for a fresh option catalog before opening the menu. */
+  onBeforeOpen?: () => Promise<void> | void;
 }) {
   const [open, setOpen] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [query, setQuery] = useState("");
   const [position, setPosition] = useState<CSSProperties>({});
   const listId = useId();
@@ -141,6 +145,30 @@ export function Dropdown({
     triggerRef.current?.focus();
   };
 
+  const openMenu = async () => {
+    if (disabled || preparing || open) return;
+    setQuery("");
+    if (onBeforeOpen) {
+      setPreparing(true);
+      try {
+        await onBeforeOpen();
+      } catch {
+        // The caller owns refresh errors; still open with the current options.
+      }
+      setPreparing(false);
+    }
+    setOpen(true);
+  };
+
+  const toggleMenu = () => {
+    if (disabled || preparing) return;
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    void openMenu();
+  };
+
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing) return;
     const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:enabled') ?? []);
@@ -197,26 +225,26 @@ export function Dropdown({
         id={id}
         type="button"
         className={`dropdown-trigger ${className ?? ""} ${open ? "open" : ""}`}
-        disabled={disabled}
+        disabled={disabled || preparing}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-label={ariaLabel}
         data-tooltip={currentLabel}
-        onClick={() => {
-          setQuery("");
-          setOpen((current) => !current);
-        }}
+        onClick={toggleMenu}
         onKeyDown={(event) => {
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !open) {
             event.preventDefault();
-            setQuery("");
-            setOpen(true);
+            void openMenu();
           }
         }}
       >
         <span className="dropdown-value">{currentLabel}</span>
-        <ChevronDown size={13} className="dropdown-chevron" />
+        {preparing ? (
+          <Loader2 size={13} className="dropdown-chevron spin" />
+        ) : (
+          <ChevronDown size={13} className="dropdown-chevron" />
+        )}
       </button>
       {open
         ? createPortal(
