@@ -9,9 +9,10 @@ import {
 import { createPortal } from "react-dom";
 import { t, useLocale } from "../lib/i18n";
 import {
+  applyTurnPickerWheel,
   nearestTurnIndex,
+  normalizeTurnPickerWheelDelta,
   placeTurnPicker,
-  stepTurnIndex,
   turnPickerBrightness,
   type TurnPickerAnchor,
   type TurnPickerItem,
@@ -19,7 +20,6 @@ import {
 
 const TURN_PICKER_MARGIN = 12;
 const TURN_PICKER_ITEM_HEIGHT = 56;
-const TURN_PICKER_WHEEL_GESTURE_MS = 140;
 export const TURN_PICKER_CLOSE_MS = 210;
 
 type PickerLayout = {
@@ -97,6 +97,7 @@ export function TurnPicker({
   const itemCountRef = useRef(items.length);
   const scrollFrameRef = useRef<number | null>(null);
   const focusIndexRef = useRef(focusIndex);
+  const wheelAccumulatorRef = useRef(0);
   itemCountRef.current = items.length;
   focusIndexRef.current = focusIndex;
 
@@ -202,55 +203,32 @@ export function TurnPicker({
     [],
   );
 
-  const stepFocus = useCallback(
-    (direction: number) => {
-      const current = focusIndexRef.current;
-      const next = stepTurnIndex(
-        current,
-        direction,
-        itemCountRef.current,
-      );
-      if (next === current) return;
-      focusIndexRef.current = next;
-      setFocusIndex(next);
-      scrollItemIntoCenter(next, "smooth");
-    },
-    [scrollItemIntoCenter],
-  );
-
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    let gestureActive = false;
-    let resetTimer: number | null = null;
-    const releaseGesture = () => {
-      gestureActive = false;
-      resetTimer = null;
-    };
-    const holdGesture = () => {
-      if (resetTimer !== null) window.clearTimeout(resetTimer);
-      resetTimer = window.setTimeout(releaseGesture, TURN_PICKER_WHEEL_GESTURE_MS);
-    };
     const onWheel = (event: WheelEvent) => {
       if (closing || event.deltaY === 0) return;
       event.preventDefault();
       event.stopPropagation();
-      if (gestureActive) {
-        holdGesture();
-        return;
-      }
-      gestureActive = true;
-      stepFocus(event.deltaY);
-      holdGesture();
+      const current = focusIndexRef.current;
+      const next = applyTurnPickerWheel({
+        index: current,
+        accumulator: wheelAccumulatorRef.current,
+        delta: normalizeTurnPickerWheelDelta(event.deltaY, event.deltaMode),
+        total: itemCountRef.current,
+      });
+      wheelAccumulatorRef.current = next.accumulator;
+      if (next.index === current) return;
+      focusIndexRef.current = next.index;
+      setFocusIndex(next.index);
+      scrollItemIntoCenter(next.index, "smooth");
     };
     list.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      list.removeEventListener("wheel", onWheel);
-      if (resetTimer !== null) window.clearTimeout(resetTimer);
-    };
-  }, [closing, stepFocus]);
+    return () => list.removeEventListener("wheel", onWheel);
+  }, [closing, scrollItemIntoCenter]);
 
   const handleItemClick = (index: number, id: string) => {
+    wheelAccumulatorRef.current = 0;
     focusIndexRef.current = index;
     setFocusIndex(index);
     scrollItemIntoCenter(index, "smooth");
