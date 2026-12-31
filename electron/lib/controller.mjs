@@ -104,6 +104,17 @@ const PLUGIN_PROMPT_MAX_CHARS = 2_000_000;
 const DEFAULT_TAG_COLOR = "#7c8cf8";
 const TAG_COLORS = ["#7c8cf8", "#3ba7ff", "#28b889", "#f0a43c", "#e56b8a", "#a479d8", "#7d8796"];
 
+function secretEntriesForHarness(harness) {
+  const entries = new Map();
+  if (!isPlainObject(harness?.secrets)) return entries;
+  for (const [envName, secretKey] of Object.entries(harness.secrets)) {
+    if (HARNESS_ENV_NAME_RE.test(envName) && typeof secretKey === "string" && secretKey) {
+      entries.set(envName, secretKey);
+    }
+  }
+  return entries;
+}
+
 function normalizeTagName(value) {
   return String(value ?? "").trim().replace(/\s+/g, " ").slice(0, 64);
 }
@@ -6746,6 +6757,20 @@ export class Controller extends EventEmitter {
       ? activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness))
       : null;
     const health = profileId ? this.harnessHealthFor(profileId, harness) : null;
+    const secretEntries = isPlainObject(harness.secrets)
+      ? Object.entries(harness.secrets).filter(([envName, secretKey]) =>
+          HARNESS_ENV_NAME_RE.test(envName) && typeof secretKey === "string" && secretKey,
+        )
+      : [];
+    const missingSecretEnv = secretEntries
+      .filter(([, secretKey]) => {
+        try {
+          return typeof this.pluginManager.getSecret(pluginId, secretKey) !== "string";
+        } catch {
+          return true;
+        }
+      })
+      .map(([envName]) => envName);
 
     const controls = [];
     if (this.state.profiles.length > 1) {
@@ -6819,6 +6844,14 @@ export class Controller extends EventEmitter {
         text: t(
           "This Host does not support one-click installation. Reconnect to update the Host, or run the install command manually.",
         ),
+      });
+    }
+    if (missingSecretEnv.length) {
+      notices.push({
+        tone: "warn",
+        text: t("Credentials are not configured: {secrets}. Save them below before starting a conversation.", {
+          secrets: missingSecretEnv.join(", "),
+        }),
       });
     }
     if (!ready && !install.length) {
@@ -6895,6 +6928,12 @@ export class Controller extends EventEmitter {
         ? `${health.status}${health.checkedAt ? ` · ${new Date(health.checkedAt).toLocaleString()}` : ""}${health.error ? ` · ${health.error}` : ""}`
         : t("Not checked yet"),
     });
+    if (secretEntries.length) {
+      rows.push({
+        label: t("Credentials"),
+        value: missingSecretEnv.length ? t("Missing") : t("Configured"),
+      });
+    }
 
     const actions = [];
     // Installing the plugin's default npm package cannot fix a broken custom
@@ -6928,6 +6967,33 @@ export class Controller extends EventEmitter {
     const sections = [];
     for (const notice of notices) sections.push({ type: "notice", ...notice });
     sections.push({ type: "rows", title: t("Harness status"), items: rows });
+
+    if (secretEntries.length) {
+      sections.push({
+        type: "form",
+        id: "credential-save",
+        title: t("Harness credentials"),
+        hint: t("Secret values are encrypted in the plugin secret store and injected only when this Harness starts. They are never written to Profile state or Host logs."),
+        submitLabel: t("Save credential"),
+        fields: [
+          {
+            name: "secretKey",
+            label: t("Credential type"),
+            type: "select",
+            value: secretEntries[0][0],
+            options: secretEntries.map(([envName]) => ({ value: envName, label: envName })),
+          },
+          {
+            name: "secretValue",
+            label: t("API key or secret"),
+            type: "password",
+            value: "",
+            placeholder: missingSecretEnv.length ? t("Required before the first conversation") : t("Enter a new value to replace the saved credential"),
+            required: true,
+          },
+        ],
+      });
+    }
 
     if (managedProfiles.length) {
       sections.push({
@@ -7123,6 +7189,19 @@ export class Controller extends EventEmitter {
     if (actionId === "health") {
       if (!profileId) return { ok: false, error: t("Missing Host") };
       return this.runHarnessHealthCheck(profileId, harness);
+    }
+    if (actionId === "credential-save") {
+      const envName = typeof values.secretKey === "string" ? values.secretKey : "";
+      const secretKey = secretEntriesForHarness(harness).get(envName);
+      const secretValue = typeof values.secretValue === "string" ? values.secretValue : "";
+      if (!secretKey) return { ok: false, error: t("Unknown credential type") };
+      if (!secretValue.trim() || secretValue.length > 20000) {
+        return { ok: false, error: t("Credential value is required") };
+      }
+      this.pluginManager.setSecret(pluginId, secretKey, secretValue);
+      this.flush();
+      this.emitState();
+      return { ok: true };
     }
     if (actionId === "profile-active" || actionId === "profile-delete" || actionId === "profile-save") {
       if (!profileId) return { ok: false, error: t("Missing Host") };

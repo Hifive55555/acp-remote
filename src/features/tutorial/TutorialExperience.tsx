@@ -30,6 +30,17 @@ function place(card: HTMLElement, target: HTMLElement) {
   card.style.visibility = "visible";
 }
 
+function fillHelloPrompt(target: HTMLElement) {
+  if (!(target instanceof HTMLTextAreaElement)) return false;
+  const value = "Hello! Please introduce yourself, confirm the active model and thinking strength, then tell me what you can do in this workspace.";
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  setter?.call(target, value);
+  target.dispatchEvent(new Event("input", { bubbles: true }));
+  target.dispatchEvent(new Event("change", { bubbles: true }));
+  target.focus({ preventScroll: true });
+  return true;
+}
+
 export default function TutorialExperience({ run }: { run: Guide | "library" }) {
   const guides = getGuides();
   const [index, setIndex] = useState(0);
@@ -57,7 +68,8 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     observer.observe(document.body, { subtree: true, childList: true, attributes: true,
       attributeFilter: ["inert", "disabled"] });
     const timeout = window.setTimeout(() => {
-      if (!findTarget(selector)) closeTutorial();
+      if (!findTarget(selector) && step?.optional && guide && index < guide.steps.length - 1) setIndex(index + 1);
+      else if (!findTarget(selector)) closeTutorial();
     }, 4000);
     return () => {
       observer.disconnect();
@@ -80,7 +92,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     document.addEventListener("transitionend", update);
     document.addEventListener("animationend", update);
     const advance = () => {
-      if (step?.action && guide && index < guide.steps.length - 1) setIndex(index + 1);
+      if (step?.action && step.actionKind !== "fillHello" && guide && index < guide.steps.length - 1) setIndex(index + 1);
     };
     const dismiss = (event: PointerEvent) => {
       const node = event.target as Node;
@@ -93,7 +105,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       closeTutorial();
       target.focus({ preventScroll: true });
     };
-    target.addEventListener("click", advance);
+    if (step?.actionKind !== "fillHello") target.addEventListener("click", advance);
     document.addEventListener("pointerdown", dismiss, true);
     window.addEventListener("keydown", escape, true);
     if (run === "library") card.querySelector<HTMLElement>(".guide-row")?.focus({ preventScroll: true });
@@ -132,6 +144,9 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
             {(!last || step.action) && <button className="btn ghost sm" onClick={closeTutorial}>{t("Skip guide")}</button>}
             <button className="btn primary sm" onClick={() => {
               if (blocked) startTutorial("servers");
+              else if (step.actionKind === "fillHello") {
+                if (fillHelloPrompt(target) && guide && index < guide.steps.length - 1) setIndex(index + 1);
+              }
               else if (step.action) target.click();
               else if (last) closeTutorial();
               else setIndex(index + 1);

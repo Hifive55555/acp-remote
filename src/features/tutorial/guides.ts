@@ -1,7 +1,7 @@
 import { t } from "../../lib/i18n";
 import type { Guide } from "./store";
 
-export type Step = { selector: string; title: string; body: string; action?: string };
+export type Step = { selector: string; title: string; body: string; action?: string; actionKind?: "click" | "fillHello"; optional?: boolean };
 
 export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
   return {
@@ -48,15 +48,70 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           action: t("Open Plugins"),
         },
         {
-          selector: "[data-guide=market]",
+          selector: "[data-guide=install]",
           title: t("Choose a Harness plugin"),
           body: t("Browse the Harness category and install one tool. ACP Remote will prefer a command already on the Host and can fall back to its managed tools directory."),
           action: t("Browse the market"),
         },
         {
           selector: "[data-guide=market]",
-          title: t("Finish the installation"),
-          body: t("After installing a plugin, open its Harness setup page to install missing components, choose the execution environment, and complete the tool's own sign-in step."),
+          title: t("Install the selected Harness"),
+          body: t("Click Install on the Harness you chose. The plugin and its managed CLI or ACP adapter will be installed into this sandbox Host."),
+          action: t("Install Harness"),
+        },
+        {
+          selector: "[data-guide=harness-settings]",
+          title: t("Open Harness setup"),
+          body: t("Open the installed Harness settings. We will check its managed runtime, credentials, Profile and health before creating a conversation."),
+          action: t("Open Harness setup"),
+        },
+        {
+          selector: "[data-guide=credential-save], [data-guide=profile-save]",
+          title: t("Configure the credential"),
+          body: t("Enter the API key or sign-in credential required by this Harness, then save it. Secret values stay in the plugin secret store and are injected only when the Harness starts."),
+          optional: true,
+        },
+        {
+          selector: "[data-guide=health]",
+          title: t("Run a health check"),
+          body: t("Run the health check after saving credentials. Resolve any missing runtime, CLI, ACP or provider error before continuing."),
+          action: t("Check health"),
+        },
+        {
+          selector: "[data-guide=close-settings]",
+          title: t("Return to the workspace"),
+          body: t("Close Settings when the Harness is ready. The next step creates the first conversation with the selected Harness."),
+          action: t("Close Settings"),
+        },
+        {
+          selector: "[data-guide=new]",
+          title: t("Create the first conversation"),
+          body: t("Open New conversation, choose the connected Host, the Harness you just configured, and a workspace directory."),
+          action: t("New conversation"),
+        },
+        {
+          selector: "[data-guide=create]",
+          title: t("Open the conversation draft"),
+          body: t("Confirm the Host, Harness and workspace choices to open the conversation draft."),
+          action: t("Open draft"),
+        },
+        {
+          selector: "[data-guide=options]",
+          title: t("Choose a model and thinking strength"),
+          body: t("Use the conversation controls to choose a model and, when the Harness provides it, a thinking or reasoning strength. These choices are saved with the active Profile."),
+        },
+        {
+          selector: "[data-guide=message]",
+          title: t("Prepare the first Hello prompt"),
+          body: t("Use the guided Hello prompt below as the first request. You can edit it before sending."),
+          action: t("Fill Hello prompt"),
+          actionKind: "fillHello",
+        },
+        {
+          selector: "[data-guide=send]",
+          title: t("Send the first prompt"),
+          body: t("Click Send to start the first turn. Errors will remain visible in the conversation and in Harness health status."),
+          action: t("Send Hello"),
         },
       ],
     },

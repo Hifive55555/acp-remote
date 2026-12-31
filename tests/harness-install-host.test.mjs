@@ -69,6 +69,7 @@ if (process.env.NPM_CONFIG_FAKE_LOG) {
       npmConfigToken: process.env.NPM_CONFIG_FAKE_TOKEN ?? null,
       envFileSecret: process.env.ENVFILE_SECRET ?? null,
       envFileToken: process.env.NPM_CONFIG_ENVFILE_TOKEN ?? null,
+      nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
     }) + "\\n",
   );
 }
@@ -530,6 +531,11 @@ test(
       npmInvocation.envFileToken,
       "env-file-token-abc",
       "allowlisted npm_config_* variables from the env file are forwarded",
+    );
+    assert.equal(
+      npmInvocation.nodeUseEnvProxy,
+      "0",
+      "npm uses its own proxy handling instead of Node's incompatible env-proxy hook",
     );
 
     const listed = await host.request("harness.list");

@@ -433,6 +433,7 @@ export const Composer = memo(function Composer({
           <textarea
             {...suggestions.textareaProps}
             ref={textareaRef}
+            data-guide="message"
             rows={android ? 1 : undefined}
             enterKeyHint={android ? "enter" : undefined}
             value={draft}
@@ -470,7 +471,7 @@ export const Composer = memo(function Composer({
             }}
           />
           <div className="composer-bar">
-            <div className="composer-left">
+            <div className="composer-left" data-guide="options">
               <input ref={inputRef} type="file" multiple hidden
                 onChange={(event) => {
                   if (event.target.files) void attach(event.target.files);
@@ -515,7 +516,7 @@ export const Composer = memo(function Composer({
               {conversation.configOptions.map((option) => {
                 const model = isModelOption(option);
                 return (
-                  <span key={option.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                  <span key={option.id} data-guide={model ? "model" : /reason|think|推理|思考/i.test(`${option.id} ${option.name}`) ? "thinking" : undefined} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
                     {model ? (
                       <Cpu size={12} style={{ color: "var(--muted-foreground)", marginLeft: 4 }} />
                     ) : null}
@@ -570,6 +571,7 @@ export const Composer = memo(function Composer({
               <button
                 type="button"
                 className="composer-send"
+                data-guide="send"
                 onMouseDown={android ? (event) => event.preventDefault() : undefined}
                 onClick={() => void submit()}
                 disabled={!canSend}

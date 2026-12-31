@@ -2307,6 +2307,12 @@ function npmInstallEnv(npm) {
   const entries = (env[pathKey] || "").split(sep).filter(Boolean);
   if (!entries.includes(npmDir)) entries.unshift(npmDir);
   env[pathKey] = entries.join(sep);
+  // npm has its own proxy implementation. Passing Node 22+'s
+  // NODE_USE_ENV_PROXY=1 together with an ALL_PROXY/SOCKS_PROXY exported by
+  // desktop shells makes npm's registry client construct an undefined proxy
+  // agent and fail with "reading protocol". Keep HTTP(S)_PROXY available for
+  // npm, but disable Node's separate env-proxy hook for this child.
+  env.NODE_USE_ENV_PROXY = "0";
   return env;
 }
 

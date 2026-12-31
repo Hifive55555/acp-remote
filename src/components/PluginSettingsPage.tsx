@@ -662,7 +662,7 @@ export function PluginSettingsPage({
             {recent.status === "active" && recentEntry?.usage && <p>{recentEntry.usage}</p>}
             <div className="plugin-local-actions">
               {recent.status === "active" && !!recent.settings?.length &&
-                <button type="button" className="btn sm primary" onClick={() => onSelectPluginId(recent.id)}>
+                <button type="button" className="btn sm primary" data-guide="harness-settings" onClick={() => onSelectPluginId(recent.id)}>
                   {t("Open settings to get started")}
                 </button>}
               <button type="button" className="btn sm" onClick={() => {
@@ -938,6 +938,7 @@ export function PluginSettingsPage({
                           <button
                             type="button"
                             className="btn sm"
+                            data-guide="harness-settings"
                             onClick={() => {
                               setSelectedSettingId(null);
                               onSelectPluginId(plugin.id);
@@ -1157,6 +1158,7 @@ export function PluginSettingsPage({
                     <button
                       type="button"
                       className="btn sm primary"
+                      data-guide="install"
                       disabled={!entry.compatible || batchUpdating || !!marketBusyId || marketLoading}
                       onClick={() => void runMarketAction(entry)}
                     >

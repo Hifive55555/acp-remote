@@ -141,7 +141,7 @@ export function AppSettingsModal({
       onClose={onClose}
       settings
       footer={!android &&
-        <button className="btn" onClick={onClose}>
+        <button className="btn" data-guide="close-settings" onClick={onClose}>
           {t("Done")}
         </button>
       }

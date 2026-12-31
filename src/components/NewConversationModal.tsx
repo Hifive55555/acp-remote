@@ -279,7 +279,7 @@ export function NewConversationModal({
             <button className="btn" onClick={onClose} disabled={busy}>
               {t("Cancel")}
             </button>
-            <button className="btn primary" onClick={submit} disabled={!canCreate || busy}>
+            <button className="btn primary" data-guide="create" onClick={submit} disabled={!canCreate || busy}>
               <Sparkles size={13} />
               {t("Open draft")}
             </button>

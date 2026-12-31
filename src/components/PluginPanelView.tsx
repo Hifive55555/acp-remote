@@ -74,7 +74,7 @@ function PanelForm({
   };
 
   return (
-    <form className="plugin-form" onSubmit={(event) => void submit(event)}>
+    <form className="plugin-form" data-guide={section.id} onSubmit={(event) => void submit(event)}>
       {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
       {section.hint ? <div className="field-hint">{section.hint}</div> : null}
       {fields.map((field) => (
@@ -501,6 +501,7 @@ export function PluginPanelView({
                       <button
                         type="button"
                         className="btn ghost sm"
+                        data-guide={actionId.startsWith("install:") ? "install" : undefined}
                         disabled={Boolean(busyAction) || loading || formSubmitting}
                         onClick={() => void runListAction(itemAction)}
                       >
@@ -514,6 +515,7 @@ export function PluginPanelView({
                   <button
                     type="button"
                     className="plugin-list-item clickable"
+                    data-guide={actionId.startsWith("install:") ? "install" : undefined}
                     key={item.id ?? `${item.title}-${itemIndex}`}
                     disabled={Boolean(busyAction) || formSubmitting}
                     onClick={() => void runPanelAction(actionId, itemAction.values || {})}
@@ -545,7 +547,7 @@ export function PluginPanelView({
             {backLabel}
           </button>
           <div className="plugin-panel-title">{view?.title || title}</div>
-          <button
+                <button
             type="button"
             className="btn sm"
             onClick={() => void load(input)}
@@ -563,6 +565,7 @@ export function PluginPanelView({
             <button
               type="button"
               className={`btn sm ${action.primary ? "primary" : ""}`}
+              data-guide={action.id === "health" ? "health" : undefined}
               key={`${action.id}:${actionIndex}`}
               disabled={Boolean(busyAction) || loading || formSubmitting}
               onClick={() =>
