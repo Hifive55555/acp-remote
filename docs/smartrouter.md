@@ -6,6 +6,8 @@
 > 0.4.0 起 SmartRouter Harness 不再出现在通用“新对话”的 Harness 列表；0.5.0 起创建会话由统一“新对话”弹窗的 SmartRouter 表单来源完成，并与 Host 共用底部主操作。侧栏卡片底部的「新建会话」「配置」按钮已移除，配置移到标题栏齿轮。0.7.0 起插件设置中不再展示全局「远程控制」，改为每个会话的「隔离运行」选项；Linux 本机工作区放行状态会跨适配器/插件重启持久化。
 > 另见主题插件 `official.theme-smartrouter`：它参考 SmartRouter 客户端的暖色、低对比配色（浅色 `#faf9f5` / `#c96442`，深色 `#262624` / `#d97757`），在 ACP Remote「设置 → 外观 → 配色主题」中选择，并按浅色/深色模式自动切换。
 
+> 0.10.5 起，Windows 和 macOS 也显示 SmartRouter 的本机工作区入口。默认使用仅限项目目录的本机文件通道，支持列出、读取和写入文件，不执行本机命令。需要运行本机命令时，在「项目」设置页单独阅读风险说明并确认「完全本机权限」。Claude、Codex 和 Antigravity 都使用同一套会话级工作区入口。工具审批仍是独立选项，Claude 的审批设置不会替代本机工作区连接。
+
 ## 它解决什么问题
 
 SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客户端用 `cf2.` Key 认证，对话属于项目，Claude Code / Codex / Antigravity 都在服务器上运行。本插件把 SmartRouter 的会话接入 ACP Remote：
