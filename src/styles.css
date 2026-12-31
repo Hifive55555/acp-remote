@@ -6102,10 +6102,15 @@ body.preview-tree-resizing {
   overflow: auto;
   padding: 16px;
   background: var(--muted);
+}
+.preview-image-scroll.has-gestures {
   touch-action: none;
+  overscroll-behavior: contain;
+}
+.preview-image-scroll.has-gestures.is-zoomed {
   cursor: grab;
 }
-.preview-image-scroll.is-zoomed:active {
+.preview-image-scroll.has-gestures.is-zoomed:active {
   cursor: grabbing;
 }
 .preview-image {
@@ -6247,9 +6252,11 @@ body.preview-tree-resizing {
 }
 .reply-image-nav.previous { left: 8px; }
 .reply-image-nav.next { right: 8px; }
-.reply-image-nav:hover:not(:disabled),
-.reply-image-nav:focus-visible:not(:disabled) {
-  background: color-mix(in srgb, var(--card) 58%, transparent);
+.reply-image-nav > svg {
+  filter: drop-shadow(0 0 2px var(--background));
+}
+.reply-image-nav:hover:not(:disabled) {
+  color: var(--primary);
 }
 .reply-image-nav:disabled {
   opacity: 0.35;

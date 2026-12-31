@@ -197,7 +197,7 @@ function ImageLightbox({
               <ChevronLeft size={22} />
             </button>
           ) : null}
-          <ImagePreview key={imageId} name={name} src={src} />
+          <ImagePreview key={imageId} name={name} src={src} gestures />
           {count > 1 ? (
             <button type="button" className="reply-image-nav next" disabled={!hasNext} aria-label={t("Next image")} onClick={onNext}>
               <ChevronRight size={22} />
