@@ -1,5 +1,5 @@
 import { AndroidPlugins } from "./AndroidPlugins";
-import { Globe, Info, Keyboard, Languages, Laptop, Palette, Puzzle, Server, Sparkles } from "lucide-react";
+import { Globe, Info, Keyboard, Languages, Laptop, Palette, Puzzle, Server, Sparkles, MessageSquare } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
@@ -22,9 +22,11 @@ import { ServerSettingsPage } from "./ServerSettingsPage";
 import { ShortcutsSettingsPage } from "./ShortcutsSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
 import { startTutorial } from "../features/tutorial/store";
+import type { ConversationGroupMode } from "../lib/format";
 
 export type SettingsTab =
   | "appearance"
+  | "conversations"
   | "language"
   | "shortcuts"
   | "network"
@@ -35,6 +37,7 @@ export type SettingsTab =
 
 const SETTINGS_TITLES: Record<SettingsTab, string> = {
   appearance: "Appearance",
+  conversations: "Conversations",
   language: "Language",
   shortcuts: "Keyboard shortcuts",
   network: "Network",
@@ -59,6 +62,8 @@ export function AppSettingsModal({
   onSetFontSize,
   harnessMarker,
   onSetHarnessMarker,
+  conversationGroupMode,
+  onSetConversationGroupMode,
   shortcutPlatform,
   shortcuts,
   onSetShortcut,
@@ -86,6 +91,8 @@ export function AppSettingsModal({
   onSetFontSize: (fontSize: number) => void;
   harnessMarker: HarnessMarkerStyle;
   onSetHarnessMarker: (harnessMarker: HarnessMarkerStyle) => void;
+  conversationGroupMode: ConversationGroupMode;
+  onSetConversationGroupMode: (mode: ConversationGroupMode) => void;
   shortcutPlatform: string;
   shortcuts: ResolvedShortcuts;
   onSetShortcut: (actionId: string, binding: string | null) => void;
@@ -156,6 +163,15 @@ export function AppSettingsModal({
           >
             <Palette size={14} />
             {t(SETTINGS_TITLES.appearance)}
+          </button>
+          <button
+            type="button"
+            className={`settings-nav-item ${tab === "conversations" ? "active" : ""}`}
+            aria-current={tab === "conversations" ? "page" : undefined}
+            onClick={() => onTabChange("conversations")}
+          >
+            <MessageSquare size={14} />
+            {t(SETTINGS_TITLES.conversations)}
           </button>
           <button
             type="button"
@@ -233,7 +249,27 @@ export function AppSettingsModal({
             <div className="settings-pane-title">{t(SETTINGS_TITLES[tab])}</div>
           </div>
           <div className="settings-pane-body" key={android ? tab : "desktop"}>
-            {tab === "appearance" ? (
+            {tab === "conversations" ? (
+              <>
+                <div className="field">
+                  <div className="field-label">{t("Conversation organization")}</div>
+                  <Dropdown
+                    className="select"
+                    value={conversationGroupMode}
+                    onChange={(value) => onSetConversationGroupMode(value as ConversationGroupMode)}
+                    ariaLabel={t("Conversation organization")}
+                    options={[
+                      { value: "workspace", label: t("Workspaces") },
+                      { value: "workspace-tag", label: t("Workspaces · tags") },
+                      { value: "tag-workspace", label: t("Tags · workspaces") },
+                    ]}
+                  />
+                  <div className="field-hint">
+                    {t("This controls the conversation list organization. Tag details remain hidden in the list for now.")}
+                  </div>
+                </div>
+              </>
+            ) : tab === "appearance" ? (
               <>
                 <div className="field">
                   <div className="field-label">{t("Theme")}</div>

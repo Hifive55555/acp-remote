@@ -43,7 +43,7 @@ import {
   type SidebarFocus,
 } from "./lib/layout";
 import { resolveWorkspaceLink } from "./lib/preview";
-import { baseName, filesPathOf } from "./lib/format";
+import { baseName, filesPathOf, type ConversationGroupMode } from "./lib/format";
 import { configureDraftPersistence, draftStorageKey, hydrateDrafts, loadDraft, removeDraft, saveDraft } from "./lib/drafts";
 import { clearComposerAttachments, loadComposerAttachments, saveComposerAttachments } from "./lib/composer";
 import { hostWorkspaceDraftKey, sendFirstPrompt, type PendingConversation } from "./lib/new-conversation";
@@ -291,6 +291,10 @@ function AppContent({
   } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
+  const [conversationGroupMode, setConversationGroupMode] = useState<ConversationGroupMode>(() => {
+    const stored = localStorage.getItem("acp-remote-conversation-group-mode");
+    return stored === "workspace-tag" || stored === "tag-workspace" ? stored : "workspace";
+  });
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
@@ -330,6 +334,10 @@ function AppContent({
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const changeConversationGroupMode = useCallback((mode: ConversationGroupMode) => {
+    setConversationGroupMode(mode);
+    localStorage.setItem("acp-remote-conversation-group-mode", mode);
+  }, []);
   const [notifications, setNotifications] = useState<ConversationNotification[]>([]);
   const androidNoticeCount = useRef(0);
   const notificationTracker = useRef(createNotificationTracker());
@@ -1635,6 +1643,7 @@ function AppContent({
         onReconnect={(profileId) => void reconnect(profileId)}
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
+        conversationGroupMode={conversationGroupMode}
         theme={theme}
         harnessMarker={harnessMarker}
         onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
@@ -1799,6 +1808,8 @@ function AppContent({
             onSetFontSize={setFontSize}
             harnessMarker={harnessMarker}
             onSetHarnessMarker={setHarnessMarker}
+            conversationGroupMode={conversationGroupMode}
+            onSetConversationGroupMode={changeConversationGroupMode}
             shortcutPlatform={shortcutPlatform}
             shortcuts={shortcuts}
             onSetShortcut={setShortcutBinding}

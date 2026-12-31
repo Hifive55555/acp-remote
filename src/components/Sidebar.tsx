@@ -33,7 +33,6 @@ import type {
   Connection,
   Conversation,
   ConversationMarker,
-  ConversationTag,
   PeerInfo,
   ServerProfile,
 } from "../lib/types";
@@ -315,7 +314,6 @@ type ConversationRowProps = {
   harnessName: string;
   harnessKind: string;
   marker?: ConversationMarker | null;
-  tags?: ConversationTag[];
   harnessMarker: HarnessMarkerStyle;
   time: ReturnType<typeof sidebarConversationTime>;
   actions: SidebarActions;
@@ -335,7 +333,6 @@ const ConversationRow = memo(
     harnessName,
     harnessKind,
     marker,
-    tags = [],
     harnessMarker,
     time,
     actions,
@@ -370,16 +367,6 @@ const ConversationRow = memo(
                 {title}
               </span>
             </span>
-            {tags.length > 0 && (
-              <span className="chat-item-tags" aria-label={t("Conversation tags")}>
-                {tags.slice(0, 2).map((tag) => (
-                  <span key={tag.id} className="chat-item-tag" style={{ borderColor: tag.color, color: tag.color }}>
-                    {tag.name}
-                  </span>
-                ))}
-                {tags.length > 2 && <span className="chat-item-tag-more">+{tags.length - 2}</span>}
-              </span>
-            )}
         </button>
         <div className="chat-item-end">
           {time.relative && (
@@ -485,7 +472,6 @@ const ConversationRow = memo(
   (previous, next) =>
     previous.id === next.id &&
     previous.title === next.title &&
-    previous.tags?.map((tag) => tag.id).join(",") === next.tags?.map((tag) => tag.id).join(",") &&
     previous.status === next.status &&
     previous.active === next.active &&
     previous.unread === next.unread &&
@@ -519,6 +505,7 @@ export function Sidebar({
   onReconnect,
   onDisconnect,
   onRefresh,
+  conversationGroupMode,
   theme,
   harnessMarker,
   onToggleTheme,
@@ -551,6 +538,7 @@ export function Sidebar({
   onReconnect: (profileId: string) => void;
   onDisconnect: (profileId: string) => void;
   onRefresh: (profileId: string) => void;
+  conversationGroupMode: ConversationGroupMode;
   theme: "light" | "dark";
   harnessMarker: HarnessMarkerStyle;
   onToggleTheme: () => void;
@@ -734,7 +722,6 @@ export function Sidebar({
   }, [sessionWatermarks]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [groupMode, setGroupMode] = useState<ConversationGroupMode>("workspace");
   const [showArchived, setShowArchived] = useState(false);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -783,8 +770,8 @@ export function Sidebar({
     [visibleScopedConversations, searchQuery, tags],
   );
   const localGroups = useMemo(
-    () => groupConversationsForSidebar(filteredConversations, profiles, tags, groupMode),
-    [filteredConversations, profiles, tags, groupMode, locale],
+    () => groupConversationsForSidebar(filteredConversations, profiles, tags, conversationGroupMode),
+    [filteredConversations, profiles, tags, conversationGroupMode, locale],
   );
   const sharedGroups = useMemo(
     () => pluginScope ? [] : groupSharedConversations(filterConversationsByQuery(sharedConversations, searchQuery, tags)),
@@ -935,17 +922,6 @@ export function Sidebar({
             >
               <Search size={15} />
             </button>
-            <select
-              className="sidebar-view-select"
-              aria-label={t("Conversation organization")}
-              value={groupMode}
-              onChange={(event) => setGroupMode(event.target.value as ConversationGroupMode)}
-              data-tooltip={t("Conversation organization")}
-            >
-              <option value="workspace">{t("Workspaces")}</option>
-              <option value="workspace-tag">{t("Workspaces · tags")}</option>
-              <option value="tag-workspace">{t("Tags · workspaces")}</option>
-            </select>
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"
@@ -1122,17 +1098,6 @@ export function Sidebar({
           >
             <Archive size={12} /> {showArchived ? t("Showing archived") : t("Show archived")}
           </button>
-          {tags.slice(0, 6).map((tag) => (
-            <button
-              type="button"
-              key={tag.id}
-              className="sidebar-filter-chip"
-              style={{ color: tag.color, borderColor: tag.color }}
-              onClick={() => setSearchQuery(tag.name)}
-            >
-              {tag.name}
-            </button>
-          ))}
         </div>
 
         <div className="chat-list">
@@ -1253,7 +1218,6 @@ export function Sidebar({
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             marker={conv.marker}
-                            tags={(conv.tagIds || []).map((id) => tags.find((tag) => tag.id === id)).filter(Boolean) as ConversationTag[]}
                             harnessMarker={harnessMarker}
                             time={sidebarConversationTime(conv, now)}
                             actions={actions}
