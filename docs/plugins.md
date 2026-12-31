@@ -325,7 +325,7 @@ export default async function activate(ctx) {
 | `adapter` | 否 | `{ entry: string, files?: string[] }`；文件路径相对插件目录，见 §4.9.2。 |
 | `secrets` | 否 | `{ ENV_NAME: secretKey }`，把环境变量名映射到该插件自己的密钥 key（`ctx.secrets`）；Host 只保存映射，不保存密钥值，见 §4.9.3。 |
 | `pluginConnectionId` | 否 | 插件自定义的连接/作用域 id（≤200 字符，不含控制字符），随描述符同步到 Host。用该 Harness 新建会话时，核心自动把对话标记为 `pluginId` + `pluginConnectionId`，并设置 `pluginWorkspacePinned: true`（用户在「新对话」中选择的工作区和标题不会被插件同步覆盖）；侧栏插件连接范围据此筛选会话。 |
-| `setup` | 否 | 安装引导与设置页元数据，**只留在客户端**，不随 `harness.sync` 发送。`{ docs?, envHint?, install?: [{ id, label, description?, required?, minVersion?, command?, windowsCommand?, packages? }] }`；详见 §4.12.1。旧版核心会忽略该字段。 |
+| `setup` | 否 | 安装引导与设置页元数据，**只留在客户端**，不随 `harness.sync` 发送。`{ docs?, envHint?, envTemplate?, install?: [{ id, label, description?, required?, minVersion?, command?, windowsCommand?, packages? }] }`；详见 §4.12.1。旧版核心会忽略该字段。 |
 
 - 未知字段被忽略；所有已启用插件合计最多贡献 **32** 个 Harness。
 - 校验分两层：
@@ -432,7 +432,7 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 | `official.harness-factory-droid` | `0.2.2` | `factory-droid` | `droid exec --output-format acp-daemon` | 否 |
 
 - 除 `official.harness-dsh` 外，其余 15 个插件通过 `ctx.harnesses.register` 贡献命令型 Harness（不携带 ACP 适配器文件），插件提供 Harness 描述符和托管安装元数据。官方 Harness 可以在描述符中声明 ACP Remote 的托管运行环境，系统 PATH 作为兼容模式保留，设置页可以选择 `auto`、`system` 或 `managed`。`auto` 仍用于兼容未升级的插件描述符。`official.harness-dsh` 是携带 `adapter.files` 的适配器型 Harness：内置 `adapter.mjs`、`bridge.mjs`、`auth.mjs`、`dsh-loader.mjs`、`version.mjs`，由 Host 用托管或系统 Node 启动，再以 `--patch` 把增强 ACP 桥挂到 stock `dsh --profile acp` 上。每个会话拥有客户端管理的 Harness Profile，Profile 按 Host、插件、Harness 和 provider/model 路由隔离，Codex 使用独立 `CODEX_HOME`，DSH 使用独立 `DSH_HOME`。Profile 方案和当前实现状态见 [托管 Harness 与隔离 Profile 架构决策](DECISION-2026-12-31-managed-harness-profiles.md)。0.5.0 起增强桥在 `agentCapabilities._meta["acp-remote.continuation"]` 声明原生上游继续能力：收到空 ACP 提示时按 DSH 原生语义继续上一轮可恢复的模型错误或被连接中断的回合，不新增“继续”用户消息；无法原生继续时返回 `-32010`，配合 Host `0.7.0+` 的 `session.continue` / `sessionContinue` 使用（见 [protocol.md](protocol.md) §4.10.1）。增强桥还会把 DSH 的 `compaction/summary` / `compaction/end` 投影为带 `_meta["acp-remote.compaction"]` 的 `agent_message_chunk`（保留原可读文本），包括手动 `/compact` 与自动压缩，供客户端显示为压缩提示卡片（见 [protocol.md](protocol.md) §2.2）。其余命令型 Harness 不需要改适配器：Host `0.7.0+` 的 `session.continue` 会在它们未声明原生继续时，把客户端随请求发来的继续指令（本地化文本“继续”）发送在中断历史之后，让模型从停下的位置继续（不重放原始用户提示词或附件，也不新增本地“继续”消息）；同一中断链只发送一次这条指令，后续继续只尝试原生继续；旧 Host 或无法继续时才退回发送简短的“继续”。所有官方 Harness 插件的「Harness 设置」页可查看安装说明、触发一键安装或按 Host 覆盖参数/环境变量（见 §4.12）。首次连接本机 Host 时，客户端还会按插件的 `detection` 元数据自动安装命中的官方插件和缺失的 npm 适配器：`plugin.json` 中 `detection: { commands: [...], autoInstall: true }` 会进入市场索引；`commands` 是用于扫描本机 PATH（POSIX 上回退登录 shell）的 Harness/基础 CLI 命令名，例如 Codex 为 `["codex-acp", "codex"]`、Claude 为 `["claude-agent-acp", "claude"]`、DSH 为 `["dsh"]`。插件安装后，Host 若有该 Harness 但命令不可用（命令型无命令；适配器型设置页依赖缺失导致版本探测为空），控制器会对 `setup.install` 中必装且带 `packages` 的组件调用 `harness.install`；每个插件版本的同一组件在 24 小时内最多自动尝试一次（记录在客户端 `state.json` 的 `harnessAutoInstall`），手动一键安装不受此限制。自动扫描只针对本机 Host。
-- 16 个插件都提供 `setup` 元数据：DSH、Codex、Claude、Gemini CLI、Qwen Code、Kimi Code、OpenCode、GitHub Copilot CLI、Cline、Auggie CLI 与 Factory Droid 给出 npm 包（支持一键安装到 Host 托管目录）；Antigravity、Goose、Mistral Vibe 给出官方安装脚本命令；Cursor 与 Kiro 提供安装文档链接与状态检测。Codex / Claude 的 ACP 适配器包自带兼容的 Codex / Claude 运行时；其余 CLI 内置 ACP。`setup.docs`、`setup.envHint` 与手动命令只用于引导，不会自动执行手动命令。
+- 官方 Harness 插件都提供 `setup` 元数据：npm 包型组件会安装到 Host 托管目录，脚本型组件会执行插件声明的官方安装命令。Codex / Claude 的 ACP 适配器包自带兼容的 Codex / Claude 运行时，其余 CLI 内置 ACP。`setup.docs`、`setup.envHint` 与 `setup.envTemplate` 用于引导，声明了 `packages` 或安装命令的组件会参与一键安装和自动安装计划。
 - 所有官方 Harness 插件都声明 `versionArgs: ["--version"]`；DSH 的适配器 `--version` 从已安装的 `@deepseek-ai/dsh` 读取版本，CLI 缺失时静默失败（Host 记为 `null` 以触发安装引导）；其启动器会用 `--patch` 挂载内置桥接，并透传插件/onlyA 的额外 `--patch`。命令型 Harness 在 `--version` 不可用时回退读取已安装包的 `package.json` 版本。
 - `official.harness-auggie` 在描述符 `env` 中设置 `AUGMENT_DISABLE_AUTO_UPDATE=1`；`official.harness-factory-droid` 设置 `DROID_DISABLE_AUTO_UPDATE=true` 与 `FACTORY_DROID_AUTO_UPDATE_ENABLED=false`，用于关闭自动更新（这些值会明文写入 Host 注册表，不含密钥）。
 - `onlyA` 语义：Host 在仅 A 会话启动前确保 `~/.acp-remote/patches/only-a.yml` 存在，并展开 `onlyA.args` 里的 `$HOME` / `${HOME}`；Host 不再按 `kind: "dsh"` 特判，也不会自动追加 `--patch`。`official.harness-dsh` 通过 `onlyA.args` 显式引用该文件（见 §4.9.4）；Host 不会把 patch 内容搬进插件。其余 15 个官方 Harness 插件均为 `supportsOnlyA: false`，选“仅 A 环境”时会明确报错。
@@ -484,7 +484,7 @@ setup: {
 - 显示目标 Host 的在线状态、默认命令与参数、Host 解析到的命令路径/版本/可用性、当前是否使用自定义启动设置，以及托管安装目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>`。
 - Host 离线时仍可保存启动设置，但不会显示安装/重新检测；Host 未同步该 Harness 或命令缺失时给出对应提示。
 - 列出 `setup.install` 组件、描述、必装/可选、手动安装命令；Host 在线、支持一键安装且当前命令缺失时给出「安装 <组件>」按钮，并在 `setup.docs` 存在时给出「安装文档」按钮（通过系统浏览器打开）。如果用户填写了自定义 `command` 覆盖且该命令找不到，则不显示一键安装（安装默认包无法修复自定义路径），改为提示修正路径或恢复默认设置。
-- 提供启动设置表单：命令路径（仅命令型 Harness；可填命令名或可执行文件的完整路径；Host 解析时展开 `$HOME` / `${HOME}` / 前导 `~/`，目录或没有执行权限的文件会被判为不可用并给出原因）、附加参数（每行一个，追加在默认参数之后）、环境变量（每行 `KEY=value`，`#` 注释；值原样传给 Harness，不展开 `$HOME` 等 shell 变量）。启动设置整体明文保存在客户端 `state.json` 与 Host 注册表；界面明确提示不要填写 API Key/Token，密钥应放 Host 的 `~/.acp-remote/env` 或后续统一凭据通道。
+- 提供启动设置表单：命令路径（仅命令型 Harness；可填命令名或可执行文件的完整路径；Host 解析时展开 `$HOME` / `${HOME}` / 前导 `~/`，目录或没有执行权限的文件会被判为不可用并给出原因）、附加参数（每行一个，追加在默认参数之后）、环境变量（每行 `KEY=value`，`#` 注释；值原样传给 Harness，不展开 `$HOME` 等 shell 变量）。环境变量框提供通用示例模板，插件可以通过 `envTemplate` 提供自己的模板，用户也可以点击「插入模板」。启动设置整体明文保存在客户端 `state.json` 与 Host 注册表；界面明确提示不要填写 API Key/Token，密钥应使用 Harness 凭据表单或 Host 的 `~/.acp-remote/env`。
 
 #### 4.12.3 按 Host 的启动覆盖
 
@@ -504,7 +504,7 @@ setup: {
 - 插件从市场升级时，控制器会在完成 `harness.sync` 后检查每个在线且支持 `harness.install` 的 Host 上该插件贡献的 Harness 版本：若组件 `minVersion` 或带版本的 `packages` 要求未满足、命令/版本缺失，或 `packages` 未固定版本（插件升级可能依赖更新的 ACP 适配器），会通过 `harness.install` 自动刷新托管目录并重新探测版本；已满足版本要求的组件不会重复安装，用户填写了自定义命令覆盖的 Harness 会跳过，失败会记录到插件日志。首次连接本机 Host 的自动引导同样会检查 `minVersion` 与带版本包的要求。远程 Host 仍只有用户显式点击一键安装，或在插件升级时随上述自动刷新更新。
 - npm 子进程使用最小化环境：`~/.acp-remote/env` 中只有基础/代理/CA/`npm_config_*` 等允许项会转发，密钥类变量不会传入；错误尾部会按 env 文件值和密钥变量值脱敏后再截断。包内安装脚本仍可读取被允许转发的基础环境与 Host 的 `~/.npmrc`，因此一键安装仍只应针对信任的官方包。
 - Cursor、Kiro 等没有官方 npm 包的 Harness 只提供文档与手动安装指引；用户也可以手动安装任意 CLI，然后在设置页填写完整命令路径（例如 `~/.local/bin/agent`），无需放进托管目录。托管目录由 ACP Remote 管理，卸载/清理时可直接删除对应子目录。
-- 安装只提供 CLI/ACP 适配器，不代替登录、订阅授权或 API Key 配置：各 Harness 仍按自身方式认证（ACP 认证流程、Host 终端登录，或 Host 的 `~/.acp-remote/env` / 设置页非密钥环境变量）。需要密钥的 Harness 不要把 API Key 填进启动设置或 `envHint`；本版仍没有统一凭据管理（§7）。
+- 安装只提供 CLI/ACP 适配器，不代替登录或订阅授权。需要密钥的 Harness 通过插件 `secrets` 声明凭据字段，Harness 设置页提供加密保存入口。缺少凭据时，会话错误卡片提供「配置 Harness 凭据」按钮。Host 的 `~/.acp-remote/env` 仍可作为兼容方式使用。需要密钥的 Harness 不要把 API Key 填进启动设置、`envHint` 或 `envTemplate`。
 
 ### 4.13 主题插件
 
