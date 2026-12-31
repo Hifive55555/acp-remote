@@ -228,7 +228,7 @@ v1 核心事件（payload 都是纯 JSON 快照）：
 
 ### 4.6 插件市场上维护的示例插件：`official.session-title`
 
-`official.session-title` 0.2.1 在收到用户消息的 `message.completed` 后，如果会话 `titleSource` 为 `default`，通过 `ctx.models.complete` 在临时 Harness 会话中总结第一条消息并生成标题，再调用核心的 `conversations.rename`。默认跟随会话所用 Harness 及其当前模型（新会话即工作区默认 Harness 的默认模型）；插件设置页可以同时选择生成标题所用的 Harness（来自已有会话的 Harness）与模型，或填写自定义模型 ID。模型调用失败或设置失配时退回本地规则（取消息第一行、压缩空白、截断到 40 个字符），失败只记日志，不影响会话；不会覆盖用户手动设置的标题。插件指定的模型若不在所选 Harness 暴露的选项内，核心会保留该 Harness 的默认模型生成标题并通过 `warning` 说明，不会把不兼容的模型 ID 发给 Harness。
+`official.session-title` 0.2.2 在收到用户消息的 `message.completed` 后，如果会话 `titleSource` 为 `default`，通过 `ctx.models.complete` 在临时 Harness 会话中总结第一条消息并生成标题，再调用核心的 `conversations.rename`。0.2.2 起同时根据首条消息生成最多 3 个会话标签，优先复用已有标签，通过 `ctx.tags` 与 `conversations.setTags` 写入；旧版核心缺少标签接口时保留仅生成标题的行为。默认跟随会话所用 Harness 及其当前模型（新会话即工作区默认 Harness 的默认模型）；插件设置页可以同时选择生成标题所用的 Harness（来自已有会话的 Harness）与模型，或填写自定义模型 ID。模型调用失败或设置失配时退回本地规则（取消息第一行、压缩空白、截断到 40 个字符），失败只记日志，不影响会话；不会覆盖用户手动设置的标题。插件指定的模型若不在所选 Harness 暴露的选项内，核心会保留该 Harness 的默认模型生成标题并通过 `warning` 说明，不会把不兼容的模型 ID 发给 Harness。
 
 这回答了之前关于“自动命名是否需要调用模型”的问题：插件现在使用模型总结标题，但模型能力由核心提供（见 §4.16），插件自己仍不持有 API Key，也不直接访问供应商。
 
@@ -735,7 +735,7 @@ export default function activate(ctx) {
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
 - **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
-- `official.smartrouter` 0.10.4 与 `official.session-title` 0.2.1 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页 Harness/模型选择）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。`official.harness-dsh` 0.5.0 要求 `>=0.1.0-beta.8`；其余 15 个官方 Harness 插件要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
+- `official.smartrouter` 0.10.5 与 `official.session-title` 0.2.2 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页 Harness/模型选择，自动标签在旧核心上退回仅标题）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）。`official.harness-dsh` 0.5.0 要求 `>=0.1.0-beta.8`；其余 15 个官方 Harness 插件要求 `>=0.1.0-beta.2`。旧版核心会忽略 `setup` 安装与设置元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 
