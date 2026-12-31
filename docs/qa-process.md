@@ -1,0 +1,123 @@
+# 发布前用户视角验收流程（沙箱 + 并行子智能体）
+
+本文记录 Beta12 起采用的发布前验收策略。目标是在推送版本与更新社区插件市场之前，从真实用户路径发现体验问题，并用可复现的命令行/脚本操作而不是“截图后再猜测点击坐标”完成验收。后续会逐步把这套流程固化为 CI 流水线。
+
+## 核心原则
+
+1. **先构建，再验收**：每次发布前先用当前提交构建安装包（Linux 沙箱使用 `release/linux-unpacked/acp-remote` 或 AppImage），确认被测对象与将发布的代码完全一致。
+2. **沙箱隔离**：每个验收会话拥有独立的临时 `HOME`、XDG 目录、Electron 用户目录、本地市场服务和随机调试端口，不读写用户的真实配置与真实 Profile。
+3. **命令优先、脚本可复用**：AI 和开发者通过 `scripts/sandbox-ctl.mjs` 的命令行接口或脚本驱动应用，直接读取 DOM、应用状态、剪贴板与原生事件，不依赖人工截图定位。
+4. **原生能力可控**：测试沙箱中的打开文件/目录选择器、确认对话框与错误弹窗进入待处理队列，由命令或脚本给出响应；`openExternal`、`showItemInFolder` 等原生外壳操作也会被记录而不是真的弹出外部应用。
+5. **并行体验验收**：推送前按用户旅程拆分多个验收方向，启动并行子智能体分别验收，每个智能体使用独立的会话名称。
+6. **问题必须进入 GitHub Issues**：所有缺陷、体验问题和改进建议由发现问题的一方创建 GitHub Issue，写明复现步骤、预期/实际、证据与改进意见。Issue 标题使用 `[Beta12][agent:<代号>]`，正文标注 `Reporter: agent:<代号>`；无法用子智能体代号单独创建 GitHub 账号时，使用认证账号创建并在标题/正文保留智能体代号。
+7. **多对多修复委派**：负责人验收 Issue 后，不按“一个 Issue 一个智能体”机械拆分，而是按模块、根因和依赖关系把一组 Issue 委派给新的修复子智能体；合并后必须重新验收并关闭。
+8. **审批无误后才发布**：全部验收通过且没有阻塞性问题后，才推送代码和标签、等待 Release、同步下载站并更新社区插件市场。
+
+## 沙箱与命令行工具
+
+### 启动与停止
+
+```sh
+cd /home/hifive/Projects/acp-remote-workspace/acp-remote-integration-beta10/acp-remote
+
+# 在用户命名空间受限的 NixOS / 沙箱终端中使用解包后的 Electron：
+node scripts/sandbox-ctl.mjs start \
+  --session qa-<agent> \
+  --artifact release/linux-unpacked/acp-remote \
+  --locale zh-CN
+
+node scripts/sandbox-ctl.mjs --session qa-<agent> status
+node scripts/sandbox-ctl.mjs --session qa-<agent> stop
+```
+
+如果环境允许直接运行 AppImage，可以省略 `--artifact`（默认使用 `release/acp-remote-0.1.0-beta.12-linux-x86_64.AppImage`）；也可以显式指定 `--artifact`。`--keep` 保留沙箱现场，`--locale en` 用于英文界面验收。`test-sandbox.mjs` 会为每个会话分配随机 CDP 端口和自动化端口，并把本地扩展市场挂到 `ACP_REMOTE_PLUGIN_MARKET_URL`。
+
+每个验收智能体必须使用自己的 `--session` 名称（例如 `qa-chat`、`qa-plugins`），避免状态文件、端口和窗口互相覆盖。
+
+### 命令接口
+
+```sh
+Q="node scripts/sandbox-ctl.mjs --session qa-<agent>"
+
+$Q text                       # 读取当前页面文本
+$Q state                      # 读取控制器渲染快照
+$Q eval '...'                 # 在页面上执行 JavaScript
+$Q click '<css selector>'     # 真实鼠标点击（CDP）
+$Q click-text '新对话'         # 按可见文本点击
+$Q fill '<selector>' '内容'   # 填入输入框并触发 input/change
+$Q type '文本'                # 向当前焦点输入文本
+$Q key 'Control+K'            # 发送真实按键
+$Q wait 300
+$Q wait-for '<selector>'
+$Q wait-for-text '会话'
+$Q dialogs                    # 查看待处理的原生对话框/错误弹窗
+$Q respond <id> --path /tmp/workspace   # 回应目录/文件选择器
+$Q respond <id> --button 1              # 回应确认对话框（0=取消，1=信任/确认）
+$Q respond <id> --cancel
+$Q clipboard-write '文本'
+$Q clipboard-read
+$Q window setSize 390 844
+$Q window focus
+$Q shell -- node /path/to/script.mjs
+$Q screenshot /tmp/shot.png   # 仅作为视觉兜底；无合成器表面时可能超时
+$Q logs 80
+```
+
+`shell` 命令运行在沙箱的隔离环境中，并把 `HOME`、XDG 目录、`ACP_REMOTE_QA_SESSION`、`ACP_REMOTE_AUTOMATION_URL`、`ACP_REMOTE_CDP_PORT`、`ACP_REMOTE_SANDBOX_ROOT` 传入子进程。脚本也可以通过 `scripts/sandbox-ctl.mjs` 导出的 `startSession` / `connectSession` / `stopSession` 直接复用同一套客户端 API。
+
+### 原生弹窗与外部动作
+
+沙箱内设置 `ACP_REMOTE_AUTOMATION_PORT` 时，`electron/lib/automation.mjs` 会在 `127.0.0.1` 上启动仅测试环境可用的自动化桥：
+
+- `dialog.showOpenDialog` / `showSaveDialog` / `showMessageBox` 不再阻塞在真实系统窗口，而是进入待处理队列；`dialogs` 查看内容，`respond` 返回 `filePaths`、按钮序号或取消结果。
+- `dialog.showErrorBox` 被记录为 `kind: "error"` 的待处理弹窗，可通过 `respond --cancel` 或 `respond <id>` 关闭记录。
+- `shell.openExternal` / `shell.showItemInFolder` 被记录为事件，可用 `events` 查看，避免验收时真的打开浏览器或文件管理器。
+- 剪贴板读写由 `clipboard-read` / `clipboard-write` 直接驱动，不依赖 xdotool/xclip。
+
+如果某个系统弹窗来自应用之外的桌面环境，先确认它是否由我们的原生调用触发；由应用触发的弹窗应通过上述队列处理并记录到 Issue 中（包括弹窗文案、按钮和可点击性），而不是依赖截图点击。
+
+## 用户视角测试矩阵
+
+每个验收方向至少覆盖正常路径、空态、错误态、取消/返回路径和窄窗口布局：
+
+1. **首次启动与本机 Host**：全新 HOME 启动、语言/主题初始状态、Host 自动连接、空态引导、跳过/完成引导、刷新检测。
+2. **入门引导与 Harness 设置**：引导步骤、官方 Harness 插件安装、CLI/ACP 适配器检测与安装、运行时优先级（自动/系统 PATH/托管环境）、凭据与登录提示、错误恢复。
+3. **对话核心**：新建对话与工作区选择器、模型与选项刷新、首条消息、流式回复、取消/继续、上下文压缩、Tool 卡片、todo 列表、回合操作（复制/Fork/用量/耗时）、轮次选择器搜索、Markdown/LaTeX 渲染、图片与附件上传及预览、通知。
+4. **侧栏与会话管理**：新建/重命名/置顶/归档/删除、标签创建/编辑/筛选、归档视图、插件会话标记、搜索、窄屏折叠与移动布局。
+5. **设置与个性化**：语言切换（中/英）、主题浅色/深色、字体、缩放快捷键、快捷键自定义与冲突、会话视图设置、网络代理、关于与更新状态。
+6. **插件与连接**：插件市场列表/搜索/分类、安装/启用/停用/卸载确认弹窗、批量更新、SmartRouter/Quota Commons/自动标题/定时任务/桌宠、插件设置页与凭据表单、插件日志与错误提示。
+7. **原生交互与弹性**：目录/文件选择器、插件确认弹窗、删除确认、复制到剪贴板、外链拦截记录、窗口缩放/最小尺寸、重启后状态保持、SIGINT 后沙箱清理。
+8. **协同与移动端（按改动范围）**：配对弹窗、共享工作区与会话镜像、Android/移动布局与网关场景；可用双沙箱和回环地址验证，必要时配合 `scripts/android-smoke.mjs`。
+
+## 问题上报模板
+
+子智能体发现可复现问题时，使用 `gh issue create --repo Hifive55555/acp-remote` 创建 Issue：
+
+- 标题：`[Beta12][agent:<代号>] <简短问题描述>`
+- 标签：`bug`（缺陷）/ `enhancement`（体验改进）/ `accessibility`（无障碍）
+- 正文：
+  - `Reporter: agent:<代号>`
+  - `Area:` 用户旅程或模块
+  - `Severity:` blocker / major / minor / polish
+  - `Steps:` 可复现的命令或操作步骤
+  - `Actual:` 实际结果（附文本/状态/日志路径）
+  - `Expected:` 预期结果
+  - `Evidence:` 关键命令输出、日志行、截图路径（如有）
+  - `Suggested fix:` 改进意见
+
+同一次验收会话中无法稳定复现但值得记录的问题标为 `question`/`enhancement`，并在正文注明复现条件。不要直接修改仓库源码或提交修复；只负责发现、复现和上报。
+
+## 多对多修复与复验
+
+1. 负责人先合并去重并确认每个 Issue 的根因。
+2. 按模块与根因把多个 Issue 组成修复包，指派新的修复子智能体；一个智能体可以修多个 Issue，一个跨模块 Issue 也可以拆给多个智能体协作。
+3. 修复提交后重新构建沙箱产物；原验收智能体或新的复验智能体使用同一份复现步骤回归，并在 Issue 中留下复验结果。
+4. 阻塞性 Issue 必须全部关闭；轻微体验建议可带Issue 跟踪进入后续版本，并在发布说明中注明。
+5. 所有验收审批通过后，执行最终推送/Release/下载站同步/社区市场更新。
+
+## 后续固化为 CI 的路线
+
+- **阶段 1（当前）**：人工/子智能体按本文流程使用沙箱 CLI 与脚本验收，Issue 作为质量门禁记录。
+- **阶段 2**：把稳定的用户旅程脚本化，放入 `scripts/qa-*.mjs` 或 `tests/`，由 CI 在打包后对 `release/linux-unpacked` 运行无头沙箱验收；产物日志与失败截图归档。
+- **阶段 3**：把原生弹窗协议、应用状态断言的稳定子集接入 GitHub Actions，按模块并行拆分 job；Windows/macOS 复用同一自动化桥。
+- **阶段 4**：将 Issue 状态、发布门禁和社区插件市场部署纳入自动化发布流水线，形成“构建 → 并行体验验收 → 修复复验 → 发布 → 市场同步”的完整 CI/CD 流程。

@@ -26,6 +26,7 @@
     "build": "vite build",
     "pack": "pnpm build && electron-builder",
     "sandbox": "node scripts/test-sandbox.mjs",
+    "qa": "node scripts/sandbox-ctl.mjs",
     "check:package": "node scripts/check-asar-imports.mjs",
     "generate:notices": "node scripts/generate-third-party-notices.mjs",
     "typecheck": "tsc --noEmit",

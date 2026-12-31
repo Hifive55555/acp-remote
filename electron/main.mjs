@@ -1,5 +1,5 @@
 import {gateway,disconnectGateway} from "../gateway/native.mjs";
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell } from "electron";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, statSync } from "node:fs";
@@ -9,6 +9,7 @@ import { classifyError } from "./lib/error-info.mjs";
 import { DraftStore } from "./lib/drafts.mjs";
 import { zoomActionForInput, zoomLevelForAction } from "./lib/zoom-shortcuts.mjs";
 import { listSystemFonts } from "./lib/system-fonts.mjs";
+import { createAutomation } from "./lib/automation.mjs";
 import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
@@ -69,6 +70,9 @@ let updateManager = null;
 let draftStore = null;
 /** Interface locale resolved from the system language list at startup. */
 let appLocale = "en";
+let dialogBridge = dialog;
+let shellBridge = shell;
+let automation = null;
 
 /** System display languages in preference order (Electron, best effort). */
 function systemLanguages() {
@@ -191,7 +195,7 @@ function createWindow() {
     }
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isHttpUrl(url)) void shell.openExternal(url);
+    if (isHttpUrl(url)) void shellBridge.openExternal(url);
     return { action: "deny" };
   });
   if (DEV_SERVER_URL) {
@@ -209,7 +213,7 @@ async function confirmMarketPlugin({ id, version, publisher, origin, installedVe
   const publisherId = /^[a-z0-9][a-z0-9_-]{0,119}$/i.test(publisher || "")
     ? publisher
     : t("Unknown publisher");
-  const result = await dialog.showMessageBox(mainWindow, {
+  const result = await dialogBridge.showMessageBox(mainWindow, {
     type: "warning",
     message: installedVersion
       ? t("Update {id} from {current} to {version}?", { id, current: installedVersion, version })
@@ -230,7 +234,7 @@ async function confirmMarketPlugin({ id, version, publisher, origin, installedVe
 async function confirmLocalPlugin({ id, version, path, kind, watch }) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   const folder = kind === "folder";
-  const result = await dialog.showMessageBox(mainWindow, {
+  const result = await dialogBridge.showMessageBox(mainWindow, {
     type: "warning",
     message: folder
       ? t("Run {id} {version} from a local folder?", { id, version })
@@ -252,7 +256,7 @@ async function confirmLocalPlugin({ id, version, path, kind, watch }) {
 
 async function confirmRemovePlugin({ id, version, dir }) {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
-  const result = await dialog.showMessageBox(mainWindow, {
+  const result = await dialogBridge.showMessageBox(mainWindow, {
     type: "warning",
     message: t("Remove {id} {version}?", { id, version }),
     detail: [
@@ -361,7 +365,7 @@ function registerIpc() {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);
     const result = await controller.resolveWorkspaceFileForReveal(conversationId, path);
     if (!result.ok || !result.path) return result;
-    shell.showItemInFolder(result.path);
+    shellBridge.showItemInFolder(result.path);
     return { ok: true };
   });
   handle("message:readAttachment", (payload) => {
@@ -445,7 +449,7 @@ function registerIpc() {
   handle("plugin:importLocal", async (kind) => {
     if (kind !== "folder" && kind !== "archive") throw new Error(t("Invalid argument: {label}", { label: "kind" }));
     const folder = kind === "folder";
-    const selection = await dialog.showOpenDialog(mainWindow, folder
+    const selection = await dialogBridge.showOpenDialog(mainWindow, folder
       ? { title: t("Choose a plugin folder"), properties: ["openDirectory"] }
       : {
           title: t("Choose a plugin package"),
@@ -569,7 +573,7 @@ function registerIpc() {
   );
   handle("app:pickDirectory", async () => {
     if (!mainWindow) return null;
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const result = await dialogBridge.showOpenDialog(mainWindow, {
       title: t("Choose a local workspace"),
       properties: ["openDirectory", "createDirectory"],
     });
@@ -577,7 +581,7 @@ function registerIpc() {
   });
   handle("app:pickFile", async () => {
     if (!mainWindow) return null;
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const result = await dialogBridge.showOpenDialog(mainWindow, {
       title: t("Choose a local file"),
       properties: ["openFile"],
     });
@@ -585,7 +589,7 @@ function registerIpc() {
   });
   handle("app:openExternal", async (url) => {
     const target = validateOpenExternalUrl(url);
-    await shell.openExternal(target);
+    await shellBridge.openExternal(target);
     return { ok: true };
   });
 }
@@ -600,7 +604,7 @@ async function createUpdaterManager() {
   const autoUpdater = await loadAutoUpdater();
   updateManager = createUpdateManager({
     autoUpdater,
-    dialog,
+    dialog: dialogBridge,
     getWindow: () => mainWindow,
     app,
     isPackaged: app.isPackaged,
@@ -658,7 +662,7 @@ async function previewFromArgs(argv) {
     if (!result.ok) throw new Error(result.error);
     mainWindow?.webContents.send("plugin:preview", result.pluginId);
   } catch (error) {
-    dialog.showErrorBox(t("Choose a plugin folder"), error.message);
+    dialogBridge.showErrorBox(t("Choose a plugin folder"), error.message);
   } finally {
     promptingPreview = false;
   }
@@ -687,6 +691,30 @@ if (!hasSingleInstanceLock) {
     setLocale(appLocale);
     // Local hosts and the plugin extension host inherit the resolved locale.
     process.env.ACP_REMOTE_LOCALE = appLocale;
+    const automationPort = Number.parseInt(process.env.ACP_REMOTE_AUTOMATION_PORT || "", 10);
+    if (Number.isInteger(automationPort) && automationPort > 0) {
+      try {
+        automation = await createAutomation({
+          port: automationPort,
+          dialog,
+          shell,
+          clipboard,
+          getWindow: () => mainWindow,
+          getController: () => controller,
+          getAppInfo: () => ({
+            version: app.getVersion(),
+            packaged: app.isPackaged,
+            platform: process.platform,
+            locale: appLocale,
+          }),
+          quit: () => app.quit(),
+        });
+        dialogBridge = automation.dialog;
+        shellBridge = automation.shell;
+      } catch (error) {
+        console.error(`[automation] failed to start: ${error?.message || error}`);
+      }
+    }
     mkdirSync(stateDir(), { recursive: true });
     installContentSecurityPolicy();
     let pluginSecretCodec = null;
@@ -754,6 +782,7 @@ if (!hasSingleInstanceLock) {
 
   app.on("before-quit", () => {
     disconnectGateway();
+    if (automation) void automation.close();
     try {
       controller?.dispose();
     } catch {

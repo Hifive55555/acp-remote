@@ -8,6 +8,7 @@
 - [Windows 使用与排错](windows.md)
 - [本机与远程连接、服务器要求、助手启动命令](remote.md)
 - [本地 Beta12 沙箱测试](test-sandbox.md)
+- [发布前用户视角验收流程（沙箱 + 并行子智能体）](qa-process.md)
 
 ## 使用助手
 

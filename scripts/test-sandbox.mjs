@@ -5,6 +5,7 @@
 // Closing the app tears down the HTTP server and removes the temporary tree.
 
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
@@ -18,18 +19,28 @@ const defaultArtifact = join(repoRoot, "release", "acp-remote-0.1.0-beta.12-linu
 const defaultMarket = resolve(repoRoot, "..", "acp-remote-extensions", "public");
 
 function parseArgs(argv) {
-  const options = { artifact: defaultArtifact, market: defaultMarket, keep: false };
+  const options = {
+    artifact: defaultArtifact,
+    market: defaultMarket,
+    keep: false,
+    cdpPort: null,
+    automationPort: null,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
     if (value === "--keep") options.keep = true;
     else if (value === "--artifact") options.artifact = resolve(argv[++index] || "");
     else if (value === "--market") options.market = resolve(argv[++index] || "");
+    else if (value === "--cdp-port") options.cdpPort = parsePort(argv[++index], "cdp-port");
+    else if (value === "--automation-port") options.automationPort = parsePort(argv[++index], "automation-port");
     else if (value === "--help" || value === "-h") {
       console.log(`Usage: pnpm sandbox [options]
 
 Options
   --artifact PATH  Electron AppImage to launch
   --market PATH    local market public directory
+  --cdp-port PORT  fixed Chrome DevTools Protocol port (default: random)
+  --automation-port PORT  fixed automation bridge port (default: random)
   --keep           keep the temporary sandbox after the app exits
 `);
       process.exit(0);
@@ -38,6 +49,25 @@ Options
     }
   }
   return options;
+}
+
+function parsePort(value, label) {
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid --${label} port: ${value}`);
+  }
+  return port;
+}
+
+function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createNetServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => resolvePort(port));
+    });
+  });
 }
 
 async function assertFile(path, label) {
@@ -103,7 +133,15 @@ function startMarketServer(marketDir) {
 }
 
 const options = parseArgs(process.argv.slice(2));
-await assertFile(options.artifact, "AppImage");
+let artifactInfo = await stat(options.artifact).catch(() => null);
+if (artifactInfo?.isDirectory()) {
+  options.artifact = join(options.artifact, "acp-remote");
+  artifactInfo = await stat(options.artifact).catch(() => null);
+}
+if (!artifactInfo?.isFile()) throw new Error(`AppImage or Electron executable does not exist: ${options.artifact}`);
+if (process.platform !== "win32" && (artifactInfo.mode & 0o111) === 0) {
+  throw new Error(`Electron executable is not runnable: ${options.artifact}`);
+}
 const market = await assertMarket(options.market);
 const sandboxRoot = await mkdtemp(join(tmpdir(), "acp-remote-beta12-sandbox-"));
 const home = join(sandboxRoot, "home");
@@ -112,6 +150,9 @@ const config = join(home, ".config");
 const data = join(home, ".local", "share");
 const cache = join(home, ".cache");
 const { server, url: marketUrl } = await startMarketServer(options.market);
+const cdpPort = options.cdpPort || await freePort();
+let automationPort = options.automationPort || await freePort();
+while (!options.automationPort && automationPort === cdpPort) automationPort = await freePort();
 
 const environment = {
   ...process.env,
@@ -123,6 +164,7 @@ const environment = {
   ACP_REMOTE_LOCALE: process.env.ACP_REMOTE_LOCALE || "zh-CN",
   ACP_REMOTE_PLUGIN_MARKET_URL: marketUrl,
   ACP_REMOTE_ALLOW_MULTIPLE_INSTANCES: "1",
+  ACP_REMOTE_AUTOMATION_PORT: String(automationPort),
 };
 delete environment.ELECTRON_RUN_AS_NODE;
 
@@ -132,13 +174,38 @@ console.log(`Local market   ${market.indexPath}`);
 console.log(`Market URL     ${marketUrl}`);
 console.log(`Market plugins ${market.count} (updated ${market.updatedAt})`);
 console.log(`Sandbox state  ${sandboxRoot}`);
+console.log(`CDP URL        http://127.0.0.1:${cdpPort}`);
+console.log(`Automation URL http://127.0.0.1:${automationPort}`);
 console.log(options.keep ? "Cleanup       disabled (--keep)" : "Cleanup       automatic on exit");
 
-const child = spawn(options.artifact, ["--user-data-dir", userData, "--remote-debugging-port=9229"], {
+const electronArgs = [`--user-data-dir=${userData}`, `--remote-debugging-port=${cdpPort}`];
+if (process.platform === "linux" && (!options.artifact.endsWith(".AppImage") || process.env.ACP_REMOTE_SANDBOX_NO_SANDBOX === "1")) {
+  electronArgs.unshift("--no-sandbox");
+}
+const child = spawn(options.artifact, electronArgs, {
   cwd: repoRoot,
   env: environment,
   stdio: "inherit",
 });
+console.log(`SANDBOX_READY ${JSON.stringify({
+  sandboxRoot,
+  home,
+  userData,
+  config,
+  data,
+  cache,
+  marketUrl,
+  marketIndex: market.indexPath,
+  marketCount: market.count,
+  cdpPort,
+  cdpUrl: `http://127.0.0.1:${cdpPort}`,
+  automationPort,
+  automationUrl: `http://127.0.0.1:${automationPort}`,
+  appPid: child.pid,
+  artifact: options.artifact,
+  market: options.market,
+  locale: environment.ACP_REMOTE_LOCALE,
+})}`);
 let shuttingDown = false;
 
 async function cleanup(exitCode = 0) {

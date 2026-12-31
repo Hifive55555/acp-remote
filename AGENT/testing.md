@@ -41,6 +41,15 @@ node scripts/peer-demo.mjs
 node --test tests/harness-market.test.mjs
 ```
 
+## 发布前用户视角验收
+
+推送 Beta12 及之后版本前，先用当前提交构建打包产物，再在隔离沙箱中从用户视角验收，而不是只依赖无界面单元测试。完整的验收矩阵、Issue 上报规范、多智能体多对多修复委派与 CI 固化路线见 [docs/qa-process.md](../docs/qa-process.md)。
+
+- 沙箱入口：`node scripts/sandbox-ctl.mjs start --session <name> --artifact release/linux-unpacked/acp-remote --locale zh-CN`（无法直接运行 AppImage 的 NixOS/受限环境使用解包可执行文件；普通桌面可直接运行 `pnpm sandbox`）。
+- 命令接口：`text`、`state`、`eval`、`click`、`click-text`、`fill`、`type`、`key`、`dialogs`、`respond`、`clipboard-read/write`、`window`、`shell` 等；原生选择器/确认弹窗通过待处理队列由命令应答，不需要截图点击。
+- 并行验收：按用户旅程拆分子智能体，每个智能体使用独立会话名称；发现的问题必须用 `gh issue create` 创建 GitHub Issue，标题带 `[Beta12][agent:<代号>]` 并附复现步骤、预期/实际、证据与改进建议。
+- 修复与发布门禁：负责人按模块/根因把一组 Issue 委派给新的修复子智能体（多对多），修复后重新构建并复验；全部审批无误后才推送标签、发布 Release、同步下载站并更新社区插件市场。
+
 ## 发布版本
 
 - 只构建内测包时，在 GitHub Actions 中手动运行 Release，选择目标分支并留空 `tag`。工作流按触发时的提交构建 Windows、Linux 和 Android 安装包，保存在 Actions 的 Artifacts 中，不创建 GitHub Release，也不更新下载通道。公开仓库的构建产物不保密。填写已有标签会重新发布该版本。
@@ -53,7 +62,7 @@ node --test tests/harness-market.test.mjs
   git push origin v0.1.0-beta.7
   ```
 
-  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb、在 Linux 上构建 Android APK（使用 `ANDROID_TEST_KEYSTORE_BASE64` secret 恢复同一测试签名密钥），并自动创建 GitHub Release，上传桌面安装包、`ACP-Remote-Android.apk`、自动更新所需的 `latest.yml` / `latest-linux.yml`、带 GPG 签名的 `SHA256SUMS.txt`、AppImage `.asc` 签名、APT 仓库 tarball 和发布公钥。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）；正式版会同时生成 `stable` 和 `beta` 两个 APT 仓库，预发布版只生成 `beta`。
+  推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json` 版本一致、运行测试、在 Windows 和 Linux 上分别构建 NSIS 安装包 / AppImage / deb、在 Linux 上构建 Android APK（使用 `ANDROID_TEST_KEYSTORE_BASE64` secret 恢复同一测试签名密钥），并自动创建 GitHub Release，上传桌面安装包、`acp-remote-<version>-android.apk`（及其 `.blockmap.json`）、自动更新所需的 `latest.yml` / `latest-linux.yml`、带 GPG 签名的 `SHA256SUMS.txt`、AppImage `.asc` 签名、APT 仓库 tarball 和发布公钥。版本号带 `-`（如 `-beta.1`）的 tag 会自动标记为预发布（prerelease）；正式版会同时生成 `stable` 和 `beta` 两个 APT 仓库，预发布版只生成 `beta`。
 - **版本管理**：应用版本号以 `package.json` 的 `version` 为准，构建时写入安装包和 `app-update.yml`，发布 tag 必须与之一致（`v` 前缀）。目前没有自动递增版本号或自动生成变更日志的工具，发布前手动修改 `version`、提交、打 tag 并推送。版本号中是否带 `-` 决定应用使用 `beta` 还是 `stable` 更新通道。
 - **应用内更新**：设置 → **关于与更新** 可查看当前版本、手动检查更新、下载并查看下载进度、立即重启安装。应用启动约 4 秒后也会自动检查更新服务器；发现新版本时仍会弹窗询问是否下载，下载完成后询问是否重启（选“稍后”会在下次退出应用时自动安装）。更新清单和安装包来自 `https://api.hi55555.cn/dl/acp-remote/<通道>/`，构建时 `publish` 配置为 generic provider；服务器上的 `acp-remote-downloads.timer` 每 5 分钟把 GitHub Release 的新产物同步到该目录。Windows 安装包和 Linux AppImage 支持自动更新；`.deb` 由系统包管理器升级，设置页会显示无法应用内更新的原因。设置环境变量 `ACP_REMOTE_DISABLE_UPDATER=1` 可关闭更新检查。
 - **发布签名**：GPG 签名密钥只存在于 GitHub Actions Secret（`GPG_PRIVATE_KEY`、`GPG_PASSPHRASE`）和仓库外的离线备份中，公钥与验证方式见 [signing/README.md](../signing/README.md)。签名密钥丢失或过期时按该文件的轮换步骤处理。
@@ -62,5 +71,5 @@ node --test tests/harness-market.test.mjs
 ### Windows 和 Android 增量更新
 
 - Windows 使用 electron-updater 的 NSIS 增量下载。客户端从当前用户的安装器缓存复制未变化的数据，并通过 HTTP Range 下载变化的部分。发布需保留安装器及其 `.exe.blockmap`。下载站还需让通道路径访问已镜像的旧块表。缺少本地安装器、块表不匹配或增量校验失败时，客户端自动下载全量安装器。
-- Android 发布流程从最终签名的 APK 生成 `ACP-Remote-Android.apk.blockmap.json`，并将它和 APK 一起纳入 `SHA256SUMS.txt`。客户端读取设备上已安装的 APK，复用匹配的数据块并下载其余字节，最后校验重建文件的 SHA-256。完成后仍由系统安装器验证签名并安装。缺少块表、减量不足或增量下载失败时，自动下载全量 APK。已安装旧版客户端需要先完成一次常规更新，之后才能使用这条路径。
+- Android 发布流程从最终签名的 APK 生成 `acp-remote-<version>-android.apk.blockmap.json`，并将它和版本化 APK 一起纳入 `SHA256SUMS.txt`。客户端读取设备上已安装的 APK，复用匹配的数据块并下载其余字节，最后校验重建文件的 SHA-256。完成后仍由系统安装器验证签名并安装。缺少块表、减量不足或增量下载失败时，自动下载全量 APK。客户端仍兼容读取旧版的 `ACP-Remote-Android.apk` 名称；旧版客户端需要先手动安装一次 Beta12（从旧的不带版本文件名迁移到版本化文件名），之后才能使用新命名和增量更新路径。
 - 上线验证可选两份应用改动较小的相邻发行包。Windows 在同一账户安装旧版后通过设置下载新版，确认下载站对旧块表返回 200，对安装器的 Range 请求返回 206。Android 从带有增量更新代码的版本发起更新，确认 APK 请求使用 Range 并完成应用内安装。再单独模拟块表缺失或 Range 请求失败，确认全量回退仍可安装。

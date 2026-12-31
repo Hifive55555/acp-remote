@@ -43,6 +43,8 @@
 | `scripts/build-apt-repo.sh` | 为单个 `.deb` 生成并签名 APT 仓库 tarball（release workflow 调用） |
 | `scripts/after-pack.mjs` | electron-builder `afterPack` 钩子：把扩展宿主与共享 i18n/locale/协议模块复制到 `resources/plugin-host/`（不走 extraResources，避免被从 `app.asar` 中排除） |
 | `scripts/check-asar-imports.mjs` | 打包产物校验（`pnpm check:package`）：检查 `app.asar` 内相对 import 无落空、外部资源齐全 |
+| `electron/lib/automation.mjs` | 沙箱测试专用本地自动化桥：页面评估/状态/截图、原生对话框队列与响应、剪贴板、窗口控制、外壳动作记录 |
+| `scripts/test-sandbox.mjs` / `scripts/sandbox-ctl.mjs` | 隔离沙箱启动器与命令行/脚本控制端：随机调试端口、本地市场、原生弹窗应答与用户视角验收命令 |
 | `scripts/peer-demo.mjs` | 局域网对等协同的一键手动演示（两台对称的模拟电脑：两个真实 Controller + 本地 Host + mock Harness + 回环 TCP/UDP，双向自动连接、同步、按方向断开/重连与取消配对） |
 | `deploy/acp-remote-downloads/` | 下载站同步服务：镜像 GitHub Releases、切换 stable/beta 链接、发布 APT 仓库与签名公钥 |
 | `signing/` | 发布公钥、指纹、下载物与 APT 仓库的签名验证说明 |
@@ -54,6 +56,7 @@
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |
 | `docs/plugins.md` | 插件系统设计、Harness 插件与适配器包、主题插件与 token、插件市场草案与统一供应商管理调研 |
+| `docs/qa-process.md` | 发布前用户视角验收流程：沙箱自动化、测试矩阵、并行子智能体、GitHub Issue 上报、多对多修复委派与 CI 路线 |
 | `docs/smartrouter.md` | SmartRouter 接入：`cf2.` Key、会话接入、协议映射、使用步骤与限制 |
 | `src/` | React 界面（参考 Codeg 风格） |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
