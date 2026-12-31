@@ -331,6 +331,12 @@ export type PeerInput = {
   peerId: string; key: string; conversationId: string; workspaceId?: string; messageId?: string;
   revision?: string; values?: Record<string, string>;
 };
+/** Plugin-provided sidebar marker: upstream/base icon plus a corner badge. */
+export type ConversationMarker = {
+  icon?: string;
+  badge?: string;
+};
+
 export type Conversation = {
   capabilityVersion?: number;
   peerActions?: PeerContribution[];
@@ -367,6 +373,8 @@ export type Conversation = {
   interrupted?: boolean;
   /** Whether the hidden/visible continuation instruction was already sent in this interruption chain. */
   continuationInstructionSent?: boolean;
+  /** Optional plugin-provided sidebar marker override (e.g. provider icon + badge). */
+  marker?: ConversationMarker | null;
   usage: Usage | null;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;

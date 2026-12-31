@@ -31,6 +31,7 @@ import type {
   AppSnapshot,
   Connection,
   Conversation,
+  ConversationMarker,
   PeerInfo,
   ServerProfile,
 } from "../lib/types";
@@ -307,6 +308,7 @@ type ConversationRowProps = {
   shared: boolean;
   harnessName: string;
   harnessKind: string;
+  marker?: ConversationMarker | null;
   harnessMarker: HarnessMarkerStyle;
   time: ReturnType<typeof sidebarConversationTime>;
   actions: SidebarActions;
@@ -324,6 +326,7 @@ const ConversationRow = memo(
     shared,
     harnessName,
     harnessKind,
+    marker,
     harnessMarker,
     time,
     actions,
@@ -337,7 +340,7 @@ const ConversationRow = memo(
           aria-current={active ? "true" : undefined}
           onClick={() => actions.select(id)}
         >
-          <HarnessMarker kind={harnessKind} name={harnessName} style={harnessMarker} />
+          <HarnessMarker kind={harnessKind} name={harnessName} style={harnessMarker} marker={marker} />
             <span className="chat-item-title">
               {status !== "idle" ? (
                 <span
@@ -445,6 +448,8 @@ const ConversationRow = memo(
     previous.shared === next.shared &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
+    previous.marker?.icon === next.marker?.icon &&
+    previous.marker?.badge === next.marker?.badge &&
     previous.harnessMarker === next.harnessMarker &&
     previous.time.relative === next.time.relative &&
     previous.time.dateTime === next.time.dateTime &&
@@ -1152,6 +1157,7 @@ export function Sidebar({
                             shared={shared}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
+                            marker={conv.marker}
                             harnessMarker={harnessMarker}
                             time={sidebarConversationTime(conv, now)}
                             actions={actions}

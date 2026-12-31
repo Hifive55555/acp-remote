@@ -490,6 +490,7 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
     { id: "m2", kind: "text", role: "assistant", content: "旧回答" },
   ]);
   gateway.makeSession(projectB, "codex", "sess-other-0001", "另一项目会话", []);
+  gateway.makeSession(projectB, "agy", "sess-agy-0001", "Antigravity 项目会话", []);
   // SmartRouter's Linux client keeps project -> local folder bindings locally
   // instead of on the gateway; the plugin must use them as ACP workspaces.
   const keyId = parseTicket(gateway.ticket, { allowInsecure: true }).id;
@@ -589,10 +590,17 @@ test("SmartRouter plugin needs only the Key, syncs sessions, opens them, and cre
   assert.equal(linked.titleSource, "plugin:official.smartrouter", "real gateway titles stay plugin-owned");
   assert.equal(linked.workspaceLocal, workspaceA, "workspace follows the project's bound local folder");
   assert.equal(linked.workspaceRemote, workspaceA);
+  assert.deepEqual(linked.marker, { icon: "claude", badge: "smartrouter" });
   const linkedOther = controller
     .getSnapshot()
     .conversations.find((conv) => conv.nativeSessionId === "sess-other-0001");
   assert.ok(linkedOther, "sessions from another SmartRouter project are synced too");
+  assert.deepEqual(linkedOther.marker, { icon: "codex", badge: "smartrouter" });
+  const linkedAgy = controller
+    .getSnapshot()
+    .conversations.find((conv) => conv.nativeSessionId === "sess-agy-0001");
+  assert.ok(linkedAgy, "Antigravity sessions are synced too");
+  assert.deepEqual(linkedAgy.marker, { icon: "antigravity", badge: "smartrouter" });
   assert.equal(linkedOther.workspaceLocal, workspaceB, "different projects on one connection keep their own workspaces");
   assert.ok(linked.messages.some((message) => message.role === "user" && message.text === "旧问题"));
   assert.ok(JSON.stringify(linked.messages).includes("旧回答"), "session history is imported");

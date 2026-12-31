@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { HistoryStore } from "./history-store.mjs";
 import { StateStore } from "./state-store.mjs";
+import { normalizeConversationMarker } from "./conversation-marker.mjs";
 export { readConversationLog, readConversationLogWithStats, serializeConversationLog } from "./history-store.mjs";
 import { arch, homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -1824,6 +1825,9 @@ export class Controller extends EventEmitter {
         }
       }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
+      const marker = normalizeConversationMarker(conv.marker);
+      if (marker) conv.marker = marker;
+      else delete conv.marker;
       // Older state files predate per-profile native session tracking. Seed the
       // current profile's record from the saved top-level session id; a session
       // that was already resumed knows its history up to the current log end.
@@ -4983,6 +4987,8 @@ export class Controller extends EventEmitter {
         conv.pluginConnectionId = source.pluginConnectionId;
       }
       if (source.pluginWorkspacePinned) conv.pluginWorkspacePinned = true;
+      const marker = normalizeConversationMarker(source.marker);
+      if (marker) conv.marker = marker;
       const rt = this.connectionFor(conv.profileId);
       const entry = this.runtime.get(conv.id);
       if (
@@ -5208,6 +5214,7 @@ export class Controller extends EventEmitter {
       nativeSessionId: conv.nativeSessionId || null,
       pluginId: conv.pluginId || null,
       pluginConnectionId: conv.pluginConnectionId || null,
+      marker: normalizeConversationMarker(conv.marker),
       workspaceLocal: conv.workspaceLocal || null,
       workspaceRemote: conv.workspaceRemote || null,
     };
@@ -5253,6 +5260,7 @@ export class Controller extends EventEmitter {
           pluginId: conv.pluginId || null,
           pluginConnectionId: conv.pluginConnectionId || null,
           pluginWorkspacePinned: Boolean(conv.pluginWorkspacePinned),
+          marker: normalizeConversationMarker(conv.marker),
           workspaceLocal: conv.workspaceLocal || null,
           workspaceRemote: conv.workspaceRemote || null,
           configOptions: Array.isArray(conv.configOptions) ? conv.configOptions : [],
@@ -5737,6 +5745,8 @@ export class Controller extends EventEmitter {
       const hasMessages = Array.isArray(item.messages);
       const messages = hasMessages ? normalizeImportedMessages(item.messages) : null;
       const configOptions = normalizePluginConfigOptions(item.configOptions);
+      const hasMarker = Object.prototype.hasOwnProperty.call(item, "marker");
+      const marker = hasMarker ? normalizeConversationMarker(item.marker) : null;
       const candidates = this.state.conversations.filter((conv) =>
         matchesNativeSession(conv, nativeSessionId),
       );
@@ -5785,6 +5795,7 @@ export class Controller extends EventEmitter {
           pluginId,
           pluginConnectionId: connectionId || undefined,
           pluginWorkspacePinned: false,
+          ...(marker ? { marker } : {}),
         };
         if (messages?.length) this.writeConversationLog(conv, messages);
         this.attachConversationHistory(conv, messages || []);
@@ -5827,6 +5838,17 @@ export class Controller extends EventEmitter {
       if (connectionId && existing.pluginConnectionId !== connectionId) {
         existing.pluginConnectionId = connectionId;
         updated = true;
+      }
+      if (hasMarker) {
+        if (marker) {
+          if (JSON.stringify(existing.marker || null) !== JSON.stringify(marker)) {
+            existing.marker = marker;
+            updated = true;
+          }
+        } else if (existing.marker !== undefined) {
+          delete existing.marker;
+          updated = true;
+        }
       }
       // Only the conversations this plugin created (or adopted while local)
       // follow the SmartRouter project-bound workspace. Remote-host
