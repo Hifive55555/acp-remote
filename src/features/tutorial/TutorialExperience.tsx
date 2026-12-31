@@ -53,14 +53,15 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
   // Settings and conversation dialogs load lazily. Re-resolve the anchor when
   // the sidebar switches between its full panel and compact rail.
   useLayoutEffect(() => {
-    let found = false;
     const locate = () => {
       const node = findTarget(selector);
-      if ((!node && found) || (node && document.querySelector(".modal") && !node.closest(".modal"))) {
-        closeTutorial();
+      // A guided action commonly replaces the current target. Keep the guide
+      // alive while React renders the next screen, then resolve the next
+      // selector instead of treating the transition as a dismissal.
+      if (!node) {
+        setTarget(undefined);
         return;
       }
-      found = Boolean(node);
       setTarget(node);
     };
     locate();

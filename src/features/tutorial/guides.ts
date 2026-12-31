@@ -48,13 +48,13 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           action: t("Open Plugins"),
         },
         {
-          selector: "[data-guide=install]",
-          title: t("Choose a Harness plugin"),
-          body: t("Browse the Harness category and install one tool. ACP Remote will prefer a command already on the Host and can fall back to its managed tools directory."),
+          selector: "[data-guide=market]",
+          title: t("Browse Harness plugins"),
+          body: t("Open the Harness category in the official plugin market, then choose the AI tool you want to install."),
           action: t("Browse the market"),
         },
         {
-          selector: "[data-guide=market]",
+          selector: "[data-guide=install]",
           title: t("Install the selected Harness"),
           body: t("Click Install on the Harness you chose. The plugin and its managed CLI or ACP adapter will be installed into this sandbox Host."),
           action: t("Install Harness"),
