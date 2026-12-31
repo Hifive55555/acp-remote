@@ -70,6 +70,8 @@ const messages: Record<string, string> = {
   "New content · Back to bottom": "有新内容 · 回到底部",
   "Turn navigation": "按轮次查看",
   "Jump to turn": "跳转到该轮次",
+  "Search turns": "搜索轮次",
+  "No matching turns": "没有匹配的轮次",
   "Attachment": "附件",
 
   // ConversationView — host switching and action errors

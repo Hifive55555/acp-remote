@@ -1707,6 +1707,61 @@ textarea {
     transform 190ms ease-in,
     opacity 160ms ease;
 }
+.turn-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 44px;
+  flex: none;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 32%, var(--card));
+}
+.turn-picker-search:focus-within {
+  box-shadow: inset 0 -1px 0 var(--ring);
+}
+.turn-picker-search > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.turn-picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  outline: none;
+}
+.turn-picker-search input::placeholder {
+  color: var(--muted-foreground);
+}
+.turn-picker-search-count {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+.turn-picker-search-clear {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.turn-picker-search-clear:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
 .turn-picker-viewport {
   position: relative;
   flex: 1;
@@ -1714,7 +1769,7 @@ textarea {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-block: calc(
-    (var(--turn-picker-height, 280px) - var(--turn-picker-item-height, 56px)) / 2
+    (var(--turn-picker-list-height, 234px) - var(--turn-picker-item-height, 56px)) / 2
   );
   scroll-snap-type: y mandatory;
   scrollbar-width: thin;
@@ -1762,6 +1817,16 @@ textarea {
   color: var(--muted-foreground);
   font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 500;
+}
+.turn-picker-empty {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  color: var(--muted-foreground);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  text-align: center;
 }
 .message-attachments {
   display: flex;

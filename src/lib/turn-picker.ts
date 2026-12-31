@@ -31,6 +31,18 @@ export function collectTurnPickerItems(messages: readonly Message[]): TurnPicker
   return items;
 }
 
+/** Filter user prompts by a case-insensitive text query, preserving their order. */
+export function filterTurnPickerItems(
+  items: readonly TurnPickerItem[],
+  query: string,
+): TurnPickerItem[] {
+  const normalized = query.trim().toLocaleLowerCase();
+  if (!normalized) return [...items];
+  return items.filter((item) =>
+    item.text.toLocaleLowerCase().includes(normalized),
+  );
+}
+
 /**
  * Brightness fades as a turn moves away from the focused turn, both above and
  * below it. Font metrics stay constant so changing focus never reflows rows.

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applyTurnPickerWheel,
   collectTurnPickerItems,
+  filterTurnPickerItems,
   nearestTurnIndex,
   normalizeTurnPickerWheelDelta,
   placeTurnPicker,
@@ -28,6 +29,36 @@ test("turn picker: collects user prompts in order and strips attachment lines", 
     { id: "u2", text: "带附件", attachments: 1 },
     { id: "u3", text: "", attachments: 1 },
   ]);
+});
+
+test("turn picker: search filters prompts case-insensitively and preserves order", () => {
+  const items = [
+    { id: "u1", text: "Fix the sidebar layout", attachments: 0 },
+    { id: "u2", text: "写测试并验证", attachments: 0 },
+    { id: "u3", text: "Update README", attachments: 1 },
+    { id: "u4", text: "", attachments: 1 },
+  ];
+  assert.deepEqual(
+    filterTurnPickerItems(items, "  SIDEBAR ").map((item) => item.id),
+    ["u1"],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "更新").map((item) => item.id),
+    [],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "测试").map((item) => item.id),
+    ["u2"],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "E").map((item) => item.id),
+    ["u1", "u3"],
+  );
+  assert.deepEqual(
+    filterTurnPickerItems(items, "").map((item) => item.id),
+    ["u1", "u2", "u3", "u4"],
+  );
+  assert.notEqual(filterTurnPickerItems(items, ""), items);
 });
 
 test("turn picker: focused text is brightest and brightness fades both ways", () => {
