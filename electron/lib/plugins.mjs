@@ -1608,6 +1608,11 @@ export class PluginManager {
               args: [...(harness.args || [])],
               versionArgs: [...(harness.versionArgs || [])],
               env: harness.env ? { ...harness.env } : undefined,
+              // Keep the environment-name to secret-store-key mapping on the
+              // core settings context. The setup page uses it to render the
+              // encrypted credential form when a Harness reports missing
+              // credentials.
+              secrets: harness.secrets ? { ...harness.secrets } : undefined,
               supportsOnlyA: Boolean(harness.supportsOnlyA),
               setup: harness.setup || null,
             }))

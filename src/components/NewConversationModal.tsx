@@ -89,7 +89,7 @@ export function NewConversationModal({
   onPrepare: (opts: CreateConversationOptions) => void;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
-  onOpenHarnessSettings?: (pluginId: string) => void;
+  onOpenHarnessSettings?: (pluginId?: string) => void;
 }) {
   const onlineConnections = connections.filter((item) => item.status === "online" && item.profileId);
   const pluginSources: ConversationSource[] = [];

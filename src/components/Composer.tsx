@@ -130,7 +130,7 @@ export const Composer = memo(function Composer({
   canContinue: boolean;
   onCancel: () => void;
   onSetOption: (configId: string, value: string) => void;
-  onOpenHarnessSettings?: (pluginId: string) => void;
+  onOpenHarnessSettings?: (pluginId?: string) => void;
   connected: boolean;
   blockedReason?: string | null;
   /** Draft conversations list workspace files through a provisional scope. */
@@ -430,12 +430,12 @@ export const Composer = memo(function Composer({
           {(fileIssue || error) && (
             <div className="composer-hint" role="alert">
               {fileIssue || error}
-              {!fileIssue && error && conversation.pluginId && onOpenHarnessSettings && isHarnessCredentialError(error) ? (
+              {!fileIssue && error && onOpenHarnessSettings && isHarnessCredentialError(error) ? (
                 <button
                   type="button"
                   className="btn sm"
                   style={{ marginLeft: 8 }}
-                  onClick={() => onOpenHarnessSettings(conversation.pluginId as string)}
+                  onClick={() => onOpenHarnessSettings(conversation.pluginId)}
                 >
                   {t("Configure Harness credentials")}
                 </button>

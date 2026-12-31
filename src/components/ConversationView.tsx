@@ -301,7 +301,7 @@ export function ConversationView({
   onRename?: () => void;
   onToast: (text: string, error?: boolean) => void;
   onSwitchHost: (profileId: string) => Promise<ActionResult>;
-  onOpenHarnessSettings?: (pluginId: string) => void;
+  onOpenHarnessSettings?: (pluginId?: string) => void;
   previewOpen: boolean;
   previewAvailable: boolean;
   onTogglePreview: () => void;
@@ -1059,8 +1059,8 @@ export function ConversationView({
               errorCode={conversation.errorCode}
               info={conversation.errorInfo}
               onConfigureCredentials={
-                needsHarnessCredentials && onOpenHarnessSettings && conversation.pluginId
-                  ? () => onOpenHarnessSettings(conversation.pluginId as string)
+                needsHarnessCredentials && onOpenHarnessSettings
+                  ? () => onOpenHarnessSettings(conversation.pluginId)
                   : undefined
               }
             />

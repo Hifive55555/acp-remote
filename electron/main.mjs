@@ -661,7 +661,12 @@ async function previewFromArgs(argv) {
   }
 }
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
+// The disposable test sandbox owns a separate user-data directory and must be
+// able to run beside the user's normal desktop instance. Production launches
+// keep the single-instance guard enabled.
+const hasSingleInstanceLock = process.env.ACP_REMOTE_ALLOW_MULTIPLE_INSTANCES === "1"
+  ? true
+  : app.requestSingleInstanceLock();
 
 if (!hasSingleInstanceLock) {
   app.quit();

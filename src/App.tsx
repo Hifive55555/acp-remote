@@ -984,6 +984,12 @@ function AppContent({
     (opts: CreateConversationOptions) => {
       const connection = snapshot.connections.find((item) => item.profileId === opts.profileId) ?? snapshot.connection;
       const harness = connection?.info?.harnesses.find((item) => item.id === opts.harnessId);
+      // Some Hosts refresh their Harness list before the plugin-scoped metadata
+      // is attached. Resolve the owning plugin from the client catalog as a
+      // fallback so credential errors can still open the right settings page.
+      const pluginId = harness?.pluginId || snapshot.plugins?.find((plugin) =>
+        plugin.harnesses?.some((item) => item.id === opts.harnessId || item.kind === harness?.kind),
+      )?.id;
       const local = Boolean(connection.local);
       const filesSide = !local && opts.filesSide === "B" ? "B" : "A";
       const workspacePath = filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
@@ -997,7 +1003,7 @@ function AppContent({
         workspacePath,
         workspaceName: baseName(workspacePath || "") || t("Untitled workspace"),
         hostName: connection?.info?.hostname || connection?.label || "",
-        pluginId: harness?.pluginId || undefined,
+        pluginId,
         harnessKind: harness?.kind || opts.harnessId,
         harnessName: harness?.name || opts.harnessId,
         configure: (selections, change) => api.configureNewConversation(opts, selections, change),
@@ -1673,7 +1679,7 @@ function AppContent({
               : !pendingConversation.profileId || snapshot.connections.some((item) => item.profileId === pendingConversation.profileId && item.status === "online")}
             sending={sendingDrafts.has(pendingConversation.key)}
             onSend={sendPendingPrompt}
-            onOpenHarnessSettings={(pluginId) => openSettings("plugins", pluginId)}
+            onOpenHarnessSettings={(pluginId) => openSettings("plugins", pluginId || null)}
           />
         ) : selected ? (
           selectedMessagesLoaded ? (
@@ -1695,7 +1701,7 @@ function AppContent({
               onRename={() => requestRename(selected.id)}
               onToast={showToast}
               onSwitchHost={(profileId) => switchConversationHost(selected.id, profileId)}
-              onOpenHarnessSettings={(pluginId) => openSettings("plugins", pluginId)}
+              onOpenHarnessSettings={(pluginId) => openSettings("plugins", pluginId || null)}
               hasOlderMessages={
                 effectiveSelectedId ? Boolean(messageCache.hasMore[effectiveSelectedId]) : false
               }
@@ -1842,7 +1848,7 @@ function AppContent({
             onCreated={selectConversation}
             onOpenHarnessSettings={(pluginId) => {
               setNewConvOpen(false);
-              openSettings("plugins", pluginId);
+              openSettings("plugins", pluginId || null);
             }}
           />
         </Suspense>

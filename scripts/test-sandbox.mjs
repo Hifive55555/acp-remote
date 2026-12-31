@@ -121,6 +121,7 @@ const environment = {
   XDG_CACHE_HOME: cache,
   ACP_REMOTE_LOCALE: process.env.ACP_REMOTE_LOCALE || "zh-CN",
   ACP_REMOTE_PLUGIN_MARKET_URL: marketUrl,
+  ACP_REMOTE_ALLOW_MULTIPLE_INSTANCES: "1",
 };
 delete environment.ELECTRON_RUN_AS_NODE;
 
@@ -132,7 +133,7 @@ console.log(`Market plugins ${market.count} (updated ${market.updatedAt})`);
 console.log(`Sandbox state  ${sandboxRoot}`);
 console.log(options.keep ? "Cleanup       disabled (--keep)" : "Cleanup       automatic on exit");
 
-const child = spawn(options.artifact, ["--user-data-dir", userData], {
+const child = spawn(options.artifact, ["--user-data-dir", userData, "--remote-debugging-port=9229"], {
   cwd: repoRoot,
   env: environment,
   stdio: "inherit",

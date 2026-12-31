@@ -25,7 +25,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
   connected: boolean;
   sending: boolean;
   onSend: (text: string, files?: PromptAttachment[], selections?: DraftOptionSelection[]) => Promise<boolean>;
-  onOpenHarnessSettings?: (pluginId: string) => void;
+  onOpenHarnessSettings?: (pluginId?: string) => void;
 }) {
   const [draft, setDraft] = useState(() => loadDraft(pending.key, "workspace"));
   const [options, setOptions] = useState<ConfigOption[]>([]);
@@ -144,12 +144,12 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
         {optionError && (
           <div className="composer-hint" role="alert">
             {optionError}
-            {pending.pluginId && onOpenHarnessSettings && isHarnessCredentialError(optionError) ? (
+            {onOpenHarnessSettings && isHarnessCredentialError(optionError) ? (
               <button
                 type="button"
                 className="btn sm"
                 style={{ marginLeft: 8 }}
-                onClick={() => onOpenHarnessSettings(pending.pluginId as string)}
+                onClick={() => onOpenHarnessSettings(pending.pluginId)}
               >
                 {t("Configure Harness credentials")}
               </button>
@@ -186,7 +186,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           onContinue={cannotContinue}
           onCancel={noAction}
           onSetOption={setOption}
-          onOpenHarnessSettings={pending.pluginId ? onOpenHarnessSettings : undefined}
+          onOpenHarnessSettings={onOpenHarnessSettings}
           listWorkspaceFiles={listWorkspaceFiles}
           commandsLoading={loading}
         />
