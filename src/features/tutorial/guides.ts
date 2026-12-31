@@ -96,9 +96,21 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           action: t("Open draft"),
         },
         {
+          selector: "[data-guide=model]",
+          title: t("Choose a model"),
+          body: t("Choose the model for this conversation. The selected route is saved in the active Profile and can be changed later."),
+          optional: true,
+        },
+        {
+          selector: "[data-guide=thinking]",
+          title: t("Choose thinking strength"),
+          body: t("Choose a thinking or reasoning strength when this Harness provides one. If the Harness has no such option, the guide will continue automatically."),
+          optional: true,
+        },
+        {
           selector: "[data-guide=options]",
-          title: t("Choose a model and thinking strength"),
-          body: t("Use the conversation controls to choose a model and, when the Harness provides it, a thinking or reasoning strength. These choices are saved with the active Profile."),
+          title: t("Confirm conversation options"),
+          body: t("The model and thinking choices are now attached to this conversation and its active Profile."),
         },
         {
           selector: "[data-guide=message]",

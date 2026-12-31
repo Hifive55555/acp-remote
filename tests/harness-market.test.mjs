@@ -279,6 +279,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
       environment: "managed",
       supportsOnlyA: true,
       onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
+      secrets: { DEEPSEEK_API_KEY: "deepseekApiKey" },
     },
   },
 ];
@@ -971,6 +972,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
   assert.ok(plugin, "official.harness-dsh is installed");
   assert.equal(plugin.status, "active", plugin.error || "");
   assert.deepEqual(plugin.harnesses, [pluginHarnessMetadata(DSH_PLUGIN.harness)]);
+  controller.pluginManager.setSecret("official.harness-dsh", "deepseekApiKey", "test-deepseek-key");
   const contribution = controller.pluginManager.harnessContributions();
   assert.deepEqual(contribution.errors, []);
   assert.equal(contribution.items.length, 1);
