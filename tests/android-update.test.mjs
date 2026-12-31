@@ -5,7 +5,16 @@ import { mkdtemp, open, readFile, rm, readdir, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { androidUpdates, newerVersion } from "../gateway/android-update.mjs";
-import { BLOCKMAP_NAME, parseAndroidBlockmap, planAndroidUpdate, scanAndroidApk } from "../gateway/android-blockmap.mjs";
+import {
+  LEGACY_APK_NAME,
+  androidArtifactNames,
+  parseAndroidBlockmap,
+  planAndroidUpdate,
+  scanAndroidApk,
+} from "../gateway/android-blockmap.mjs";
+
+const version = "0.1.0-beta.10";
+const { apk: apkName, blockmap: blockmapName } = androidArtifactNames(version);
 
 test("Android updates compare numeric prereleases and never offer downgrades", () => {
   assert.ok(newerVersion("0.1.0-beta.10", "0.1.0-beta.9"));
@@ -20,20 +29,20 @@ test("Android downloads require a matching APK checksum and clean up failed tran
   t.after(() => rm(dir, { recursive: true, force: true }));
   const hash = createHash("sha256").update("package").digest("hex");
   const files = {
-    "latest.yml": "version: 0.1.0-beta.10",
+    "latest.yml": `version: ${version}`,
     "SHA256SUMS.txt": "",
-    "ACP-Remote-Android.apk": "corrupted",
+    [apkName]: "corrupted",
   };
   const events = [];
   const handlers = androidUpdates(dir, "0.1.0-beta.9", state => events.push(state.status),
     async url => new Response(files[url.split("/").at(-1)]));
   assert.equal((await handlers["app:updateCheck"]()).ok, false);
-  files["SHA256SUMS.txt"] = hash + "  dist/ACP-Remote-Android.apk\n";
+  files["SHA256SUMS.txt"] = hash + `  dist/${apkName}\n`;
   assert.ok((await handlers["app:updateCheck"]()).ok);
   assert.equal((await handlers["app:updateDownload"]()).ok, false);
   assert.deepEqual(await readdir(dir), []);
   assert.equal(handlers["app:updateInstall"]().ok, false);
-  files["ACP-Remote-Android.apk"] = "package";
+  files[apkName] = "package";
   assert.ok((await handlers["app:updateDownload"]()).ok);
   assert.equal(await readFile(join(dir, "update.apk"), "utf8"), "package");
   assert.ok(handlers["app:updateInstall"]().ok);
@@ -41,7 +50,22 @@ test("Android downloads require a matching APK checksum and clean up failed tran
   assert.equal(events.at(-1), "downloaded");
 });
 
-const apkName = "ACP-Remote-Android.apk";
+test("Android updater accepts legacy unversioned APK names from older releases", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "apk-legacy-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hash = createHash("sha256").update("legacy-package").digest("hex");
+  const files = {
+    "latest.yml": "version: 0.1.0-beta.9",
+    "SHA256SUMS.txt": `${hash}  ${LEGACY_APK_NAME}\n`,
+    [LEGACY_APK_NAME]: "legacy-package",
+  };
+  const handlers = androidUpdates(dir, "0.1.0-beta.8", () => {},
+    async url => new Response(files[url.split("/").at(-1)]));
+  assert.ok((await handlers["app:updateCheck"]()).ok);
+  assert.ok((await handlers["app:updateDownload"]()).ok);
+  assert.equal(await readFile(join(dir, "update.apk"), "utf8"), "legacy-package");
+});
+
 const sha256 = data => createHash("sha256").update(data).digest("hex");
 
 async function apkFixture(t, mode) {
@@ -59,7 +83,7 @@ async function apkFixture(t, mode) {
   const map = JSON.stringify(await scanAndroidApk(file));
   await file.close();
   const nextHash = sha256(next);
-  const sums = `${nextHash}  ${apkName}\n${sha256(map)}  ${BLOCKMAP_NAME}\n`;
+  const sums = `${nextHash}  ${apkName}\n${sha256(map)}  ${blockmapName}\n`;
   const requests = [], events = [];
   let bytes = 0;
   const handlers = androidUpdates(dir, "0.1.0-beta.9", state => events.push({ ...state }), async (url, options) => {
@@ -67,9 +91,9 @@ async function apkFixture(t, mode) {
     const range = options.headers?.range;
     requests.push({ name, range });
     switch (name) {
-      case "latest.yml": return new Response("version: 0.1.0-beta.10");
+      case "latest.yml": return new Response(`version: ${version}`);
       case "SHA256SUMS.txt": return new Response(sums);
-      case BLOCKMAP_NAME: return new Response(mode === "bad-map" ? "{}" : map);
+      case blockmapName: return new Response(mode === "bad-map" ? "{}" : map);
       case apkName: {
         if (!range || mode === "no-range") return new Response(next);
         const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec(range).map(Number);

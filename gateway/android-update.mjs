@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { APK_LIMIT, BLOCKMAP_LIMIT, BLOCKMAP_NAME, parseAndroidBlockmap, planAndroidUpdate, scanAndroidApk } from "./android-blockmap.mjs";
+import { APK_LIMIT, BLOCKMAP_LIMIT, LEGACY_APK_NAME, LEGACY_BLOCKMAP_NAME, androidArtifactNames, parseAndroidBlockmap, planAndroidUpdate, scanAndroidApk } from "./android-blockmap.mjs";
 
 const base = "https://api.hi55555.cn/dl/acp-remote/beta/";
-const apk = "ACP-Remote-Android.apk";
 
 export function newerVersion(candidate, installed) {
   function parts(version) {
@@ -26,7 +25,7 @@ function assetChecksum(sums, name) {
 
 export function androidUpdates(dir, currentVersion, notify, request = fetch, sourceApk) {
   const state = { platform: "android", supported: true, status: "idle", currentVersion };
-  let expected, mapChecksum;
+  let expected, mapChecksum, apkName, blockmapName;
   const publish = patch => {
     Object.assign(state, patch);
     notify(state);
@@ -106,7 +105,7 @@ export function androidUpdates(dir, currentVersion, notify, request = fetch, sou
       previous = await open(sourceApk, "r");
       const mapHash = createHash("sha256");
       const buffers = [];
-      await download(BLOCKMAP_NAME, BLOCKMAP_LIMIT, chunk => {
+      await download(blockmapName, BLOCKMAP_LIMIT, chunk => {
         mapHash.update(chunk);
         buffers.push(chunk);
       });
@@ -119,7 +118,7 @@ export function androidUpdates(dir, currentVersion, notify, request = fetch, sou
         const buffer = Buffer.allocUnsafe(256 * 1024);
         for (const { offset, size, source } of plan.jobs) {
           if (source === undefined) {
-            await download(apk, size, chunk => write(chunk, plan.downloadSize),
+            await download(apkName, size, chunk => write(chunk, plan.downloadSize),
               { start: offset, end: offset + size - 1, total: next.size });
             continue;
           }
@@ -144,16 +143,28 @@ export function androidUpdates(dir, currentVersion, notify, request = fetch, sou
     "app:updateState": () => state,
     async "app:updateCheck"() {
       if (["checking", "downloading"].includes(state.status)) return { ok: false, error: "正在更新" };
-      expected = mapChecksum = undefined;
+      expected = mapChecksum = apkName = blockmapName = undefined;
       publish({ status: "checking", error: null, availableVersion: null, percent: null });
       try {
         const manifest = await metadata("latest.yml");
         const version = /^version:\s*["']?([^"'\s]+)/m.exec(manifest)?.[1];
+        if (!version) throw Error("更新清单缺少版本号");
         const available = newerVersion(version, currentVersion);
         if (available) {
           const sums = await metadata("SHA256SUMS.txt");
-          expected = assetChecksum(sums, apk);
-          mapChecksum = assetChecksum(sums, BLOCKMAP_NAME);
+          const names = androidArtifactNames(version);
+          apkName = names.apk;
+          blockmapName = names.blockmap;
+          expected = assetChecksum(sums, apkName);
+          mapChecksum = assetChecksum(sums, blockmapName);
+          if (!expected) {
+            // Compatibility for releases built before Android artifacts carried
+            // the version in their filename.
+            apkName = LEGACY_APK_NAME;
+            blockmapName = LEGACY_BLOCKMAP_NAME;
+            expected = assetChecksum(sums, apkName);
+            mapChecksum = assetChecksum(sums, blockmapName);
+          }
           if (!expected) throw Error("此版本暂无可验证的 Android 安装包");
         }
         publish({ status: available ? "available" : "not-available", availableVersion: available ? version : null,
@@ -171,7 +182,7 @@ export function androidUpdates(dir, currentVersion, notify, request = fetch, sou
         let transferred = await tryIncremental();
         if (transferred === null) {
           publish({ percent: 0, transferred: 0, total: null });
-          transferred = await writeUpdate(write => download(apk, APK_LIMIT, write));
+          transferred = await writeUpdate(write => download(apkName, APK_LIMIT, write));
         }
         await rename(temp, target);
         publish({ status: "downloaded", transferred, total: transferred, percent: 100 });

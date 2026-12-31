@@ -1,7 +1,11 @@
-import { open, writeFile } from "node:fs/promises";
-import { BLOCKMAP_NAME, scanAndroidApk } from "../gateway/android-blockmap.mjs";
+import { open, readFile, writeFile } from "node:fs/promises";
+import { androidArtifactNames, scanAndroidApk } from "../gateway/android-blockmap.mjs";
 
-const [apk = "ACP-Remote-Android.apk", output = BLOCKMAP_NAME] = process.argv.slice(2);
+const [input, explicitOutput] = process.argv.slice(2);
+const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+const names = androidArtifactNames(pkg.version);
+const apk = input || names.apk;
+const output = explicitOutput || (input ? `${input}.blockmap.json` : names.blockmap);
 const file = await open(apk, "r");
 try {
   const map = await scanAndroidApk(file);

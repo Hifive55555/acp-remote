@@ -187,18 +187,26 @@ jobs:
           fi
 
       - name: Build Android APK
-        run: sh android/build.sh
+        run: |
+          sh android/build.sh
+          version="$(node -p "require('./package.json').version")"
+          echo "ANDROID_APK=acp-remote-${version}-android.apk" >> "$GITHUB_ENV"
 
       - name: Build Android incremental update map
-        run: node scripts/build-android-blockmap.mjs ACP-Remote-Android.apk
+        run: node scripts/build-android-blockmap.mjs
+
+      - name: Verify Android update artifacts
+        run: |
+          test -s "$ANDROID_APK"
+          test -s "$ANDROID_APK.blockmap.json"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: packages-android
           path: |
-            ACP-Remote-Android.apk
-            ACP-Remote-Android.apk.blockmap.json
+            ${{ env.ANDROID_APK }}
+            ${{ env.ANDROID_APK }}.blockmap.json
           if-no-files-found: error
 
   publish:

@@ -17,3 +17,6 @@ release/
 
 /ACP-Remote-Android.apk
 /ACP-Remote-Android.apk.idsig
+/acp-remote-*-android.apk
+/acp-remote-*-android.apk.idsig
+/acp-remote-*-android.apk.blockmap.json

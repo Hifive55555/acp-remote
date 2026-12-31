@@ -2896,13 +2896,19 @@ export async function renderIndex(linksDir, releasesDir, channels) {
     // beta is merely an alias of the newest stable release in this case.
     channelEntries = [channelEntries[0]];
   }
-  const androidFile = "ACP-Remote-Android.apk";
-  const androidPath = join(linksDir, "android", androidFile);
+  const androidDir = join(linksDir, "android");
   const androidSpec = DOWNLOAD_PLATFORMS.find((platform) => platform.id === "android");
   const hasAndroidRelease = channelEntries.some((entry) =>
     entry.items.some((item) => item.platform === "android"),
   );
-  const androidStat = hasAndroidRelease ? null : await stat(androidPath).catch(() => null);
+  const androidFile = hasAndroidRelease
+    ? null
+    : (await readdir(androidDir).catch(() => []))
+        .filter((name) => /\.apk$/i.test(name))
+        .sort()
+        .at(-1) || null;
+  const androidPath = androidFile ? join(androidDir, androidFile) : null;
+  const androidStat = androidPath ? await stat(androidPath).catch(() => null) : null;
   const androidPreview = androidStat?.isFile() && androidStat.size > 0
     ? {
         ...androidSpec,

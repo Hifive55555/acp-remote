@@ -4,7 +4,8 @@ sdk=${ANDROID_HOME:?}
 bt=${BUILD_TOOLS:-$sdk/build-tools/35.0.0}
 jar=$sdk/platforms/android-35/android.jar
 out=.local/android
-apk=ACP-Remote-Android.apk
+version=$(node -p "require('./package.json').version")
+apk="acp-remote-${version}-android.apk"
 mkdir -p "$out/full" "$out/full-dex" "$out/assets"
 ACP_MOBILE=1 node_modules/.bin/vite build
 sh android/native.sh

@@ -2,7 +2,17 @@ import { createHash } from "node:crypto";
 
 export const APK_LIMIT = 256 * 1024 * 1024;
 export const BLOCKMAP_LIMIT = 2 * 1024 * 1024;
-export const BLOCKMAP_NAME = "ACP-Remote-Android.apk.blockmap.json";
+export const LEGACY_APK_NAME = "ACP-Remote-Android.apk";
+export const LEGACY_BLOCKMAP_NAME = `${LEGACY_APK_NAME}.blockmap.json`;
+
+/** Standard release artifact names for an Android APK of the given app version. */
+export function androidArtifactNames(version) {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) {
+    throw Error("无法识别 Android 版本号");
+  }
+  const apk = `acp-remote-${version}-android.apk`;
+  return { apk, blockmap: `${apk}.blockmap.json` };
+}
 const MIN_CHUNK = 16 * 1024;
 const MAX_CHUNK = 256 * 1024;
 const CHUNK_MASK = 32 * 1024 - 1;

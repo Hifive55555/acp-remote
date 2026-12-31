@@ -21,7 +21,7 @@
 
 支持增量更新的客户端会读取已安装的 APK，复用相同的字节，只下载新版缺失的部分。应用核对重建后的完整 APK 的 SHA-256，再交给系统安装。如果缺少分块清单、服务器不支持字节范围请求、节省有限或校验失败，应用会自动下载完整 APK。旧客户端第一次升级仍需下载完整 APK。
 
-发布新版需同步提升 `package.json` 的版本与 `AndroidManifest.xml` 的 `versionName` 和 `versionCode`，并沿用原签名。发布流程在 APK 签名后生成 `ACP-Remote-Android.apk.blockmap.json`，将它与完整 APK 一起发布并写入 `SHA256SUMS.txt`。下载站需要保留 APK 的 HTTP Range 支持。
+发布新版需同步提升 `package.json` 的版本与 `AndroidManifest.xml` 的 `versionName` 和 `versionCode`，并沿用原签名。Android 安装包按版本规范命名；以 `0.1.0-beta.12` 为例，发布流程在 APK 签名后生成 `acp-remote-0.1.0-beta.12-android.apk` 与 `acp-remote-0.1.0-beta.12-android.apk.blockmap.json`，将它与完整 APK 一起发布并写入 `SHA256SUMS.txt`。下载站需要保留 APK 的 HTTP Range 支持。
 
 ## 范围
 
@@ -41,7 +41,7 @@ node --env-file=tests/test.env --test --test-concurrency=1 tests/peer*.test.mjs 
 ACP_TEST_GATEWAY=https://api.hi55555.cn/acp-peer node --env-file=tests/test.env --test --test-name-pattern='duplex pairing' tests/peer.test.mjs
 ```
 
-产物为工作树根目录下的 ACP-Remote-Android.apk。签名密钥留在 .local/android/test.jks。应用标识 cn.hi55555.acpremote，版本号 9，可以升级同一测试签名的前一版。
+产物为工作树根目录下的 `acp-remote-<version>-android.apk`（`version` 读取自 `package.json`）。签名密钥留在 `.local/android/test.jks`。应用标识 `cn.hi55555.acpremote`，`AndroidManifest.xml` 中的版本号必须与 `package.json` 同步，可以升级同一测试签名的前一版。
 
 构建后可以用 Chromium 模拟触屏手机，运行配对、键盘缩小视口、多行发送、语音输入（模拟原生桥接）、附件上传、预览、新建共享会话、草稿恢复、只读、重连和分层返回测试。需要本机 Chromium 和 playwright-core，测试使用临时目录、回环连接和模拟 Harness。示例中的路径按安装位置调整。
 
