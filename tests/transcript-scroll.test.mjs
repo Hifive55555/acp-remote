@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  isTranscriptFollowActive,
   isTranscriptScrollingUp,
   shouldHandleTranscriptScroll,
 } from "../src/lib/transcript-scroll.ts";
@@ -53,4 +54,21 @@ test("transcript scroll: upward detection ignores sub-pixel layout noise", () =>
   assert.equal(isTranscriptScrollingUp(99, 100), false);
   assert.equal(isTranscriptScrollingUp(100, 100), false);
   assert.equal(isTranscriptScrollingUp(400, 460), true);
+});
+
+test("transcript scroll: follow-bottom is disabled after streaming ends", () => {
+  assert.equal(
+    isTranscriptFollowActive({ running: true, atBottom: true }),
+    true,
+  );
+  // A finished session must not snap back to the bottom on later layout changes.
+  assert.equal(
+    isTranscriptFollowActive({ running: false, atBottom: true }),
+    false,
+  );
+  // Streaming while the user scrolled up must not follow.
+  assert.equal(
+    isTranscriptFollowActive({ running: true, atBottom: false }),
+    false,
+  );
 });

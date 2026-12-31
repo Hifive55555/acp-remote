@@ -49,6 +49,7 @@ import {
   PROGRAMMATIC_SCROLL_GRACE_MS,
   SCROLL_FOLLOW_THRESHOLD,
   SMOOTH_SCROLL_GRACE_MS,
+  isTranscriptFollowActive,
   isTranscriptScrollingUp,
   shouldHandleTranscriptScroll,
 } from "../lib/transcript-scroll";
@@ -328,6 +329,7 @@ export function ConversationView({
   const transcriptRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const followFrameRef = useRef<number | null>(null);
+  const runningRef = useRef(false);
   const turnPickerSettleTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
@@ -371,6 +373,9 @@ export function ConversationView({
       item.profileId !== conversation.profileId,
   );
   const running = conversation.status === "running";
+  // Auto-follow is only active while a turn streams; read the latest value
+  // from async callbacks (rAF/ResizeObserver) without re-subscribing them.
+  runningRef.current = running;
   const busy = conversation.status === "starting";
   const canContinue =
     !shared &&
@@ -612,15 +617,32 @@ export function ConversationView({
 
   const scheduleFollowBottom = useCallback(() => {
     // Coalesce many streamed updates into one layout read per frame.
+    if (!isTranscriptFollowActive({ running: runningRef.current, atBottom: atBottomRef.current })) {
+      return;
+    }
     if (followFrameRef.current !== null) return;
     followFrameRef.current = requestAnimationFrame(() => {
       followFrameRef.current = null;
       const el = transcriptRef.current;
-      if (!el || !atBottomRef.current) return;
+      if (
+        !el ||
+        !isTranscriptFollowActive({ running: runningRef.current, atBottom: atBottomRef.current })
+      ) {
+        return;
+      }
       programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
       el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
     });
   }, []);
+
+  // Drop any queued follow-scroll frame as soon as streaming ends.
+  useEffect(() => {
+    if (running) return;
+    if (followFrameRef.current !== null) {
+      cancelAnimationFrame(followFrameRef.current);
+      followFrameRef.current = null;
+    }
+  }, [running]);
 
   useEffect(() => {
     const anchor = prependAnchorRef.current;
@@ -667,20 +689,25 @@ export function ConversationView({
     }
   }, [conversation.pendingPermission, conversation.status, pendingQuestions, scheduleFollowBottom]);
 
-  // Keep the transcript pinned to the newest message when async content above
-  // it changes height (images, syntax highlighting, font fallback).
+  // Keep the transcript pinned to the newest message while streaming when
+  // async content above it changes height (images, syntax highlighting, font
+  // fallback). Disable once the turn ends so later layout changes do not snap
+  // the session back to the bottom.
   useEffect(() => {
+    if (!running) return;
     const el = transcriptRef.current;
     const inner = el?.firstElementChild;
     if (!el || !inner || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (!atBottomRef.current) return;
+      if (!isTranscriptFollowActive({ running: runningRef.current, atBottom: atBottomRef.current })) {
+        return;
+      }
       programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
       el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
     });
     observer.observe(inner);
     return () => observer.disconnect();
-  }, []);
+  }, [running]);
 
   useEffect(
     () => () => {
