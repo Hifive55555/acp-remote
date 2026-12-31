@@ -344,6 +344,13 @@ test(
           environment: "auto",
         }),
         syncEntry(pluginId, {
+          id: "script-harness",
+          kind: "script-harness",
+          name: "Script Harness",
+          command: "script-harness",
+          environment: "auto",
+        }),
+        syncEntry(pluginId, {
           id: "home-tool",
           kind: "home-tool",
           name: "Home Tool",
@@ -381,6 +388,7 @@ test(
         harnessId,
         "managed-harness",
         "priority-harness",
+        "script-harness",
         "home-tool",
         "brace-tool",
         "tilde-tool",
@@ -571,10 +579,22 @@ test(
     );
     const afterPriority = await host.request("harness.list");
     const priorityHarness = new Map(afterPriority.harnesses.map((harness) => [harness.id, harness])).get("priority-harness");
+    const priorityManagedBin = join(managedRoot, pluginId, "priority-harness", "node_modules", ".bin");
     assert.equal(priorityHarness.available, true);
-    assert.equal(priorityHarness.command, systemPriority);
-    assert.equal(priorityHarness.version, "priority-harness 9.9.9");
+    assert.equal(priorityHarness.command, join(priorityManagedBin, "priority-harness"));
+    assert.equal(priorityHarness.version, "priority-harness 1.2.3");
     assert.equal(installedHarness.error, undefined);
+
+    const scriptInstall = await host.request("harness.install", {
+      pluginId,
+      harnessId: "script-harness",
+      packages: [],
+      command: "mkdir -p \"$HOME/.local/bin\" && printf '#!/bin/sh\\nexit 0\\n' > \"$HOME/.local/bin/script-harness\" && chmod +x \"$HOME/.local/bin/script-harness\"",
+    });
+    assert.equal(scriptInstall.ok, true);
+    const afterScript = await host.request("harness.list");
+    const scriptHarness = new Map(afterScript.harnesses.map((harness) => [harness.id, harness])).get("script-harness");
+    assert.equal(scriptHarness.available, true);
 
     // A failed npm run reports EINTERNAL with the sanitized/truncated output
     // tail and the target directory, without removing the existing install.

@@ -25,6 +25,7 @@ const messages: Record<string, string> = {
   Official: "官方",
   "Local source": "本地",
   "Operation failed": "操作失败",
+  "Line {line} must use KEY=value or start with #": "第 {line} 行必须使用 KEY=value，或以 # 开头",
   "Failed to reload plugins": "重新加载失败",
   "Failed to load the plugin market": "获取插件市场失败",
   "Updated to v{version}": "已更新到 v{version}",

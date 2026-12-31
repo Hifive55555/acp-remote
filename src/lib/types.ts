@@ -878,6 +878,7 @@ export type PluginFormFieldType =
   | "text"
   | "password"
   | "textarea"
+  | "env"
   | "number"
   | "checkbox"
   | "select"

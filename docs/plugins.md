@@ -24,7 +24,7 @@ Beta10 的远程表单、会话操作及安卓平台声明见[跨设备会话能
   - 插件密钥存储（Electron `safeStorage` 加密，失败时回退 0600 文件）；
   - 指向 `https://extension.hi55555.cn/index.json` 的静态插件市场客户端：拉取索引、校验 SHA-256、下载 tar.gz、安装与更新；
   - 插件贡献 Harness 与 ACP 适配器包：通过 `ctx.harnesses.register` 声明 Harness 描述符与自包含 Node 适配器文件，核心把已启用插件的贡献全量同步到所有已连接的 Host（本机或 SSH）——`hello` 后总是调用 `harness.sync`，不再按能力位跳过；Host 按连接部署到独立目录 并以 `source: "plugin"` 暴露；插件密钥只保存映射，创建会话时注入环境变量（见 §4.9）。Host 不再内置任何 Harness，也不读取 `harnesses.json`；DSH、Codex、Claude、Antigravity、Gemini CLI、Qwen Code、Kimi CLI、OpenCode、Cursor CLI、GitHub Copilot CLI、Kiro CLI、Goose、Cline、Auggie CLI、Mistral Vibe、Factory Droid 共 16 个 Harness 均由官方 Harness 插件贡献（见 §4.11）；
-  - Harness 安装引导与启动设置（Host 0.6.0，见 §4.12）：命令型 Harness 插件，以及声明了 `setup` 的适配器型 Harness 插件，可在 `ctx.harnesses.register` 中提供可选的 `setup` 元数据（安装文档、CLI/ACP 适配器安装组件、npm 包、手动命令）。「设置 → 插件 → 该插件 → Harness 设置」由核心统一渲染：显示目标 Host 的检测状态（命令、版本、错误）、安装说明与一键安装按钮（Host 通过 `harness.install` 用 npm 安装到 `~/.acp-remote/harness-tools/`），并允许按 Host 选择运行环境、覆盖启动命令、附加参数与环境变量（适配器型不提供命令路径覆盖）。自动环境优先使用 Host 的系统 PATH，再回退到 ACP Remote 托管目录；`setup` 只留在客户端，不随 `harness.sync` 发送；
+  - Harness 安装引导与启动设置（Host 0.6.0，见 §4.12）：命令型 Harness 插件，以及声明了 `setup` 的适配器型 Harness 插件，可在 `ctx.harnesses.register` 中提供可选的 `setup` 元数据（安装文档、CLI/ACP 适配器安装组件、npm 包或官方安装命令）。市场安装后，核心会对在线 Host 自动执行必装组件安装。 「设置 → 插件 → 该插件 → Harness 设置」由核心统一渲染：显示目标 Host 的检测状态（命令、版本、错误）、安装说明与一键安装按钮，npm 包会安装到 `~/.acp-remote/harness-tools/`，脚本安装器会在 Host 上执行并保留其官方安装位置。界面允许按 Host 选择运行环境、覆盖启动命令、附加参数与环境变量（适配器型不提供命令路径覆盖）。自动环境优先使用 ACP Remote 托管目录，系统 PATH 作为回退；`setup` 只留在客户端，不随 `harness.sync` 发送；
   - 主题插件：通过 `ctx.themes.register` 声明主题包，每个主题包可包含浅色/深色主题，渲染层按当前外观模式选择并只应用白名单设计变量（见 §4.13）；
   - 桌宠插件：通过 `ctx.pets.register` 声明可拖动的悬浮桌宠，渲染层按回合状态刷新表情与气泡（见 §4.14）；
   - 定时任务插件：插件通过 `ctx.storage` 持久化任务，并用 `ctx.conversations.create/send` 按计划创建会话或发送指令；面板表单支持 `select`（见 §4.15）；
@@ -317,7 +317,7 @@ export default async function activate(ctx) {
 | `args` | 否 | 字符串数组，最多 64 项、每项 ≤1000 字符，默认 `[]`。 |
 | `versionArgs` | 否 | 字符串数组，同上；用于探测版本。 |
 | `version` | 否 | 声明的版本字符串；存在时优先于 `versionArgs` 探测。 |
-| `environment` | 否 | `auto`、`system` 或 `managed`。命令型 Harness 的解析与安装运行时策略。`auto` 先使用 Host 系统 PATH，再回退托管目录；`system` 只使用系统 PATH；`managed` 只使用 ACP Remote 托管目录并按需准备托管 Node.js。 |
+| `environment` | 否 | `auto`、`system` 或 `managed`。命令型 Harness 的解析与安装运行时策略。`auto` 先使用 ACP Remote 托管目录，再回退 Host 系统 PATH；`system` 只使用系统 PATH；`managed` 只使用 ACP Remote 托管目录并按需准备托管 Node.js。 |
 | `env` | 否 | 附加环境变量，最多 100 项；键匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值可为字符串/数字/布尔并统一转成字符串。会以明文写入 Host 注册表（0600），**不能放密钥**。 |
 | `supportsOnlyA` | 否 | 是否支持“仅 A 环境”；为 `true` 时必须同时提供非空的 `onlyA.args` 或 `onlyA.env`（见 §4.9.4）。 |
 | `creatable` | 否 | 默认 `true`。为 `false` 时该 Harness 不出现在通用「新对话」的 Harness 选择器中，核心 `createConversation` 也会拒绝用它直接创建；适合由插件通过 `ctx.newConversations.registerForm` 自己创建会话、Harness 只用于已有会话恢复/发送的场景（SmartRouter 使用此模式）。 |

@@ -11,7 +11,7 @@ Android 预览版也在下载页和 GitHub Releases 提供。APK 使用测试签
 - 下载服务器按通道提供目录：`https://api.hi55555.cn/dl/acp-remote/stable/`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/beta/`（预发布版）。
 - **APT 源**：`https://api.hi55555.cn/dl/acp-remote/apt/stable`（正式版）和 `https://api.hi55555.cn/dl/acp-remote/apt/beta`（最新版，含预发布）。
 
-安装包不包含 Harness 或插件，本机 Host 使用应用自带的运行时；首次连接本机 Host 时，应用会自动扫描本机 PATH 中已安装的 Harness 命令，安装对应的官方 Harness 插件。Harness 插件可以声明 ACP Remote 托管环境，缺少 CLI/ACP 适配器时由 Host 安装到 `~/.acp-remote/harness-tools/`，并按 Profile 隔离配置目录。也可以按提示手动安装，或到「设置 → 插件 → 插件市场」安装插件并在该插件的「Harness 设置」中选择 `auto`、`system` 或 `managed`。远程 Host 首次连接时，即使服务器 PATH 没有 Node.js，客户端也会通过 SSH 引导固定版本的托管 Node.js。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。
+安装包不包含 Harness 或插件，本机 Host 使用应用自带的运行时；首次连接本机 Host 时，应用会自动扫描本机 PATH 中已安装的 Harness 命令，安装对应的官方 Harness 插件，并补齐插件声明的 CLI 或 ACP 适配器。市场插件安装后也会对在线 Host 自动执行同一安装流程。默认 `auto` 会优先使用 ACP Remote 托管目录，系统 PATH 只作为回退，因此系统版本过旧或不支持时可以切换到托管运行时。npm 依赖安装在 `~/.acp-remote/harness-tools/`，官方脚本安装器则按其官方路径执行。Harness 配置按 Profile 隔离。也可以到「设置 → 插件 → 插件市场」安装插件，并在该插件的「Harness 设置」中选择 `auto`、`system` 或 `managed`。远程 Host 首次连接时，即使服务器 PATH 没有 Node.js，客户端也会通过 SSH 引导托管 Node.js。Linux 上 AppImage 如遇沙箱问题可用 `--no-sandbox` 启动。
 
 **Linux APT 安装**
 

@@ -17,6 +17,7 @@ const FIELD_TYPES = new Set<PluginPanelFieldType>([
   "text",
   "password",
   "textarea",
+  "env",
   "number",
   "checkbox",
   "select",

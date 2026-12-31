@@ -237,10 +237,8 @@ export function planHarnessAutoInstall(
   for (const harness of context.harnesses || []) {
     const hostHarness = byId.get(harness.id);
     if (!hostHarness) continue;
-    // A system PATH command is already authoritative for automatic/system
-    // environments. Do not repeatedly install or refresh a managed fallback
-    // while the user has a working system CLI selected by auto resolution.
-    if (hostHarness.environmentSource === "system") continue;
+    // Automatic mode prefers the ACP Remote managed copy. A system PATH
+    // command is only a fallback while the managed copy is being prepared.
     // Command harnesses report unavailable when their binary is missing.
     // Adapter harnesses always run under Host Node; when they declare setup
     // packages, a missing version probe means the external CLI is not ready.
@@ -256,10 +254,14 @@ export function planHarnessAutoInstall(
         ) &&
         !hostHarness.version,
     );
-    const missing = !hostHarness.available || missingSetupCli;
+    const missing = !hostHarness.available || hostHarness.environmentSource === "system" || missingSetupCli;
     for (const component of harness.setup?.install || []) {
       if (!component || component.required === false) continue;
-      if (!Array.isArray(component.packages) || component.packages.length === 0) continue;
+      const hasInstaller =
+        (Array.isArray(component.packages) && component.packages.length > 0) ||
+        typeof component.command === "string" ||
+        typeof component.windowsCommand === "string";
+      if (!hasInstaller) continue;
       if (
         !missing &&
         !harnessSetupComponentNeedsUpdate(component, hostHarness, { refreshUnversioned })
@@ -270,7 +272,10 @@ export function planHarnessAutoInstall(
         harnessId: harness.id,
         componentId: component.id,
         label: component.label || component.id,
-        packages: [...component.packages],
+        packages: Array.isArray(component.packages) ? [...component.packages] : [],
+        ...(typeof component.command === "string" ? { command: component.command } : {}),
+        ...(typeof component.windowsCommand === "string" ? { windowsCommand: component.windowsCommand } : {}),
+        ...(typeof component.minNodeVersion === "string" ? { minNodeVersion: component.minNodeVersion } : {}),
       });
     }
   }

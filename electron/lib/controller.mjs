@@ -782,14 +782,14 @@ function parseHarnessOverrideForm(values, baseHarness) {
   const envInput = typeof raw.env === "string" ? raw.env : "";
   const env = {};
   const seenEnv = new Set();
-  for (const rawLine of envInput.split(/\r?\n/)) {
+  for (const [lineIndex, rawLine] of envInput.split(/\r?\n/).entries()) {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
     if (!match) {
       return {
         ok: false,
-        error: t("Invalid environment line: {line}", { line: line.slice(0, 120) }),
+        error: t("Invalid environment line {line}: expected KEY=value or a comment", { line: lineIndex + 1 }),
       };
     }
     const key = match[1];
@@ -843,6 +843,16 @@ function harnessComponentManualCommand(component, platform) {
     return `npm install -g ${component.packages.join(" ")}`;
   }
   return "";
+}
+
+function harnessInstallRequest(item, platform, environment) {
+  const command = platform === "win32" ? item.windowsCommand : item.command;
+  return {
+    packages: Array.isArray(item.packages) ? item.packages : [],
+    ...(command && !(item.packages || []).length ? { command } : {}),
+    ...(typeof item.minNodeVersion === "string" ? { minNodeVersion: item.minNodeVersion } : {}),
+    ...(environment ? { environment } : {}),
+  };
 }
 
 function managedHarnessToolsDir(pluginId, harnessId) {
@@ -6740,7 +6750,7 @@ export class Controller extends EventEmitter {
         : "";
     const environment = override?.environment === "system" || override?.environment === "managed"
       ? override.environment
-      : "auto";
+      : (harness.environment === "system" || harness.environment === "managed" ? harness.environment : "auto");
     const hostName = profile?.name || (profile ? profileLabel(profile) : t("Unknown"));
     const hostPlatform = target.rt?.info?.platform || null;
     const installSupported = Boolean(
@@ -6821,12 +6831,12 @@ export class Controller extends EventEmitter {
             )
           : hostHarness.available
             ? t(
-                "The Harness CLI or adapter dependencies are not ready on {host}. Install the CLI/ACP adapter below, or check the installation and click Recheck.",
-                { host: hostName },
+                "{harness} is not ready on {host}. ACP Remote can install the required component from this Harness page. If installation has already run, use Recheck.",
+                { host: hostName, harness: harness.name },
               )
             : t(
-                "Command {command} was not found on {host}. Install the CLI/ACP adapter below, or enter a custom command path and save.",
-                { command: harness.command || hostHarness.command || "", host: hostName },
+                "{harness} command {command} was not found on {host}. ACP Remote will install the required component when the plugin provides an installer.",
+                { command: harness.command || hostHarness.command || "", host: hostName, harness: harness.name },
               ),
       });
     }
@@ -6838,7 +6848,7 @@ export class Controller extends EventEmitter {
         }),
       });
     }
-    if (online && !installSupported && install.some((component) => component.packages?.length)) {
+    if (online && !installSupported && install.some((component) => component.packages?.length || component.command || component.windowsCommand)) {
       notices.push({
         tone: "warn",
         text: t(
@@ -6903,7 +6913,7 @@ export class Controller extends EventEmitter {
         ? t("ACP Remote managed tools")
         : environment === "system"
           ? t("System PATH")
-          : t("Automatic (system PATH first, managed fallback)"),
+        : t("Automatic (ACP Remote managed tools first, system PATH fallback)"),
     });
     rows.push({
       label: t("Managed tools directory"),
@@ -6949,10 +6959,10 @@ export class Controller extends EventEmitter {
     // command path; offer reset/probe instead of a one-click loop.
     if (!ready && hostHarness && installSupported && !customCommand) {
       for (const component of install) {
-        if (!component.packages?.length) continue;
+        if (!component.packages?.length && !component.command && !component.windowsCommand) continue;
         actions.push({
           id: `install:${component.id}`,
-          label: t("Install {label}", { label: component.label }),
+          label: t("Install {label}", { label: component.label || component.id }),
           values: { componentId: component.id },
           primary: true,
         });
@@ -7035,7 +7045,7 @@ export class Controller extends EventEmitter {
 
     if (install.length) {
       const customCommandBroken = Boolean(customCommand);
-      const hasInstallable = install.some((component) => component.packages?.length);
+      const hasInstallable = install.some((component) => component.packages?.length || component.command || component.windowsCommand);
       const listHint =
         hasInstallable && installSupported
           ? customCommandBroken
@@ -7043,7 +7053,7 @@ export class Controller extends EventEmitter {
                 "A custom command is set, so one-click install is hidden. Fix or reset the command path above, or install the component manually.",
               )
             : t(
-                "One-click install runs npm on {host} and installs packages under the ACP Remote managed tools directory. Only install packages you trust.",
+                "One-click install runs the official installer on {host} and keeps npm packages under the ACP Remote managed tools directory.",
                 { host: hostName },
               )
           : t("Install the following components on {host}, then click Recheck.", {
@@ -7051,7 +7061,7 @@ export class Controller extends EventEmitter {
             });
       sections.push({
         type: "list",
-        title: t("Install CLI / ACP adapter"),
+        title: t("Install {harness}", { harness: harness.name }),
         hint: listHint,
         items: install.map((component) => {
           const manualCommand = harnessComponentManualCommand(component, hostPlatform);
@@ -7060,7 +7070,7 @@ export class Controller extends EventEmitter {
           if (manualCommand) {
             subtitleParts.push(t("Manual install command: {command}", { command: manualCommand }));
           }
-          if (component.packages?.length && installSupported && !customCommandBroken) {
+          if ((component.packages?.length || component.command || component.windowsCommand) && installSupported && !customCommandBroken) {
             subtitleParts.push(
               t(
                 "One-click install uses the managed tools directory and does not modify the global npm prefix.",
@@ -7089,12 +7099,12 @@ export class Controller extends EventEmitter {
       type: "select",
       value: environment,
       options: [
-        { value: "auto", label: t("Automatic (system PATH first, managed fallback)") },
+        { value: "auto", label: t("Automatic (ACP Remote managed tools first, system PATH fallback)") },
         { value: "system", label: t("System PATH only") },
         { value: "managed", label: t("ACP Remote managed tools only") },
       ],
       hint: t(
-        "Automatic uses an executable already available on the Host first, then the ACP Remote managed tools directory. Managed mode ignores the system PATH.",
+        "Automatic uses the ACP Remote managed tools directory first, then a compatible executable on the Host PATH. Managed mode ignores the system PATH.",
       ),
     });
     if (!isAdapter) {
@@ -7124,7 +7134,7 @@ export class Controller extends EventEmitter {
         type: "textarea",
         rows: 3,
         value: serializeHarnessEnv(override?.env),
-        placeholder: "KEY=value",
+        placeholder: "KEY=value\n# comment",
         hint: envHint,
       },
     );
@@ -7279,18 +7289,22 @@ export class Controller extends EventEmitter {
             : "";
       const component = (harness.setup?.install || []).find((item) => item.id === componentId);
       if (!component) return { ok: false, error: t("Missing install component") };
-      if (!Array.isArray(component.packages) || !component.packages.length) {
+      const installCommand = harnessComponentManualCommand(component, target.rt?.info?.platform);
+      if ((!Array.isArray(component.packages) || !component.packages.length) && !installCommand) {
         return { ok: false, error: t("This component has no one-click installer") };
       }
       try {
         const installed = await rt.agent.request(
           "harness.install",
-          {
-            pluginId,
-            harnessId: harness.id,
-            packages: component.packages,
-            environment: target.override?.environment || "auto",
-          },
+            {
+              pluginId,
+              harnessId: harness.id,
+              ...harnessInstallRequest(
+                { ...component, command: component.command || installCommand },
+                target.rt?.info?.platform,
+                target.override?.environment || "auto",
+              ),
+            },
           660000,
         );
         if (!installed || installed.ok !== true) {
@@ -7333,6 +7347,9 @@ export class Controller extends EventEmitter {
     const result = await this.pluginManager.installMarketPlugin(pluginId, options);
     if (result.cancelled) return result;
     await this.syncPluginHarnesses();
+    if (result.ok) {
+      result.harnessInstalls = await this.installPluginHarnessDependencies(pluginId);
+    }
     this.emitState();
     return result;
   }
@@ -7355,6 +7372,71 @@ export class Controller extends EventEmitter {
       this.emitState();
     }
     return result;
+  }
+
+  /** Install every required official Harness component after a market install. */
+  async installPluginHarnessDependencies(pluginId) {
+    // console.error("installPluginHarnessDependencies", pluginId);
+    const context = this.pluginManager.harnessSettingsContext(pluginId);
+    if (!context || context.plugin.status !== "active") return [];
+    const installs = [];
+    for (const [profileId, rt] of this.connections) {
+      if (!rt || rt.status !== "online" || !rt.agent) continue;
+      if (rt.info?.capabilities?.harnessInstall !== true) continue;
+      const plan = planHarnessAutoInstall(context, rt.info?.harnesses || [], pluginId);
+      for (const item of plan) {
+        const override = this.harnessSettingsEntry(profileId, pluginId, item.harnessId);
+        if (override?.command) continue;
+        try {
+          const installed = await rt.agent.request(
+            "harness.install",
+            {
+              pluginId,
+              harnessId: item.harnessId,
+              ...harnessInstallRequest(item, rt.info?.platform, "auto"),
+            },
+            660000,
+          );
+          const record = {
+            profileId,
+            pluginId,
+            harnessId: item.harnessId,
+            componentId: item.componentId,
+            ok: installed?.ok === true,
+            ...(installed?.ok === true ? {} : { error: installed?.error || t("Installation failed") }),
+          };
+          installs.push(record);
+          if (record.ok) await this.refreshHarnesses(profileId);
+          else {
+            this.pluginManager.emitLog(
+              pluginId,
+              "warn",
+              t("Automatic Harness dependency installation failed: {label}", {
+                label: `${item.label} (${record.error})`,
+              }),
+            );
+          }
+        } catch (error) {
+          const message = errorMessage(error);
+          installs.push({
+            profileId,
+            pluginId,
+            harnessId: item.harnessId,
+            componentId: item.componentId,
+            ok: false,
+            error: message,
+          });
+          this.pluginManager.emitLog(
+            pluginId,
+            "warn",
+            t("Automatic Harness dependency installation failed: {label}", {
+              label: `${item.label} (${message})`,
+            }),
+          );
+        }
+      }
+    }
+    return installs;
   }
 
   /**
@@ -7393,10 +7475,13 @@ export class Controller extends EventEmitter {
             {
               pluginId,
               harnessId: item.harnessId,
-              packages: item.packages,
-              environment: override?.environment ||
-                rt.info?.harnesses?.find((entry) => entry?.id === item.harnessId)?.environment ||
-                "managed",
+              ...harnessInstallRequest(
+                item,
+                rt.info?.platform,
+                override?.environment ||
+                  rt.info?.harnesses?.find((entry) => entry?.id === item.harnessId)?.environment ||
+                  "managed",
+              ),
             },
             660000,
           );
@@ -7505,11 +7590,21 @@ export class Controller extends EventEmitter {
     }
 
     const installedPlugins = [];
+    const installedPackages = [];
     for (const entry of detected) {
       if (entry.installed) continue;
       const result = await this.installPluginFromMarket(entry.id);
       if (result?.ok) {
         installedPlugins.push(entry.id);
+        for (const install of result.harnessInstalls || []) {
+          if (install.ok) {
+            installedPackages.push({
+              pluginId: install.pluginId,
+              harnessId: install.harnessId,
+              componentId: install.componentId,
+            });
+          }
+        }
       } else {
         this.pluginManager.emitLog(
           null,
@@ -7527,7 +7622,6 @@ export class Controller extends EventEmitter {
       await this.syncPluginHarnessesToHost(profileId);
     }
 
-    const installedPackages = [];
     for (const entry of detected) {
       const context = this.pluginManager.harnessSettingsContext(entry.id);
       if (!context || context.plugin.status !== "active") continue;
@@ -7550,7 +7644,11 @@ export class Controller extends EventEmitter {
         try {
           const installed = await target.agent.request(
             "harness.install",
-            { pluginId: entry.id, harnessId: item.harnessId, packages: item.packages },
+            {
+              pluginId: entry.id,
+              harnessId: item.harnessId,
+              ...harnessInstallRequest(item, target.info?.platform, "managed"),
+            },
             660000,
           );
           this.state.harnessAutoInstall[key] = nowIso();

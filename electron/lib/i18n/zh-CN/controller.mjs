@@ -228,7 +228,7 @@ export default {
   "Not available": "不可用",
   "Launch settings": "启动设置",
   "Execution environment": "运行环境",
-  "Automatic (system PATH first, managed fallback)": "自动（优先使用系统 PATH，找不到时使用托管环境）",
+  "Automatic (ACP Remote managed tools first, system PATH fallback)": "自动（优先使用 ACP Remote 托管环境，找不到时回退到系统 PATH）",
   "System PATH": "系统 PATH",
   "System PATH only": "仅使用系统 PATH",
   "ACP Remote managed tools": "ACP Remote 托管环境",
@@ -237,8 +237,8 @@ export default {
   "ACP Remote managed runtime": "ACP Remote 托管运行时",
   "System runtime": "系统运行时",
   "Will be downloaded automatically when needed": "需要时会自动下载",
-  "Automatic uses an executable already available on the Host first, then the ACP Remote managed tools directory. Managed mode ignores the system PATH.":
-    "自动模式优先使用 Host 上已有的可执行文件，找不到时回退到 ACP Remote 托管目录。托管模式不会使用系统 PATH。",
+  "Automatic uses the ACP Remote managed tools directory first, then a compatible executable on the Host PATH. Managed mode ignores the system PATH.":
+    "自动模式优先使用 ACP Remote 托管目录，再回退到 Host PATH 中的可用程序。托管模式不会使用系统 PATH。",
   "Managed profiles": "托管 Profile",
   "Created automatically after selecting a model": "选择模型后自动创建",
   "Health": "健康状态",
@@ -282,6 +282,7 @@ export default {
   "Harness status": "Harness 状态",
   "Install CLI / ACP adapter": "安装 CLI / ACP 适配器",
   "Install {label}": "安装 {label}",
+  "Install {harness}": "安装 {harness}",
   Recheck: "重新检测",
   "Installation docs": "安装文档",
   "Reset launch settings": "恢复默认设置",
@@ -295,7 +296,7 @@ export default {
   "Extra arguments may contain at most {max} items (plugin defaults use {base})":
     "附加参数最多 {max} 项（插件默认值已占用 {base} 项）",
   "Each argument cannot exceed {max} characters": "每个参数不能超过 {max} 个字符",
-  "Invalid environment line: {line}": "环境变量行无效：{line}",
+  "Invalid environment line {line}: expected KEY=value or a comment": "环境变量行无效（第 {line} 行）：应使用 KEY=value 或 # 注释",
   "Environment variable {key} cannot exceed {max} characters":
     "环境变量 {key} 不能超过 {max} 个字符",
   "Environment variable {key} is duplicated": "环境变量 {key} 重复",
@@ -308,14 +309,18 @@ export default {
   "Harness sync failed: {error}": "Harness 同步失败：{error}",
   "Command {command} was not found on {host}. Install the CLI/ACP adapter below, or enter a custom command path and save.":
     "在 {host} 上未找到命令 {command}。请安装下面的 CLI/ACP 适配器，或填写自定义命令路径后保存。",
+  "{harness} is not ready on {host}. ACP Remote can install the required component from this Harness page. If installation has already run, use Recheck.":
+    "{host} 上的 {harness} 尚未就绪。ACP Remote 可以从此 Harness 页面安装所需组件。如果已经安装过，请点击“重新检测”。",
+  "{harness} command {command} was not found on {host}. ACP Remote will install the required component when the plugin provides an installer.":
+    "{host} 上未找到 {harness} 命令 {command}。插件提供安装器时，ACP Remote 会自动安装所需组件。",
   "Custom command {command} was not found on {host}. Fix it under Launch settings, or reset to the plugin defaults.":
     "在 {host} 上未找到自定义命令 {command}。请在“启动设置”中修正，或恢复插件默认值。",
   "This Host does not support one-click installation. Reconnect to update the Host, or run the install command manually.":
     "当前 Host 不支持一键安装。请重新连接以更新 Host，或按下面的命令手动安装。",
   "No installation guide is provided by this plugin. Install a CLI that provides {command} on the Host, or set a custom command path below.":
     "该插件没有提供安装说明。请在 Host 上安装提供 {command} 的 CLI，或在下方填写自定义命令路径。",
-  "One-click install runs npm on {host} and installs packages under the ACP Remote managed tools directory. Only install packages you trust.":
-    "一键安装会在 {host} 上运行 npm，并将包安装到 ACP Remote 托管目录；请只安装你信任的包。",
+  "One-click install runs the official installer on {host} and keeps npm packages under the ACP Remote managed tools directory.":
+    "一键安装会在 {host} 上运行官方安装器，并将 npm 包保存在 ACP Remote 托管目录。",
   "A custom command is set, so one-click install is hidden. Fix or reset the command path above, or install the component manually.":
     "当前设置了自定义命令，因此不显示一键安装。请先修正或恢复上面的命令路径，或手动安装组件。",
   "Install the following components on {host}, then click Recheck. Some components can also be installed in one click when the Host supports it.":

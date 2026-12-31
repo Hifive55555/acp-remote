@@ -513,7 +513,7 @@ test("Harness auto-setup: detects a local CLI, installs its plugin and ACP adapt
   assert.equal(readFileSync(npmLog, "utf8").trim().split("\n").length, 1);
 });
 
-test("Harness auto-update: system PATH selection avoids installing a managed duplicate", {
+test("Harness auto-update: managed tools take priority over an incompatible system CLI", {
   skip: process.platform === "win32",
   timeout: 180000,
 }, async (t) => {
@@ -561,8 +561,8 @@ test("Harness auto-update: system PATH selection avoids installing a managed dup
   let hostHarness = controller
     .connectionFor(profileId)
     .info.harnesses.find((harness) => harness.id === "codex");
-  assert.equal(hostHarness.version, "codex-acp 0.16.0");
-  assert.equal(existsSync(npmLog), false, "installing the plugin does not auto-install adapters");
+  assert.equal(hostHarness.version, "codex-acp 2.17.0");
+  assert.equal(existsSync(npmLog), true, "installing the plugin auto-installs the managed adapter");
 
   writeMarketIndex(marketDir, [
     writeMarketPackage(
@@ -582,12 +582,9 @@ test("Harness auto-update: system PATH selection avoids installing a managed dup
   hostHarness = controller
     .connectionFor(profileId)
     .info.harnesses.find((harness) => harness.id === "codex");
-  // Automatic environment resolution keeps an existing system CLI selected.
-  // Plugin updates do not install a managed duplicate while that CLI is ready.
-  assert.equal(hostHarness.command, join(binDir, "codex-acp"));
-  assert.equal(hostHarness.version, "codex-acp 0.16.0");
-  assert.equal(existsSync(managedCommand), false);
-  assert.equal(existsSync(npmLog), false);
+  assert.equal(hostHarness.command, managedCommand);
+  assert.equal(hostHarness.version, "codex-acp 2.17.0");
+  assert.equal(existsSync(managedCommand), true);
 
   writeMarketIndex(marketDir, [
     writeMarketPackage(
@@ -602,5 +599,5 @@ test("Harness auto-update: system PATH selection avoids installing a managed dup
   assert.equal(upToDateAdapter.ok, true, upToDateAdapter.error);
   assert.equal(upToDateAdapter.updated, true);
   assert.deepEqual(upToDateAdapter.harnessUpdates, []);
-  assert.equal(existsSync(npmLog), false, "system PATH selection does not install a managed duplicate");
+  assert.equal(existsSync(npmLog), true, "the managed adapter remains available after a plugin update");
 });

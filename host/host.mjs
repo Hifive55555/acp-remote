@@ -170,6 +170,9 @@ const ZH_CN = {
     "harness.install.packages 必须包含 {min} 到 {max} 项",
   "harness.install.packages contains an invalid package spec: {spec}":
     "harness.install.packages 包含无效的包名: {spec}",
+  "harness.install command is invalid or too long": "harness.install 的安装命令无效或过长",
+  "harness.install requires packages or an installer command": "harness.install 必须提供包或安装命令",
+  "harness.install minNodeVersion is invalid": "harness.install 的 minNodeVersion 无效",
   "npm is not available on this Host; install Node.js/npm first":
     "Host 上没有可用的 npm，请先安装 Node.js/npm",
   "npm is not available on this Host and the ACP Remote managed runtime could not be prepared":
@@ -185,6 +188,10 @@ const ZH_CN = {
   "npm install exited with code {code}": "npm install 退出码为 {code}",
   "npm install was terminated by signal {signal}": "npm install 被信号 {signal} 终止",
   "Failed to install Harness packages into {dir}: {detail}": "安装 Harness 依赖到 {dir} 失败: {detail}",
+  "Failed to install Harness components into {dir}: {detail}": "安装 Harness 组件到 {dir} 失败: {detail}",
+  "Harness installer timed out after {seconds} seconds": "Harness 安装器在 {seconds} 秒后超时",
+  "Harness installer was terminated by signal {signal}": "Harness 安装器被信号 {signal} 终止",
+  "Harness installer exited with code {code}": "Harness 安装器退出码为 {code}",
 
   "Mount point must be an absolute path": "挂载点必须是绝对路径",
   "Mount point must be inside ~/.acp-remote/workspaces": "挂载点必须位于 ~/.acp-remote/workspaces 内",
@@ -317,6 +324,7 @@ const MAX_PLUGIN_SECRET_KEY_CHARS = 200;
 const MAX_PLUGIN_RELATIVE_PATH_CHARS = 200;
 const MAX_INSTALL_PACKAGES = 8;
 const MAX_INSTALL_PACKAGE_CHARS = 200;
+const MAX_INSTALL_COMMAND_CHARS = 16_000;
 const NPM_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_NPM_OUTPUT_CHARS = 1024 * 1024;
 const MAX_NPM_ERROR_CHARS = 2000;
@@ -873,8 +881,9 @@ function resolveHarnessCommand(command, pluginId, harnessId, environment = "auto
   const expanded = expandHomePath(command);
   const mode = normalizeHarnessEnvironment(environment);
   const systemTarget = mode === "managed" ? null : whichSync(expanded, { includeManaged: false });
-  if (systemTarget) return { target: systemTarget, source: "system" };
-  if (mode === "system") return { target: null, source: "system" };
+  if (mode === "system") return systemTarget
+    ? { target: systemTarget, source: "system" }
+    : { target: null, source: "system" };
 
   const name = basename(expanded).replace(/\.(?:cmd|bat|exe|sh)$/i, "");
   const managedBin = join(harnessToolDir(pluginId, harnessId), "node_modules", ".bin");
@@ -884,6 +893,7 @@ function resolveHarnessCommand(command, pluginId, harnessId, environment = "auto
     isFile: isExecutableCommandFile,
   });
   if (managedTarget) return { target: managedTarget, source: "managed", managedBin };
+  if (systemTarget) return { target: systemTarget, source: "system", managedBin };
   return { target: null, source: mode === "managed" ? "managed" : "auto", managedBin };
 }
 
@@ -900,7 +910,7 @@ function applyHarnessEnvironmentPath(env, harness) {
   }
   const parts = mode === "managed"
     ? [managedNodeBin, managedBin, basePath]
-    : [basePath, managedNodeBin, managedBin];
+    : [managedNodeBin, managedBin, basePath];
   env[pathKey] = [...new Set(parts.filter(Boolean).flatMap((item) => item.split(separator)))].join(separator);
   return env;
 }
@@ -1892,7 +1902,7 @@ function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevisi
 // ACP Remote owns a small Node.js runtime cache so Harness installation does
 // not require Node/npm to be preinstalled on a fresh Host. The runtime is
 // selected with the same auto/system/managed policy as Harness commands.
-const MANAGED_NODE_VERSION = process.env.ACP_REMOTE_NODE_VERSION || "22.14.0";
+const MANAGED_NODE_VERSION = process.env.ACP_REMOTE_NODE_VERSION || "24.22.3";
 const MANAGED_NODE_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const MANAGED_NODE_MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const managedNodeRootDir = () => join(homedir(), ".acp-remote", "runtimes", "node");
@@ -1920,6 +1930,22 @@ function executableFile(candidate) {
   }
 }
 
+function nodeVersionParts(value) {
+  const match = String(value || "").match(/v?(\d+)\.(\d+)\.(\d+)/);
+  return match ? match.slice(1).map(Number) : null;
+}
+
+function nodeVersionAtLeast(value, minimum) {
+  if (!minimum) return true;
+  const actual = nodeVersionParts(value);
+  const required = nodeVersionParts(minimum);
+  if (!actual || !required) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (actual[index] !== required[index]) return actual[index] > required[index];
+  }
+  return true;
+}
+
 function systemNodeRuntime() {
   // The Host is already running under Node. Test sandboxes and SSH launchers
   // often expose npm without putting the current node executable on PATH, so
@@ -1941,10 +1967,12 @@ function normalizeRuntimeEnvironment(value) {
   return value === "system" || value === "managed" || value === "auto" ? value : "auto";
 }
 
-export function nodeRuntimeInfo(environment = "auto") {
+export function nodeRuntimeInfo(environment = "auto", minimumVersion = null) {
   const mode = normalizeRuntimeEnvironment(environment);
-  const system = mode === "managed" ? null : systemNodeRuntime();
-  const managed = mode === "system" ? null : managedNodeRuntime();
+  const systemCandidate = mode === "managed" ? null : systemNodeRuntime();
+  const system = systemCandidate && nodeVersionAtLeast(systemCandidate.version, minimumVersion) ? systemCandidate : null;
+  const managedCandidate = mode === "system" ? null : managedNodeRuntime();
+  const managed = managedCandidate && nodeVersionAtLeast(managedCandidate.version, minimumVersion) ? managedCandidate : null;
   const selected = system || managed;
   return {
     environment: mode,
@@ -2017,10 +2045,10 @@ async function downloadManagedNodeRuntime() {
   return managedNodeInstallPromise;
 }
 
-async function resolveNodeRuntime(environment = "auto", { install = true } = {}) {
+async function resolveNodeRuntime(environment = "auto", { install = true, minimumVersion = null } = {}) {
   const mode = normalizeRuntimeEnvironment(environment);
-  const info = nodeRuntimeInfo(mode);
-  if (info.available) return mode === "system" ? systemNodeRuntime() : mode === "managed" ? managedNodeRuntime() : systemNodeRuntime() || managedNodeRuntime();
+  const info = nodeRuntimeInfo(mode, minimumVersion);
+  if (info.available) return info.source === "system" ? systemNodeRuntime() : managedNodeRuntime();
   if (mode === "system" || !install) return null;
   return downloadManagedNodeRuntime();
 }
@@ -2029,7 +2057,7 @@ async function resolveNodeRuntime(environment = "auto", { install = true } = {})
 // command installed by the user and only fall back to ACP Remote's managed
 // tools directory. The managed directory remains on PATH for child tools and
 // backwards compatibility, while launch resolution itself uses this baseline.
-const originalHostPath = process.env.PATH || process.env.Path || "";
+let originalHostPath = process.env.PATH || process.env.Path || "";
 
 /** Managed install directory for one plugin Harness (ids are pre-validated). */
 function harnessToolDir(pluginId, harnessId) {
@@ -2183,13 +2211,17 @@ function validateHarnessInstallParams(params) {
   if (typeof harnessId !== "string" || !HARNESS_ID_RE.test(harnessId)) {
     throw acpError("EINVAL", t("harness.install harnessId is invalid"));
   }
-  if (!Array.isArray(packages)) {
+  if (packages !== undefined && !Array.isArray(packages)) {
     throw acpError(
       "EINVAL",
       t("{label} must be an array of strings", { label: "harness.install.packages" }),
     );
   }
-  if (packages.length < 1 || packages.length > MAX_INSTALL_PACKAGES) {
+  const command = typeof params.command === "string" ? params.command.trim() : "";
+  if (command.length > MAX_INSTALL_COMMAND_CHARS || /[\0\r\n]/.test(command)) {
+    throw acpError("EINVAL", t("harness.install command is invalid or too long"));
+  }
+  if (Array.isArray(packages) && ((packages.length < 1 && !command) || packages.length > MAX_INSTALL_PACKAGES)) {
     throw acpError(
       "EINVAL",
       t("harness.install.packages must contain between {min} and {max} items", {
@@ -2199,7 +2231,7 @@ function validateHarnessInstallParams(params) {
     );
   }
   const normalized = [];
-  for (const spec of packages) {
+  for (const spec of Array.isArray(packages) ? packages : []) {
     if (typeof spec !== "string") {
       throw acpError("EINVAL", t("Each entry of {label} must be a string", { label: "harness.install.packages" }));
     }
@@ -2220,8 +2252,23 @@ function validateHarnessInstallParams(params) {
     }
     normalized.push(spec);
   }
+  if (packages === undefined && !command) {
+    throw acpError(
+      "EINVAL",
+      t("{label} must be an array of strings", { label: "harness.install.packages" }),
+    );
+  }
+  if (!normalized.length && !command) {
+    throw acpError("EINVAL", t("harness.install requires packages or an installer command"));
+  }
+  const minNodeVersion = typeof params.minNodeVersion === "string" && /^v?\d+\.\d+\.\d+$/.test(params.minNodeVersion)
+    ? params.minNodeVersion.replace(/^v/, "")
+    : null;
+  if (params.minNodeVersion !== undefined && !minNodeVersion) {
+    throw acpError("EINVAL", t("harness.install minNodeVersion is invalid"));
+  }
   const environment = normalizeRuntimeEnvironment(params.environment);
-  return { pluginId, harnessId, packages: normalized, environment };
+  return { pluginId, harnessId, packages: normalized, command, environment, minNodeVersion };
 }
 
 // npm child processes get a minimal allowlisted environment: no API keys or
@@ -2424,14 +2471,14 @@ function runNpmInstall(command, args, { cwd, timeoutMs, env = process.env } = {}
 }
 
 async function installHarnessPackages(params) {
-  const { pluginId, harnessId, packages, environment } = validateHarnessInstallParams(params);
+  const { pluginId, harnessId, packages, command, environment, minNodeVersion } = validateHarnessInstallParams(params);
   const synced = readPluginHarnessRegistry().entries.find(
     (entry) => entry?.pluginId === pluginId && entry?.harness?.id === harnessId,
   );
   const effectiveEnvironment = params?.environment === undefined
     ? normalizeRuntimeEnvironment(synced?.harness?.environment)
     : environment;
-  const runtime = await resolveNodeRuntime(effectiveEnvironment, { install: true });
+  const runtime = await resolveNodeRuntime(effectiveEnvironment, { install: true, minimumVersion: minNodeVersion });
   if (!runtime?.npm) {
     throw acpError(
       "EUNSUPPORTED",
@@ -2460,28 +2507,43 @@ async function installHarnessPackages(params) {
     cleanupFreshDir();
     throw acpError(
       "EINTERNAL",
-      t("Failed to install Harness packages into {dir}: {detail}", {
+      t(packages.length ? "Failed to install Harness packages into {dir}: {detail}" : "Failed to install Harness components into {dir}: {detail}", {
         dir,
         detail: error?.message || String(error),
       }),
     );
   }
-  const args = ["install", "--prefix", dir, "--no-audit", "--no-fund", "--loglevel=error", ...packages];
+  const args = packages.length
+    ? ["install", "--prefix", dir, "--no-audit", "--no-fund", "--loglevel=error", ...packages]
+    : process.platform === "win32"
+      ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]
+      : ["-lc", command];
+  const installerFile = packages.length
+    ? npm
+    : process.platform === "win32"
+      ? (process.env.ComSpec || "powershell.exe")
+      : (whichSync("bash") || "/bin/sh");
+  const installerEnv = packages.length
+    ? npmEnv
+    : {
+        ...npmEnv,
+        PATH: [dirname(runtime.node), process.env.PATH || ""].filter(Boolean).join(process.platform === "win32" ? ";" : ":"),
+      };
   let outcome;
   try {
-    outcome = await runNpmInstall(npm, args, {
+    outcome = await runNpmInstall(installerFile, args, {
       cwd: dir,
       timeoutMs: NPM_INSTALL_TIMEOUT_MS,
-      env: npmEnv,
+      env: installerEnv,
     });
   } catch (error) {
     cleanupFreshDir();
     throw acpError(
       "EINTERNAL",
-      t("Failed to install Harness packages into {dir}: {detail}", {
+      t(packages.length ? "Failed to install Harness packages into {dir}: {detail}" : "Failed to install Harness components into {dir}: {detail}", {
         dir,
         detail: t("Failed to run npm ({command}): {error}", {
-          command: npm,
+          command: installerFile,
           error: redactSecrets(error?.message || String(error), npmSecrets),
         }),
       }),
@@ -2491,22 +2553,31 @@ async function installHarnessPackages(params) {
     const detail = [];
     if (outcome.timedOut) {
       detail.push(
-        t("npm install timed out after {seconds} seconds", {
+        t("Harness installer timed out after {seconds} seconds", {
           seconds: Math.round(NPM_INSTALL_TIMEOUT_MS / 1000),
         }),
       );
     } else if (outcome.signal) {
-      detail.push(t("npm install was terminated by signal {signal}", { signal: outcome.signal }));
+      detail.push(t("Harness installer was terminated by signal {signal}", { signal: outcome.signal }));
     } else {
-      detail.push(t("npm install exited with code {code}", { code: outcome.code }));
+      detail.push(t("Harness installer exited with code {code}", { code: outcome.code }));
     }
     const tail = npmOutputTail(outcome.stdout, outcome.stderr, npmSecrets);
     if (tail) detail.push(tail);
     cleanupFreshDir();
     throw acpError(
       "EINTERNAL",
-      t("Failed to install Harness packages into {dir}: {detail}", { dir, detail: detail.join("\n") }),
+      t(packages.length ? "Failed to install Harness packages into {dir}: {detail}" : "Failed to install Harness components into {dir}: {detail}", { dir, detail: detail.join("\n") }),
     );
+  }
+  if (!packages.length && process.platform !== "win32") {
+    const localBin = join(homedir(), ".local", "bin");
+    mkdirSync(localBin, { recursive: true, mode: 0o700 });
+    const pathKey = findPathEnvKey(process.env, process.platform);
+    const separator = ":";
+    const entries = (process.env[pathKey] || "").split(separator).filter(Boolean);
+    process.env[pathKey] = [...new Set([localBin, ...entries])].join(separator);
+    originalHostPath = [...new Set([localBin, ...originalHostPath.split(separator).filter(Boolean)])].join(separator);
   }
   // Make the new node_modules/.bin visible to discovery/version probes and to
   // AcpSession children (they inherit process.env), then drop both caches.

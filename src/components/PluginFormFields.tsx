@@ -6,6 +6,18 @@ import type { PluginFormField } from "../lib/types";
 import { Dropdown } from "./Dropdown";
 import { Spinner } from "./ui";
 
+function environmentFieldError(value: string): string | null {
+  const lines = value.split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line || line.startsWith("#")) continue;
+    if (!/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.test(line)) {
+      return t("Line {line} must use KEY=value or start with #", { line: index + 1 });
+    }
+  }
+  return null;
+}
+
 function PathField({
   kind,
   value,
@@ -242,6 +254,11 @@ export function PluginFormFieldControl({
           onChange={(event) => onChange(event.target.value)}
         />
       )}
+      {field.name === "env" && value && environmentFieldError(value) ? (
+        <div className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
+          {environmentFieldError(value)}
+        </div>
+      ) : null}
       {field.hint ? <div className="field-hint">{field.hint}</div> : null}
     </div>
   );
