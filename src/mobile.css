@@ -87,9 +87,10 @@
 
 /* Conversation: more room for messages, less secondary detail. */
 .app-shell.narrow .transcript {
-  padding: 14px 12px 10px;
+  padding: 0 12px 10px;
 }
 .app-shell.narrow .transcript-inner {
+  padding-top: 14px;
   gap: 14px;
 }
 .app-shell.narrow .msg.user .msg-body {

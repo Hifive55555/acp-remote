@@ -1627,12 +1627,16 @@ textarea {
 .transcript {
   flex: 1;
   overflow-y: auto;
-  padding: 24px 20px 8px;
+  padding: 0 20px 8px;
   scroll-behavior: smooth;
 }
+/* Keep the top spacing on the inner column rather than the scroll container:
+   sticky disclosure headers need to reach the scrollport's top edge instead of
+   stopping at the transcript's padding. */
 .transcript-inner {
   max-width: 800px;
   margin: 0 auto;
+  padding-top: 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
