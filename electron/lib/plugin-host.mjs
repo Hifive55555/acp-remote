@@ -249,6 +249,10 @@ function normalizeHarnessContribution(contribution) {
   if (typeof contribution.name !== "string" || !contribution.name.trim()) {
     throw new Error(t('Harness "{id}" must provide a non-empty name', { id }));
   }
+  const environment = contribution.environment === undefined ? null : contribution.environment;
+  if (environment !== null && environment !== "auto" && environment !== "system" && environment !== "managed") {
+    throw new Error(t('Harness "{id}" has an invalid environment', { id }));
+  }
   const hasAdapter = contribution.adapter !== undefined && contribution.adapter !== null;
   let command;
   if (hasAdapter) {
@@ -286,6 +290,7 @@ function normalizeHarnessContribution(contribution) {
   if (contribution.versionArgs !== undefined && contribution.versionArgs !== null) {
     normalized.versionArgs = cloneTransferable(contribution.versionArgs);
   }
+  if (environment !== null) normalized.environment = environment;
   if (contribution.version !== undefined && contribution.version !== null) {
     normalized.version = cloneTransferable(contribution.version);
   }

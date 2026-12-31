@@ -37,7 +37,7 @@ const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 const OFFICIAL_HARNESS_PLUGINS = [
   {
     id: "official.harness-codex",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "codex",
       kind: "codex",
@@ -46,12 +46,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "codex-acp",
       args: [],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-claude",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "claude",
       kind: "claude",
@@ -60,12 +61,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "claude-agent-acp",
       args: [],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-antigravity",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "antigravity",
       kind: "antigravity",
@@ -74,12 +76,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "agy",
       args: ["acp", "--app-data-dir", "appdata", "--disable-telemetry"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-gemini",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "gemini",
       kind: "gemini",
@@ -88,12 +91,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "gemini",
       args: ["--acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-qwen",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "qwen",
       kind: "qwen",
@@ -102,12 +106,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "qwen",
       args: ["--acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-kimi",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "kimi",
       kind: "kimi",
@@ -116,12 +121,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "kimi",
       args: ["acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-opencode",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "opencode",
       kind: "opencode",
@@ -130,12 +136,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "opencode",
       args: ["acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-cursor",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "cursor",
       kind: "cursor",
@@ -144,12 +151,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "cursor-agent",
       args: ["acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-copilot",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "copilot",
       kind: "copilot",
@@ -158,12 +166,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "copilot",
       args: ["--acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-kiro",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "kiro",
       kind: "kiro",
@@ -172,12 +181,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "kiro-cli",
       args: ["acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-goose",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "goose",
       kind: "goose",
@@ -186,12 +196,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "goose",
       args: ["acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-cline",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "cline",
       kind: "cline",
@@ -200,12 +211,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "cline",
       args: ["--acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-auggie",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "auggie",
       kind: "auggie",
@@ -214,13 +226,14 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "auggie",
       args: ["--acp"],
       versionArgs: ["--version"],
+      environment: "managed",
       env: { AUGMENT_DISABLE_AUTO_UPDATE: "1" },
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-mistral-vibe",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "mistral-vibe",
       kind: "mistral-vibe",
@@ -229,12 +242,13 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "vibe-acp",
       args: [],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: false,
     },
   },
   {
     id: "official.harness-factory-droid",
-    version: "0.2.2",
+    version: "0.3.0",
     harness: {
       id: "factory-droid",
       kind: "factory-droid",
@@ -243,6 +257,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
       command: "droid",
       args: ["exec", "--output-format", "acp-daemon"],
       versionArgs: ["--version"],
+      environment: "managed",
       env: {
         DROID_DISABLE_AUTO_UPDATE: "true",
         FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
@@ -252,7 +267,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
   },
   {
     id: "official.harness-dsh",
-    version: "0.5.0",
+    version: "0.6.0",
     harness: {
       id: "dsh",
       kind: "dsh",
@@ -261,6 +276,7 @@ const OFFICIAL_HARNESS_PLUGINS = [
       adapter: { entry: "adapter.mjs" },
       args: [],
       versionArgs: ["--version"],
+      environment: "managed",
       supportsOnlyA: true,
       onlyA: { args: ["--patch", "$HOME/.acp-remote/patches/only-a.yml"] },
     },
@@ -541,10 +557,26 @@ test("all 16 official harness plugins install from the built market and appear a
   }
   const isolatedPath = [binDir, realPath].filter(Boolean).join(delimiter);
   isolateEnv(t, { home, path: isolatedPath });
+  // Beta11 official Harnesses are managed by ACP Remote. Put deterministic
+  // stubs in each managed bin directory so this test exercises managed PATH
+  // resolution instead of silently validating the legacy system PATH mode.
+  for (const expected of STUB_HARNESS_PLUGINS) {
+    const managedBin = join(
+      home,
+      ".acp-remote",
+      "harness-tools",
+      expected.id,
+      expected.harness.id,
+      "node_modules",
+      ".bin",
+    );
+    mkdirSync(managedBin, { recursive: true });
+    writeCommandStub(managedBin, expected.harness.command, STUB_VERSIONS[expected.harness.command]);
+  }
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-market-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.8" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.11" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -664,7 +696,17 @@ test("all 16 official harness plugins install from the built market and appear a
     } else {
       assert.deepEqual(found.args, harness.args, harness.id);
       assert.equal(found.available, true, `${harness.id}: stub on PATH is discovered`);
-      assert.equal(found.command, resolveOnPath(harness.command, isolatedPath), harness.id);
+      const managedPath = join(
+        home,
+        ".acp-remote",
+        "harness-tools",
+        expected.id,
+        harness.id,
+        "node_modules",
+        ".bin",
+        process.platform === "win32" ? `${harness.command}.cmd` : harness.command,
+      );
+      assert.equal(found.command, managedPath, harness.id);
       assert.equal(found.version, STUB_VERSIONS[harness.command], harness.id);
     }
   }
@@ -736,7 +778,7 @@ test("official harness stubs use PATH discovery and start with their declared ar
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-path-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.8" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.11" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -819,8 +861,23 @@ test("official harness stubs use PATH discovery and start with their declared ar
     "adapter harnesses still allow extra arguments and environment overrides",
   );
 
-  // 2) Reconnect with only the stub directory on PATH: all 15 stub harnesses
-  // become available while real dsh stays unavailable.
+  for (const expected of STUB_HARNESS_PLUGINS) {
+    const managedBin = join(
+      home,
+      ".acp-remote",
+      "harness-tools",
+      expected.id,
+      expected.harness.id,
+      "node_modules",
+      ".bin",
+    );
+    mkdirSync(managedBin, { recursive: true });
+    writeCommandStub(managedBin, expected.harness.command, STUB_VERSIONS[expected.harness.command]);
+  }
+
+  // 2) Reconnect with only the ordinary system stub directory on PATH. The
+  // managed Harnesses remain available because their managed bin directories
+  // are injected by Host, while real dsh stays unavailable.
   const disconnected = await controller.disconnect();
   assert.equal(disconnected.ok, true, disconnected.error);
   process.env.PATH = binDir;
@@ -838,7 +895,17 @@ test("official harness stubs use PATH discovery and start with their declared ar
     assert.equal(harness.available, true, `${harnessId} stub is discovered on PATH`);
     assert.equal(harness.source, "plugin", harnessId);
     assert.equal(harness.pluginId, expected.id, harnessId);
-    assert.equal(harness.command, resolveOnPath(expected.harness.command, binDir), harnessId);
+    const managedPath = join(
+      home,
+      ".acp-remote",
+      "harness-tools",
+      expected.id,
+      harnessId,
+      "node_modules",
+      ".bin",
+      process.platform === "win32" ? `${expected.harness.command}.cmd` : expected.harness.command,
+    );
+    assert.equal(harness.command, managedPath, harnessId);
     assert.equal(harness.version, STUB_VERSIONS[expected.harness.command], harnessId);
     assert.deepEqual(harness.args, expected.harness.args, harnessId);
   }
@@ -892,7 +959,7 @@ test("official.harness-dsh only-A on a remote Host expands $HOME, writes the pat
 
   const marketUrl = await startMarketServer(marketDir, t);
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-dsh-state-"));
-  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.8" });
+  const controller = createController({ stateDir, marketUrl, appVersion: "0.1.0-beta.11" });
   controller.load();
   await controller.pluginManager.waitReady();
   t.after(() => controller.dispose());
@@ -1056,7 +1123,7 @@ test("the 16 official harness plugins are incompatible with ACP Remote 0.1.0-bet
   assert.equal(listed.ok, true, listed.error);
   const marketById = new Map(listed.plugins.map((entry) => [entry.id, entry]));
   for (const expected of OFFICIAL_HARNESS_PLUGINS) {
-    const minimum = expected.id === "official.harness-dsh" ? "0.1.0-beta.8" : "0.1.0-beta.2";
+    const minimum = "0.1.0-beta.11";
     const escapedMinimum = minimum.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const entry = marketById.get(expected.id);
     assert.ok(entry, `market index includes ${expected.id}`);

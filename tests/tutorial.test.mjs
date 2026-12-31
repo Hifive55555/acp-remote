@@ -24,7 +24,7 @@ test("first launch opens the introduction once and the library stays replayable"
     setItem: (key, value) => values.set(key, value),
   }};
   offerIntro(fresh);
-  assert.equal(active(), "intro");
+  assert.equal(active(), "harness");
   closeTutorial();
   offerIntro(fresh);
   assert.equal(active(), "");
