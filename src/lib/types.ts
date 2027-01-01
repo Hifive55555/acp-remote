@@ -72,6 +72,7 @@ export type HostInfo = {
     workspaceGit?: boolean;
     workspaceGitRefs?: boolean;
     workspaceGitTurns?: boolean;
+    workspaceGitLocations?: boolean;
   } | null;
 };
 
@@ -1196,6 +1197,42 @@ export type WorkspaceReadResult = ActionResult & {
 };
 
 /** Read-only Git view data (Beta13 experiment). */
+export type GitLocationKind = "repo" | "worktree";
+
+/**
+ * One Git repository/worktree discoverable from a conversation workspace.
+ * A workspace that is itself inside a repository has a single location with
+ * id `"."`; a workspace directory containing several repositories discovers one
+ * location per repository (bounded scan).
+ */
+export type GitLocation = {
+  /** Stable id: `"."` for the workspace root, otherwise the POSIX relative path. */
+  id: string;
+  /** Display name (repository directory or worktree basename). */
+  name: string;
+  /** POSIX path relative to the conversation workspace (`""` for the root). */
+  relativePath: string;
+  /** Absolute directory passed as the Git query root. */
+  root: string;
+  kind: GitLocationKind;
+  /** Main repository working tree for a linked worktree, when resolvable. */
+  mainRepoRoot?: string;
+  /** Git top-level directory (differs from root for a subdirectory workspace). */
+  repoRoot?: string;
+};
+
+export type GitLocationTarget = {
+  locationId?: string;
+};
+
+export type GitLocationOptions = GitFreshOptions & GitLocationTarget;
+
+export type GitLocationsResult = ActionResult & {
+  locations?: GitLocation[];
+  /** True when the bounded discovery scan hit its depth/count/time budget. */
+  truncated?: boolean;
+};
+
 export type GitRef = {
   name: string;
   type: "head" | "branch" | "tag" | "remote" | "other";
@@ -1284,6 +1321,7 @@ export type GitLogOptions = {
   limit?: number;
   ref?: string;
   fresh?: boolean;
+  locationId?: string;
 };
 
 export type GitFreshOptions = {
@@ -1310,6 +1348,25 @@ export type GitRefsResult = ActionResult & {
 
 export type GitTurnDiff = {
   turnId: string;
+  files: GitChangedFile[];
+  fileCount: number;
+  filesTruncated: boolean;
+  additions: number;
+  deletions: number;
+  patch: string;
+  patchTruncated: boolean;
+  /**
+   * Per-repository breakdown for a turn in a multi-repository workspace.
+   * Absent on single-repository turns and legacy persisted records.
+   */
+  locations?: GitTurnDiffLocation[];
+};
+
+export type GitTurnDiffLocation = {
+  locationId: string;
+  name: string;
+  relativePath: string;
+  kind?: GitLocationKind;
   files: GitChangedFile[];
   fileCount: number;
   filesTruncated: boolean;

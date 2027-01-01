@@ -6,9 +6,9 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { mkdir, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isPathInside } from "./platform.mjs";
 import { t } from "./i18n.mjs";
 
@@ -26,6 +26,28 @@ const GIT_CONTEXT_TTL_MS = 5_000;
 const GIT_CONTEXT_MAX_ENTRIES = 32;
 const GIT_TURN_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
 const GIT_TURN_SNAPSHOT_MAX = 64;
+export const GIT_LOCATIONS_MAX = 32;
+const GIT_LOCATIONS_MAX_DEPTH = 3;
+const GIT_LOCATIONS_MAX_VISITED = 2000;
+const GIT_LOCATIONS_DEADLINE_MS = 5000;
+const GIT_LOCATIONS_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "vendor",
+  "coverage",
+  "__pycache__",
+  "venv",
+  "env",
+  "tmp",
+  "temp",
+  "obj",
+  "cache",
+  "bower_components",
+  "third_party",
+]);
 
 /** key -> { pending?: Promise, value?: object, at: number } */
 const contextCache = new Map();
@@ -300,6 +322,271 @@ async function resolveGitContext(root, options = {}) {
   );
   contextCache.set(key, { pending, at: Date.now() });
   return pending;
+}
+
+function sameGitPath(left, right) {
+  if (left === right) return true;
+  if (process.platform !== "win32") return false;
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+async function resolveGitLocationKind(repoRoot) {
+  const [gitDirResult, commonDirResult] = await Promise.all([
+    runGit(repoRoot, ["rev-parse", "--absolute-git-dir"], { timeoutMs: 10_000 }),
+    runGit(repoRoot, ["rev-parse", "--git-common-dir"], { timeoutMs: 10_000 }),
+  ]);
+  if (gitDirResult.code !== 0 || commonDirResult.code !== 0) return { kind: "repo" };
+  const rawGitDir = gitDirResult.stdout.replace(/\r?\n$/, "").trim();
+  const rawCommonDir = commonDirResult.stdout.replace(/\r?\n$/, "").trim();
+  if (!rawGitDir || !rawCommonDir) return { kind: "repo" };
+  let gitDir = resolve(repoRoot, rawGitDir);
+  let commonDir = resolve(repoRoot, rawCommonDir);
+  try {
+    gitDir = await realpath(gitDir);
+  } catch {
+    /* keep the resolved path */
+  }
+  try {
+    commonDir = await realpath(commonDir);
+  } catch {
+    /* keep the resolved path */
+  }
+  if (sameGitPath(gitDir, commonDir)) return { kind: "repo" };
+  if (basename(commonDir) === ".git") {
+    let mainRepoRoot = dirname(commonDir);
+    try {
+      mainRepoRoot = await realpath(mainRepoRoot);
+    } catch {
+      /* keep the resolved path */
+    }
+    if (mainRepoRoot && !sameGitPath(mainRepoRoot, repoRoot)) {
+      return { kind: "worktree", mainRepoRoot };
+    }
+  }
+  return { kind: "worktree" };
+}
+
+async function describeGitLocation(workspaceRoot, repoRoot) {
+  const kindInfo = await resolveGitLocationKind(repoRoot);
+  return {
+    id: ".",
+    name: basename(repoRoot) || basename(workspaceRoot) || repoRoot,
+    relativePath: "",
+    root: workspaceRoot,
+    kind: kindInfo.kind,
+    ...(kindInfo.mainRepoRoot ? { mainRepoRoot: kindInfo.mainRepoRoot } : {}),
+    repoRoot,
+  };
+}
+
+async function verifyDiscoveredGitLocation(dir, relativePath) {
+  const inside = await runGit(dir, ["rev-parse", "--is-inside-work-tree"], {
+    timeoutMs: 10_000,
+  });
+  if (inside.code !== 0 || inside.stdout.trim() !== "true") return null;
+  const top = await runGit(dir, ["rev-parse", "--show-toplevel"], { timeoutMs: 10_000 });
+  if (top.code !== 0) return null;
+  const topPath = top.stdout.replace(/\r?\n$/, "");
+  let repoRoot;
+  try {
+    repoRoot = await realpath(topPath);
+  } catch {
+    return null;
+  }
+  if (!sameGitPath(repoRoot, dir)) return null;
+  const kindInfo = await resolveGitLocationKind(repoRoot);
+  return {
+    id: relativePath,
+    name: basename(repoRoot) || basename(dir),
+    relativePath,
+    root: dir,
+    kind: kindInfo.kind,
+    ...(kindInfo.mainRepoRoot ? { mainRepoRoot: kindInfo.mainRepoRoot } : {}),
+    repoRoot: dir,
+  };
+}
+
+async function scanGitLocations(workspaceRoot) {
+  const deadline = Date.now() + GIT_LOCATIONS_DEADLINE_MS;
+  const locations = [];
+  const seenDirs = new Set([workspaceRoot]);
+  const queue = [{ dir: workspaceRoot, rel: "", depth: 0 }];
+  let queueIndex = 0;
+  let visited = 0;
+  let truncated = false;
+  let stopped = false;
+
+  while (queueIndex < queue.length && !stopped) {
+    if (Date.now() >= deadline) {
+      truncated = true;
+      break;
+    }
+    if (visited >= GIT_LOCATIONS_MAX_VISITED) {
+      truncated = true;
+      break;
+    }
+    const current = queue[queueIndex];
+    queueIndex += 1;
+    visited += 1;
+    let entries;
+    try {
+      entries = await readdir(current.dir, { withFileTypes: true });
+    } catch (error) {
+      if (current.depth === 0) throw friendlyFsError(error);
+      continue;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    if (current.depth >= GIT_LOCATIONS_MAX_DEPTH) {
+      // At the deepest allowed level we still list the directory to know
+      // whether skipping its children truncated the discovery scan.
+      for (const entry of entries) {
+        if (!entry.name || entry.name.startsWith(".")) continue;
+        if (GIT_LOCATIONS_SKIP_DIRS.has(entry.name)) continue;
+        if (entry.isDirectory() || entry.isSymbolicLink()) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+      }
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (Date.now() >= deadline) {
+        truncated = true;
+        stopped = true;
+        break;
+      }
+      const name = entry.name;
+      if (!name || name.startsWith(".") || GIT_LOCATIONS_SKIP_DIRS.has(name)) continue;
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const childPath = join(current.dir, name);
+      let realChild = childPath;
+      if (entry.isSymbolicLink()) {
+        try {
+          realChild = await realpath(childPath);
+        } catch {
+          continue;
+        }
+        if (!isPathInside(workspaceRoot, realChild)) continue;
+        let childInfo;
+        try {
+          childInfo = await stat(realChild);
+        } catch {
+          continue;
+        }
+        if (!childInfo.isDirectory()) continue;
+      } else if (!entry.isDirectory()) {
+        continue;
+      }
+      if (!isPathInside(workspaceRoot, realChild)) continue;
+      const rawRel = relative(workspaceRoot, realChild);
+      if (!rawRel || rawRel === ".") continue;
+      const relativePath = rawRel.split(sep).join("/");
+      if (relativePath === ".." || relativePath.startsWith("../")) continue;
+      if (seenDirs.has(realChild)) continue;
+      seenDirs.add(realChild);
+
+      let hasGitEntry = false;
+      try {
+        await stat(join(realChild, ".git"));
+        hasGitEntry = true;
+      } catch {
+        /* not a repository candidate */
+      }
+      if (hasGitEntry) {
+        // Never descend into a repository directory: nested repositories and
+        // submodules are not listed as separate locations.
+        let location = null;
+        try {
+          location = await verifyDiscoveredGitLocation(realChild, relativePath);
+        } catch {
+          location = null;
+        }
+        if (location) {
+          if (locations.length >= GIT_LOCATIONS_MAX) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          locations.push(location);
+        }
+        continue;
+      }
+      queue.push({
+        dir: realChild,
+        rel: relativePath,
+        depth: current.depth + 1,
+      });
+    }
+  }
+
+  locations.sort((a, b) =>
+    a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0,
+  );
+  return { locations, truncated };
+}
+
+/**
+ * Discover Git repositories/worktrees for a conversation workspace root.
+ * A workspace inside a Git work tree has exactly one location with id ".".
+ * Otherwise the workspace directory is scanned with bounded depth/count/time
+ * budgets and returns `{ locations: [], truncated: false }` when empty.
+ */
+export async function getGitLocations(root) {
+  if (typeof root !== "string" || !root.trim()) {
+    throw new Error(t("Invalid workspace directory"));
+  }
+  let info;
+  try {
+    info = await stat(root);
+  } catch (error) {
+    throw friendlyFsError(error);
+  }
+  if (!info.isDirectory()) throw new Error(t("Path is not a directory"));
+  let workspaceRoot;
+  try {
+    workspaceRoot = await realpath(root);
+  } catch (error) {
+    throw friendlyFsError(error);
+  }
+
+  const inside = await runGit(workspaceRoot, ["rev-parse", "--is-inside-work-tree"], {
+    timeoutMs: 10_000,
+  });
+  if (inside.code !== 0) {
+    if (!/not a git repository/i.test(stripAnsi(inside.stderr || ""))) {
+      throw gitFailure(inside);
+    }
+    return scanGitLocations(workspaceRoot);
+  }
+  if (inside.stdout.trim() !== "true") {
+    const bare = await runGit(workspaceRoot, ["rev-parse", "--is-bare-repository"], {
+      timeoutMs: 10_000,
+    });
+    if (bare.code !== 0 || bare.stdout.trim() !== "true") {
+      // Inside a git directory or another non-work-tree state.
+      if (bare.code !== 0 && !/not a git repository/i.test(stripAnsi(bare.stderr || ""))) {
+        throw gitFailure(bare);
+      }
+    }
+    return { locations: [], truncated: false };
+  }
+
+  const top = await runGit(workspaceRoot, ["rev-parse", "--show-toplevel"], {
+    timeoutMs: 10_000,
+  });
+  if (top.code !== 0) throw gitFailure(top);
+  const topPath = top.stdout.replace(/\r?\n$/, "");
+  let repoRoot;
+  try {
+    repoRoot = await realpath(topPath);
+  } catch (error) {
+    throw friendlyFsError(error);
+  }
+  const location = await describeGitLocation(workspaceRoot, repoRoot);
+  return { locations: [location], truncated: false };
 }
 
 function clampInteger(value, min, max, fallback) {

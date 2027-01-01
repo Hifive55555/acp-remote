@@ -75,6 +75,7 @@ import {
   finishGitTurnSnapshot,
   getGitCommit,
   getGitDiff,
+  getGitLocations,
   getGitLog,
   getGitRefs,
   getGitStatus,
@@ -2029,10 +2030,165 @@ function checkPromptCapabilities(caps, attachments) {
 
 const GIT_OVERVIEW_CACHE_TTL_MS = 5_000;
 const GIT_REFS_CACHE_TTL_MS = 15_000;
+const GIT_LOCATIONS_CACHE_TTL_MS = 30_000;
 const GIT_CACHE_MAX_WORKSPACES = 32;
 const GIT_CACHE_MAX_LOG_PAGES = 24;
 const GIT_TURN_DIFF_MEMORY_MAX = 100;
 const GIT_TURN_DIFF_FILES_KEPT = 50;
+const GIT_TURN_MAX_LOCATIONS = 16;
+const GIT_TURN_SNAPSHOT_CONCURRENCY = 4;
+
+/** Accept absolute paths from a Host on another platform (e.g. Windows B on Linux A). */
+function isAbsoluteGitLocationRoot(value) {
+  return (
+    isAbsolute(value) ||
+    /^[A-Za-z]:[\\/]/.test(value) ||
+    /^\\\\[^\\]/.test(value)
+  );
+}
+
+function normalizeGitLocationEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const kind =
+    entry.kind === "worktree" ? "worktree" : entry.kind === "repo" ? "repo" : null;
+  if (
+    typeof entry.id !== "string" ||
+    !entry.id ||
+    entry.id.length > 1024 ||
+    typeof entry.name !== "string" ||
+    !entry.name ||
+    typeof entry.relativePath !== "string" ||
+    typeof entry.root !== "string" ||
+    !entry.root ||
+    /[\0\r\n]/.test(entry.root) ||
+    !isAbsoluteGitLocationRoot(entry.root) ||
+    !kind
+  ) {
+    return null;
+  }
+  if (entry.id === ".") {
+    if (entry.relativePath !== "") return null;
+  } else {
+    if (entry.relativePath !== entry.id) return null;
+    if (
+      /[\0\r\n\\]/.test(entry.id) ||
+      entry.id.startsWith("/") ||
+      /^[A-Za-z]:/.test(entry.id)
+    ) {
+      return null;
+    }
+    const segments = entry.id.split("/");
+    if (
+      segments.length < 1 ||
+      segments.length > 3 ||
+      segments.some((part) => !part || part === "." || part === "..")
+    ) {
+      return null;
+    }
+  }
+  const location = {
+    id: entry.id,
+    name: entry.name,
+    relativePath: entry.relativePath,
+    root: entry.root,
+    kind,
+  };
+  if (
+    typeof entry.mainRepoRoot === "string" &&
+    entry.mainRepoRoot &&
+    !/[\0\r\n]/.test(entry.mainRepoRoot)
+  ) {
+    location.mainRepoRoot = entry.mainRepoRoot;
+  }
+  if (
+    typeof entry.repoRoot === "string" &&
+    entry.repoRoot &&
+    !/[\0\r\n]/.test(entry.repoRoot)
+  ) {
+    location.repoRoot = entry.repoRoot;
+  }
+  return location;
+}
+
+function normalizeGitLocationsResponse(raw) {
+  const locations = [];
+  if (raw && typeof raw === "object" && Array.isArray(raw.locations)) {
+    const seen = new Set();
+    for (const entry of raw.locations) {
+      if (locations.length >= 32) break;
+      const location = normalizeGitLocationEntry(entry);
+      if (!location || seen.has(location.id)) continue;
+      seen.add(location.id);
+      locations.push(location);
+    }
+  }
+  return { locations, truncated: raw?.truncated === true };
+}
+
+function countNonNegativeInteger(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function normalizeGitTurnSnapshotResult(result) {
+  const files = Array.isArray(result?.files) ? result.files : [];
+  const fileCount =
+    Number.isInteger(result?.fileCount) && result.fileCount >= 0
+      ? result.fileCount
+      : files.length;
+  return {
+    files,
+    fileCount,
+    filesTruncated: result?.filesTruncated === true,
+    additions: countNonNegativeInteger(result?.additions),
+    deletions: countNonNegativeInteger(result?.deletions),
+    patch: typeof result?.patch === "string" ? result.patch : "",
+    patchTruncated: result?.patchTruncated === true,
+  };
+}
+
+function normalizePersistedTurnDiffLocation(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  if (
+    typeof entry.locationId !== "string" ||
+    !entry.locationId ||
+    entry.locationId.length > 1024 ||
+    typeof entry.name !== "string" ||
+    !entry.name ||
+    typeof entry.relativePath !== "string" ||
+    !Array.isArray(entry.files) ||
+    typeof entry.patch !== "string"
+  ) {
+    return null;
+  }
+  const kind =
+    entry.kind === "repo" || entry.kind === "worktree" ? entry.kind : undefined;
+  return {
+    locationId: entry.locationId,
+    name: entry.name,
+    relativePath: entry.relativePath,
+    ...(kind ? { kind } : {}),
+    files: entry.files,
+    fileCount: countNonNegativeInteger(entry.fileCount),
+    filesTruncated: entry.filesTruncated === true,
+    additions: countNonNegativeInteger(entry.additions),
+    deletions: countNonNegativeInteger(entry.deletions),
+    patch: entry.patch,
+    patchTruncated: entry.patchTruncated === true,
+  };
+}
+
+function normalizePersistedTurnDiffLocations(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const locations = [];
+  for (const entry of raw) {
+    const location = normalizePersistedTurnDiffLocation(entry);
+    if (!location) return null;
+    locations.push(location);
+  }
+  return locations;
+}
 
 export class Controller extends EventEmitter {
   constructor({
@@ -2124,6 +2280,8 @@ export class Controller extends EventEmitter {
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
     /** source+root -> short-lived Git overview cache. */
     this.gitCache = new Map();
+    /** source+workspace root -> short-lived discovered Git locations cache. */
+    this.gitLocationsCache = new Map();
     /** turnId -> active working-tree snapshot descriptor. */
     this.gitTurnSnapshots = new Map();
     /** `${conversationId}\0${turnId}` -> GitTurnDiff memory cache. */
@@ -6349,11 +6507,11 @@ export class Controller extends EventEmitter {
     return ctx;
   }
 
-  workspaceGitCacheKey(conversationId, ctx) {
+  workspaceGitCacheKey(conversationId, ctx, root = ctx.root) {
     const conv = this.findConversation(conversationId);
     return ctx.remote
-      ? `remote:${conv?.profileId || ""}:${ctx.root}`
-      : `local:${ctx.root}`;
+      ? `remote:${conv?.profileId || ""}:${root}`
+      : `local:${root}`;
   }
 
   workspaceGitCacheEntry(key) {
@@ -6370,11 +6528,90 @@ export class Controller extends EventEmitter {
     return entry;
   }
 
-  async getWorkspaceGitStatus(conversationId, options = {}) {
+  async getWorkspaceGitLocations(conversationId, options = {}) {
     const ctx = this.workspaceGitContext(conversationId);
     if (!ctx.ok) return ctx;
     const fresh = options?.fresh === true;
     const key = this.workspaceGitCacheKey(conversationId, ctx);
+    if (fresh) {
+      this.gitLocationsCache.delete(key);
+    } else {
+      const cached = this.gitLocationsCache.get(key);
+      if (cached && Date.now() - cached.at < GIT_LOCATIONS_CACHE_TTL_MS) {
+        return { ok: true, locations: cached.locations, truncated: cached.truncated };
+      }
+    }
+    try {
+      let locations;
+      let truncated = false;
+      if (ctx.remote) {
+        const conv = this.findConversation(conversationId);
+        const rt = this.connectionFor(conv?.profileId);
+        if (rt?.info?.capabilities?.workspaceGitLocations === true) {
+          const result = await ctx.agent.request(
+            "workspace.gitLocations",
+            { root: ctx.root },
+            30000,
+          );
+          const normalized = normalizeGitLocationsResponse(result);
+          locations = normalized.locations;
+          truncated = normalized.truncated;
+        } else {
+          locations = [
+            {
+              id: ".",
+              name: basename(ctx.root) || ctx.root,
+              relativePath: "",
+              root: ctx.root,
+              kind: "repo",
+            },
+          ];
+          truncated = false;
+        }
+      } else {
+        const result = await getGitLocations(ctx.root);
+        locations = Array.isArray(result?.locations) ? result.locations : [];
+        truncated = result?.truncated === true;
+      }
+      this.gitLocationsCache.set(key, { locations, truncated, at: Date.now() });
+      while (this.gitLocationsCache.size > GIT_CACHE_MAX_WORKSPACES) {
+        const oldest = this.gitLocationsCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.gitLocationsCache.delete(oldest);
+      }
+      return { ok: true, locations, truncated };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async resolveWorkspaceGitTarget(conversationId, options = {}) {
+    const ctx = this.workspaceGitContext(conversationId);
+    if (!ctx.ok) return ctx;
+    const locationId = options?.locationId;
+    if (locationId === undefined || locationId === null) {
+      return { ok: true, ctx, root: ctx.root };
+    }
+    if (typeof locationId !== "string" || !locationId) {
+      return { ok: false, error: t("Git repository location not found") };
+    }
+    const result = await this.getWorkspaceGitLocations(conversationId);
+    if (!result.ok) return result;
+    const location = (Array.isArray(result.locations) ? result.locations : []).find(
+      (item) => item && item.id === locationId,
+    );
+    if (!location) {
+      return { ok: false, error: t("Git repository location not found") };
+    }
+    return { ok: true, ctx, root: location.root, location };
+  }
+
+  async getWorkspaceGitStatus(conversationId, options = {}) {
+    const target = await this.resolveWorkspaceGitTarget(conversationId, options);
+    if (!target.ok) return target;
+    const { ctx, root } = target;
+    const fresh = options?.fresh === true;
+    const key = this.workspaceGitCacheKey(conversationId, ctx, root);
     if (fresh) {
       this.gitCache.delete(key);
     } else {
@@ -6385,8 +6622,8 @@ export class Controller extends EventEmitter {
     }
     try {
       const status = ctx.remote
-        ? await ctx.agent.request("workspace.gitStatus", { root: ctx.root }, 30000)
-        : await getGitStatus(ctx.root);
+        ? await ctx.agent.request("workspace.gitStatus", { root }, 30000)
+        : await getGitStatus(root);
       const entry = this.workspaceGitCacheEntry(key);
       entry.status = status;
       entry.statusAt = Date.now();
@@ -6397,8 +6634,9 @@ export class Controller extends EventEmitter {
   }
 
   async getWorkspaceGitRefs(conversationId, options = {}) {
-    const ctx = this.workspaceGitContext(conversationId);
-    if (!ctx.ok) return ctx;
+    const target = await this.resolveWorkspaceGitTarget(conversationId, options);
+    if (!target.ok) return target;
+    const { ctx, root } = target;
     const conv = this.findConversation(conversationId);
     if (ctx.remote) {
       const rt = this.connectionFor(conv?.profileId);
@@ -6407,7 +6645,7 @@ export class Controller extends EventEmitter {
       }
     }
     const fresh = options?.fresh === true;
-    const key = this.workspaceGitCacheKey(conversationId, ctx);
+    const key = this.workspaceGitCacheKey(conversationId, ctx, root);
     if (fresh) {
       this.gitCache.delete(key);
     } else {
@@ -6418,8 +6656,8 @@ export class Controller extends EventEmitter {
     }
     try {
       const result = ctx.remote
-        ? await ctx.agent.request("workspace.gitRefs", { root: ctx.root }, 30000)
-        : await getGitRefs(ctx.root);
+        ? await ctx.agent.request("workspace.gitRefs", { root }, 30000)
+        : await getGitRefs(root);
       const refs = Array.isArray(result?.refs) ? result.refs : [];
       const entry = this.workspaceGitCacheEntry(key);
       entry.refs = refs;
@@ -6431,8 +6669,9 @@ export class Controller extends EventEmitter {
   }
 
   async getWorkspaceGitLog(conversationId, options = {}) {
-    const ctx = this.workspaceGitContext(conversationId);
-    if (!ctx.ok) return ctx;
+    const target = await this.resolveWorkspaceGitTarget(conversationId, options);
+    if (!target.ok) return target;
+    const { ctx, root } = target;
     const conv = this.findConversation(conversationId);
     const fresh = options?.fresh === true;
     const ref = typeof options?.ref === "string" && options.ref ? options.ref : "";
@@ -6452,7 +6691,7 @@ export class Controller extends EventEmitter {
       limit: options && Number.isFinite(Number(options.limit)) ? Math.trunc(Number(options.limit)) : 50,
     };
     if (ref) params.ref = ref;
-    const key = this.workspaceGitCacheKey(conversationId, ctx);
+    const key = this.workspaceGitCacheKey(conversationId, ctx, root);
     const logCacheKey = `${ref}:${params.skip}:${params.limit}`;
     if (fresh) {
       this.gitCache.delete(key);
@@ -6464,8 +6703,8 @@ export class Controller extends EventEmitter {
     }
     try {
       const result = ctx.remote
-        ? await ctx.agent.request("workspace.gitLog", { root: ctx.root, ...params }, 30000)
-        : await getGitLog(ctx.root, params);
+        ? await ctx.agent.request("workspace.gitLog", { root, ...params }, 30000)
+        : await getGitLog(root, params);
       const normalized = {
         ok: true,
         commits: Array.isArray(result?.commits) ? result.commits : [],
@@ -6485,22 +6724,24 @@ export class Controller extends EventEmitter {
     }
   }
 
-  async getWorkspaceGitCommit(conversationId, hash) {
-    const ctx = this.workspaceGitContext(conversationId);
-    if (!ctx.ok) return ctx;
+  async getWorkspaceGitCommit(conversationId, hash, options = {}) {
+    const target = await this.resolveWorkspaceGitTarget(conversationId, options);
+    if (!target.ok) return target;
+    const { ctx, root } = target;
     try {
       const commit = ctx.remote
-        ? await ctx.agent.request("workspace.gitShow", { root: ctx.root, hash }, 30000)
-        : await getGitCommit(ctx.root, hash);
+        ? await ctx.agent.request("workspace.gitShow", { root, hash }, 30000)
+        : await getGitCommit(root, hash);
       return { ok: true, commit };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
   }
 
-  async getWorkspaceGitDiff(conversationId, request = {}) {
-    const ctx = this.workspaceGitContext(conversationId);
-    if (!ctx.ok) return ctx;
+  async getWorkspaceGitDiff(conversationId, request = {}, options = {}) {
+    const target = await this.resolveWorkspaceGitTarget(conversationId, options);
+    if (!target.ok) return target;
+    const { ctx, root } = target;
     try {
       const payload = {
         scope: request?.scope,
@@ -6509,11 +6750,52 @@ export class Controller extends EventEmitter {
       if (typeof request?.oldPath === "string" && request.oldPath) payload.oldPath = request.oldPath;
       if (typeof request?.hash === "string" && request.hash) payload.hash = request.hash;
       const diff = ctx.remote
-        ? await ctx.agent.request("workspace.gitDiff", { root: ctx.root, ...payload }, 30000)
-        : await getGitDiff(ctx.root, payload);
+        ? await ctx.agent.request("workspace.gitDiff", { root, ...payload }, 30000)
+        : await getGitDiff(root, payload);
       return { ok: true, diff };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async runGitSnapshotTasks(items, worker, limit = GIT_TURN_SNAPSHOT_CONCURRENCY) {
+    const results = new Array(items.length).fill(null);
+    let next = 0;
+    const run = async () => {
+      while (true) {
+        const index = next;
+        next += 1;
+        if (index >= items.length) return;
+        try {
+          results[index] = await worker(items[index], index);
+        } catch {
+          results[index] = null;
+        }
+      }
+    };
+    const workers = [];
+    for (let index = 0; index < Math.min(limit, items.length); index += 1) {
+      workers.push(run());
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
+  async discardGitSnapshotLocation(snapshot, location) {
+    if (!snapshot || !location || !location.token) return;
+    try {
+      if (snapshot.source === "remote") {
+        const rt = this.connectionFor(snapshot.profileId);
+        await rt?.agent?.request(
+          "workspace.gitTurnDiscard",
+          { root: location.root, token: location.token },
+          5000,
+        );
+      } else {
+        await discardGitTurnSnapshot(location.token);
+      }
+    } catch {
+      /* best-effort cleanup */
     }
   }
 
@@ -6522,31 +6804,54 @@ export class Controller extends EventEmitter {
     if (this.gitTurnSnapshots.has(turnId)) return this.gitTurnSnapshots.get(turnId);
     const ctx = this.workspaceGitContext(conv.id);
     if (!ctx.ok) return null;
+    if (ctx.remote) {
+      const rt = this.connectionFor(conv.profileId);
+      if (rt?.info?.capabilities?.workspaceGitTurns !== true) return null;
+    }
     try {
-      if (ctx.remote) {
-        const rt = this.connectionFor(conv.profileId);
-        if (rt?.info?.capabilities?.workspaceGitTurns !== true) return null;
-        const result = await ctx.agent.request("workspace.gitTurnBegin", { root: ctx.root }, 15000);
+      const locationsResult = await this.getWorkspaceGitLocations(conv.id);
+      if (!locationsResult.ok) return null;
+      const locations = (Array.isArray(locationsResult.locations)
+        ? locationsResult.locations
+        : []
+      ).slice(0, GIT_TURN_MAX_LOCATIONS);
+      if (!locations.length) return null;
+      const results = await this.runGitSnapshotTasks(locations, async (location) => {
+        if (ctx.remote) {
+          const result = await ctx.agent.request(
+            "workspace.gitTurnBegin",
+            { root: location.root },
+            15000,
+          );
+          if (!result || typeof result.token !== "string" || !result.token) return null;
+          return {
+            locationId: location.id,
+            name: location.name,
+            relativePath: location.relativePath,
+            kind: location.kind,
+            root: location.root,
+            token: result.token,
+          };
+        }
+        const result = await beginGitTurnSnapshot(location.root);
         if (!result || typeof result.token !== "string" || !result.token) return null;
-        const snapshot = {
-          conversationId: conv.id,
-          turnId,
-          source: "remote",
-          profileId: conv.profileId,
-          root: ctx.root,
+        return {
+          locationId: location.id,
+          name: location.name,
+          relativePath: location.relativePath,
+          kind: location.kind,
+          root: location.root,
           token: result.token,
         };
-        this.gitTurnSnapshots.set(turnId, snapshot);
-        return snapshot;
-      }
-      const result = await beginGitTurnSnapshot(ctx.root);
-      if (!result || typeof result.token !== "string" || !result.token) return null;
+      });
+      const snapshots = results.filter(Boolean);
+      if (!snapshots.length) return null;
       const snapshot = {
         conversationId: conv.id,
         turnId,
-        source: "local",
-        root: ctx.root,
-        token: result.token,
+        source: ctx.remote ? "remote" : "local",
+        ...(ctx.remote ? { profileId: conv.profileId } : {}),
+        locations: snapshots,
       };
       this.gitTurnSnapshots.set(turnId, snapshot);
       return snapshot;
@@ -6557,19 +6862,9 @@ export class Controller extends EventEmitter {
 
   async discardGitSnapshotDescriptor(snapshot) {
     if (!snapshot) return;
-    try {
-      if (snapshot.source === "remote") {
-        const rt = this.connectionFor(snapshot.profileId);
-        await rt?.agent?.request(
-          "workspace.gitTurnDiscard",
-          { root: snapshot.root, token: snapshot.token },
-          5000,
-        );
-      } else {
-        await discardGitTurnSnapshot(snapshot.token);
-      }
-    } catch {
-      /* best-effort cleanup */
+    const locations = Array.isArray(snapshot.locations) ? snapshot.locations : [];
+    for (const location of locations) {
+      await this.discardGitSnapshotLocation(snapshot, location);
     }
   }
 
@@ -6590,42 +6885,77 @@ export class Controller extends EventEmitter {
       return null;
     }
     try {
-      let result;
       if (snapshot.source === "remote") {
         const rt = this.connectionFor(snapshot.profileId);
         if (!rt?.agent || rt.info?.capabilities?.workspaceGitTurns !== true) {
+          await this.discardGitSnapshotDescriptor(snapshot);
           return null;
         }
-        result = await rt.agent.request(
-          "workspace.gitTurnFinish",
-          { root: snapshot.root, token: snapshot.token },
-          20000,
-        );
-      } else {
-        result = await finishGitTurnSnapshot(snapshot.root, snapshot.token);
       }
-      const fileCount = Number.isInteger(result?.fileCount)
-        ? result.fileCount
-        : Array.isArray(result?.files)
-          ? result.files.length
-          : 0;
-      if (fileCount <= 0) return null;
-      const diff = {
-        turnId,
-        files: Array.isArray(result.files) ? result.files : [],
-        fileCount,
-        filesTruncated: result.filesTruncated === true,
-        additions:
-          typeof result.additions === "number" && Number.isFinite(result.additions)
-            ? Math.max(0, Math.floor(result.additions))
-            : 0,
-        deletions:
-          typeof result.deletions === "number" && Number.isFinite(result.deletions)
-            ? Math.max(0, Math.floor(result.deletions))
-            : 0,
-        patch: typeof result.patch === "string" ? result.patch : "",
-        patchTruncated: result.patchTruncated === true,
-      };
+      const locations = Array.isArray(snapshot.locations) ? snapshot.locations : [];
+      const results = await this.runGitSnapshotTasks(locations, async (location) => {
+        try {
+          let result;
+          if (snapshot.source === "remote") {
+            const rt = this.connectionFor(snapshot.profileId);
+            if (!rt?.agent) return null;
+            result = await rt.agent.request(
+              "workspace.gitTurnFinish",
+              { root: location.root, token: location.token },
+              20000,
+            );
+          } else {
+            result = await finishGitTurnSnapshot(location.root, location.token);
+          }
+          const normalized = normalizeGitTurnSnapshotResult(result);
+          if (normalized.fileCount <= 0) return null;
+          return { location, ...normalized };
+        } catch {
+          await this.discardGitSnapshotLocation(snapshot, location);
+          return null;
+        }
+      });
+      const changed = results.filter(Boolean);
+      if (!changed.length) return null;
+      let diff;
+      if (locations.length <= 1) {
+        const only = changed[0];
+        diff = {
+          turnId,
+          files: only.files,
+          fileCount: only.fileCount,
+          filesTruncated: only.filesTruncated,
+          additions: only.additions,
+          deletions: only.deletions,
+          patch: only.patch,
+          patchTruncated: only.patchTruncated,
+        };
+      } else {
+        const perLocation = changed.map(({ location, ...normalized }) => ({
+          locationId: location.locationId,
+          name: location.name,
+          relativePath: location.relativePath,
+          ...(location.kind ? { kind: location.kind } : {}),
+          files: normalized.files,
+          fileCount: normalized.fileCount,
+          filesTruncated: normalized.filesTruncated,
+          additions: normalized.additions,
+          deletions: normalized.deletions,
+          patch: normalized.patch,
+          patchTruncated: normalized.patchTruncated,
+        }));
+        diff = {
+          turnId,
+          files: perLocation.flatMap((location) => location.files),
+          fileCount: perLocation.reduce((sum, location) => sum + location.fileCount, 0),
+          filesTruncated: perLocation.some((location) => location.filesTruncated),
+          additions: perLocation.reduce((sum, location) => sum + location.additions, 0),
+          deletions: perLocation.reduce((sum, location) => sum + location.deletions, 0),
+          patch: perLocation.map((location) => location.patch).join(""),
+          patchTruncated: perLocation.some((location) => location.patchTruncated),
+          locations: perLocation,
+        };
+      }
       assistant.turnChanges = {
         turnId,
         fileCount: diff.fileCount,
@@ -6664,7 +6994,9 @@ export class Controller extends EventEmitter {
       const dir = this.turnDiffDirForConversation(conversationId);
       mkdirSync(dir, { recursive: true });
       const file = this.turnDiffFileFor(conversationId, turnId);
-      writeFileSync(file, JSON.stringify({ version: 1, conversationId, turnId, diff }));
+      const version =
+        Array.isArray(diff?.locations) && diff.locations.length > 0 ? 2 : 1;
+      writeFileSync(file, JSON.stringify({ version, conversationId, turnId, diff }));
       const files = readdirSync(dir)
         .filter((name) => name.endsWith(".json"))
         .map((name) => {
@@ -6740,6 +7072,7 @@ export class Controller extends EventEmitter {
         typeof value === "number" && Number.isFinite(value) && value >= 0
           ? Math.floor(value)
           : 0;
+      const locations = normalizePersistedTurnDiffLocations(source.locations);
       const diff = {
         turnId,
         files: source.files,
@@ -6749,6 +7082,7 @@ export class Controller extends EventEmitter {
         deletions: count(source.deletions),
         patch: source.patch,
         patchTruncated: source.patchTruncated === true,
+        ...(locations ? { locations } : {}),
       };
       this.gitTurnDiffs.set(cacheKey, diff);
       while (this.gitTurnDiffs.size > GIT_TURN_DIFF_MEMORY_MAX) {
@@ -9774,7 +10108,10 @@ export class Controller extends EventEmitter {
     this.disposed = true;
     clearTimeout(this.retryTimer);
     for (const snapshot of this.gitTurnSnapshots.values()) {
-      if (snapshot.source === "local") void discardGitTurnSnapshot(snapshot.token);
+      if (snapshot.source !== "local") continue;
+      for (const location of snapshot.locations || []) {
+        if (location?.token) void discardGitTurnSnapshot(location.token);
+      }
     }
     this.gitTurnSnapshots.clear();
     this.disposePeer();

@@ -331,6 +331,8 @@ const ZH_CN = {
   "Invalid Git ref filter": "无效的 Git 引用过滤条件",
   "Git ref not found": "Git 引用不存在",
   "This turn's changes are no longer available": "本轮改动记录已不可用",
+  "Git repository location not found": "未找到 Git 仓库位置",
+  "Git location": "Git 位置",
 
   "The answer content must be an object": "回答内容必须是对象",
   "Answer content is too long: {key}": "回答内容过长: {key}",
@@ -441,6 +443,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     workspaceGit: true,
     workspaceGitRefs: true,
     workspaceGitTurns: true,
+    workspaceGitLocations: true,
   };
 }
 
@@ -5713,6 +5716,281 @@ async function resolveHostGitContext(root, options = {}) {
   return pending;
 }
 
+const HOST_GIT_LOCATIONS_MAX = 32;
+const HOST_GIT_LOCATIONS_MAX_DEPTH = 3;
+const HOST_GIT_LOCATIONS_MAX_VISITED = 2000;
+const HOST_GIT_LOCATIONS_DEADLINE_MS = 5000;
+const HOST_GIT_LOCATIONS_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "vendor",
+  "coverage",
+  "__pycache__",
+  "venv",
+  "env",
+  "tmp",
+  "temp",
+  "obj",
+  "cache",
+  "bower_components",
+  "third_party",
+]);
+
+function hostGitSamePath(left, right) {
+  if (left === right) return true;
+  if (process.platform !== "win32") return false;
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+async function hostGitLocationKind(repoRoot) {
+  const [gitDirResult, commonDirResult] = await Promise.all([
+    hostGitRun(repoRoot, ["rev-parse", "--absolute-git-dir"], { timeoutMs: 10_000 }),
+    hostGitRun(repoRoot, ["rev-parse", "--git-common-dir"], { timeoutMs: 10_000 }),
+  ]);
+  if (gitDirResult.code !== 0 || commonDirResult.code !== 0) return { kind: "repo" };
+  const rawGitDir = gitDirResult.stdout.replace(/\r?\n$/, "").trim();
+  const rawCommonDir = commonDirResult.stdout.replace(/\r?\n$/, "").trim();
+  if (!rawGitDir || !rawCommonDir) return { kind: "repo" };
+  let gitDir = resolve(repoRoot, rawGitDir);
+  let commonDir = resolve(repoRoot, rawCommonDir);
+  try {
+    gitDir = await realpathAsync(gitDir);
+  } catch {
+    /* keep the resolved path */
+  }
+  try {
+    commonDir = await realpathAsync(commonDir);
+  } catch {
+    /* keep the resolved path */
+  }
+  if (hostGitSamePath(gitDir, commonDir)) return { kind: "repo" };
+  if (basename(commonDir) === ".git") {
+    let mainRepoRoot = dirname(commonDir);
+    try {
+      mainRepoRoot = await realpathAsync(mainRepoRoot);
+    } catch {
+      /* keep the resolved path */
+    }
+    if (mainRepoRoot && !hostGitSamePath(mainRepoRoot, repoRoot)) {
+      return { kind: "worktree", mainRepoRoot };
+    }
+  }
+  return { kind: "worktree" };
+}
+
+async function hostGitDescribeLocation(workspaceRoot, repoRoot) {
+  const kindInfo = await hostGitLocationKind(repoRoot);
+  return {
+    id: ".",
+    name: basename(repoRoot) || basename(workspaceRoot) || repoRoot,
+    relativePath: "",
+    root: workspaceRoot,
+    kind: kindInfo.kind,
+    ...(kindInfo.mainRepoRoot ? { mainRepoRoot: kindInfo.mainRepoRoot } : {}),
+    repoRoot,
+  };
+}
+
+async function hostGitVerifyLocationCandidate(dir, relativePath) {
+  const inside = await hostGitRun(dir, ["rev-parse", "--is-inside-work-tree"], {
+    timeoutMs: 10_000,
+  });
+  if (inside.code !== 0 || inside.stdout.trim() !== "true") return null;
+  const top = await hostGitRun(dir, ["rev-parse", "--show-toplevel"], { timeoutMs: 10_000 });
+  if (top.code !== 0) return null;
+  const topPath = top.stdout.replace(/\r?\n$/, "");
+  let repoRoot;
+  try {
+    repoRoot = await realpathAsync(topPath);
+  } catch {
+    return null;
+  }
+  if (!hostGitSamePath(repoRoot, dir)) return null;
+  const kindInfo = await hostGitLocationKind(repoRoot);
+  return {
+    id: relativePath,
+    name: basename(repoRoot) || basename(dir),
+    relativePath,
+    root: dir,
+    kind: kindInfo.kind,
+    ...(kindInfo.mainRepoRoot ? { mainRepoRoot: kindInfo.mainRepoRoot } : {}),
+    repoRoot: dir,
+  };
+}
+
+async function hostGitScanLocations(workspaceRoot) {
+  const deadline = Date.now() + HOST_GIT_LOCATIONS_DEADLINE_MS;
+  const locations = [];
+  const seenDirs = new Set([workspaceRoot]);
+  const queue = [{ dir: workspaceRoot, rel: "", depth: 0 }];
+  let queueIndex = 0;
+  let visited = 0;
+  let truncated = false;
+  let stopped = false;
+
+  while (queueIndex < queue.length && !stopped) {
+    if (Date.now() >= deadline) {
+      truncated = true;
+      break;
+    }
+    if (visited >= HOST_GIT_LOCATIONS_MAX_VISITED) {
+      truncated = true;
+      break;
+    }
+    const current = queue[queueIndex];
+    queueIndex += 1;
+    visited += 1;
+    let entries;
+    try {
+      entries = await readdirAsync(current.dir, { withFileTypes: true });
+    } catch (error) {
+      if (current.depth === 0) throw hostWorkspaceError(error);
+      continue;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    if (current.depth >= HOST_GIT_LOCATIONS_MAX_DEPTH) {
+      for (const entry of entries) {
+        if (!entry.name || entry.name.startsWith(".")) continue;
+        if (HOST_GIT_LOCATIONS_SKIP_DIRS.has(entry.name)) continue;
+        if (entry.isDirectory() || entry.isSymbolicLink()) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+      }
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (Date.now() >= deadline) {
+        truncated = true;
+        stopped = true;
+        break;
+      }
+      const name = entry.name;
+      if (!name || name.startsWith(".") || HOST_GIT_LOCATIONS_SKIP_DIRS.has(name)) continue;
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const childPath = join(current.dir, name);
+      let realChild = childPath;
+      if (entry.isSymbolicLink()) {
+        try {
+          realChild = await realpathAsync(childPath);
+        } catch {
+          continue;
+        }
+        if (!hostGitInside(workspaceRoot, realChild)) continue;
+        let childInfo;
+        try {
+          childInfo = await statAsync(realChild);
+        } catch {
+          continue;
+        }
+        if (!childInfo.isDirectory()) continue;
+      } else if (!entry.isDirectory()) {
+        continue;
+      }
+      if (!hostGitInside(workspaceRoot, realChild)) continue;
+      const rawRel = relative(workspaceRoot, realChild);
+      if (!rawRel || rawRel === ".") continue;
+      const relativePath = rawRel.split(sep).join("/");
+      if (relativePath === ".." || relativePath.startsWith("../")) continue;
+      if (seenDirs.has(realChild)) continue;
+      seenDirs.add(realChild);
+
+      let hasGitEntry = false;
+      try {
+        await statAsync(join(realChild, ".git"));
+        hasGitEntry = true;
+      } catch {
+        /* not a repository candidate */
+      }
+      if (hasGitEntry) {
+        let location = null;
+        try {
+          location = await hostGitVerifyLocationCandidate(realChild, relativePath);
+        } catch {
+          location = null;
+        }
+        if (location) {
+          if (locations.length >= HOST_GIT_LOCATIONS_MAX) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          locations.push(location);
+        }
+        continue;
+      }
+      queue.push({
+        dir: realChild,
+        rel: relativePath,
+        depth: current.depth + 1,
+      });
+    }
+  }
+
+  locations.sort((a, b) =>
+    a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0,
+  );
+  return { locations, truncated };
+}
+
+async function hostGitLocations(root) {
+  if (typeof root !== "string" || !root.trim()) {
+    throw acpError("EINVAL", t("Invalid workspace directory"));
+  }
+  let info;
+  try {
+    info = await statAsync(root);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  if (!info.isDirectory()) throw acpError("EINVAL", t("The path is not a directory"));
+  let workspaceRoot;
+  try {
+    workspaceRoot = await realpathAsync(root);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+
+  const inside = await hostGitRun(workspaceRoot, ["rev-parse", "--is-inside-work-tree"], {
+    timeoutMs: 10_000,
+  });
+  if (inside.code !== 0) {
+    if (!/not a git repository/i.test(stripAnsiOutput(inside.stderr || ""))) {
+      throw hostGitFailure(inside);
+    }
+    return hostGitScanLocations(workspaceRoot);
+  }
+  if (inside.stdout.trim() !== "true") {
+    const bare = await hostGitRun(workspaceRoot, ["rev-parse", "--is-bare-repository"], {
+      timeoutMs: 10_000,
+    });
+    if (bare.code !== 0 && !/not a git repository/i.test(stripAnsiOutput(bare.stderr || ""))) {
+      throw hostGitFailure(bare);
+    }
+    return { locations: [], truncated: false };
+  }
+
+  const top = await hostGitRun(workspaceRoot, ["rev-parse", "--show-toplevel"], {
+    timeoutMs: 10_000,
+  });
+  if (top.code !== 0) throw hostGitFailure(top);
+  const topPath = top.stdout.replace(/\r?\n$/, "");
+  let repoRoot;
+  try {
+    repoRoot = await realpathAsync(topPath);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  const location = await hostGitDescribeLocation(workspaceRoot, repoRoot);
+  return { locations: [location], truncated: false };
+}
+
 function hostGitClampInteger(value, min, max, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
@@ -6483,6 +6761,15 @@ export async function hostGitStatusRpc(params = {}) {
   }
 }
 
+/** Host RPC: discover Git repositories/worktrees in a workspace root (Beta13 experiment). */
+export async function hostGitLocationsRpc(params = {}) {
+  try {
+    return await hostGitLocations(params?.root);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
 /** Host RPC: read-only structured Git log (Beta13 experiment). */
 export async function hostGitLogRpc(params = {}) {
   try {
@@ -6814,6 +7101,11 @@ async function handleRequest(msg) {
       }
       case "workspace.gitRefs": {
         const result = await hostGitRefsRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitLocations": {
+        const result = await hostGitLocationsRpc(params);
         send({ id, result });
         return;
       }

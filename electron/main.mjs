@@ -59,6 +59,7 @@ import {
   validateWorkspaceListPayload,
   validateDraftWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateWorkspaceGitLocationsPayload,
   validateWorkspaceGitPayload,
   validateWorkspaceGitLogPayload,
   validateWorkspaceGitShowPayload,
@@ -476,25 +477,46 @@ function registerIpc() {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);
     return controller.readWorkspaceFile(conversationId, path);
   });
+  handle("workspace:gitLocations", (payload) => {
+    const { conversationId, fresh } = validateWorkspaceGitLocationsPayload(payload);
+    return controller.getWorkspaceGitLocations(conversationId, { fresh });
+  });
   handle("workspace:gitStatus", (payload) => {
-    const { conversationId, fresh } = validateWorkspaceGitPayload(payload);
-    return controller.getWorkspaceGitStatus(conversationId, { fresh });
+    const { conversationId, fresh, locationId } = validateWorkspaceGitPayload(payload);
+    return controller.getWorkspaceGitStatus(conversationId, {
+      fresh,
+      ...(locationId !== undefined ? { locationId } : {}),
+    });
   });
   handle("workspace:gitLog", (payload) => {
-    const { conversationId, skip, limit, ref, fresh } = validateWorkspaceGitLogPayload(payload);
-    return controller.getWorkspaceGitLog(conversationId, { skip, limit, ref, fresh });
+    const { conversationId, skip, limit, ref, fresh, locationId } =
+      validateWorkspaceGitLogPayload(payload);
+    return controller.getWorkspaceGitLog(conversationId, {
+      skip,
+      limit,
+      ref,
+      fresh,
+      ...(locationId !== undefined ? { locationId } : {}),
+    });
   });
   handle("workspace:gitShow", (payload) => {
-    const { conversationId, hash } = validateWorkspaceGitShowPayload(payload);
-    return controller.getWorkspaceGitCommit(conversationId, hash);
+    const { conversationId, hash, locationId } = validateWorkspaceGitShowPayload(payload);
+    return controller.getWorkspaceGitCommit(conversationId, hash, {
+      ...(locationId !== undefined ? { locationId } : {}),
+    });
   });
   handle("workspace:gitDiff", (payload) => {
-    const { conversationId, ...request } = validateWorkspaceGitDiffPayload(payload);
-    return controller.getWorkspaceGitDiff(conversationId, request);
+    const { conversationId, locationId, ...request } = validateWorkspaceGitDiffPayload(payload);
+    return controller.getWorkspaceGitDiff(conversationId, request, {
+      ...(locationId !== undefined ? { locationId } : {}),
+    });
   });
   handle("workspace:gitRefs", (payload) => {
-    const { conversationId, fresh } = validateWorkspaceGitPayload(payload);
-    return controller.getWorkspaceGitRefs(conversationId, { fresh });
+    const { conversationId, fresh, locationId } = validateWorkspaceGitPayload(payload);
+    return controller.getWorkspaceGitRefs(conversationId, {
+      fresh,
+      ...(locationId !== undefined ? { locationId } : {}),
+    });
   });
   handle("workspace:gitTurnDiff", (payload) => {
     const { conversationId, turnId } = validateWorkspaceGitTurnDiffPayload(payload);

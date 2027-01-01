@@ -230,11 +230,36 @@ function optionalGitFresh(value) {
   return value;
 }
 
-/** Payload for workspace:gitStatus (a conversation id). */
-export function validateWorkspaceGitPayload(payload) {
+function validateGitLocationId(value) {
+  if (value === undefined || value === null) return undefined;
+  const invalid = () => new Error(t("Invalid argument: {label}", { label: t("Git location") }));
+  if (typeof value !== "string") throw invalid();
+  if (value === ".") return value;
+  if (value.length === 0 || value.length > 1024) throw invalid();
+  if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) throw invalid();
+  if (/[\0\r\n\\]/.test(value) || hasForbiddenControl(value)) throw invalid();
+  const segments = value.split("/");
+  if (segments.length < 1 || segments.length > 3) throw invalid();
+  if (segments.some((part) => part === "" || part === "." || part === "..")) throw invalid();
+  return value;
+}
+
+/** Payload for workspace:gitLocations (a conversation id and optional fresh flag). */
+export function validateWorkspaceGitLocationsPayload(payload) {
   const source = requireObject(payload, t("workspace Git arguments"));
   return {
     conversationId: validateId(source.conversationId, t("conversation ID")),
+    ...(optionalGitFresh(source.fresh) ? { fresh: true } : {}),
+  };
+}
+
+/** Payload for workspace:gitStatus (a conversation id). */
+export function validateWorkspaceGitPayload(payload) {
+  const source = requireObject(payload, t("workspace Git arguments"));
+  const locationId = validateGitLocationId(source.locationId);
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    ...(locationId !== undefined ? { locationId } : {}),
     ...(optionalGitFresh(source.fresh) ? { fresh: true } : {}),
   };
 }
@@ -246,11 +271,13 @@ export function validateWorkspaceGitLogPayload(payload) {
   const skip = optionalGitLogInteger(source.skip, t("Git log options"), 0, 0, 1_000_000);
   const limit = optionalGitLogInteger(source.limit, t("Git log options"), 50, 1, 100);
   const ref = validateGitRefFilter(source.ref);
+  const locationId = validateGitLocationId(source.locationId);
   return {
     conversationId,
     skip,
     limit,
     ...(ref ? { ref } : {}),
+    ...(locationId !== undefined ? { locationId } : {}),
     ...(optionalGitFresh(source.fresh) ? { fresh: true } : {}),
   };
 }
@@ -258,9 +285,11 @@ export function validateWorkspaceGitLogPayload(payload) {
 /** Payload for workspace:gitShow (commit hash). */
 export function validateWorkspaceGitShowPayload(payload) {
   const source = requireObject(payload, t("workspace Git arguments"));
+  const locationId = validateGitLocationId(source.locationId);
   return {
     conversationId: validateId(source.conversationId, t("conversation ID")),
     hash: validateGitHash(source.hash, t("commit hash")),
+    ...(locationId !== undefined ? { locationId } : {}),
   };
 }
 
@@ -278,12 +307,14 @@ export function validateWorkspaceGitDiffPayload(payload) {
   }
   const hash =
     source.scope === "commit" ? validateGitHash(source.hash, t("commit hash")) : undefined;
+  const locationId = validateGitLocationId(source.locationId);
   return {
     conversationId,
     scope: source.scope,
     path,
     ...(oldPath ? { oldPath } : {}),
     ...(hash ? { hash } : {}),
+    ...(locationId !== undefined ? { locationId } : {}),
   };
 }
 

@@ -117,6 +117,7 @@ export function normalizeHostCapabilities(info) {
       workspaceGit: raw.workspaceGit === true,
       workspaceGitRefs: raw.workspaceGitRefs === true,
       workspaceGitTurns: raw.workspaceGitTurns === true,
+      workspaceGitLocations: raw.workspaceGitLocations === true,
     },
   };
 }

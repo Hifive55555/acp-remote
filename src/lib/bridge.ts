@@ -34,6 +34,10 @@ import type {
   GitDiffResult,
   GitDiff,
   GitFreshOptions,
+  GitLocation,
+  GitLocationOptions,
+  GitLocationTarget,
+  GitLocationsResult,
   GitLogOptions,
   GitLogResult,
   GitRefOption,
@@ -120,16 +124,29 @@ export type AcpRemoteBridge = {
   /** List files for an @-mention in a draft conversation before it is created. */
   listDraftWorkspaceFiles(scope: DraftWorkspaceScope, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
-  /** Read-only Git status for the conversation workspace (Beta13 experiment). */
-  getWorkspaceGitStatus(conversationId: string, options?: GitFreshOptions): Promise<GitStatusResult>;
+  /** Discover Git repositories/worktrees in the conversation workspace (Beta13 experiment). */
+  getWorkspaceGitLocations(
+    conversationId: string,
+    options?: GitFreshOptions,
+  ): Promise<GitLocationsResult>;
+  /** Read-only Git status for the conversation workspace/location (Beta13 experiment). */
+  getWorkspaceGitStatus(conversationId: string, options?: GitLocationOptions): Promise<GitStatusResult>;
   /** Read one page of structured commit history (Beta13 experiment). */
   getWorkspaceGitLog(conversationId: string, options?: GitLogOptions): Promise<GitLogResult>;
   /** List branches/remote branches/tags for history filtering (Beta13 experiment). */
-  getWorkspaceGitRefs(conversationId: string, options?: GitFreshOptions): Promise<GitRefsResult>;
+  getWorkspaceGitRefs(conversationId: string, options?: GitLocationOptions): Promise<GitRefsResult>;
   /** Read one commit's metadata, changed files and patch (Beta13 experiment). */
-  getWorkspaceGitCommit(conversationId: string, hash: string): Promise<GitCommitResult>;
+  getWorkspaceGitCommit(
+    conversationId: string,
+    hash: string,
+    options?: GitLocationTarget,
+  ): Promise<GitCommitResult>;
   /** Read a working-tree, staged, untracked, conflict or commit diff (Beta13 experiment). */
-  getWorkspaceGitDiff(conversationId: string, request: GitDiffRequest): Promise<GitDiffResult>;
+  getWorkspaceGitDiff(
+    conversationId: string,
+    request: GitDiffRequest,
+    options?: GitLocationTarget,
+  ): Promise<GitDiffResult>;
   /** Read the recorded working-tree changes for a completed turn (Beta13 experiment). */
   getWorkspaceGitTurnDiff(conversationId: string, turnId: string): Promise<GitTurnDiffResult>;
   /** Read a stored attachment of a sent user message for preview. */
@@ -351,6 +368,7 @@ export function createDemoBridge(): AcpRemoteBridge {
           workspaceGit: true,
           workspaceGitRefs: true,
           workspaceGitTurns: true,
+          workspaceGitLocations: true,
         },
         warnings: [],
         harnesses: [
@@ -464,7 +482,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             at: now,
             turnStatus: "completed",
             turnTiming: { completedAt: now, durationMs: 12400 },
-            turnChanges: { turnId: "demo-turn-1", fileCount: 2, additions: 1, deletions: 0 },
+            turnChanges: { turnId: "demo-turn-1", fileCount: 4, additions: 2, deletions: 1 },
             turnUsage: {
               totalTokens: 12840,
               inputTokens: 2140,
@@ -965,56 +983,301 @@ export function createDemoBridge(): AcpRemoteBridge {
       patchTruncated: false,
     },
   };
-  const demoGitDiff = (request: GitDiffRequest): GitDiff => ({
-    scope: request.scope,
-    path: request.path,
-    ...(request.oldPath ? { oldPath: request.oldPath } : {}),
-    ...(request.hash ? { hash: request.hash } : {}),
-    text: demoGitPatch,
-    truncated: false,
-    binary: false,
-  });
   const demoGitRefs: GitRefOption[] = [
     { name: "main", fullName: "refs/heads/main", type: "branch", current: true },
     { name: "feature/git-graph", fullName: "refs/heads/feature/git-graph", type: "branch" },
     { name: "origin/main", fullName: "refs/remotes/origin/main", type: "remote" },
     { name: "v0.1.0-beta.12", fullName: "refs/tags/v0.1.0-beta.12", type: "tag" },
   ];
+  const demoGitLocations: GitLocation[] = [
+    {
+      id: ".",
+      name: "acp-remote",
+      relativePath: "",
+      root: "/home/user/Projects/acp-remote",
+      kind: "repo",
+      repoRoot: "/home/user/Projects/acp-remote",
+    },
+    {
+      id: "acp-remote-extensions",
+      name: "acp-remote-extensions",
+      relativePath: "acp-remote-extensions",
+      root: "/home/user/Projects/acp-remote-extensions",
+      kind: "repo",
+      repoRoot: "/home/user/Projects/acp-remote-extensions",
+    },
+    {
+      id: "acp-remote-beta13-git-preview",
+      name: "acp-remote-beta13-git-preview",
+      relativePath: "acp-remote-beta13-git-preview",
+      root: "/home/user/Projects/acp-remote-beta13-git-preview",
+      kind: "worktree",
+      repoRoot: "/home/user/Projects/acp-remote-beta13-git-preview",
+      mainRepoRoot: "/home/user/Projects/acp-remote",
+    },
+  ];
+  const demoExtensionPatch = [
+    "diff --git a/src/market.ts b/src/market.ts",
+    "index 3a1b2c3..4d5e6f7 100644",
+    "--- a/src/market.ts",
+    "+++ b/src/market.ts",
+    "@@ -1,3 +1,4 @@",
+    ' export const MARKET_SOURCE = "community";',
+    "+export const MARKET_BADGE = true;",
+    ' export const MARKET_CACHE = "local";',
+    "diff --git a/README.md b/README.md",
+    "--- a/README.md",
+    "+++ b/README.md",
+    "@@ -1,2 +1,2 @@",
+    " # acp-remote-extensions",
+    "-Old badge docs",
+    "+Source badges are shown in the market list",
+    "",
+  ].join("\n");
+  const demoWorkspacePatch = [
+    "diff --git a/src/components/PreviewSidebar.tsx b/src/components/PreviewSidebar.tsx",
+    "index 5a6b7c8..9d0e1f2 100644",
+    "--- a/src/components/PreviewSidebar.tsx",
+    "+++ b/src/components/PreviewSidebar.tsx",
+    "@@ -72,3 +72,4 @@",
+    ' const GIT_PAGE_SIZE = 50;',
+    "+const GIT_LOCATIONS_PAGE = 32;",
+    ' type GitTabTarget =',
+    "",
+  ].join("\n");
+  const demoExtensionCommits: GitCommit[] = [
+    {
+      hash: "eeeeeee111111111111111111111111111111111",
+      shortHash: "eee1111",
+      parents: ["eeeeeee000000000000000000000000000000000"],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2027-01-02T09:15:00+08:00",
+      refs: [{ name: "feature/market-badge", type: "branch", current: true }],
+      subject: "Show plugin market source badges",
+      body: "Marks official and community entries in the extension market.",
+    },
+    {
+      hash: "eeeeeee000000000000000000000000000000000",
+      shortHash: "eee0000",
+      parents: [],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2027-01-01T14:40:00+08:00",
+      refs: [{ name: "origin/feature/market-badge", type: "remote" }],
+      subject: "Unblock market during Harness installs",
+      body: "",
+    },
+  ];
+  const demoExtensionStatus: GitStatus = {
+    branch: "feature/market-badge",
+    detached: false,
+    head: demoExtensionCommits[0].hash,
+    upstream: "origin/feature/market-badge",
+    ahead: 1,
+    behind: 0,
+    dirty: true,
+    shallow: false,
+    changes: [
+      { path: "src/market.ts", indexStatus: "M", worktreeStatus: ".", untracked: false, conflicted: false },
+      { path: "README.md", indexStatus: ".", worktreeStatus: "M", untracked: false, conflicted: false },
+    ],
+  };
+  const demoExtensionRefs: GitRefOption[] = [
+    { name: "feature/market-badge", fullName: "refs/heads/feature/market-badge", type: "branch", current: true },
+    { name: "origin/feature/market-badge", fullName: "refs/remotes/origin/feature/market-badge", type: "remote" },
+  ];
+  const demoWorktreeCommits: GitCommit[] = [
+    {
+      hash: "fffffff333333333333333333333333333333333",
+      shortHash: "fff3333",
+      parents: ["fffffff222222222222222222222222222222222"],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2027-01-03T11:20:00+08:00",
+      refs: [{ name: "feat/beta13-git-workspace-preview", type: "branch", current: true }],
+      subject: "Add multi-repository Git workspace preview",
+      body: "",
+    },
+    {
+      hash: "fffffff222222222222222222222222222222222",
+      shortHash: "fff2222",
+      parents: [],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2027-01-02T10:00:00+08:00",
+      refs: [{ name: "origin/master", type: "remote" }],
+      subject: "Refresh preview surfaces and breadcrumb",
+      body: "",
+    },
+  ];
+  const demoWorktreeStatus: GitStatus = {
+    branch: "feat/beta13-git-workspace-preview",
+    detached: false,
+    head: demoWorktreeCommits[0].hash,
+    upstream: "origin/master",
+    ahead: 1,
+    behind: 0,
+    dirty: false,
+    shallow: false,
+    changes: [],
+  };
+  const demoWorktreeRefs: GitRefOption[] = [
+    { name: "feat/beta13-git-workspace-preview", fullName: "refs/heads/feat/beta13-git-workspace-preview", type: "branch", current: true },
+    { name: "origin/master", fullName: "refs/remotes/origin/master", type: "remote" },
+  ];
+  const demoCommitDetailsFor = (
+    commits: GitCommit[],
+    filesByHash: Record<string, { path: string; status: string }[]>,
+    patch: string,
+  ): Record<string, Omit<GitCommitDetail, keyof GitCommit>> =>
+    Object.fromEntries(
+      commits.map((commit) => {
+        const files = filesByHash[commit.hash] || [];
+        return [
+          commit.hash,
+          {
+            files,
+            fileCount: files.length,
+            filesTruncated: false,
+            patch,
+            patchTruncated: false,
+          },
+        ];
+      }),
+    );
+  const demoExtensionDetails = demoCommitDetailsFor(
+    demoExtensionCommits,
+    {
+      "eeeeeee111111111111111111111111111111111": [
+        { path: "src/market.ts", status: "M" },
+        { path: "README.md", status: "M" },
+      ],
+    },
+    demoExtensionPatch,
+  );
+  const demoWorktreeDetails = demoCommitDetailsFor(
+    demoWorktreeCommits,
+    {
+      "fffffff333333333333333333333333333333333": [
+        { path: "src/components/PreviewSidebar.tsx", status: "M" },
+      ],
+    },
+    demoWorkspacePatch,
+  );
+  const demoGitDiffFor = (request: GitDiffRequest, text: string): GitDiff => ({
+    scope: request.scope,
+    path: request.path,
+    ...(request.oldPath ? { oldPath: request.oldPath } : {}),
+    ...(request.hash ? { hash: request.hash } : {}),
+    text,
+    truncated: false,
+    binary: false,
+  });
+  const demoGitLocationData: Record<
+    string,
+    {
+      status: GitStatus;
+      refs: GitRefOption[];
+      commits: GitCommit[];
+      commitDetails: Record<string, Omit<GitCommitDetail, keyof GitCommit>>;
+      refHashes: Record<string, string[]>;
+      patch: string;
+    }
+  > = {
+    ".": {
+      status: demoGitStatus,
+      refs: demoGitRefs,
+      commits: demoGitCommits,
+      commitDetails: demoGitCommitDetails,
+      refHashes: {
+        "refs/heads/feature/git-graph": [
+          "4444444444444444444444444444444444444444",
+          "2222222222222222222222222222222222222222",
+          "1111111111111111111111111111111111111111",
+        ],
+        "refs/tags/v0.1.0-beta.12": [
+          "2222222222222222222222222222222222222222",
+          "1111111111111111111111111111111111111111",
+        ],
+      },
+      patch: demoGitPatch,
+    },
+    "acp-remote-extensions": {
+      status: demoExtensionStatus,
+      refs: demoExtensionRefs,
+      commits: demoExtensionCommits,
+      commitDetails: demoExtensionDetails,
+      refHashes: {},
+      patch: demoExtensionPatch,
+    },
+    "acp-remote-beta13-git-preview": {
+      status: demoWorktreeStatus,
+      refs: demoWorktreeRefs,
+      commits: demoWorktreeCommits,
+      commitDetails: demoWorktreeDetails,
+      refHashes: {
+        "refs/remotes/origin/master": ["fffffff222222222222222222222222222222222"],
+      },
+      patch: demoWorkspacePatch,
+    },
+  };
+  const resolveDemoGitLocation = (locationId?: string) =>
+    (locationId && demoGitLocationData[locationId]) || demoGitLocationData["."];
   const demoGitTurnDiffs: Record<string, GitTurnDiff> = {
     "demo-turn-1": {
       turnId: "demo-turn-1",
       files: [
         { path: "src/git.ts", status: "M" },
         { path: "src/components/GitPanel.tsx", status: "A" },
+        { path: "src/market.ts", status: "M" },
+        { path: "README.md", status: "M" },
       ],
-      fileCount: 2,
+      fileCount: 4,
       filesTruncated: false,
-      additions: 1,
-      deletions: 0,
-      patch: demoGitPatch,
+      additions: 2,
+      deletions: 1,
+      patch: `${demoGitPatch}${demoExtensionPatch}`,
       patchTruncated: false,
+      locations: [
+        {
+          locationId: ".",
+          name: "acp-remote",
+          relativePath: "",
+          kind: "repo",
+          files: [
+            { path: "src/git.ts", status: "M" },
+            { path: "src/components/GitPanel.tsx", status: "A" },
+          ],
+          fileCount: 2,
+          filesTruncated: false,
+          additions: 1,
+          deletions: 0,
+          patch: demoGitPatch,
+          patchTruncated: false,
+        },
+        {
+          locationId: "acp-remote-extensions",
+          name: "acp-remote-extensions",
+          relativePath: "acp-remote-extensions",
+          kind: "repo",
+          files: [
+            { path: "src/market.ts", status: "M" },
+            { path: "README.md", status: "M" },
+          ],
+          fileCount: 2,
+          filesTruncated: false,
+          additions: 1,
+          deletions: 1,
+          patch: demoExtensionPatch,
+          patchTruncated: false,
+        },
+      ],
     },
   };
-  const demoCommitsForRef = (ref?: string) => {
-    if (!ref) return demoGitCommits;
-    if (ref === "refs/heads/feature/git-graph") {
-      return demoGitCommits.filter((commit) =>
-        new Set([
-          "4444444444444444444444444444444444444444",
-          "2222222222222222222222222222222222222222",
-          "1111111111111111111111111111111111111111",
-        ]).has(commit.hash),
-      );
-    }
-    if (ref === "refs/tags/v0.1.0-beta.12") {
-      return demoGitCommits.filter((commit) =>
-        new Set([
-          "2222222222222222222222222222222222222222",
-          "1111111111111111111111111111111111111111",
-        ]).has(commit.hash),
-      );
-    }
-    return demoGitCommits;
+  const demoCommitsForRef = (locationId?: string, ref?: string) => {
+    const data = resolveDemoGitLocation(locationId);
+    if (!ref) return data.commits;
+    const hashes = data.refHashes[ref];
+    if (!hashes) return data.commits;
+    const allowed = new Set(hashes);
+    return data.commits.filter((commit) => allowed.has(commit.hash));
   };
   let latestDemoVersion = "0.1.0-beta.5";
   let updateState: UpdateState = {
@@ -1404,7 +1667,15 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, file: { kind: "binary", name, path: normalized, size: file.size } };
     },
     revealWorkspaceFile: async () => ({ ok: true }),
-    getWorkspaceGitStatus: async () => ({ ok: true, status: demoGitStatus }),
+    getWorkspaceGitLocations: async () => ({
+      ok: true,
+      locations: demoGitLocations,
+      truncated: false,
+    }),
+    getWorkspaceGitStatus: async (_conversationId, options = {}) => ({
+      ok: true,
+      status: resolveDemoGitLocation(options?.locationId).status,
+    }),
     getWorkspaceGitLog: async (_conversationId, options = {}) => {
       const rawSkip = options?.skip;
       const skip =
@@ -1413,7 +1684,7 @@ export function createDemoBridge(): AcpRemoteBridge {
       const limitValue =
         typeof rawLimit === "number" && Number.isInteger(rawLimit) ? rawLimit : 50;
       const limit = Math.min(100, Math.max(1, limitValue));
-      const source = demoCommitsForRef(options?.ref);
+      const source = demoCommitsForRef(options?.locationId, options?.ref);
       const commits = source.slice(skip, skip + limit);
       const nextSkip = skip + commits.length;
       return {
@@ -1423,18 +1694,22 @@ export function createDemoBridge(): AcpRemoteBridge {
         nextSkip,
       };
     },
-    getWorkspaceGitRefs: async () => ({ ok: true, refs: demoGitRefs }),
-    getWorkspaceGitCommit: async (_conversationId, hash) => {
-      const commit = demoGitCommits.find((item) => item.hash === hash || item.shortHash === hash);
+    getWorkspaceGitRefs: async (_conversationId, options = {}) => ({
+      ok: true,
+      refs: resolveDemoGitLocation(options?.locationId).refs,
+    }),
+    getWorkspaceGitCommit: async (_conversationId, hash, options = {}) => {
+      const data = resolveDemoGitLocation(options?.locationId);
+      const commit = data.commits.find((item) => item.hash === hash || item.shortHash === hash);
       if (!commit) return { ok: false, error: t("Commit not found") };
       return {
         ok: true,
-        commit: { ...commit, ...demoGitCommitDetails[commit.hash] },
+        commit: { ...commit, ...data.commitDetails[commit.hash] },
       };
     },
-    getWorkspaceGitDiff: async (_conversationId, request) => ({
+    getWorkspaceGitDiff: async (_conversationId, request, options = {}) => ({
       ok: true,
-      diff: demoGitDiff(request),
+      diff: demoGitDiffFor(request, resolveDemoGitLocation(options?.locationId).patch),
     }),
     getWorkspaceGitTurnDiff: async (_conversationId, turnId) => {
       const diff = demoGitTurnDiffs[turnId];

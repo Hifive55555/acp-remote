@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ChevronDown,
   ChevronRight,
@@ -14,10 +15,12 @@ import {
 import { Suspense, lazy, useMemo, useState, type ReactNode } from "react";
 import type {
   GitChange,
+  GitChangedFile,
   GitCommit,
   GitCommitDetail,
   GitDiff,
   GitDiffRequest,
+  GitLocation,
   GitRefOption,
   GitStatus,
   GitTurnDiff,
@@ -32,10 +35,10 @@ import {
   formatGitDate,
   formatGitDateTime,
   gitChangeStatusLabel,
-  gitDiffScopeLabel,
   groupGitChanges,
   type GitChangeGroup,
 } from "../lib/git";
+import { baseName } from "../lib/format";
 import { intlLocaleFor, t, useLocale } from "../lib/i18n";
 import { Spinner } from "./ui";
 
@@ -45,6 +48,23 @@ const LANE_WIDTH = 14;
 const GRAPH_PAD = 8;
 const ROW_HEIGHT = 38;
 const NODE_Y = ROW_HEIGHT / 2;
+
+export type GitLocationStatusEntry = {
+  status: GitStatus | null;
+  loading: boolean;
+  error: string | null;
+};
+
+/** Compact label for repository switchers and tooltips. */
+export function gitLocationLabel(
+  location: Pick<GitLocation, "name" | "relativePath"> & { kind?: GitLocation["kind"] },
+): string {
+  const base =
+    location.relativePath && location.relativePath !== location.name
+      ? `${location.name} (${location.relativePath})`
+      : location.name || location.relativePath || ".";
+  return location.kind === "worktree" ? `${base} (${t("Worktree")})` : base;
+}
 
 function laneColor(color: number): string {
   return `var(--git-lane-${(color % GIT_LANE_COLOR_COUNT) + 1})`;
@@ -217,7 +237,7 @@ function GraphSvg({ row }: { row: GitGraphRow }) {
       cy={NODE_Y}
       r={3.7}
       fill={laneColor(row.color)}
-      stroke="var(--background)"
+      stroke="var(--preview-canvas)"
       strokeWidth={1.5}
     />,
   );
@@ -348,7 +368,153 @@ export type GitOverviewProps = {
   onLoadMore: () => void;
   onOpenCommit: (hash: string) => void;
   onOpenDiff: (request: GitDiffRequest) => void;
+  /** Active repository/worktree in single- or multi-repository workspaces. */
+  location?: GitLocation | null;
+  /** All discovered locations; more than one enables the repository switcher. */
+  locations?: GitLocation[];
+  onSelectLocation?: (location: GitLocation) => void;
+  onBackToLocations?: () => void;
 };
+
+export type GitLocationsOverviewProps = {
+  locations: GitLocation[];
+  truncated: boolean;
+  loading: boolean;
+  error: string | null;
+  statusById: Record<string, GitLocationStatusEntry>;
+  onSelectLocation: (location: GitLocation) => void;
+  onRetry: () => void;
+};
+
+export function GitLocationsOverview({
+  locations,
+  truncated,
+  loading,
+  error,
+  statusById,
+  onSelectLocation,
+  onRetry,
+}: GitLocationsOverviewProps) {
+  return (
+    <div className="git-panel git-locations-overview">
+      <div className="git-title-row">
+        <span className="git-title">{t("Git")}</span>
+        <span className="preview-beta-badge">{t("Beta13 experiment")}</span>
+        <span className="git-title-context">
+          {loading && locations.length === 0
+            ? t("Loading repositories…")
+            : t("{count} repositories", { count: locations.length })}
+        </span>
+      </div>
+      {loading && locations.length === 0 ? (
+        <div className="preview-content-state">
+          <Spinner size={16} />
+          {t("Loading repositories…")}
+        </div>
+      ) : error && locations.length === 0 ? (
+        <div className="preview-content-state error" role="alert">
+          <AlertTriangle size={18} />
+          <div>{error || t("Failed to load Git repositories")}</div>
+          <button type="button" className="btn sm" onClick={onRetry}>
+            {t("Retry")}
+          </button>
+        </div>
+      ) : locations.length === 0 ? (
+        <div className="preview-content-state">
+          <GitBranch size={18} />
+          <div>{t("No Git repositories found in this workspace")}</div>
+        </div>
+      ) : (
+        <>
+          {error ? (
+            <div className="git-inline-error" role="alert">
+              <AlertTriangle size={13} />
+              <span>{error}</span>
+              <button type="button" className="git-link-btn" onClick={onRetry}>
+                {t("Retry")}
+              </button>
+            </div>
+          ) : null}
+          {truncated ? (
+            <div className="git-scan-truncated" role="status">
+              <Info size={12} />
+              <span>{t("Some folders were skipped while scanning for Git repositories")}</span>
+            </div>
+          ) : null}
+          <div className="git-panel-scroll">
+            <div className="git-location-list" aria-label={t("Git repositories")}>
+              {locations.map((location) => {
+                const entry = statusById[location.id];
+                const status = entry?.status ?? null;
+                const busy = entry ? entry.loading : true;
+                const locationError = entry?.error ?? null;
+                const branchLabel = status
+                  ? status.detached
+                    ? `HEAD ${status.head?.slice(0, 7) ?? ""}`.trim()
+                    : status.branch || "HEAD"
+                  : "";
+                return (
+                  <button
+                    key={location.id}
+                    type="button"
+                    className="git-location-row"
+                    data-location-id={location.id}
+                    aria-label={t("Open repository {name}", { name: gitLocationLabel(location) })}
+                    data-tooltip={location.root || location.relativePath || location.name}
+                    onClick={() => onSelectLocation(location)}
+                  >
+                    <span className="git-location-main">
+                      <span className="git-location-name-row">
+                        <GitBranch size={12} />
+                        <span className="git-location-name" title={location.name}>
+                          {location.name}
+                        </span>
+                        {location.kind === "worktree" ? (
+                          <span className="git-worktree-badge">{t("Worktree")}</span>
+                        ) : null}
+                      </span>
+                      {location.relativePath && location.relativePath !== location.name ? (
+                        <span className="git-location-path" title={location.relativePath}>
+                          {location.relativePath}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="git-location-status">
+                      {busy ? <Spinner size={12} /> : null}
+                      {locationError ? (
+                        <span className="git-location-error" role="alert">
+                          <AlertTriangle size={12} />
+                          <span>{locationError}</span>
+                        </span>
+                      ) : status ? (
+                        <span className="git-location-status-line">
+                          <span
+                            className="git-location-branch"
+                            title={status.detached ? t("Detached HEAD") : branchLabel}
+                          >
+                            {branchLabel || "HEAD"}
+                          </span>
+                          {status.detached ? (
+                            <span className="git-meta-badge">{t("Detached HEAD")}</span>
+                          ) : null}
+                          <span className={`git-repo-cleanliness ${status.dirty ? "dirty" : "clean"}`}>
+                            {status.dirty
+                              ? t("{count} changes", { count: status.changes.length })
+                              : t("Clean")}
+                          </span>
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 export function GitOverview({
   status,
@@ -366,6 +532,10 @@ export function GitOverview({
   onLoadMore,
   onOpenCommit,
   onOpenDiff,
+  location = null,
+  locations = [],
+  onSelectLocation,
+  onBackToLocations,
 }: GitOverviewProps) {
   const localeTag = intlLocaleFor(useLocale());
   const grouped = useMemo(() => groupGitChanges(status?.changes ?? []), [status?.changes]);
@@ -373,11 +543,71 @@ export function GitOverview({
   const branchRefs = useMemo(() => refs.filter((ref) => ref.type === "branch"), [refs]);
   const remoteRefs = useMemo(() => refs.filter((ref) => ref.type === "remote"), [refs]);
   const tagRefs = useMemo(() => refs.filter((ref) => ref.type === "tag"), [refs]);
+  const multiRepo = locations.length > 1;
+  const mainRepoName =
+    location?.kind === "worktree" && location.mainRepoRoot
+      ? baseName(location.mainRepoRoot)
+      : "";
+
+  const titleRow = (
+    <div className="git-title-row">
+      <span className="git-title">{t("Git")}</span>
+      <span className="preview-beta-badge">{t("Beta13 experiment")}</span>
+      {location && (!multiRepo || location.kind === "worktree") ? (
+        <span className="git-repo-identity">
+          {!multiRepo ? (
+            <span className="git-repo-identity-name" title={location.root || location.name}>
+              {location.name}
+            </span>
+          ) : null}
+          {location.kind === "worktree" ? (
+            <span className="git-worktree-badge">{t("Worktree")}</span>
+          ) : null}
+        </span>
+      ) : null}
+    </div>
+  );
+  const switcher =
+    multiRepo && location ? (
+      <div className="git-repo-switcher">
+        <button
+          type="button"
+          className="git-repo-switcher-back"
+          onClick={onBackToLocations}
+        >
+          <ArrowLeft size={12} />
+          <span>{t("All repositories")}</span>
+        </button>
+        <select
+          className="git-repo-select"
+          aria-label={t("Switch repository")}
+          data-tooltip={t("Switch repository")}
+          value={location.id}
+          onChange={(event) => {
+            const next = locations.find((item) => item.id === event.target.value);
+            if (next) onSelectLocation?.(next);
+          }}
+        >
+          {locations.map((item) => (
+            <option key={item.id} value={item.id}>
+              {gitLocationLabel(item)}
+            </option>
+          ))}
+        </select>
+      </div>
+    ) : null;
+  const mainRepoHint = mainRepoName ? (
+    <span className="git-main-repo-hint" title={location?.mainRepoRoot}>
+      {t("Main repository: {name}", { name: mainRepoName })}
+    </span>
+  ) : null;
 
   if (!status) {
     if (statusError) {
       return (
         <div className="git-panel">
+          {titleRow}
+          {switcher}
           <div className="preview-content-state error" role="alert">
             <AlertTriangle size={18} />
             <div>{statusError}</div>
@@ -390,6 +620,8 @@ export function GitOverview({
     }
     return (
       <div className="git-panel">
+        {titleRow}
+        {switcher}
         <div className="preview-content-state">
           <Spinner size={16} />
           {t("Loading Git repository…")}
@@ -401,6 +633,8 @@ export function GitOverview({
   const hasChanges = status.changes.length > 0;
   return (
     <div className="git-panel">
+      {titleRow}
+      {switcher}
       <div className="git-repo-header">
         <div className="git-repo-branch-row">
           <span className="git-branch-icon">
@@ -448,6 +682,7 @@ export function GitOverview({
               )}
             </span>
           ) : null}
+          {mainRepoHint}
         </div>
       </div>
 
@@ -809,23 +1044,6 @@ export function GitDiffView({
   }
   return (
     <div className="git-diff-view">
-      <div className="git-diff-info">
-        <span className="preview-kind-badge">{gitDiffScopeLabel(diff.scope)}</span>
-        <code className="git-diff-path" title={diff.path}>
-          {diff.path}
-        </code>
-        {diff.oldPath && diff.oldPath !== diff.path ? (
-          <span className="git-diff-old-path" title={diff.oldPath}>
-            ← {diff.oldPath}
-          </span>
-        ) : null}
-        {diff.hash ? (
-          <code className="git-diff-hash" title={diff.hash}>
-            {diff.hash.slice(0, 7)}
-          </code>
-        ) : null}
-        {diff.truncated ? <span className="git-meta-badge">{t("Truncated")}</span> : null}
-      </div>
       {diff.truncated ? (
         <div className="git-truncated-note">{t("Diff truncated because it is too large")}</div>
       ) : null}
@@ -854,6 +1072,76 @@ export function GitDiffView({
         </div>
       )}
     </div>
+  );
+}
+
+function TurnDiffFiles({
+  files,
+  fileCount,
+  filesTruncated,
+}: {
+  files: GitChangedFile[];
+  fileCount: number;
+  filesTruncated: boolean;
+}) {
+  return (
+    <div className="git-commit-files">
+      <div className="git-detail-section-head">
+        <FileDiff size={12} />
+        <span className="git-section-title">{t("Changed files")}</span>
+        <span className="git-count">{fileCount}</span>
+      </div>
+      {files.length === 0 ? (
+        <div className="git-empty-note">{t("No changed files")}</div>
+      ) : (
+        <div className="git-file-list">
+          {files.map((file) => {
+            const label = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+            return (
+              <div
+                key={`${file.status}:${file.oldPath || ""}:${file.path}`}
+                className="git-file-row git-file-row-static"
+                title={label}
+              >
+                <StatusBadge code={file.status} />
+                <span className="git-file-path">{label}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {filesTruncated ? (
+        <div className="git-empty-note">
+          {t("Only the first {count} changed files are shown", { count: files.length })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TurnDiffPatch({ patch }: { patch: string }) {
+  return (
+    <section className="git-commit-patch">
+      <div className="git-detail-section-head">
+        <span className="git-section-title">{t("Patch")}</span>
+      </div>
+      {patch ? (
+        <div className="git-diff-body">
+          <Suspense
+            fallback={
+              <div className="preview-content-state">
+                <Spinner size={16} />
+                {t("Loading code highlighting…")}
+              </div>
+            }
+          >
+            <CodePreview text={patch} language="diff" />
+          </Suspense>
+        </div>
+      ) : (
+        <div className="git-empty-note">{t("No changes to show")}</div>
+      )}
+    </section>
   );
 }
 
@@ -903,71 +1191,75 @@ export function GitTurnDiffView({
   }
   return (
     <div className="git-turn-view">
-      <div className="git-turn-summary">
-        <span className="preview-kind-badge">{t("Turn changes")}</span>
-        <span className="git-summary-add">+{diff.additions}</span>
-        <span className="git-summary-del">-{diff.deletions}</span>
-        <span className="git-turn-file-count">
-          {t("{count} files", { count: diff.fileCount })}
-        </span>
-        {diff.patchTruncated ? <span className="git-meta-badge">{t("Truncated")}</span> : null}
-      </div>
       {diff.patchTruncated ? (
         <div className="git-truncated-note">{t("Diff truncated because it is too large")}</div>
       ) : null}
       <div className="git-turn-detail-scroll">
-        <section className="git-commit-files">
-          <div className="git-detail-section-head">
-            <FileDiff size={12} />
-            <span className="git-section-title">{t("Changed files")}</span>
-            <span className="git-count">{diff.fileCount}</span>
-          </div>
-          {diff.files.length === 0 ? (
-            <div className="git-empty-note">{t("No changed files")}</div>
-          ) : (
-            <div className="git-file-list">
-              {diff.files.map((file) => {
-                const label = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
-                return (
-                  <div
-                    key={`${file.status}:${file.oldPath || ""}:${file.path}`}
-                    className="git-file-row git-file-row-static"
-                    title={label}
-                  >
-                    <StatusBadge code={file.status} />
-                    <span className="git-file-path">{label}</span>
+        {diff.locations?.length ? (
+          <div className="git-turn-locations">
+            {diff.locations.map((location) => {
+              const repoPath = location.relativePath;
+              return (
+                <section
+                  key={location.locationId}
+                  className="git-turn-location"
+                  data-location-id={location.locationId}
+                  aria-label={gitLocationLabel(location)}
+                >
+                  <div className="git-turn-location-head">
+                    <div className="git-turn-location-title">
+                      <GitBranch size={12} />
+                      <span
+                        className="git-turn-location-name"
+                        title={repoPath || location.name}
+                      >
+                        {location.name}
+                      </span>
+                      {repoPath && repoPath !== location.name ? (
+                        <span className="git-turn-location-path" title={repoPath}>
+                          {repoPath}
+                        </span>
+                      ) : null}
+                      {location.kind === "worktree" ? (
+                        <span className="git-worktree-badge">{t("Worktree")}</span>
+                      ) : null}
+                    </div>
+                    <div className="git-turn-location-stats">
+                      <span className="git-summary-add">+{location.additions}</span>
+                      <span className="git-summary-del">-{location.deletions}</span>
+                      <span className="git-turn-file-count">
+                        {t("{count} files", { count: location.fileCount })}
+                      </span>
+                      {location.patchTruncated || location.filesTruncated ? (
+                        <span className="git-meta-badge">{t("Truncated")}</span>
+                      ) : null}
+                    </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
-          {diff.filesTruncated ? (
-            <div className="git-empty-note">
-              {t("Only the first {count} changed files are shown", { count: diff.files.length })}
-            </div>
-          ) : null}
-        </section>
-        <section className="git-commit-patch">
-          <div className="git-detail-section-head">
-            <span className="git-section-title">{t("Patch")}</span>
+                  <TurnDiffFiles
+                    files={location.files}
+                    fileCount={location.fileCount}
+                    filesTruncated={location.filesTruncated}
+                  />
+                  {location.patchTruncated ? (
+                    <div className="git-truncated-note">
+                      {t("Diff truncated because it is too large")}
+                    </div>
+                  ) : null}
+                  <TurnDiffPatch patch={location.patch} />
+                </section>
+              );
+            })}
           </div>
-          {diff.patch ? (
-            <div className="git-diff-body">
-              <Suspense
-                fallback={
-                  <div className="preview-content-state">
-                    <Spinner size={16} />
-                    {t("Loading code highlighting…")}
-                  </div>
-                }
-              >
-                <CodePreview text={diff.patch} language="diff" />
-              </Suspense>
-            </div>
-          ) : (
-            <div className="git-empty-note">{t("No changes to show")}</div>
-          )}
-        </section>
+        ) : (
+          <>
+            <TurnDiffFiles
+              files={diff.files}
+              fileCount={diff.fileCount}
+              filesTruncated={diff.filesTruncated}
+            />
+            <TurnDiffPatch patch={diff.patch} />
+          </>
+        )}
       </div>
     </div>
   );

@@ -516,6 +516,7 @@ test("host git RPC: host process advertises and answers workspace.git* requests"
   assert.equal(hello.hostVersion, "0.8.0");
   assert.equal(hello.protocol, 2);
   assert.equal(hello.capabilities.workspaceGit, true);
+  assert.equal(hello.capabilities.workspaceGitLocations, true);
 
   const rpcStatus = await request("workspace.gitStatus", { root });
   assert.equal(rpcStatus.branch, "main");
@@ -527,6 +528,11 @@ test("host git RPC: host process advertises and answers workspace.git* requests"
   assert.equal(rpcCommit.subject, "initial");
   const rpcDiff = await request("workspace.gitDiff", { root, scope: "working", path: "a.txt" });
   assert.match(rpcDiff.text, /\+two/);
+  const rpcLocations = await request("workspace.gitLocations", { root });
+  assert.equal(rpcLocations.truncated, false);
+  assert.equal(rpcLocations.locations.length, 1);
+  assert.equal(rpcLocations.locations[0].id, ".");
+  assert.equal(rpcLocations.locations[0].kind, "repo");
   await assert.rejects(
     () => request("workspace.gitDiff", { root, scope: "working", path: "../x" }),
     /无效的 Git 文件路径/,
