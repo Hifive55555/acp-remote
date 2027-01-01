@@ -10,7 +10,6 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -22,244 +21,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  harnessSyncEntry,
+  startHostRpc,
+  writeFakeNpm,
+  writeVersionStub,
+} from "./helpers.mjs";
 
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-const hostScriptPath = join(repoRoot, "host/host.mjs");
 const skipOnWindows = process.platform === "win32";
-
-function writeExecutable(file, source) {
-  writeFileSync(file, source);
-  chmodSync(file, 0o755);
-  return file;
-}
-
-/** Minimal executable that only reports `--version` (for HOME-expansion tests). */
-function versionStubSource(versionText) {
-  return [
-    `#!${process.execPath}`,
-    'if (process.argv.includes("--version")) {',
-    `  process.stdout.write(${JSON.stringify(`${versionText}\n`)});`,
-    "  process.exit(0);",
-    "}",
-    "process.exit(0);",
-    "",
-  ].join("\n");
-}
-
-/**
- * Fake npm: parses `--prefix <dir>` and `packages`, logs its argv, then writes
- * `<prefix>/node_modules/.bin/<command>` executable Node stubs that answer
- * `--version`. A package name containing "fail-package" exits 1 with ANSI
- * output (including a long run of noise) so failure handling can be checked.
- */
-function fakeNpmSource() {
-  return `#!${process.execPath}
-const { chmodSync, mkdirSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
-
-const args = process.argv.slice(2);
-if (process.env.NPM_CONFIG_FAKE_LOG) {
-  writeFileSync(
-    process.env.NPM_CONFIG_FAKE_LOG,
-    JSON.stringify({
-      argv: args,
-      cwd: process.cwd(),
-      injectedSecret: process.env.FAKE_HARNESS_SECRET ?? null,
-      npmConfigToken: process.env.NPM_CONFIG_FAKE_TOKEN ?? null,
-      envFileSecret: process.env.ENVFILE_SECRET ?? null,
-      envFileToken: process.env.NPM_CONFIG_ENVFILE_TOKEN ?? null,
-      nodeUseEnvProxy: process.env.NODE_USE_ENV_PROXY ?? null,
-    }) + "\\n",
-  );
-}
-
-let prefix = null;
-const packages = [];
-for (let i = 0; i < args.length; i++) {
-  const arg = args[i];
-  if (arg === "--prefix") {
-    prefix = args[++i];
-    continue;
-  }
-  if (arg === "install" || arg.startsWith("--")) continue;
-  packages.push(arg);
-}
-if (!prefix || packages.length === 0) {
-  process.stderr.write("fake npm: missing --prefix or packages\\n");
-  process.exit(2);
-}
-if (packages.some((spec) => spec.includes("fail-package"))) {
-  process.stderr.write(
-    "\\u001b[31mBEGIN_MARKER " +
-      "N".repeat(6000) +
-      " END_MARKER LEAK_SECRET=" +
-      (process.env.FAKE_HARNESS_SECRET || "absent") +
-      " LEAK_TOKEN=" +
-      (process.env.NPM_CONFIG_FAKE_TOKEN || "absent") +
-      " LEAK_ENVFILE_SECRET=" +
-      (process.env.ENVFILE_SECRET || "absent") +
-      " LEAK_ENVFILE_TOKEN=" +
-      (process.env.NPM_CONFIG_ENVFILE_TOKEN || "absent") +
-      "\\u001b[0m\\n",
-  );
-  process.exit(1);
-}
-
-const parseSpec = (spec) => {
-  const at = spec.startsWith("@") ? spec.indexOf("@", 1) : spec.indexOf("@");
-  const name = at === -1 ? spec : spec.slice(0, at);
-  const version = at === -1 ? "1.0.0" : spec.slice(at + 1);
-  return { name, version };
-};
-
-const binDir = join(prefix, "node_modules", ".bin");
-mkdirSync(binDir, { recursive: true });
-for (const spec of packages) {
-  const { name, version } = parseSpec(spec);
-  const command = name.split("/").pop();
-  const versionText = command + " " + version;
-  const bin = join(binDir, command);
-  const lines = [
-    "#!" + process.execPath,
-    "if (process.argv.includes(\\"--version\\")) {",
-    "  process.stdout.write(" + JSON.stringify(versionText + "\\n") + ");",
-    "  process.exit(0);",
-    "}",
-    "process.exit(0);",
-    "",
-  ];
-  writeFileSync(bin, lines.join("\\n"));
-  chmodSync(bin, 0o755);
-}
-process.exit(0);
-`;
-}
-
-function writeFakeNpm(binDir) {
-  return writeExecutable(join(binDir, "npm"), fakeNpmSource());
-}
-
-function syncEntry(pluginId, harness) {
-  return {
-    pluginId,
-    pluginVersion: "0.1.0",
-    harness: {
-      args: [],
-      versionArgs: ["--version"],
-      supportsOnlyA: false,
-      ...harness,
-    },
-  };
-}
-
-/**
- * Start host/host.mjs with an isolated HOME and a minimal PATH containing only
- * the test's fake tool directory (so real npm/bash cannot be picked up).
- */
-function startHost({ home, pathDir, env = {} }) {
-  const child = spawn(process.execPath, [hostScriptPath], {
-    env: {
-      ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      PATH: pathDir,
-      ...env,
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let buffer = "";
-  let stderr = "";
-  let sequence = 0;
-  const pending = new Map();
-  const rejectPending = (error) => {
-    for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(error);
-    }
-    pending.clear();
-  };
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk) => {
-    stderr = (stderr + chunk).slice(-8000);
-  });
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    buffer += chunk;
-    let index;
-    while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim();
-      buffer = buffer.slice(index + 1);
-      if (!line) continue;
-      let message;
-      try {
-        message = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (message.id === undefined || !pending.has(message.id)) continue;
-      const entry = pending.get(message.id);
-      pending.delete(message.id);
-      clearTimeout(entry.timer);
-      if (message.error) {
-        const error = new Error(message.error.message || "Host request failed");
-        error.code = message.error.code;
-        entry.reject(error);
-      } else {
-        entry.resolve(message.result);
-      }
-    }
-  });
-  child.on("exit", (code, signal) => {
-    rejectPending(new Error(`Host exited (${code ?? signal}): ${stderr.trim()}`));
-  });
-  child.on("error", (error) => rejectPending(error));
-
-  const request = (method, params = {}, { timeoutMs = 60000 } = {}) =>
-    new Promise((resolve, reject) => {
-      if (child.exitCode !== null || child.signalCode !== null) {
-        reject(new Error(`Host is not running: ${stderr.trim()}`));
-        return;
-      }
-      const id = ++sequence;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`Host request timed out: ${method}`));
-      }, timeoutMs);
-      pending.set(id, { resolve, reject, timer });
-      child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
-    });
-
-  const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise((resolve) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* ignore */
-        }
-        finish();
-      }, 3000);
-      timer.unref?.();
-      child.once("exit", finish);
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        finish();
-      }
-    });
-  };
-
-  return { request, stop, child, stderr: () => stderr };
-}
 
 test(
   "host harness.install installs npm packages into the managed dir and PATH discovery finds the CLI",
@@ -278,11 +47,10 @@ test(
     const npmLog = join(home, "fake-npm-log.json");
     const homeBin = join(home, ".local", "bin");
     mkdirSync(homeBin, { recursive: true });
-    const homeTool = writeExecutable(join(homeBin, "home-tool"), versionStubSource("home-tool 9.9.9"));
-    const braceTool = writeExecutable(join(homeBin, "brace-tool"), versionStubSource("brace-tool 8.8.8"));
-    const tildeTool = writeExecutable(join(homeBin, "tilde-tool"), versionStubSource("tilde-tool 7.7.7"));
-    const noExecTool = join(homeBin, "noexec-tool");
-    writeFileSync(noExecTool, versionStubSource("noexec-tool 1.0.0"));
+    const homeTool = writeVersionStub(join(homeBin, "home-tool"), "home-tool 9.9.9");
+    const braceTool = writeVersionStub(join(homeBin, "brace-tool"), "brace-tool 8.8.8");
+    const tildeTool = writeVersionStub(join(homeBin, "tilde-tool"), "tilde-tool 7.7.7");
+    const noExecTool = writeVersionStub(join(homeBin, "noexec-tool"), "noexec-tool 1.0.0");
     chmodSync(noExecTool, 0o644);
     // Host-level env file: its secret is not passed to npm, while an
     // allowlisted npm_config_* variable is forwarded and redacted on failure.
@@ -303,9 +71,10 @@ test(
       rmSync(home, { recursive: true, force: true });
     });
 
-    const host = startHost({
+    const host = startHostRpc({
       home,
-      pathDir: binDir,
+      requestTimeoutMs: 60000,
+      locale: "en",
       env: {
         // Keep the fake npm first on PATH while retaining the basic POSIX
         // utilities that a login shell's /etc/profile and installer scripts
@@ -314,7 +83,6 @@ test(
         NPM_CONFIG_FAKE_LOG: npmLog,
         NPM_CONFIG_FAKE_TOKEN: "npm-config-secret-456",
         FAKE_HARNESS_SECRET: "host-secret-value-123",
-        ACP_REMOTE_LOCALE: "en",
       },
     });
     hosts.push(host);
@@ -327,58 +95,58 @@ test(
 
     const synced = await host.request("harness.sync", {
       harnesses: [
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: harnessId,
           kind: harnessId,
           name: "Fake Harness",
           command: "fake-harness",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "managed-harness",
           kind: "managed-harness",
           name: "Managed Harness",
           command: "fake-harness",
           environment: "managed",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "priority-harness",
           kind: "priority-harness",
           name: "Priority Harness",
           command: "priority-harness",
           environment: "auto",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "script-harness",
           kind: "script-harness",
           name: "Script Harness",
           command: "script-harness",
           environment: "auto",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "home-tool",
           kind: "home-tool",
           name: "Home Tool",
           command: "$HOME/.local/bin/home-tool",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "brace-tool",
           kind: "brace-tool",
           name: "Brace Tool",
           command: "${HOME}/.local/bin/brace-tool",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "tilde-tool",
           kind: "tilde-tool",
           name: "Tilde Tool",
           command: "~/.local/bin/tilde-tool",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "dir-command",
           kind: "dir-command",
           name: "Directory Command",
           command: "$HOME/.local/bin",
         }),
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: "noexec-command",
           kind: "noexec-command",
           name: "Non-executable Command",
@@ -577,10 +345,7 @@ test(
       harnessId: "priority-harness",
       packages: ["priority-harness@1.2.3"],
     });
-    const systemPriority = writeExecutable(
-      join(binDir, "priority-harness"),
-      versionStubSource("priority-harness 9.9.9"),
-    );
+    writeVersionStub(join(binDir, "priority-harness"), "priority-harness 9.9.9");
     const afterPriority = await host.request("harness.list");
     const priorityHarness = new Map(afterPriority.harnesses.map((harness) => [harness.id, harness])).get("priority-harness");
     const priorityManagedBin = join(managedRoot, pluginId, "priority-harness", "node_modules", ".bin");
@@ -667,13 +432,18 @@ test(
       rmSync(home, { recursive: true, force: true });
     });
 
-    const first = startHost({ home, pathDir: binDir, env: { ACP_REMOTE_LOCALE: "en" } });
+    const first = startHostRpc({
+      home,
+      pathDir: binDir,
+      requestTimeoutMs: 60000,
+      locale: "en",
+    });
     hosts.push(first);
     const firstHello = await first.request("hello");
     assert.equal(firstHello.capabilities.harnessInstall, true);
     await first.request("harness.sync", {
       harnesses: [
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: harnessId,
           kind: harnessId,
           name: "Fake Harness",
@@ -691,7 +461,12 @@ test(
 
     // A new Host process has no harness.install call in this test: hello must
     // already see the command because main() scanned the managed tools dir.
-    const second = startHost({ home, pathDir: binDir, env: { ACP_REMOTE_LOCALE: "en" } });
+    const second = startHostRpc({
+      home,
+      pathDir: binDir,
+      requestTimeoutMs: 60000,
+      locale: "en",
+    });
     hosts.push(second);
     const secondHello = await second.request("hello");
     const found = secondHello.harnesses.find((harness) => harness.id === harnessId);
@@ -718,13 +493,18 @@ test(
       rmSync(home, { recursive: true, force: true });
     });
 
-    const host = startHost({ home, pathDir: emptyBin, env: { ACP_REMOTE_LOCALE: "zh-CN" } });
+    const host = startHostRpc({
+      home,
+      pathDir: emptyBin,
+      requestTimeoutMs: 60000,
+      locale: "zh-CN",
+    });
     hosts.push(host);
     const hello = await host.request("hello");
     assert.equal(hello.capabilities.harnessInstall, true);
     await host.request("harness.sync", {
       harnesses: [
-        syncEntry(pluginId, {
+        harnessSyncEntry(pluginId, {
           id: harnessId,
           kind: harnessId,
           name: "Fake Harness",

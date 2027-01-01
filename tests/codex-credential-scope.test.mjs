@@ -6,7 +6,6 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -21,7 +20,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarnessPlugin } from "./helpers.mjs";
+import {
+  credentialScopeDigest,
+  expectedCredentialDir,
+  expectedProfileDir,
+  isolateHome,
+  waitFor,
+  waitForChildExit,
+  writeMockHarnessPlugin,
+} from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import {
   defaultCredentialRef,
@@ -34,21 +41,6 @@ const hostScriptPath = join(repoRoot, "host/host.mjs");
 const fixturePath = fileURLToPath(new URL("./fixtures/fake-codex-acp.mjs", import.meta.url));
 const FRESH_TOKEN = "fresh-profile-token";
 const STALE_HOST_TOKEN = "stale-host-token";
-
-function credentialScopeDigest(kind, credentialRef) {
-  const trimmed = typeof credentialRef === "string" ? credentialRef.trim() : "";
-  const key = trimmed ? `ref:${trimmed}` : `kind:${kind}`;
-  return createHash("sha256").update(key).digest("hex").slice(0, 32);
-}
-
-function expectedProfileDir(home, profileId) {
-  const digest = createHash("sha256").update(profileId).digest("hex").slice(0, 32);
-  return join(home, ".acp-remote", "profiles", digest);
-}
-
-function expectedCredentialDir(home, kind, credentialRef) {
-  return join(home, ".acp-remote", "credentials", credentialScopeDigest(kind, credentialRef));
-}
 
 function authToken(path) {
   const parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -90,39 +82,6 @@ function assertNoTokenLeak(root, token, label) {
       `${label} leaked the credential token into ${file}`,
     );
   }
-}
-
-async function waitFor(fn, { timeoutMs = 15000, intervalMs = 20 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (value) return value;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error("waitFor timed out");
-}
-
-async function waitForChildExit(child, timeoutMs = 3000) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        /* ignore */
-      }
-      finish();
-    }, timeoutMs);
-    timer.unref?.();
-    child.once("exit", finish);
-  });
 }
 
 function assertProfileCredential(profileDir, canonicalPath, scopeDigest, { linked = true } = {}) {
@@ -174,11 +133,6 @@ test(
     utimesSync(hostAuthPath, earlier, earlier);
     utimesSync(hostConfigPath, earlier, earlier);
 
-    const previousHome = process.env.HOME;
-    const previousUserProfile = process.env.USERPROFILE;
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
-
     const harnessDescriptor = {
       id: "codex",
       kind: "codex",
@@ -212,12 +166,9 @@ test(
         controller.dispose();
       }
       await waitForChildExit(hostChild);
-      if (previousHome === undefined) delete process.env.HOME;
-      else process.env.HOME = previousHome;
-      if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = previousUserProfile;
       rmSync(scratch, { recursive: true, force: true });
     });
+    isolateHome(t, { home });
 
     controller.load();
     const connected = await controller.connectProfile({ mode: "local" });
@@ -338,7 +289,7 @@ test(
       if (!conv || conv.status !== "idle") return null;
       if (!assistantText(conv).includes(`ok:${FRESH_TOKEN}:hello credential scope`)) return null;
       return conv;
-    });
+    }, { timeoutMs: 15000 });
     assert.equal(convBIdle.error, null);
     assert.equal(convBIdle.errorInfo, null);
     assert.match(assistantText(convBIdle), new RegExp(`ok:${FRESH_TOKEN}:hello credential scope`));
@@ -390,7 +341,7 @@ test(
       if (!conv || conv.status !== "idle") return null;
       if (!assistantText(conv).includes(`ok:${FRESH_TOKEN}:second route shares login`)) return null;
       return conv;
-    });
+    }, { timeoutMs: 15000 });
     assert.equal(convAIdle.error, null);
     assert.equal(convAIdle.errorInfo, null);
     assert.match(assistantText(convAIdle), new RegExp(`ok:${FRESH_TOKEN}:second route shares login`));
@@ -500,7 +451,7 @@ test(
       if (!conv || conv.status !== "idle") return null;
       if (!assistantText(conv).includes(`ok:${FRESH_TOKEN}:after relogin`)) return null;
       return conv;
-    });
+    }, { timeoutMs: 15000 });
     assert.equal(restoredIdle.error, null);
     assert.equal(restoredIdle.errorInfo, null);
     assert.match(assistantText(restoredIdle), new RegExp(`ok:${FRESH_TOKEN}:after relogin`));
