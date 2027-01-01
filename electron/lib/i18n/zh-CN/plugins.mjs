@@ -87,6 +87,10 @@ export default {
     "setup.install[{index}].minVersion 必须是字符串",
   "setup.install[{index}].minVersion must be a valid semantic version":
     "setup.install[{index}].minVersion 必须是有效的语义化版本",
+  "setup.install[{index}].minNodeVersion must be a string":
+    "setup.install[{index}].minNodeVersion 必须是字符串",
+  "setup.install[{index}].minNodeVersion must be a valid semantic version":
+    "setup.install[{index}].minNodeVersion 必须是有效的语义化版本",
   "setup.install[{index}].{field} must be a string":
     "setup.install[{index}].{field} 必须是字符串",
   "setup.install[{index}].{field} cannot exceed {max} characters":

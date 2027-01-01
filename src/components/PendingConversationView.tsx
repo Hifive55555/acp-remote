@@ -14,7 +14,8 @@ import type {
 } from "../lib/types";
 import { Composer } from "./Composer";
 import { ImageGalleryProvider } from "./ConversationImage";
-import { isHarnessCredentialError } from "./ErrorBanner";
+import { ErrorBanner, isHarnessCredentialError } from "./ErrorBanner";
+import { isHarnessRuntimeError } from "../../electron/lib/error-info.mjs";
 
 const noAction = () => {};
 const cannotContinue = async () => false;
@@ -141,24 +142,34 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
         {(loading || changing) && (
           <p className="composer-hint" role="status">{t(changing ? "Updating Harness options…" : "Loading Harness options…")}</p>
         )}
-        {optionError && (
-          <div className="composer-hint" role="alert">
-            {optionError}
-            {onOpenHarnessSettings && isHarnessCredentialError(optionError) ? (
-              <button
-                type="button"
-                className="btn sm"
-                style={{ marginLeft: 8 }}
-                onClick={() => onOpenHarnessSettings(pending.pluginId)}
-              >
-                {t("Configure Harness credentials")}
+        {optionError ? (
+          <div className="composer-hint">
+            <ErrorBanner error={optionError} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+              {onOpenHarnessSettings && isHarnessCredentialError(optionError) ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => onOpenHarnessSettings(pending.pluginId)}
+                >
+                  {t("Configure Harness credentials")}
+                </button>
+              ) : null}
+              {onOpenHarnessSettings && isHarnessRuntimeError(optionError) ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => onOpenHarnessSettings(pending.pluginId)}
+                >
+                  {t("Open Harness settings")}
+                </button>
+              ) : null}
+              <button type="button" className="btn sm" onClick={() => setRefresh((value) => value + 1)}>
+                {t("Retry")}
               </button>
-            ) : null}
-            <button type="button" className="btn sm" onClick={() => setRefresh((value) => value + 1)}>
-              {t("Retry")}
-            </button>
+            </div>
           </div>
-        )}
+        ) : null}
         <Composer
           api={api}
           pending

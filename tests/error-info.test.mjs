@@ -102,3 +102,32 @@ test("error-info: classifies English backend messages", () => {
   assert.equal(classifyError("Conversation not found", null, "en").kind, "input");
   assert.equal(classifyError("permission denied", null, "en").kind, "permission");
 });
+
+test("error-info: classifies native Node/Electron runtime incompatibility with localized guidance", () => {
+  const raw =
+    "harness 进程已退出 (code=1, signal=null): dsh: host preparation failed: " +
+    "node-addon-require-builtin unsupported: Unsupported/no-getter " +
+    "(x64 sysv getter is not a recognized this->field accessor)";
+  const zh = classifyError(raw, "EACP_DISCONNECTED", "zh-CN");
+  assert.equal(zh.kind, "harness-runtime");
+  assert.match(zh.label, /Harness 运行时错误/);
+  assert.match(zh.title, /Node\.js 运行时/);
+  assert.match(zh.hint || "", /Harness 设置/);
+  assert.equal(errorBrief(raw, "EACP_DISCONNECTED", "zh-CN").startsWith("Harness 运行时错误："), true);
+
+  const electron = classifyError(
+    "unsupported Electron runtime fingerprint: Node 24.24.0, V8 15.6.75.113-electron",
+    "EACP_DISCONNECTED",
+    "en",
+  );
+  assert.equal(electron.kind, "harness-runtime");
+  assert.match(electron.title, /Node\.js runtime/);
+  assert.match(electron.hint || "", /Harness settings/);
+
+  const native = classifyError(
+    "harness 进程已退出 (code=1, signal=null): vptr_image: '', require_builtin_name: '', status: 'Unsupported/no-getter'",
+    "EACP_DISCONNECTED",
+    "zh-CN",
+  );
+  assert.equal(native.kind, "harness-runtime");
+});

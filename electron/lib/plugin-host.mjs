@@ -294,6 +294,9 @@ function normalizeHarnessContribution(contribution) {
   if (contribution.version !== undefined && contribution.version !== null) {
     normalized.version = cloneTransferable(contribution.version);
   }
+  if (contribution.minNodeVersion !== undefined && contribution.minNodeVersion !== null) {
+    normalized.minNodeVersion = cloneTransferable(contribution.minNodeVersion);
+  }
   if (contribution.pluginConnectionId !== undefined && contribution.pluginConnectionId !== null) {
     normalized.pluginConnectionId = cloneTransferable(contribution.pluginConnectionId);
   }

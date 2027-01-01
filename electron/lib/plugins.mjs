@@ -461,6 +461,26 @@ export function normalizeHarnessSetup(raw) {
           component.minVersion = minVersion.replace(/^v/, "");
         }
       }
+      if (item.minNodeVersion !== undefined && item.minNodeVersion !== null) {
+        if (typeof item.minNodeVersion !== "string") {
+          return {
+            ok: false,
+            error: t("setup.install[{index}].minNodeVersion must be a string", { index }),
+          };
+        }
+        const minNodeVersion = item.minNodeVersion.trim();
+        if (minNodeVersion) {
+          if (minNodeVersion.length > MAX_HARNESS_VERSION_CHARS || !parseSemver(minNodeVersion)) {
+            return {
+              ok: false,
+              error: t("setup.install[{index}].minNodeVersion must be a valid semantic version", {
+                index,
+              }),
+            };
+          }
+          component.minNodeVersion = minNodeVersion.replace(/^v/, "");
+        }
+      }
       for (const field of ["command", "windowsCommand"]) {
         const value = item[field];
         if (value === undefined || value === null) continue;
@@ -671,6 +691,21 @@ export function normalizePluginHarness(plugin, raw) {
   if (!envResult.ok) return failOne(envResult.error);
   const env = envResult.value && Object.keys(envResult.value).length ? envResult.value : undefined;
 
+  let minNodeVersion;
+  if (raw.minNodeVersion !== undefined && raw.minNodeVersion !== null) {
+    if (typeof raw.minNodeVersion !== "string") {
+      return failOne(t("minNodeVersion must be a string"));
+    }
+    const value = raw.minNodeVersion.trim().replace(/^v/, "");
+    if (!value) {
+      minNodeVersion = undefined;
+    } else if (value.length > MAX_HARNESS_VERSION_CHARS || !parseSemver(value)) {
+      return failOne(t("minNodeVersion must be a valid semantic version"));
+    } else {
+      minNodeVersion = value;
+    }
+  }
+
   const secretsResult = normalizeHarnessSecrets(raw.secrets);
   if (!secretsResult.ok) return failOne(secretsResult.error);
   const secrets =
@@ -865,6 +900,7 @@ export function normalizePluginHarness(plugin, raw) {
   if (versionArgs.length) harness.versionArgs = versionArgs;
   if (version !== undefined) harness.version = version;
   if (pluginConnectionId !== undefined) harness.pluginConnectionId = pluginConnectionId;
+  if (minNodeVersion !== undefined) harness.minNodeVersion = minNodeVersion;
   if (env) harness.env = env;
   harness.supportsOnlyA = supportsOnlyA;
   if (!creatable) harness.creatable = false;
@@ -875,6 +911,28 @@ export function normalizePluginHarness(plugin, raw) {
   if (!setupResult.ok) return failOne(setupResult.error);
   if (setupResult.value) harness.setup = setupResult.value;
   return { ok: true, harness, files };
+}
+
+/**
+ * Highest minimum Node.js version required by a Harness contribution, from
+ * either its explicit metadata or its setup install components.
+ */
+export function harnessMinNodeVersion(harness) {
+  const candidates = [];
+  const add = (value) => {
+    if (typeof value !== "string") return;
+    const text = value.trim().replace(/^v/, "");
+    if (text && parseSemver(text)) candidates.push(text);
+  };
+  add(harness?.minNodeVersion);
+  const install = Array.isArray(harness?.setup?.install) ? harness.setup.install : [];
+  for (const component of install) add(component?.minNodeVersion);
+  if (!candidates.length) return null;
+  let best = candidates[0];
+  for (const candidate of candidates.slice(1)) {
+    if (compareSemver(parseSemver(candidate), parseSemver(best)) > 0) best = candidate;
+  }
+  return best;
 }
 
 /** Deep-enough copy of a public harness descriptor returned to the controller. */
@@ -1605,6 +1663,7 @@ export class PluginManager {
               description: harness.description || "",
               ...(harness.adapter ? { adapter: { entry: harness.adapter.entry } } : {}),
               command: harness.command,
+              environment: harness.environment || undefined,
               args: [...(harness.args || [])],
               versionArgs: [...(harness.versionArgs || [])],
               env: harness.env ? { ...harness.env } : undefined,
@@ -1811,9 +1870,11 @@ export class PluginManager {
       const fileEntries = Array.isArray(plugin.harnessFiles) ? plugin.harnessFiles : [];
       for (const harness of harnesses) {
         if (!harness || typeof harness !== "object") continue;
+        const minNodeVersion = harnessMinNodeVersion(harness);
         const item = {
           pluginId: plugin.id,
           pluginVersion: plugin.version,
+          ...(minNodeVersion ? { minNodeVersion } : {}),
           harness: cloneHarnessDescriptor(harness),
           files: [],
         };

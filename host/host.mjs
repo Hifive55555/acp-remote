@@ -173,6 +173,8 @@ const ZH_CN = {
   "harness.install command is invalid or too long": "harness.install 的安装命令无效或过长",
   "harness.install requires packages or an installer command": "harness.install 必须提供包或安装命令",
   "harness.install minNodeVersion is invalid": "harness.install 的 minNodeVersion 无效",
+  "harnesses[{index}].minNodeVersion is invalid": "harnesses[{index}].minNodeVersion 无效",
+  "harness {id} minNodeVersion is invalid": "harness {id} 的 minNodeVersion 无效",
   "npm is not available on this Host; install Node.js/npm first":
     "Host 上没有可用的 npm，请先安装 Node.js/npm",
   "npm is not available on this Host and the ACP Remote managed runtime could not be prepared":
@@ -183,6 +185,18 @@ const ZH_CN = {
     "下载 ACP Remote Node.js 运行时失败：{error}",
   "Failed to unpack the ACP Remote Node.js runtime: {error}":
     "解压 ACP Remote Node.js 运行时失败：{error}",
+  "System Node.js/npm was not found on the Host": "Host 上未找到系统 Node.js/npm",
+  "System Node.js runtime {version} is not supported": "系统 Node.js 运行时 {version} 不受支持",
+  "System Node.js runtime {version} does not satisfy the required Node.js {minimum}":
+    "系统 Node.js 运行时 {version} 不满足所需的 Node.js {minimum}",
+  "ACP Remote managed Node.js runtime {version} does not satisfy the required Node.js {minimum}":
+    "ACP Remote 托管 Node.js 运行时 {version} 不满足所需的 Node.js {minimum}",
+  "ACP Remote managed Node.js runtime is not available on this Host":
+    "此 Host 上无法使用 ACP Remote 托管 Node.js 运行时",
+  "System Node.js runtime is not available for this Harness": "此 Harness 没有可用的系统 Node.js 运行时",
+  "The system Node.js / Electron runtime is not compatible with this Harness CLI. ACP Remote's managed Node.js runtime is required; open Harness settings and run Check health or Recheck.":
+    "系统 Node.js / Electron 运行时与该 Harness CLI 不兼容。需要使用 ACP Remote 托管 Node.js 运行时；请打开 Harness 设置并运行“检查健康状态”或“重新检测”。",
+  "Harness unavailable: {reason}": "Harness 不可用：{reason}",
   "Failed to run npm ({command}): {error}": "无法运行 npm（{command}）: {error}",
   "npm install timed out after {seconds} seconds": "npm install 在 {seconds} 秒后超时",
   "npm install exited with code {code}": "npm install 退出码为 {code}",
@@ -217,6 +231,8 @@ const ZH_CN = {
   "Connection closed": "连接已关闭",
   "Failed to start {command}: {error}": "无法启动 {command}: {error}",
   "Harness process exited (code={code}, signal={signal})": "harness 进程已退出 (code={code}, signal={signal})",
+  "Harness process exited (code={code}, signal={signal}): {reason}":
+    "harness 进程已退出 (code={code}, signal={signal})：{reason}",
   "Harness output frame exceeds {max} bytes; session closed":
     "harness 输出单帧超过 {max} 字节，已关闭会话",
   "Harness connection closed": "harness 连接已关闭",
@@ -972,6 +988,16 @@ function firstLine(text) {
     .find(Boolean);
 }
 
+const HARNESS_UNSUPPORTED_RUNTIME_RE =
+  /node-addon-require-builtin|unsupported\/no-(?:getter|context)|x64 sysv getter|vptr_image|unsupported electron runtime fingerprint|unsupported node(?:\.js)? runtime|not compatible with this harness cli|node\.js.*not compatible|运行时.*不兼容/i;
+
+function harnessUnsupportedRuntimeReason(text) {
+  if (!HARNESS_UNSUPPORTED_RUNTIME_RE.test(String(text || ""))) return null;
+  return t(
+    "The system Node.js / Electron runtime is not compatible with this Harness CLI. ACP Remote's managed Node.js runtime is required; open Harness settings and run Check health or Recheck.",
+  );
+}
+
 function versionOf(binary, versionArgs) {
   try {
     // On Windows a harness resolved to a .cmd/.bat shim must run through
@@ -1232,28 +1258,51 @@ function discoverPluginHarnesses() {
         );
         continue;
       }
-      const node = whichSync(process.execPath) || process.execPath;
+      const environment = normalizeHarnessEnvironment(rawHarness.environment);
+      const minNodeVersion = normalizeNodeMinVersion(rawHarness.minNodeVersion ?? rawEntry.minNodeVersion);
+      const runtimeResolution = resolveAdapterNodeRuntime(environment, minNodeVersion);
+      const node = runtimeResolution.runtime?.node || null;
       let version = declaredVersion;
-      if (version === null && declaredVersionArgs.length) {
+      if (node && version === null && declaredVersionArgs.length) {
         version = versionOf(node, [adapterPath, ...declaredVersionArgs]);
       }
+      const runtime = {
+        source: runtimeResolution.runtime?.source || null,
+        version: runtimeResolution.runtime?.version || runtimeResolution.info?.version || null,
+        available: Boolean(runtimeResolution.runtime),
+        compatible: runtimeResolution.compatible !== false,
+        ...(minNodeVersion ? { requiredVersion: minNodeVersion } : {}),
+        ...(runtimeResolution.error ? { error: runtimeResolution.error } : {}),
+      };
       harness = {
         id,
         kind,
         name,
         source: "plugin",
         pluginId,
-        command: node,
+        command: node || process.execPath,
         args: [adapterPath, ...declaredArgs],
-        available: true,
+        available: Boolean(node),
         version,
         env,
         supportsOnlyA: Boolean(onlyA),
         ...(rawHarness.creatable === false ? { creatable: false } : {}),
         adapterPath,
         versionArgs: declaredVersionArgs,
-        environment: normalizeHarnessEnvironment(rawHarness.environment),
+        environment,
+        ...(minNodeVersion ? { minNodeVersion } : {}),
+        runtime,
         managedBinDir: join(harnessToolDir(pluginId, id), "node_modules", ".bin"),
+        ...(node
+          ? {}
+          : {
+              error:
+                runtimeResolution.error ||
+                t("ACP Remote managed Node.js runtime is not available on this Host"),
+            }),
+        ...(node && runtimeResolution.compatible === false && runtimeResolution.error
+          ? { error: runtimeResolution.error }
+          : {}),
       };
     } else {
       if (typeof rawHarness.command !== "string" || !rawHarness.command) {
@@ -1335,6 +1384,7 @@ function cloneHarnessResult(result) {
       };
       if (Array.isArray(harness.versionArgs)) copy.versionArgs = [...harness.versionArgs];
       if (harness.secrets) copy.secrets = { ...harness.secrets };
+      if (harness.runtime) copy.runtime = { ...harness.runtime };
       if (harness.onlyA) {
         copy.onlyA = {
           args: Array.isArray(harness.onlyA.args) ? [...harness.onlyA.args] : [],
@@ -1638,6 +1688,13 @@ function normalizePluginHarnessStrict(raw, index) {
     args,
     supportsOnlyA: Boolean(onlyA),
   };
+  if (raw.minNodeVersion !== undefined) {
+    const minNodeVersion = normalizeNodeMinVersion(raw.minNodeVersion);
+    if (!minNodeVersion) {
+      throw invalidHarnessSync(t("harness {id} minNodeVersion is invalid", { id: raw.id }));
+    }
+    harness.minNodeVersion = minNodeVersion;
+  }
   if (raw.description !== undefined) harness.description = raw.description;
   if (command !== undefined) harness.command = command;
   harness.environment = environment;
@@ -1694,10 +1751,17 @@ function validatePluginHarnessSync(params) {
     if (seenKinds.has(harness.kind)) {
       throw invalidHarnessSync(t("Duplicate harness kind: {kind}", { kind: harness.kind }));
     }
+    let minNodeVersion = null;
+    if (entry.minNodeVersion !== undefined) {
+      minNodeVersion = normalizeNodeMinVersion(entry.minNodeVersion);
+      if (!minNodeVersion) {
+        throw invalidHarnessSync(t("harnesses[{index}].minNodeVersion is invalid", { index }));
+      }
+    }
     seenIds.add(harness.id);
     seenKinds.add(harness.kind);
     const files = normalizePluginHarnessFilesStrict(entry.files, adapter);
-    entries.push({ pluginId: entry.pluginId, pluginVersion, harness, files });
+    entries.push({ pluginId: entry.pluginId, pluginVersion, harness, ...(minNodeVersion ? { minNodeVersion } : {}), files });
   }
   return entries;
 }
@@ -1731,10 +1795,11 @@ function deployPluginHarnesses(entries) {
       : JSON.stringify(
           {
             version: 1,
-            harnesses: entries.map(({ pluginId, pluginVersion, harness }) => ({
+            harnesses: entries.map(({ pluginId, pluginVersion, harness, minNodeVersion }) => ({
               pluginId,
               pluginVersion,
               harness,
+              ...(minNodeVersion ? { minNodeVersion } : {}),
             })),
           },
           null,
@@ -1930,30 +1995,93 @@ function executableFile(candidate) {
   }
 }
 
-function nodeVersionParts(value) {
-  const match = String(value || "").match(/v?(\d+)\.(\d+)\.(\d+)/);
-  return match ? match.slice(1).map(Number) : null;
+function parseNodeVersion(value) {
+  const text = String(value || "").trim();
+  const match = text.match(/v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] || "",
+  };
+}
+
+function normalizeNodeMinVersion(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!text || !/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(text)) return null;
+  return text.replace(/^v/, "");
 }
 
 function nodeVersionAtLeast(value, minimum) {
+  const actual = parseNodeVersion(value);
+  if (!actual) return false;
   if (!minimum) return true;
-  const actual = nodeVersionParts(value);
-  const required = nodeVersionParts(minimum);
-  if (!actual || !required) return false;
-  for (let index = 0; index < 3; index += 1) {
-    if (actual[index] !== required[index]) return actual[index] > required[index];
+  const required = parseNodeVersion(minimum);
+  if (!required) return false;
+  // Match npm/semver range semantics: a stable minimum never accepts a
+  // prerelease build, even when its numeric version is higher (for example
+  // Node v27.0.0-alpha does not satisfy >=24.22.3).
+  if (actual.pre && !required.pre) return false;
+  if (!actual.pre && required.pre) return true;
+  for (const key of ["major", "minor", "patch"]) {
+    if (actual[key] !== required[key]) return actual[key] > required[key];
   }
+  if (actual.pre && required.pre) return actual.pre >= required.pre;
   return true;
 }
 
+function probeNodeBinaryVersion(binary) {
+  if (!binary) return null;
+  for (const flag of ["--version", "-v"]) {
+    try {
+      const out = execFileSync(binary, [flag], {
+        timeout: 5000,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        env: process.env,
+        windowsHide: true,
+      });
+      const line = firstLine(out);
+      const match = line && line.match(/v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)/);
+      if (match) {
+        const version = match[0];
+        return version.startsWith("v") ? version : `v${version}`;
+      }
+    } catch {
+      /* try the short flag next */
+    }
+  }
+  return null;
+}
+
+function isElectronHostExecutable(candidate) {
+  if (!process.versions.electron) return false;
+  try {
+    return realpathSync(candidate) === realpathSync(process.execPath);
+  } catch {
+    return candidate === process.execPath;
+  }
+}
+
 function systemNodeRuntime() {
-  // The Host is already running under Node. Test sandboxes and SSH launchers
-  // often expose npm without putting the current node executable on PATH, so
-  // process.execPath is a valid system runtime fallback.
-  const node = whichSync("node", { includeManaged: false }) ||
-    (process.execPath && executableFile(process.execPath) ? process.execPath : null);
+  // The Host may already be running under Node. Test sandboxes and SSH
+  // launchers often expose npm without putting the current node executable on
+  // PATH, so process.execPath is a valid fallback only when it is a real Node
+  // binary (never Electron). Probe the actual binary: process.version belongs
+  // to the Host/Electron process and can differ from the `node` on PATH.
+  const onPath = whichSync("node", { includeManaged: false });
+  let node = onPath;
+  if (!node) {
+    if (process.versions.electron) return null;
+    node = process.execPath && executableFile(process.execPath) ? process.execPath : null;
+  }
+  if (!node || isElectronHostExecutable(node)) return null;
+  const version = probeNodeBinaryVersion(node);
+  if (!version) return null;
   const npm = whichSync("npm", { includeManaged: false });
-  return node && npm ? { source: "system", node, npm, version: process.version } : null;
+  return { source: "system", node, npm: npm || null, version, dir: dirname(node) };
 }
 
 function managedNodeRuntime() {
@@ -1963,25 +2091,72 @@ function managedNodeRuntime() {
     : null;
 }
 
+function syncedMinimumNodeVersion() {
+  let minimum = null;
+  for (const entry of readPluginHarnessRegistry().entries) {
+    const value = normalizeNodeMinVersion(entry?.minNodeVersion ?? entry?.harness?.minNodeVersion);
+    if (!value) continue;
+    if (!minimum || nodeVersionAtLeast(value, minimum)) minimum = value;
+  }
+  return minimum;
+}
+
 function normalizeRuntimeEnvironment(value) {
   return value === "system" || value === "managed" || value === "auto" ? value : "auto";
 }
 
 export function nodeRuntimeInfo(environment = "auto", minimumVersion = null) {
   const mode = normalizeRuntimeEnvironment(environment);
+  const required = normalizeNodeMinVersion(minimumVersion);
   const systemCandidate = mode === "managed" ? null : systemNodeRuntime();
-  const system = systemCandidate && nodeVersionAtLeast(systemCandidate.version, minimumVersion) ? systemCandidate : null;
+  const systemCompatible = Boolean(
+    systemCandidate && nodeVersionAtLeast(systemCandidate.version, required),
+  );
+  const system = systemCompatible ? systemCandidate : null;
   const managedCandidate = mode === "system" ? null : managedNodeRuntime();
-  const managed = managedCandidate && nodeVersionAtLeast(managedCandidate.version, minimumVersion) ? managedCandidate : null;
-  const selected = system || managed;
+  const managedCompatible = Boolean(
+    managedCandidate && nodeVersionAtLeast(managedCandidate.version, required),
+  );
+  const managed = managedCompatible ? managedCandidate : null;
+  // "managed" only uses the managed runtime; "system" only uses system;
+  // "auto" prefers the ACP Remote managed runtime (matching the launch
+  // environment policy) and falls back to a compatible system runtime.
+  const selected = mode === "system" ? system : mode === "managed" ? managed : (managed || system);
+  const detected = selected || systemCandidate || managedCandidate || null;
+  let error = null;
+  if (!selected) {
+    if (systemCandidate && !systemCompatible) {
+      error = required
+        ? t("System Node.js runtime {version} does not satisfy the required Node.js {minimum}", {
+            version: systemCandidate.version,
+            minimum: required,
+          })
+        : t("System Node.js runtime {version} is not supported", {
+            version: systemCandidate.version,
+          });
+    } else if (managedCandidate && !managedCompatible && required) {
+      error = t("ACP Remote managed Node.js runtime {version} does not satisfy the required Node.js {minimum}", {
+        version: managedCandidate.version,
+        minimum: required,
+      });
+    } else if (mode === "managed") {
+      error = t("ACP Remote managed Node.js runtime is not available on this Host");
+    } else if (systemCandidate) {
+      error = t("System Node.js runtime is not available for this Harness");
+    } else {
+      error = t("System Node.js/npm was not found on the Host");
+    }
+  }
   return {
     environment: mode,
-    source: selected?.source || (mode === "system" ? "system" : "managed"),
+    source: selected?.source || (mode === "system" ? "system" : mode === "managed" ? "managed" : detected?.source || "managed"),
     available: Boolean(selected),
-    node: selected?.node || null,
-    npm: selected?.npm || null,
-    version: selected?.version || null,
+    node: selected?.node || detected?.node || null,
+    npm: selected?.npm || detected?.npm || null,
+    version: selected?.version || detected?.version || null,
     managedDir: managed?.dir || nodeRuntimeTarget()?.root || null,
+    ...(required ? { minimumVersion: required } : {}),
+    ...(error ? { error } : {}),
   };
 }
 
@@ -2047,10 +2222,93 @@ async function downloadManagedNodeRuntime() {
 
 async function resolveNodeRuntime(environment = "auto", { install = true, minimumVersion = null } = {}) {
   const mode = normalizeRuntimeEnvironment(environment);
-  const info = nodeRuntimeInfo(mode, minimumVersion);
-  if (info.available) return info.source === "system" ? systemNodeRuntime() : managedNodeRuntime();
+  const required = normalizeNodeMinVersion(minimumVersion);
+  const info = nodeRuntimeInfo(mode, required);
+  if (info.available) {
+    const selected = info.source === "system" ? systemNodeRuntime() : managedNodeRuntime();
+    if (
+      selected &&
+      nodeVersionAtLeast(selected.version, required) &&
+      (selected.npm || mode === "system")
+    ) {
+      return selected;
+    }
+  }
   if (mode === "system" || !install) return null;
-  return downloadManagedNodeRuntime();
+  const target = nodeRuntimeTarget();
+  if (required && target && !nodeVersionAtLeast(target.version, required)) {
+    throw acpError(
+      "EUNSUPPORTED",
+      t("ACP Remote managed Node.js runtime {version} does not satisfy the required Node.js {minimum}", {
+        version: target.version,
+        minimum: required,
+      }),
+    );
+  }
+  const runtime = await downloadManagedNodeRuntime();
+  if (required && runtime && !nodeVersionAtLeast(runtime.version, required)) {
+    throw acpError(
+      "EUNSUPPORTED",
+      t("ACP Remote managed Node.js runtime {version} does not satisfy the required Node.js {minimum}", {
+        version: runtime.version,
+        minimum: required,
+      }),
+    );
+  }
+  return runtime;
+}
+
+/**
+ * Pick the Node binary used to launch a plugin adapter and describe its
+ * compatibility with the Harness runtime requirement.
+ */
+function resolveAdapterNodeRuntime(environment = "auto", minimumVersion = null) {
+  const mode = normalizeRuntimeEnvironment(environment);
+  const required = normalizeNodeMinVersion(minimumVersion);
+  const info = nodeRuntimeInfo(mode, required);
+  if (info.available) {
+    const runtime = info.source === "managed" ? managedNodeRuntime() : systemNodeRuntime();
+    if (runtime) {
+      return { runtime, compatible: true, requiredVersion: required, info, error: null };
+    }
+  }
+  // Keep the legacy adapter launch under the Host's own Node binary when the
+  // Host is running on real Node.js (not Electron). Adapter version probes and
+  // pure-JS adapters keep working while the managed runtime is prepared, and
+  // callers receive compatibility metadata to block/guide unsupported cases.
+  if (!process.versions.electron && process.execPath && executableFile(process.execPath)) {
+    const version = probeNodeBinaryVersion(process.execPath) || process.version;
+    const compatible = nodeVersionAtLeast(version, required);
+    return {
+      runtime: {
+        source: "system",
+        node: process.execPath,
+        npm: null,
+        version,
+        dir: dirname(process.execPath),
+      },
+      compatible,
+      requiredVersion: required,
+      fallback: true,
+      info,
+      error: compatible
+        ? null
+        : required
+          ? t("System Node.js runtime {version} does not satisfy the required Node.js {minimum}", {
+              version,
+              minimum: required,
+            })
+          : t("System Node.js runtime {version} is not supported", { version }),
+    };
+  }
+  return {
+    runtime: null,
+    compatible: false,
+    requiredVersion: required,
+    info,
+    fallback: false,
+    error: info.error || t("ACP Remote managed Node.js runtime is not available on this Host"),
+  };
 }
 
 // Keep the Host's original PATH so an automatic Harness launch can prefer a
@@ -2471,7 +2729,7 @@ function runNpmInstall(command, args, { cwd, timeoutMs, env = process.env } = {}
 }
 
 async function installHarnessPackages(params) {
-  const { pluginId, harnessId, packages, command, environment, minNodeVersion } = validateHarnessInstallParams(params);
+  const { pluginId, harnessId, packages, command, environment, minNodeVersion: requestedMinNodeVersion } = validateHarnessInstallParams(params);
   const notifyProgress = (phase, extra = {}) => {
     try {
       send({
@@ -2495,12 +2753,17 @@ async function installHarnessPackages(params) {
   const effectiveEnvironment = params?.environment === undefined
     ? normalizeRuntimeEnvironment(synced?.harness?.environment)
     : environment;
+  const minNodeVersion =
+    requestedMinNodeVersion ||
+    normalizeNodeMinVersion(synced?.minNodeVersion ?? synced?.harness?.minNodeVersion);
   notifyProgress("preparing", { environment: effectiveEnvironment });
   const runtime = await resolveNodeRuntime(effectiveEnvironment, { install: true, minimumVersion: minNodeVersion });
   if (!runtime?.npm) {
+    const runtimeInfo = nodeRuntimeInfo(effectiveEnvironment, minNodeVersion);
+    const detail = runtimeInfo?.node && runtimeInfo?.error ? runtimeInfo.error : null;
     throw acpError(
       "EUNSUPPORTED",
-      t("npm is not available on this Host and the ACP Remote managed runtime could not be prepared"),
+      detail || t("npm is not available on this Host and the ACP Remote managed runtime could not be prepared"),
     );
   }
   const npm = runtime.npm;
@@ -3258,14 +3521,23 @@ class AcpSession {
       log("harness exited", code, signal);
       this.alive = false;
       const stderrTail = this.stderrTail || "";
+      const unsupportedRuntime = harnessUnsupportedRuntimeReason(stderrTail);
+      if (unsupportedRuntime) {
+        log("harness exited with an incompatible Node.js/Electron runtime", stderrTail.trim().slice(-400));
+      }
       this.failAll(
         acpError(
           "EACP_DISCONNECTED",
-          t("Harness process exited (code={code}, signal={signal})", {
-            code: code ?? "null",
-            signal: signal ?? "null",
-          }) +
-            (stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ""),
+          unsupportedRuntime
+            ? t("Harness process exited (code={code}, signal={signal}): {reason}", {
+                code: code ?? "null",
+                signal: signal ?? "null",
+                reason: unsupportedRuntime,
+              })
+            : t("Harness process exited (code={code}, signal={signal})", {
+                code: code ?? "null",
+                signal: signal ?? "null",
+              }) + (stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ""),
         ),
       );
       this.clearPermissions();
@@ -4527,6 +4799,7 @@ async function handleRequest(msg) {
         clientSupportsCompactionUpdates = supportsCompactionUpdates(clientCapabilities);
         const { harnesses, warnings } = discoverHarnesses();
         const hasSshfs = platform === "linux" && Boolean(cachedWhich("sshfs"));
+        const nodeRuntime = nodeRuntimeInfo("auto", syncedMinimumNodeVersion());
         send({
           id,
           result: {
@@ -4539,7 +4812,7 @@ async function handleRequest(msg) {
             hostVersion: HOST_VERSION,
             protocol: HOST_PROTOCOL,
             capabilities: hostCapabilities({ hasSshfs }),
-            nodeRuntime: nodeRuntimeInfo("auto"),
+            nodeRuntime,
             managedProfiles: listManagedHarnessProfiles(),
             harnesses,
             warnings,
@@ -4551,7 +4824,14 @@ async function handleRequest(msg) {
         // Explicit refresh: bypass the discovery cache so newly installed or
         // modified harnesses show up immediately.
         const { harnesses, warnings } = discoverHarnesses({ fresh: true });
-        send({ id, result: { harnesses, warnings } });
+        send({
+          id,
+          result: {
+            harnesses,
+            warnings,
+            nodeRuntime: nodeRuntimeInfo("auto", syncedMinimumNodeVersion()),
+          },
+        });
         return;
       }
       case "harness.sync": {
@@ -4735,9 +5015,44 @@ async function handleRequest(msg) {
         const { harnesses } = discoverHarnesses();
         const harness = harnesses.find((h) => h.id === harnessId);
         if (!harness || !harness.available) {
-          throw acpError("EUNSUPPORTED", t("The specified harness instance is unavailable"));
+          throw acpError(
+            "EUNSUPPORTED",
+            harness?.error
+              ? t("Harness unavailable: {reason}", { reason: harness.error })
+              : t("The specified harness instance is unavailable"),
+          );
         }
-        const sessionHarness = { ...harness, args: expandHomeArgs(harness.args) };
+        let resolvedHarness = harness;
+        if (harness.adapterPath) {
+          const runtimeResolution = resolveAdapterNodeRuntime(
+            harness.environment,
+            harness.minNodeVersion || null,
+          );
+          if (!runtimeResolution.runtime) {
+            throw acpError(
+              "EUNSUPPORTED",
+              runtimeResolution.error ||
+                t("ACP Remote managed Node.js runtime is not available on this Host"),
+            );
+          }
+          resolvedHarness = {
+            ...harness,
+            command: runtimeResolution.runtime.node,
+            environmentSource: runtimeResolution.runtime.source,
+            runtime: {
+              ...(() => {
+                const { error: _previousError, ...rest } = harness.runtime || {};
+                return rest;
+              })(),
+              source: runtimeResolution.runtime.source,
+              version: runtimeResolution.runtime.version,
+              available: true,
+              compatible: runtimeResolution.compatible !== false,
+              ...(runtimeResolution.error ? { error: runtimeResolution.error } : {}),
+            },
+          };
+        }
+        const sessionHarness = { ...resolvedHarness, args: expandHomeArgs(resolvedHarness.args) };
         if (envAllow === "A") {
           if (!harness.supportsOnlyA) {
             throw acpError(
