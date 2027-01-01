@@ -425,7 +425,7 @@ export function ConversationView({
   const connected = shared ? shared.online : connection.status === "online";
   const credentialError = conversation.error || "";
   const needsHarnessCredentials = Boolean(
-    !shared && isHarnessCredentialError(credentialError),
+    !shared && isHarnessCredentialError(credentialError, conversation.errorInfo),
   );
   const sharedBlock = shared
     ? !shared.online
@@ -450,10 +450,14 @@ export function ConversationView({
   // from async callbacks (rAF/ResizeObserver) without re-subscribing them.
   runningRef.current = running;
   const busy = conversation.status === "starting";
+  const continuationUnavailable =
+    conversation.continuationUnavailable === true ||
+    conversation.errorInfo?.kind === "continuation-unavailable";
   const canContinue =
     !shared &&
     !running &&
     !busy &&
+    !continuationUnavailable &&
     (Boolean(conversation.interrupted) ||
       conversation.status === "disconnected" ||
       conversation.status === "error" ||

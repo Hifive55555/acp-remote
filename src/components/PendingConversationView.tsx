@@ -15,6 +15,7 @@ import type {
 import { Composer } from "./Composer";
 import { ImageGalleryProvider } from "./ConversationImage";
 import { ErrorBanner, isHarnessCredentialError } from "./ErrorBanner";
+import type { ErrorInfo } from "../../electron/lib/error-info.mjs";
 
 const noAction = () => {};
 const cannotContinue = async () => false;
@@ -36,6 +37,7 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
   const [loading, setLoading] = useState(false);
   const [changing, setChanging] = useState(false);
   const [optionError, setOptionError] = useState("");
+  const [optionErrorInfo, setOptionErrorInfo] = useState<ErrorInfo | null>(null);
   const [refresh, setRefresh] = useState(0);
   const selections = useRef<DraftOptionSelection[]>([]);
   const configure = pending.configure;
@@ -59,16 +61,24 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
     setLoading(Boolean(configure && connected));
     setChanging(false);
     setOptionError("");
+    setOptionErrorInfo(null);
     if (!configure || !connected) return;
     const revision = ++request.current;
     void Promise.resolve().then(() => {
       if (revision === request.current) return configure(selections.current);
     }).then((result) => {
       if (!result || revision !== request.current) return;
-      if (!result.ok) throw new Error(result.error || t("Could not load Harness options"));
+      if (!result.ok) {
+        setOptionError(result.error || t("Could not load Harness options"));
+        setOptionErrorInfo(result.errorInfo ?? null);
+        return;
+      }
       absorbResult(result);
     }).catch((error) => {
-      if (revision === request.current) setOptionError(error instanceof Error ? error.message : t("Could not load Harness options"));
+      if (revision === request.current) {
+        setOptionError(error instanceof Error ? error.message : t("Could not load Harness options"));
+        setOptionErrorInfo(null);
+      }
     }).finally(() => {
       if (revision === request.current) setLoading(false);
     });
@@ -80,10 +90,15 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
     const revision = ++request.current;
     setChanging(true);
     setOptionError("");
+    setOptionErrorInfo(null);
     try {
       const result = await configure(selections.current, { id, currentValue });
       if (revision !== request.current) return;
-      if (!result.ok) throw new Error(result.error || t("Failed to update setting"));
+      if (!result.ok) {
+        setOptionError(result.error || t("Failed to update setting"));
+        setOptionErrorInfo(result.errorInfo ?? null);
+        return;
+      }
       const updated = result.configOptions ?? [];
       const selectedIds = new Set([...selections.current.map((option) => option.id), id]);
       selections.current = updated.flatMap((option) =>
@@ -93,7 +108,10 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
       );
       absorbResult(result);
     } catch (error) {
-      if (revision === request.current) setOptionError(error instanceof Error ? error.message : t("Failed to update setting"));
+      if (revision === request.current) {
+        setOptionError(error instanceof Error ? error.message : t("Failed to update setting"));
+        setOptionErrorInfo(null);
+      }
     } finally {
       if (revision === request.current) setChanging(false);
     }
@@ -149,8 +167,10 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
               {optionError ? (
                 <ErrorBanner
                   error={optionError}
+                  errorCode={optionErrorInfo?.code ?? null}
+                  info={optionErrorInfo}
                   onConfigureCredentials={
-                    onOpenHarnessSettings && isHarnessCredentialError(optionError)
+                    onOpenHarnessSettings && isHarnessCredentialError(optionError, optionErrorInfo)
                       ? () => onOpenHarnessSettings(pending.pluginId)
                       : undefined
                   }

@@ -3,12 +3,19 @@ import { useMemo, useState } from "react";
 import { classifyError, type ErrorInfo } from "../../electron/lib/error-info.mjs";
 import { t, useLocale } from "../lib/i18n";
 
-export function isHarnessCredentialError(error?: string | null): boolean {
+export function isHarnessCredentialError(
+  error?: string | null,
+  info?: ErrorInfo | null,
+): boolean {
+  if (info?.kind === "auth") return true;
   if (!error) return false;
   return (
     /plugin harness is missing secrets/i.test(error) ||
-    /authentication required/i.test(error) ||
-    /(?:[A-Z][A-Z0-9_]+_API_KEY|api key).*(?:not configured|missing|required)/i.test(error)
+    /authentication (?:is )?(?:required|needed|not configured|not set up)/i.test(error) ||
+    /\b(?:not authenticated|unauthenticated)\b/i.test(error) ||
+    /\b(?:login|sign[- ]?in) required\b/i.test(error) ||
+    /(?:[A-Z][A-Z0-9_]+_API_KEY|api key|credentials?).*(?:not configured|missing|required)/i.test(error) ||
+    /(?:需要认证|尚未认证|未认证|请先登录|缺少(?:认证|凭据|密钥))/i.test(error)
   );
 }
 

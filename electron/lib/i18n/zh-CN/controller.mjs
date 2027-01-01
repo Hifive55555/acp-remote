@@ -109,19 +109,37 @@ export default {
     "已连接的 Host 不支持登录命令；请重新连接以更新 Host",
   "Authentication is not configured yet. Save an API key or use a sign-in method below before starting a conversation.":
     "尚未配置认证。请先保存 API Key 或使用下方的登录方式，再开始会话。",
+  "Authentication is not configured yet. Use a sign-in method below before starting a conversation.":
+    "尚未配置认证。请先使用下方的登录方式，再开始会话。",
+  "Authentication is not configured yet. Save an API key below before starting a conversation.":
+    "尚未配置认证。请先在下方保存 API Key，再开始会话。",
   "No API key or completed sign-in in ACP Remote yet. You can reuse the Host's existing CLI login/config, sign in below, or save an API key.":
     "ACP Remote 中还没有 API Key 或已完成的登录。你可以复用 Host 上已有的 CLI 登录/配置、在下方登录，或保存 API Key。",
+  "No completed sign-in in ACP Remote yet. You can reuse the Host's existing CLI login/config, or sign in below.":
+    "ACP Remote 中还没有已完成的登录。你可以复用 Host 上已有的 CLI 登录/配置，或在下方登录。",
+  "No API key in ACP Remote yet. You can reuse the Host's existing CLI login/config, or save an API key.":
+    "ACP Remote 中还没有 API Key。你可以复用 Host 上已有的 CLI 登录/配置，或保存 API Key。",
   Authentication: "认证",
   "Next step": "下一步",
   "Connect the Host first": "请先连接 Host",
   "Finish installing the Harness first": "请先完成 Harness 安装",
   "Run Check health, then create a conversation and choose a model":
     "先运行“检查健康状态”，再新建会话并选择模型",
+  "Create a conversation and choose a model": "新建会话并选择模型",
   "Not configured": "未配置",
   "API key configured": "已配置 API Key",
   "Host login/config available": "可使用 Host 登录/配置",
   "Choose a sign-in method or API key below, or reuse the Host CLI login/config.":
     "在下方选择登录方式或填写 API Key，或复用 Host 上已有的 CLI 登录/配置。",
+  "Choose a sign-in method or API key below.": "在下方选择登录方式或填写 API Key。",
+  "Choose a sign-in method below, or reuse the Host CLI login/config.":
+    "在下方选择登录方式，或复用 Host 上已有的 CLI 登录/配置。",
+  "Choose a sign-in method below.": "在下方选择登录方式。",
+  "Save an API key below, or reuse the Host CLI login/config.":
+    "在下方保存 API Key，或复用 Host 上已有的 CLI 登录/配置。",
+  "Save an API key below.": "在下方保存 API Key。",
+  "Reuse the Host CLI login/config.": "复用 Host 上已有的 CLI 登录/配置。",
+  "Reuse the Host's existing CLI login/config.": "复用 Host 上已有的 CLI 登录/配置。",
   "Open sign-in page": "打开登录页面",
   "Injected as {env}.": "将注入为 {env}。",
   "Remove API key": "移除 API Key",
@@ -133,6 +151,16 @@ export default {
   Recommended: "推荐",
   "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host; API keys are stored encrypted and injected only when this Harness starts.":
     "选择一种认证方式。订阅登录会在 Host 上运行厂商 CLI；API Key 会加密保存，并仅在此 Harness 启动时注入。",
+  "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host, or reuse the Host CLI login/config.":
+    "选择一种认证方式。订阅登录会在 Host 上运行厂商 CLI；也可以复用 Host 上已有的 CLI 登录/配置。",
+  "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host.":
+    "选择一种认证方式。订阅登录会在 Host 上运行厂商 CLI。",
+  "Choose one authentication method. API keys are stored encrypted and injected only when this Harness starts, or reuse the Host CLI login/config.":
+    "选择一种认证方式。API Key 会加密保存，并仅在此 Harness 启动时注入；也可以复用 Host 上已有的 CLI 登录/配置。",
+  "Choose one authentication method. API keys are stored encrypted and injected only when this Harness starts.":
+    "选择一种认证方式。API Key 会加密保存，并仅在此 Harness 启动时注入。",
+  "Save an API key. API keys are stored encrypted and injected only when this Harness starts.":
+    "保存 API Key。API Key 会加密保存，并仅在此 Harness 启动时注入。",
   "Sign-in output": "登录输出",
   "Complete sign-in": "完成登录",
   "Open the sign-in page from the output or the button above. If the CLI asks you to paste a code or confirmation here, send it below.":
@@ -209,6 +237,8 @@ export default {
   "Internal error (Harness internal error; a common cause is that the server gateway does not support the currently selected model. Switch models below the input box, or create a new conversation)":
     "Internal error（Harness 内部错误；常见原因是当前所选模型不被服务端网关支持，可在输入框下方切换模型，或新建会话）",
   "Remote execution failed: {message}": "远程执行失败：{message}",
+  "The previous request cannot be continued automatically. Send a new message or start a new conversation.":
+    "上次请求无法自动继续，请直接发送新消息或新建对话。",
   "Tool call": "工具调用",
   "Harness process exited (code={code}, signal={signal})": "Harness 进程已退出 (code={code}, signal={signal})",
   "Stopping…": "正在停止…",

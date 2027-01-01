@@ -402,6 +402,8 @@ export function PluginPanelView({
         }
         setFormResetKey((key) => key + 1);
         await load(actionInput);
+        if (inputKey(inputRef.current) !== actionKey) return;
+        if (result.message) setSuccessMessage(result.message);
         announcePluginAction(pluginId, panelId, actionId, result);
         onActionComplete?.();
       } catch (err) {

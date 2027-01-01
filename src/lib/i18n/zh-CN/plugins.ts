@@ -124,9 +124,9 @@ const messages: Record<string, string> = {
   // PluginPanelView
   Submit: "提交",
   Saved: "已保存",
-  "Please fill in {label}": "请填写{label}",
-  "Please select {label}": "请选择{label}",
-  "Please check {label}": "请勾选{label}",
+  "Please fill in {label}": "请填写 {label}",
+  "Please select {label}": "请选择 {label}",
+  "Please check {label}": "请勾选 {label}",
   "Failed to load the plugin page": "加载插件页面失败",
   "Failed to save": "保存失败",
   "Plugin action failed": "插件操作失败",
