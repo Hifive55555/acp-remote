@@ -26,6 +26,7 @@ const activePromptMs = Number(argValue("--active-prompt-ms", "0")) || 0;
 const activityIntervalMs = Math.max(10, Number(argValue("--activity-interval-ms", "50")) || 50);
 const oversizedFrame = args.includes("--oversized-frame");
 const permissionOnce = args.includes("--permission-once");
+const bridgeImportFailure = args.includes("--bridge-import-failure");
 const childPidFile = argValue("--spawn-child-pid-file");
 
 const log = (line) => {
@@ -34,6 +35,17 @@ const log = (line) => {
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 log("started");
+if (bridgeImportFailure) {
+  process.stderr.write(
+    [
+      "dsh: warning: 1 entry did not activate",
+      "acp-remote-bridge (file:///tmp/plugin-harnesses/official.harness-dsh/bridge.mjs): failed to import: Error [ERR_REQUIRE_ESM_RACE_CONDITION]: Cannot require() ES Module /tmp/node_modules/@deepseek-ai/dsh-agent/lib/index.js because it is not yet fully loaded.",
+      "This may be caused by a race condition if the module is simultaneously dynamically import()-ed via Promise.all().",
+      "Try await-ing the import() sequentially in a loop instead.",
+      "",
+    ].join("\n"),
+  );
+}
 if (process.env.HS_TEST_ENV !== undefined) log(`env-test ${process.env.HS_TEST_ENV}`);
 if (childPidFile) {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -147,6 +159,7 @@ rl.on("line", (line) => {
   if (msg.method) log(`method ${msg.method}${msg.params?.sessionId ? ` ${msg.params.sessionId}` : ""}`);
   switch (msg.method) {
     case "initialize":
+      if (bridgeImportFailure) return; // bridge never activates; keep waiting
       send({
         jsonrpc: "2.0",
         id: msg.id,

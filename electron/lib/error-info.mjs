@@ -46,6 +46,13 @@ export const ERROR_KINDS = Object.freeze({
       "The system Node.js or Electron runtime cannot load this Harness CLI's native modules. ACP Remote uses its managed Node.js runtime when available, but the Harness was launched with an incompatible runtime.",
     hint: "Open Harness settings, run Check health or Recheck, and install or repair the Harness component so ACP Remote can use its managed Node.js runtime. If the problem persists, make sure the system Node.js version satisfies the plugin requirement.",
   },
+  "harness-bridge": {
+    label: "Harness bridge error",
+    title: "The Harness ACP bridge failed to activate",
+    summary:
+      "The Harness process started, but its bundled ACP bridge plugin did not activate, so the client cannot initialize a session. This is usually caused by an incompatible Harness CLI and plugin version pairing or a module loading error.",
+    hint: "Open Harness settings, update or reinstall the Harness plugin (for DeepSeek Harness, official.harness-dsh 0.6.2 or newer), then run Check health or retry.",
+  },
   permission: {
     label: "Permission error",
     title: "Permission denied",
@@ -113,6 +120,12 @@ const ZH_CN = {
     "系统 Node.js 或 Electron 运行时无法加载该 Harness CLI 的原生模块。ACP Remote 会在可用时使用托管 Node.js 运行时，但当前 Harness 是使用不兼容的运行时启动的。",
   "Open Harness settings, run Check health or Recheck, and install or repair the Harness component so ACP Remote can use its managed Node.js runtime. If the problem persists, make sure the system Node.js version satisfies the plugin requirement.":
     "请打开 Harness 设置，运行“检查健康状态”或“重新检测”，并安装或修复 Harness 组件，以便 ACP Remote 使用其托管 Node.js 运行时。如果问题仍然存在，请确认系统 Node.js 版本满足插件要求。",
+  "Harness bridge error": "Harness 桥接错误",
+  "The Harness ACP bridge failed to activate": "Harness ACP 桥接入口未能激活",
+  "The Harness process started, but its bundled ACP bridge plugin did not activate, so the client cannot initialize a session. This is usually caused by an incompatible Harness CLI and plugin version pairing or a module loading error.":
+    "Harness 进程已启动，但随插件打包的 ACP 桥接入口未能激活，客户端因此无法初始化会话。常见原因是 Harness CLI 与插件版本不匹配，或模块加载失败。",
+  "Open Harness settings, update or reinstall the Harness plugin (for DeepSeek Harness, official.harness-dsh 0.6.2 or newer), then run Check health or retry.":
+    "请打开 Harness 设置，更新或重新安装 Harness 插件（DeepSeek Harness 请安装 official.harness-dsh 0.6.2 或更新版本），然后运行“检查健康状态”或重试。",
   "Permission error": "权限错误",
   "Permission denied": "权限不足或被拒绝",
   "The server, Host, or Harness denied permission for this operation.":
@@ -146,6 +159,7 @@ const ZH_CN = {
   "Supported values: {values}": "支持的值：{values}",
   "Check the configuration file {path}, fix any values not supported by the current Harness version, then retry.":
     "检查配置文件 {path}，修正其中不被当前 Harness 版本支持的值后重试。",
+  "Error code: {code}": "错误代码：{code}",
   "The Harness returned an internal error; a common cause is that the selected model is not supported by the server gateway/Provider. Switch models below the composer and retry, or start a new conversation.":
     "Harness 返回了内部错误；常见原因是当前所选模型不被服务端网关/Provider 支持。可以在输入框下方切换模型后重试，或新建对话。",
   "{label}: {title}": "{label}：{title}",
@@ -158,10 +172,19 @@ function normalizeLocale(locale) {
 const HARNESS_RUNTIME_FAILURE_RE =
   /node-addon-require-builtin|unsupported\/no-(?:getter|context)|x64 sysv getter|vptr_image|unsupported electron runtime fingerprint|harness runtime error|harness 运行时错误|not compatible with the current node\.js runtime|not compatible with this harness cli|harness cli.*not compatible|harness cli.*不兼容|node\.js.*not compatible|node\.js 运行时.*(?:不兼容|不满足)|运行时.*不兼容|node\.js runtime .*does not satisfy|node\.js runtime.*not available for this harness/i;
 
+const HARNESS_BRIDGE_FAILURE_RE =
+  /ERR_REQUIRE_ESM_RACE_CONDITION|ERR_REQUIRE_ASYNC_MODULE|acp-remote-bridge[\s\S]{0,300}?failed to (?:import|activate)|harness acp bridge failed to activate|harness acp 桥接入口未能激活|harness bridge failed to activate|harness 桥接入口未能激活/i;
+
 /** Whether a raw error indicates an incompatible Node.js / Electron runtime. */
 export function isHarnessRuntimeError(input) {
   const message = asErrorParts(input).message;
   return Boolean(message && HARNESS_RUNTIME_FAILURE_RE.test(message));
+}
+
+/** Whether an error describes a Harness ACP bridge that never activated. */
+export function isHarnessBridgeError(input) {
+  const message = asErrorParts(input).message;
+  return Boolean(message && HARNESS_BRIDGE_FAILURE_RE.test(message));
 }
 
 /** Translate a message, falling back to the English source key. */
@@ -280,6 +303,11 @@ export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
   if (isHarnessRuntimeError(message)) {
     kind = "harness-runtime";
     title = ERROR_KINDS[kind].title;
+  } else if (normalizedCode === "EACP_BRIDGE" || isHarnessBridgeError(message)) {
+    kind = "harness-bridge";
+    title = ERROR_KINDS[kind].title;
+    const code = message.match(/\bERR_[A-Z0-9_]+\b/)?.[0];
+    if (code) facts.push(localize(activeLocale, "Error code: {code}", { code }));
   } else if (isConfigError) {
     kind = "harness-config";
     const extracted = extractConfigFacts(message, activeLocale);

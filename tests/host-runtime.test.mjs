@@ -503,12 +503,13 @@ test("Harness health: incompatible runtime blocks health probes and updates the 
   const rawNativeError =
     "harness 进程已退出 (code=1, signal=null): vptr_image: '', status: 'Unsupported/no-getter', node-addon-require-builtin unsupported";
   let nextSessionError = null;
+  let nextSessionErrorCode = "EACP_DISCONNECTED";
   const agent = {
     async request(method) {
       if (method === "session.create") {
         sessionCreateCalls += 1;
         throw Object.assign(new Error(nextSessionError || "unexpected session.create"), {
-          code: "EACP_DISCONNECTED",
+          code: nextSessionErrorCode,
         });
       }
       if (method === "session.close") return { ok: true };
@@ -653,4 +654,32 @@ test("Harness health: incompatible runtime blocks health probes and updates the 
   assert.match(nativeHealthRow.value, /降级/);
   assert.match(nativeHealthRow.value, /Harness CLI 与当前 Node\.js 运行时版本不兼容/);
   assert.equal(nativeHealthRow.value.includes("vptr_image"), false);
+
+  // A DSH bridge activation failure surfaces its stderr diagnostics in the
+  // health row and the first-conversation draft instead of a generic timeout.
+  nextSessionErrorCode = "EACP_BRIDGE";
+  nextSessionError =
+    "Harness ACP 桥接入口未能激活：acp-remote-bridge: failed to import: Error [ERR_REQUIRE_ESM_RACE_CONDITION]: Cannot require() ES Module /tmp/node_modules/@deepseek-ai/dsh-agent/lib/index.js because it is not yet fully loaded.。请更新或重新安装 Harness 插件后重试。";
+  const bridgeHealth = await controller.pluginSettingsAction(
+    pluginId,
+    HARNESS_SETTINGS_ID,
+    { type: "submit", id: "health", values: {} },
+    {},
+  );
+  assert.equal(bridgeHealth.ok, false);
+  assert.equal(bridgeHealth.health.status, "degraded");
+  assert.match(bridgeHealth.health.error, /桥接入口未能激活/);
+  assert.match(bridgeHealth.health.error, /ERR_REQUIRE_ESM_RACE_CONDITION/);
+  assert.equal(bridgeHealth.health.error.includes("initialize 超时"), false);
+  const afterBridge = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
+  const bridgeHealthRow = healthRows(afterBridge.view).find((row) => row.label === "健康状态");
+  assert.match(bridgeHealthRow.value, /降级/);
+  assert.match(bridgeHealthRow.value, /桥接入口未能激活/);
+  assert.match(bridgeHealthRow.value, /ERR_REQUIRE_ESM_RACE_CONDITION/);
+  assert.equal(bridgeHealthRow.value.includes("initialize 超时"), false);
+  const bridgeDraft = await controller.configureNewConversation({ harnessId: "dsh" }, [], null);
+  assert.equal(bridgeDraft.ok, false);
+  assert.equal(bridgeDraft.errorInfo?.kind, "harness-bridge");
+  assert.match(bridgeDraft.errorInfo?.title || "", /桥接入口未能激活/);
+  assert.match(bridgeDraft.errorInfo?.hint || "", /official\.harness-dsh/);
 });

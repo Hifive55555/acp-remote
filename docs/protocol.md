@@ -68,6 +68,7 @@
 | `EACP_SPAWN` | Harness 进程启动失败 |
 | `EACP_DISCONNECTED` | Harness 进程已退出 / 管道已关闭 |
 | `EACP_TIMEOUT` | 等 Harness 响应超时 |
+| `EACP_BRIDGE` | Harness 自带的 ACP 桥接入口未激活（如 DSH 桥接插件导入失败），Host 已从 stderr 捕获诊断并提前结束挂起请求 |
 | `EACP_RPC` | Harness 返回了 JSON-RPC 错误 |
 | `EACP_PROTOCOL` | Harness 返回缺少 `sessionId` 等协议错误 |
 | `EACP_UNSUPPORTED` | Harness 不支持所请求的 ACP 能力（如恢复会话），或当前会话无法继续上一轮请求 |
@@ -646,7 +647,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 - Host 发出的 ACP 通知：`session/cancel`。
 - Harness 发来的通知：`session/update` → 转成 `session.event`；`quota/status_update`、`auth/status_update` → 转成 `session.event`；`$/cancel_request` 撤销对应的待处理权限/提问请求并给客户端发 `session.interactionClosed`；其余忽略。
 - Harness 发来的请求：`session/request_permission` → 转成 `session.permission` 并等待 `session.permissionReply`；`elicitation/create`（`mode: "form"` 且 schema 合法、大小在上限内）→ 转成 `session.question` 并等待 `session.questionReply`；其余 elicitation 模式或非法 schema 回 JSON-RPC `-32602`；其它服务器请求一律回 JSON-RPC `-32601`（`unsupported: <method>`）。
-- Harness 的 `stderr` 只保留末尾 2000 字符；进程异常退出时附在 `EACP_DISCONNECTED` 的错误消息里（最多 400 字符）。
+- Harness 的 `stderr` 只保留末尾 8000 字符；进程异常退出时附在 `EACP_DISCONNECTED` 的错误消息里（最多 400 字符）。若 stderr 显示 ACP 桥接入口导入或激活失败（例如 DSH 的 `acp-remote-bridge`），Host 立即以 `EACP_BRIDGE` 结束挂起请求并在错误消息中附带精简诊断与处理建议，不再等待完整的 `initialize` 超时；普通请求超时也会在 stderr 存在错误行时附带一条精简诊断。
 
 ### 6.2 Host 的 `acp_remote_a` MCP 端点（本机回环 HTTP）
 

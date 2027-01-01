@@ -254,6 +254,38 @@ test("session.prompt idle timeout is reset by harness activity", { timeout: 3000
   await host.request("session.close", { sessionId: created.sessionId });
 });
 
+test("initialize fails fast with bridge activation diagnostics from adapter stderr", {
+  timeout: 30000,
+}, async (t) => {
+  const { home, workspace } = makeHome(t, ["--bridge-import-failure"]);
+  const host = startHost(t, { home, env: { ACP_REMOTE_LOCALE: "zh-CN" } });
+  await host.request("hello", {});
+  const startedAt = Date.now();
+  await assert.rejects(
+    host.request("session.create", {
+      harnessId: "hs",
+      cwd: workspace,
+      envAllow: "B",
+      clientBridge: false,
+    }),
+    (error) => {
+      assert.equal(error.code, "EACP_BRIDGE");
+      assert.match(error.message, /ACP 桥接入口未能激活/);
+      assert.match(error.message, /ERR_REQUIRE_ESM_RACE_CONDITION/);
+      assert.match(error.message, /acp-remote-bridge/);
+      assert.match(error.message, /Harness 插件/);
+      return true;
+    },
+  );
+  assert.ok(
+    Date.now() - startedAt < 10000,
+    "bridge activation failure must fail well before the 30s initialize timeout",
+  );
+  // The Host itself keeps serving requests after the failed session.
+  const listed = await host.request("harness.list", {});
+  assert.ok(Array.isArray(listed.harnesses));
+});
+
 test("session/load replay updates are forwarded before the create response", { timeout: 30000 }, async (t) => {
   const { home, workspace } = makeHome(t, []);
   const host = startHost(t, { home });

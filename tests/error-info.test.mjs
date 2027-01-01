@@ -131,3 +131,33 @@ test("error-info: classifies native Node/Electron runtime incompatibility with l
   );
   assert.equal(native.kind, "harness-runtime");
 });
+
+test("error-info: classifies ACP bridge activation failures with actionable diagnostics", () => {
+  const zhMessage =
+    "Harness ACP 桥接入口未能激活：acp-remote-bridge: failed to import: Error [ERR_REQUIRE_ESM_RACE_CONDITION]: Cannot require() ES Module /tmp/dsh-agent/lib/index.js because it is not yet fully loaded.。请更新或重新安装 Harness 插件后重试。";
+  const zh = classifyError(zhMessage, "EACP_BRIDGE", "zh-CN");
+  assert.equal(zh.kind, "harness-bridge");
+  assert.equal(zh.label, "Harness 桥接错误");
+  assert.equal(zh.title, "Harness ACP 桥接入口未能激活");
+  assert.match(zh.hint || "", /official\.harness-dsh 0\.6\.2/);
+  assert.ok(zh.facts.includes("错误代码：ERR_REQUIRE_ESM_RACE_CONDITION"));
+  assert.equal(zh.detail, zhMessage);
+
+  const enMessage =
+    "The Harness ACP bridge failed to activate: acp-remote-bridge: failed to import: Error [ERR_REQUIRE_ESM_RACE_CONDITION]: Cannot require() ES Module /tmp/dsh-agent/lib/index.js because it is not yet fully loaded. Update or reinstall the Harness plugin, then try again.";
+  const en = classifyError(enMessage, "EACP_BRIDGE", "en");
+  assert.equal(en.kind, "harness-bridge");
+  assert.equal(en.label, "Harness bridge error");
+  assert.equal(en.title, "The Harness ACP bridge failed to activate");
+  assert.match(en.hint || "", /official\.harness-dsh 0\.6\.2 or newer/);
+  assert.ok(en.facts.includes("Error code: ERR_REQUIRE_ESM_RACE_CONDITION"));
+  assert.match(errorBrief(enMessage, "EACP_BRIDGE", "en"), /^Harness bridge error: /);
+
+  // Legacy Hosts may only expose DSH's raw stderr / timeout text.
+  const legacy = classifyError(
+    "initialize timed out: acp-remote-bridge (file:///bridge.mjs): failed to import: Error [ERR_REQUIRE_ESM_RACE_CONDITION]: Cannot require() ES Module",
+    "EACP_TIMEOUT",
+    "zh-CN",
+  );
+  assert.equal(legacy.kind, "harness-bridge");
+});

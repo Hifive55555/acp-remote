@@ -685,7 +685,7 @@ function formatHarnessHealthValue(health, locale = getLocale()) {
   if (health.error) {
     const info = classifyError(health.error, null, getLocale());
     parts.push(
-      info.kind === "unknown" || info.kind === "harness-runtime"
+      info.kind === "unknown" || info.kind === "harness-runtime" || info.kind === "harness-bridge"
         ? health.error
         : errorBrief(health.error, null, getLocale()),
     );
