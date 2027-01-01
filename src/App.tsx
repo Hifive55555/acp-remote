@@ -79,6 +79,11 @@ import {
   normalizeHarnessMarker,
 } from "./lib/appearance";
 import {
+  THINKING_INDICATOR_STORAGE_KEY,
+  normalizeThinkingIndicator,
+  type ThinkingIndicatorStyle,
+} from "./lib/thinking-indicator";
+import {
   COLOR_THEME_STORAGE_KEY,
   applyThemeColors,
   collectThemePacks,
@@ -289,6 +294,9 @@ function AppContent({
   );
   const [harnessMarker, setHarnessMarker] = useState(() =>
     normalizeHarnessMarker(readPreference(HARNESS_MARKER_STORAGE_KEY)),
+  );
+  const [thinkingIndicator, setThinkingIndicator] = useState<ThinkingIndicatorStyle>(() =>
+    normalizeThinkingIndicator(readPreference(THINKING_INDICATOR_STORAGE_KEY)),
   );
   const [selectedId, setSelectedId] = useState<string | null>(() => readPreference("acp-remote-selected"));
   const [pendingConversation, setPendingConversation] = useState<PendingConversation | null>(null);
@@ -777,6 +785,11 @@ function AppContent({
   useEffect(() => {
     savePreference(HARNESS_MARKER_STORAGE_KEY, harnessMarker);
   }, [harnessMarker]);
+
+  useEffect(() => {
+    document.documentElement.dataset.thinkingIndicator = thinkingIndicator;
+    savePreference(THINKING_INDICATOR_STORAGE_KEY, thinkingIndicator);
+  }, [thinkingIndicator]);
 
   useEffect(() => {
     saveShortcutOverrides(shortcutOverrides);
@@ -2097,6 +2110,8 @@ function AppContent({
             onSetFontSize={setFontSize}
             harnessMarker={harnessMarker}
             onSetHarnessMarker={setHarnessMarker}
+            thinkingIndicator={thinkingIndicator}
+            onSetThinkingIndicator={setThinkingIndicator}
             conversationGroupMode={conversationGroupMode}
             onSetConversationGroupMode={changeConversationGroupMode}
             showConversationTags={showConversationTags}

@@ -1,6 +1,99 @@
 .composer-inner {
   position: relative;
 }
+
+@property --thinking-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.composer.thinking-active {
+  position: relative;
+  overflow: visible;
+  border-color: color-mix(in oklab, var(--info) 14%, var(--border));
+  box-shadow: var(--shadow-sm);
+}
+
+/* C1: a slim blue-white comet travels counterclockwise around the composer. */
+.composer.thinking-active::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 3;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: conic-gradient(
+    from var(--thinking-angle),
+    transparent 0deg,
+    transparent 300deg,
+    color-mix(in oklab, var(--info) 35%, transparent) 330deg,
+    var(--info) 352deg,
+    #e0f2fe 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: thinking-orbit 2.6s linear infinite;
+}
+
+/* C4: longer comet tail with a soft outer halo around the whole composer. */
+:root[data-thinking-indicator="glow"] .composer.thinking-active {
+  border-color: color-mix(in oklab, var(--info) 18%, var(--border));
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--info) 8%, transparent),
+    0 0 20px color-mix(in oklab, var(--info) 16%, transparent),
+    var(--shadow-sm);
+  animation: thinking-breathe 2.4s ease-in-out infinite;
+}
+
+:root[data-thinking-indicator="glow"] .composer.thinking-active::before {
+  inset: -1.5px;
+  padding: 2px;
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--info) 65%, transparent));
+  background: conic-gradient(
+    from var(--thinking-angle),
+    transparent 0deg,
+    color-mix(in oklab, var(--info) 12%, transparent) 205deg,
+    color-mix(in oklab, var(--info) 50%, transparent) 300deg,
+    var(--info) 345deg,
+    #f0f9ff 358deg,
+    transparent 360deg
+  );
+  animation: thinking-orbit 3.1s linear infinite;
+}
+
+@keyframes thinking-orbit {
+  to {
+    --thinking-angle: -360deg;
+  }
+}
+
+@keyframes thinking-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 3px color-mix(in oklab, var(--info) 7%, transparent),
+      0 0 16px color-mix(in oklab, var(--info) 12%, transparent),
+      var(--shadow-sm);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px color-mix(in oklab, var(--info) 11%, transparent),
+      0 0 26px color-mix(in oklab, var(--info) 24%, transparent),
+      var(--shadow-sm);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer.thinking-active::before,
+  :root[data-thinking-indicator="glow"] .composer.thinking-active,
+  :root[data-thinking-indicator="glow"] .composer.thinking-active::before {
+    animation: none;
+  }
+}
 .composer-queue {
   display: flex;
   flex-direction: column;
