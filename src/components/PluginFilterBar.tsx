@@ -37,6 +37,7 @@ export function PluginFilterBar({
   onClearFilters: () => void;
 }) {
   const hasFilters = query.trim() !== "" || category !== "all" || tag !== null;
+  const hasFilterChips = category !== "all" || tag !== null;
   return (
     <div className="plugin-filters">
       <div className="plugin-market-search">
@@ -60,7 +61,7 @@ export function PluginFilterBar({
           </button>
         ) : null}
       </div>
-      {showCategories ? (
+      {showCategories && (counts.all > 0 || category !== "all") ? (
         <div
           className="plugin-market-categories"
           role="group"
@@ -72,8 +73,7 @@ export function PluginFilterBar({
             aria-pressed={category === "all"}
             onClick={() => onCategoryChange("all")}
           >
-            {t("All")}
-            <span className="plugin-category-count">{counts.all}</span>
+            {t("All")} <span className="plugin-category-count">{counts.all}</span>
           </button>
           {PLUGIN_CATEGORIES.map((item) => {
             const count = counts[item];
@@ -87,14 +87,14 @@ export function PluginFilterBar({
                 aria-pressed={category === item}
                 onClick={() => onCategoryChange(item)}
               >
-                {pluginCategoryLabel(item, locale)}
+                {pluginCategoryLabel(item, locale)}{" "}
                 <span className="plugin-category-count">{count}</span>
               </button>
             );
           })}
         </div>
       ) : null}
-      {hasFilters ? (
+      {hasFilters && hasFilterChips ? (
         <div className="plugin-market-active-filters">
           {tag ? (
             <button
@@ -103,11 +103,11 @@ export function PluginFilterBar({
               onClick={() => onTagChange(null)}
               aria-label={t("Clear tag filter: {tag}", { tag })}
             >
-              <span>#{tag}</span>
+              #{tag}
               <X size={11} aria-hidden="true" />
             </button>
           ) : null}
-          <button type="button" className="btn ghost sm" onClick={onClearFilters}>
+          <button type="button" className="plugin-filter-clear" onClick={onClearFilters}>
             {t("Clear filters")}
           </button>
         </div>

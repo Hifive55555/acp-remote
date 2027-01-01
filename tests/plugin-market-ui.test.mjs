@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,8 @@ import {
   pluginCategoryLabel,
   pluginSourceBadge,
   resolveInstalledPlugins,
+  searchInstalledPlugins,
+  searchPluginMarketEntries,
 } from "../src/lib/plugin-market.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -229,6 +231,74 @@ test("plugin market: search uses the active locale's category label", () => {
   assert.deepEqual(
     filterPluginMarketEntries([theme], { query: "APPEARANCE", locale: "en" }),
     [theme],
+  );
+});
+
+test("plugin market: search is token-based and ranks name matches over descriptions", () => {
+  const descriptor = marketEntry({
+    id: "official.helper",
+    name: "Helper",
+    description: "Works with Codex ACP workflows",
+    category: "productivity",
+  });
+  const codex = marketEntry({
+    id: "official.harness-codex",
+    name: "Codex ACP",
+    description: "OpenAI coding agent",
+    category: "harness",
+    tags: ["cli", "openai"],
+  });
+  const entries = [descriptor, codex];
+
+  // Terms may appear out of order and across different fields.
+  assert.deepEqual(
+    filterPluginMarketEntries(entries, { query: "acp codex", locale: "en" }).map((e) => e.id),
+    [descriptor.id, codex.id],
+  );
+  assert.deepEqual(
+    filterPluginMarketEntries(entries, { query: "cli openai", locale: "en" }).map((e) => e.id),
+    [codex.id],
+  );
+
+  // Relevance ranking prefers the name match over a description mention.
+  assert.deepEqual(
+    searchPluginMarketEntries(entries, { query: "codex", locale: "en" }).map((e) => e.id),
+    [codex.id, descriptor.id],
+  );
+  assert.deepEqual(
+    searchPluginMarketEntries(entries, { query: "codex", locale: "en", category: "harness" }).map(
+      (e) => e.id,
+    ),
+    [codex.id],
+  );
+});
+
+test("plugin market: installed search uses the same token and relevance rules", () => {
+  const codex = installedPlugin({
+    id: "official.harness-codex",
+    name: "Codex ACP",
+    category: "harness",
+    tags: ["openai"],
+    description: "OpenAI coding agent",
+  });
+  const helper = installedPlugin({
+    id: "user.helper",
+    name: "Helper",
+    description: "Codex ACP companion",
+    category: "productivity",
+  });
+  const listings = resolveInstalledPlugins([helper, codex], []);
+  assert.deepEqual(
+    searchInstalledPlugins(listings, { query: "acp codex", locale: "en" }).map(
+      (listing) => listing.plugin.id,
+    ),
+    [codex.id, helper.id],
+  );
+  assert.deepEqual(
+    searchInstalledPlugins(listings, { query: "openai", locale: "en" }).map(
+      (listing) => listing.plugin.id,
+    ),
+    [codex.id],
   );
 });
 
@@ -598,4 +668,19 @@ test("installed plugins: legacy plugin snapshot without installInfo resolves to 
     ).label,
     "插件市场 · ACP Remote",
   );
+});
+
+test("plugin market UI keeps one shared search filter across Discover and Installed", () => {
+  const page = readFileSync(
+    new URL("../src/components/PluginSettingsPage.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /const \[filterQuery, setFilterQuery\] = useState\(""\)/);
+  assert.match(page, /const \[filterCategory, setFilterCategory\] = useState<PluginCategoryFilter>\("all"\)/);
+  assert.match(page, /const \[filterTag, setFilterTag\] = useState<string \| null>\(null\)/);
+  // One filter bar serves both tabs, so switching tabs does not unmount it or reset the query.
+  assert.match(page, /tab === "market" \|\| \(tab === "installed" && plugins\.length > 0\)/);
+  assert.doesNotMatch(page, /clearMarketFilters|clearInstalledFilters/);
+  // Installing from the market must not wipe the active search/filter state.
+  assert.doesNotMatch(page, /setFilterQuery\(""\)[\s\S]{0,120}runMarketAction/);
 });

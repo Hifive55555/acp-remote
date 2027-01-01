@@ -126,11 +126,16 @@ export function Modal({
 
     if (!dialog.contains(document.activeElement)) {
       const preferred =
-        (window.acpRemote?.platform === "android" ? null :
-          dialog.querySelector<HTMLElement>("[data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled])")) ??
-        dialog.querySelector<HTMLElement>("[data-autofocus]") ??
-        getFocusable()[0] ??
-        dialog;
+        settings
+          ? dialog
+          : (window.acpRemote?.platform === "android"
+              ? null
+              : dialog.querySelector<HTMLElement>(
+                  "[data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled])",
+                )) ??
+            dialog.querySelector<HTMLElement>("[data-autofocus]") ??
+            getFocusable()[0] ??
+            dialog;
       preferred.focus({ preventScroll: true });
     }
 

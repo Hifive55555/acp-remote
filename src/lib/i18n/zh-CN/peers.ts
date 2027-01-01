@@ -51,6 +51,7 @@ const messages: Record<string, string> = {
   "Scan": "扫描",
   'No nearby computers found yet. Make sure the peer has enabled "Allow discovery", then click "Scan". You can also enter an address manually below to pair.':
     "还没有发现附近电脑。请确保对方已开启「允许被发现」，然后点击「扫描」；也可以直接在下方手动输入地址配对。",
+  "No nearby computers found yet.": "暂未发现附近的电脑。",
   "Paired": "已配对",
   "Unpaired": "未配对",
   "Connected (this computer can access the peer)": "已连接（本机可访问对方）",

@@ -1,4 +1,4 @@
-import { KeyRound, Server, Wifi } from "lucide-react";
+import { Server, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
 import { t } from "../lib/i18n";
 import { profileDisplayName } from "../lib/profiles";
@@ -67,8 +67,8 @@ export function ServerSettingsPage({
   return (
     <>
       {profiles.length > 0 ? (
-        <div className="field">
-          <div className="field-label">{t("Saved servers")}</div>
+        <section className="settings-section">
+          <h3 className="settings-section-title">{t("Saved servers")}</h3>
           <div className="profile-list">
             {profiles.map((profile) => {
               const active = profile.id === snapshot.activeProfileId;
@@ -108,14 +108,11 @@ export function ServerSettingsPage({
               );
             })}
           </div>
-          <div className="field-hint">
-            {t("To connect, disconnect, or refresh Harness, click the server icon in the connection bar on the left; per-connection settings are in its popover.")}
-          </div>
-        </div>
+        </section>
       ) : null}
 
-      <div className="field">
-        <div data-guide="add" className="field-label">{t("Add server")}</div>
+      <section className="settings-section">
+        <h3 data-guide="add" className="settings-section-title">{t("Add server")}</h3>
         <div className="segmented">
           <button className={mode === "alias" ? "active" : ""} onClick={() => setMode("alias")} disabled={submitting}>
             {t("SSH config alias")}
@@ -124,7 +121,6 @@ export function ServerSettingsPage({
             {t("Manual connection")}
           </button>
         </div>
-      </div>
 
       {mode === "alias" ? (
         <div className="field">
@@ -147,13 +143,10 @@ export function ServerSettingsPage({
               }))}
             />
           ) : (
-            <div className="hint-box">
-              {t("No Host aliases are available in ~/.ssh/config. Switch to Manual connection, or set up SSH in a terminal first.")}
+            <div className="plugin-empty">
+              {t("No SSH aliases in ~/.ssh/config.")}
             </div>
           )}
-          <div className="field-hint">
-            {t("Uses the local OpenSSH configuration, keys, and known_hosts.")}
-          </div>
         </div>
       ) : (
         <>
@@ -174,10 +167,7 @@ export function ServerSettingsPage({
           <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 10 }}>
             <div className="field">
               <label className="field-label" htmlFor="server-user">
-                {t("Username")}{" "}
-                <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
-                  {t("(Optional)")}
-                </span>
+                {t("Username")}
               </label>
               <input
                 id="server-user"
@@ -204,10 +194,7 @@ export function ServerSettingsPage({
           </div>
           <div className="field">
             <label className="field-label" htmlFor="server-key">
-              {t("Private key file")}{" "}
-              <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
-                {t("(Optional)")}
-              </span>
+              {t("Private key file")}
             </label>
             <input
               id="server-key"
@@ -217,20 +204,13 @@ export function ServerSettingsPage({
               placeholder={t("Leave empty to use the default SSH key, e.g. ~/.ssh/id_ed25519")}
               disabled={submitting}
             />
-            <div className="field-hint">
-              <KeyRound size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-              {t("Add the public key to ~/.ssh/authorized_keys on the server first; passwordless authentication (BatchMode) is required.")}
-            </div>
           </div>
         </>
       )}
 
       <div className="field">
         <label className="field-label" htmlFor="server-name">
-          {t("Display name")}{" "}
-          <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
-            {t("(Optional)")}
-          </span>
+          {t("Display name")}
         </label>
         <input
           id="server-name"
@@ -250,6 +230,7 @@ export function ServerSettingsPage({
           {t("Save and connect")}
         </button>
       </div>
+      </section>
     </>
   );
 }

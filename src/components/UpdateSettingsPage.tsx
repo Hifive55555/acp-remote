@@ -247,32 +247,25 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
   const busy = state.status === "checking" || state.status === "downloading" || state.status === "installing";
   const working = busy || pendingAction !== null;
   const error = actionError || state.error;
-  const prerelease = state.currentVersion.includes("-");
   const showProgress = (state.status === "downloading" || state.status === "downloaded") && state.percent != null;
   const percent = Math.max(0, Math.min(100, Math.round(state.percent ?? 0)));
 
   return (
     <>
-      <div className="field">
-        <div className="field-label">{t("Current version")}</div>
-        <div className="about-card">
-          <span className="about-mark">
-            <BrandMark size={20} />
-          </span>
-          <div className="about-info">
-            <div className="about-name">ACP Remote</div>
-            <div className="about-version">
-              <span>{t("Version {version}", { version: state.currentVersion })}</span>
-              {prerelease ? <span className="about-badge">{t("Pre-release")}</span> : null}
-            </div>
+      <div className="about-summary">
+        <span className="about-mark">
+          <BrandMark size={20} />
+        </span>
+        <div className="about-info">
+          <div className="about-name">ACP Remote</div>
+          <div className="about-version">
+            {t("Version {version}", { version: state.currentVersion })}
+            <span className="about-platform">· {platformLabel(state.platform)}</span>
           </div>
-          <span className="about-platform">{platformLabel(state.platform)}</span>
         </div>
       </div>
 
-      <div className="field">
-        <div className="field-label">{t("Software updates")}</div>
-        <div className={`update-card ${busy ? "busy" : ""}`} aria-busy={busy}>
+      <div className={`update-card ${busy ? "busy" : ""}`} aria-busy={busy}>
           <div className="update-main">
             <span className={`update-icon ${statusTone(state)}`}>{statusIcon(state)}</span>
             <div className="update-info">
@@ -371,23 +364,17 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
               {t("Last checked: {time}", { time: formatCheckedAt(state.lastCheckedAt) })}
             </div>
           ) : null}
-        </div>
       </div>
 
-      <div className="field">
-        <div className="field-hint">
-          {t("If in-app updates are unavailable, you can download the installer manually from the downloads page.")}
-        </div>
-        <div>
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={() => void api.openExternal(DOWNLOADS_URL)}
-          >
-            <ExternalLink size={13} />
-            {t("Open downloads page")}
-          </button>
-        </div>
+      <div className="settings-actions">
+        <button
+          type="button"
+          className="btn ghost sm"
+          onClick={() => void api.openExternal(DOWNLOADS_URL)}
+        >
+          <ExternalLink size={13} />
+          {t("Open downloads page")}
+        </button>
       </div>
     </>
   );

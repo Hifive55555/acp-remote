@@ -302,6 +302,7 @@ const messages: Record<string, string> = {
     "留空使用 ssh 默认密钥，例如 ~/.ssh/id_ed25519",
   "Add the public key to ~/.ssh/authorized_keys on the server first; passwordless authentication (BatchMode) is required.":
     "需要提前把公钥加入服务器的 ~/.ssh/authorized_keys，并且不需要输入密码（BatchMode）。",
+  "No SSH aliases in ~/.ssh/config.": "~/.ssh/config 中没有可用的 SSH 别名。",
   "Display name": "显示名称",
   "e.g. My server": "例如 我的服务器",
   "Save and connect": "保存并连接",
