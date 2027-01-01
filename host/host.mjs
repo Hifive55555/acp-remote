@@ -4932,6 +4932,93 @@ export function sanitizeUpdateForClient(update) {
   return copy;
 }
 
+function isConfigMetadataObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function configMetadataHolders(source) {
+  if (!isConfigMetadataObject(source)) return [];
+  const holders = [source];
+  const meta = source._meta;
+  if (isConfigMetadataObject(meta)) {
+    holders.push(meta);
+    if (isConfigMetadataObject(meta["acp-remote"])) holders.push(meta["acp-remote"]);
+    if (isConfigMetadataObject(meta["acp-remote.promptCapabilities"])) {
+      holders.push({ promptCapabilities: meta["acp-remote.promptCapabilities"] });
+    }
+    if (Array.isArray(meta["acp-remote.inputModalities"])) {
+      holders.push({ inputModalities: meta["acp-remote.inputModalities"] });
+    }
+  }
+  return holders;
+}
+
+function normalizeOptionInputModalities(value) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const text = item.trim().toLowerCase();
+    if (!text || text.length > 32) continue;
+    if (!out.includes(text)) out.push(text);
+    if (out.length >= 16) break;
+  }
+  return out.length ? out : null;
+}
+
+function normalizeOptionPromptCapabilities(value) {
+  if (!isConfigMetadataObject(value)) return null;
+  const out = {};
+  const keys = [
+    ["image", "image"],
+    ["audio", "audio"],
+    ["embeddedContext", "embeddedContext"],
+    ["embedded_context", "embeddedContext"],
+    ["pdf", "embeddedContext"],
+  ];
+  for (const [key, target] of keys) {
+    if (typeof value[key] === "boolean" && !(target in out)) out[target] = value[key];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function extractOptionCapabilityMetadata(source) {
+  let inputModalities = null;
+  let promptCapabilities = null;
+  for (const holder of configMetadataHolders(source)) {
+    if (!inputModalities) {
+      inputModalities = normalizeOptionInputModalities(
+        holder.inputModalities ?? holder.modalities ?? holder.input_modalities,
+      );
+    }
+    if (!promptCapabilities) {
+      promptCapabilities = normalizeOptionPromptCapabilities(
+        holder.promptCapabilities ?? holder.prompt_capabilities,
+      );
+    }
+  }
+  const out = {};
+  if (inputModalities) out.inputModalities = inputModalities;
+  if (promptCapabilities) out.promptCapabilities = promptCapabilities;
+  return Object.keys(out).length ? out : null;
+}
+
+function extractOptionRecommendedValue(source) {
+  for (const holder of configMetadataHolders(source)) {
+    for (const value of [holder.recommendedValue, holder.jetbrains?.air?.recommendedValue]) {
+      if (
+        typeof value === "string" &&
+        value.trim() &&
+        value.length <= 2048 &&
+        !/[\0\r\n]/.test(value)
+      ) {
+        return value;
+      }
+    }
+  }
+  return null;
+}
+
 export function normalizeConfigOptions(options) {
   if (!Array.isArray(options)) return [];
   return options
@@ -4947,11 +5034,13 @@ export function normalizeConfigOptions(options) {
           typeof item.group.id === "string" && typeof item.group.name === "string"
           ? { id: item.group.id, name: item.group.name }
           : null;
+        const metadata = extractOptionCapabilityMetadata(item) || {};
         choices.push({
           value,
           name: typeof item.name === "string" && item.name ? item.name : value,
           description: typeof item.description === "string" ? item.description : null,
           ...(group || nestedGroup ? { group: group || nestedGroup } : {}),
+          ...metadata,
         });
       };
       for (const item of raw) {
@@ -4965,15 +5054,74 @@ export function normalizeConfigOptions(options) {
           addChoice(item);
         }
       }
+      const optionMetadata = extractOptionCapabilityMetadata(option) || {};
+      const recommendedValue = extractOptionRecommendedValue(option);
       return {
         id: option.id,
         name: typeof option.name === "string" ? option.name : option.id,
         type: typeof option.type === "string" ? option.type : "select",
         ...(typeof option.category === "string" ? { category: option.category } : {}),
+        ...(typeof option.description === "string" && option.description
+          ? { description: option.description.slice(0, 2000) }
+          : {}),
+        ...(recommendedValue ? { recommendedValue } : {}),
         currentValue: option.currentValue ?? null,
         choices,
+        ...optionMetadata,
       };
     });
+}
+
+export function effectivePromptCapabilities(base, configOptions) {
+  const normalized = {
+    attachments: base?.attachments === true,
+    image: base?.image === true,
+    audio: base?.audio === true,
+    embeddedContext: base?.embeddedContext === true,
+  };
+  const list = Array.isArray(configOptions) ? configOptions : [];
+  const modelOption =
+    list.find((option) => option?.category === "model") ||
+    list.find(
+      (option) =>
+        option &&
+        typeof option === "object" &&
+        (option.id === "model" ||
+          /(^|[._-])model($|[._-])/i.test(String(option.id || "")) ||
+          /^(model|模型)$/i.test(String(option.name || ""))),
+    ) ||
+    null;
+  if (!modelOption) return normalized;
+  const choices = Array.isArray(modelOption.choices) ? modelOption.choices : [];
+  const choice = choices.find((item) => item?.value === modelOption.currentValue) || null;
+  const optionMeta = extractOptionCapabilityMetadata(modelOption) || {};
+  const choiceMeta = choice ? extractOptionCapabilityMetadata(choice) || {} : {};
+  const modalities = choiceMeta.inputModalities || optionMeta.inputModalities || null;
+  const explicit = {
+    ...(optionMeta.promptCapabilities || {}),
+    ...(choiceMeta.promptCapabilities || {}),
+  };
+  if (!modalities && !Object.keys(explicit).length) return normalized;
+  const allowsModality = (target) => {
+    const aliases =
+      target === "image"
+        ? ["image", "images", "vision"]
+        : target === "audio"
+          ? ["audio", "audios"]
+          : [target];
+    return modalities.some((item) => aliases.includes(item));
+  };
+  const allows = (key) => {
+    if (typeof explicit[key] === "boolean") return explicit[key];
+    if (modalities) return allowsModality(key);
+    return true;
+  };
+  normalized.image = normalized.image && allows("image");
+  normalized.audio = normalized.audio && allows("audio");
+  if (typeof explicit.embeddedContext === "boolean") {
+    normalized.embeddedContext = normalized.embeddedContext && explicit.embeddedContext;
+  }
+  return normalized;
 }
 
 // ---------------------------------------------------------------------------
@@ -5797,7 +5945,10 @@ async function handleRequest(msg) {
       case "session.prompt": {
         const session = requireSession(params.sessionId);
         if (session.currentTurnId) throw acpError("EBUSY", t("This session is already running a turn"));
-        const prompt = buildPromptBlocks(params, session.capabilities?.promptCapabilities);
+        const prompt = buildPromptBlocks(
+          params,
+          effectivePromptCapabilities(session.capabilities?.promptCapabilities, session.configOptions),
+        );
         const turnId = params.turnId || randomUUID();
         try {
           const result = await session.startPromptTurn(
@@ -5880,7 +6031,10 @@ async function handleRequest(msg) {
         try {
           continuePrompt = buildPromptBlocks(
             { text: params.text },
-            session.capabilities?.promptCapabilities,
+            effectivePromptCapabilities(
+              session.capabilities?.promptCapabilities,
+              session.configOptions,
+            ),
           );
         } catch (error) {
           // Invalid continuation instructions degrade to the legacy prompt.

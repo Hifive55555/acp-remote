@@ -95,6 +95,7 @@ export const MOCK_PROTOCOL_VERSION = 1;
 export const SCENARIOS = [
   "basic",
   "composer",
+  "model-capabilities",
   "minimal",
   "permission",
   "question",
@@ -148,6 +149,68 @@ const DEFAULT_CONFIG_OPTIONS = [
     ],
   },
 ];
+
+const MODEL_CAPABILITY_EFFORTS = {
+  "mock-model": [
+    { value: "low", name: "Low" },
+    { value: "medium", name: "Medium" },
+    { value: "high", name: "High" },
+  ],
+  "mock-model-pro": [
+    { value: "low", name: "Low" },
+    { value: "high", name: "High" },
+    { value: "max", name: "Max" },
+  ],
+};
+
+function configOptionsForScenario(scenario) {
+  if (scenario !== "model-capabilities") return clone(DEFAULT_CONFIG_OPTIONS);
+  return [
+    {
+      id: "model",
+      name: "Model",
+      description: "Model used for this session",
+      category: "model",
+      type: "select",
+      currentValue: "mock-model",
+      options: [
+        {
+          value: "mock-model",
+          name: "Mock Model",
+          description: "Text-only model",
+          _meta: { inputModalities: ["text"] },
+        },
+        {
+          value: "mock-model-pro",
+          name: "Mock Model Pro",
+          description: "Vision and audio model",
+          _meta: { inputModalities: ["text", "image", "audio"] },
+        },
+      ],
+    },
+    {
+      id: "reasoning_effort",
+      name: "Reasoning effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: "medium",
+      options: clone(MODEL_CAPABILITY_EFFORTS["mock-model"]),
+    },
+  ];
+}
+
+function applyModelCapabilityEfforts(session) {
+  if (session.scenario !== "model-capabilities") return;
+  const model = (session.configOptions ?? []).find((option) => option.id === "model");
+  const reasoning = (session.configOptions ?? []).find((option) => option.id === "reasoning_effort");
+  if (!model || !reasoning) return;
+  const options = MODEL_CAPABILITY_EFFORTS[model.currentValue] ?? MODEL_CAPABILITY_EFFORTS["mock-model"];
+  const defaultValue = model.currentValue === "mock-model-pro" ? "high" : "medium";
+  reasoning.options = clone(options);
+  if (!options.some((option) => option.value === reasoning.currentValue)) {
+    reasoning.currentValue = defaultValue;
+  }
+}
 
 const PERMISSION_OPTIONS = [
   { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -405,11 +468,15 @@ export class MockAcpAgent {
 
   agentCapabilities() {
     const minimal = this.options.scenario === "minimal";
+    const promptCapabilities =
+      this.options.scenario === "composer"
+        ? { image: true, audio: false, embeddedContext: true }
+        : this.options.scenario === "model-capabilities"
+          ? { image: true, audio: true, embeddedContext: true }
+          : { image: false, audio: false, embeddedContext: false };
     return {
       loadSession: !minimal,
-      promptCapabilities: this.options.scenario === "composer"
-        ? { image: true, audio: false, embeddedContext: true }
-        : { image: false, audio: false, embeddedContext: false },
+      promptCapabilities,
       mcpCapabilities: minimal ? { http: true } : { stdio: true, http: true, sse: true, acp: true },
       sessionCapabilities: clone(minimal ? SESSION_CAPABILITIES_MINIMAL : SESSION_CAPABILITIES_FULL),
       authMethods: [],
@@ -514,7 +581,9 @@ export class MockAcpAgent {
       return this.sendError(id, -32602, "cwd must be an absolute path");
     }
     const result = {};
-    if (this.options.configOptions) result.configOptions = clone(DEFAULT_CONFIG_OPTIONS);
+    if (this.options.configOptions) {
+      result.configOptions = configOptionsForScenario(this.options.scenario);
+    }
     return this.sendResponse(id, result);
   }
 
@@ -535,7 +604,8 @@ export class MockAcpAgent {
       cwd: params.cwd,
       mcpServers: clone(params.mcpServers ?? []),
       additionalDirectories: clone(params.additionalDirectories ?? []),
-      configOptions: this.options.configOptions ? clone(DEFAULT_CONFIG_OPTIONS) : null,
+      configOptions: this.options.configOptions ? configOptionsForScenario(this.options.scenario) : null,
+      scenario: this.options.scenario,
       title: "Mock session",
       promptCount: 0,
       closed: false,
@@ -1116,6 +1186,7 @@ export class MockAcpAgent {
     const option = (session.configOptions ?? []).find((o) => o.id === params.configId);
     if (!option) return this.sendError(id, -32602, `Unknown config option: ${params.configId}`);
     option.currentValue = params.value;
+    if (params.configId === "model") applyModelCapabilityEfforts(session);
     return this.sendResponse(id, { configOptions: clone(session.configOptions) });
   }
 }

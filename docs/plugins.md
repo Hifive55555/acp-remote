@@ -442,7 +442,7 @@ Host 0.5.0 不再内置任何 Harness，也不再读取 `~/.acp-remote/harnesses
 - **兼容性**：ACP Remote `0.1.0-beta.1` 及更早版本在插件市场里会看到这些条目为“不兼容”并拒绝安装；Host 0.5.0 以下不再支持新的 Harness 同步约定（见 §4.9.6）。
 - **升级注意**：升级到 Harness 全面插件化的版本后，已有对话会因找不到 Harness 而被阻塞/标记为无法继续；本版在首次连接本机 Host 时会自动扫描本机 Harness 并安装检出的官方插件，远程 Host 则需用户在「设置 → 插件 → 插件市场」安装并启用对应 Harness 插件。启用后同 `id`/`kind` 的已有会话继续可用。升级到带 Harness 设置页的新版后，已安装的旧版插件（0.1.0/0.2.0）仍可使用，但没有安装引导；在插件市场更新到新版（`official.harness-dsh` 0.5.0，其余官方 Harness 插件 0.2.x）后即可在设置页看到安装与启动设置。`official.harness-dsh` 0.5.0 复用用户现有 `~/.dsh` profile 与 `sessions` 目录，已有会话仍可通过 `session/resume` 继续。
 
-测试：`tests/harness-market.test.mjs`（原名 `harness-dsh-market.test.mjs`）从已构建市场安装官方 Harness 插件（`official.harness-*`，见 §4.11），覆盖 Beta13 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 Harness，以及旧版本下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖插件运行时、跨插件冲突、`$HOME` 展开、Host patch 文件写出、密钥映射、同步与停用清理；`tests/harness-setup.test.mjs` 覆盖 `setup` 校验、设置页渲染、按 Host 覆盖与持久化，以及通过假 npm 的 `harness.install` 端到端；`tests/harness-auth-settings.test.mjs` 覆盖 `setup.auth` 校验、API Key 保存/清除、登录任务输出/URL 动作/验证码回填/取消与 Host 能力门控；`tests/harness-profile-seed.test.mjs` 覆盖 Codex/DSH 隔离 Profile 的 Host 配置播种；`tests/host-auth.test.mjs` 覆盖 Host `harness.auth*` 流式输出、脱敏、stdin、取消、失败与 Profile 环境；`tests/host-selection-memory.test.mjs` 覆盖上次选择的 Host 记忆；`tests/harness-auto-setup.test.mjs` 覆盖市场 `detection` 归一化、本机命令扫描、自动安装对应插件与缺失 ACP 适配器，以及重复运行不重复安装。市场构建缺失时相关测试会跳过。
+测试：`tests/harness-market.test.mjs`（原名 `harness-dsh-market.test.mjs`）从已构建市场安装官方 Harness 插件（`official.harness-*`，见 §4.11），覆盖 Beta13 下列表兼容、安装、插件 active、贡献元数据、本机 Host 发现 `source: "plugin"` 的 Harness，以及旧版本下标记不兼容并拒绝安装；`tests/harness-plugins.test.mjs` 覆盖插件运行时、跨插件冲突、`$HOME` 展开、Host patch 文件写出、密钥映射、同步与停用清理；`tests/harness-setup.test.mjs` 覆盖 `setup` 校验、设置页渲染、按 Host 覆盖与持久化，以及通过假 npm 的 `harness.install` 端到端；`tests/harness-auth-settings.test.mjs` 覆盖 `setup.auth` 校验、API Key 保存/清除、登录任务输出/URL 动作/验证码回填/取消与 Host 能力门控；`tests/harness-profile-seed.test.mjs` 覆盖 Codex/DSH 隔离 Profile 的 Host 配置播种；`tests/host-auth.test.mjs` 覆盖 Host `harness.auth*` 流式输出、脱敏、stdin、取消、失败与 Profile 环境；`tests/host-selection-memory.test.mjs` 覆盖上次选择的 Host 记忆；`tests/config-options.test.mjs`、`tests/model-capabilities.test.mjs` 覆盖模型/思考强度同步与模型级多模态附件校验；`tests/harness-auto-setup.test.mjs` 覆盖市场 `detection` 归一化、本机命令扫描、自动安装对应插件与缺失 ACP 适配器，以及重复运行不重复安装。市场构建缺失时相关测试会跳过。
 
 ### 4.12 Harness 安装引导、启动设置与认证（Host 0.6.0；认证任务需 Host 0.8.0 / Beta13）
 
@@ -659,7 +659,7 @@ export default function activate(ctx) {
 结论：**不支持，这不是 ACP 标准能力。**
 
 - ACP 的核心是 Agent 与 Client 之间的会话协议：`initialize`、`session/new`、`session/prompt`、`session/cancel`、`session/request_permission`、会话事件、文件系统/终端等。
-- ACP 有 `session/set_config_option`（以及 `config_option_update` 通知），但配置项由各 Agent 自己声明（常见如 model、reasoning effort），不是标准化的供应商/API Key 管理接口，也不是标准凭据协议。ACP Remote 目前只是把这些配置项透传到界面。
+- ACP 有 `session/set_config_option`（以及 `config_option_update` 通知），但配置项由各 Agent 自己声明（常见如 model、reasoning effort），不是标准化的供应商/API Key 管理接口，也不是标准凭据协议。ACP Remote 把这些配置项透传到界面，并保留选项/choice 的描述、推荐值以及可选的模型级输入模态元数据（见 §4.12.2 与 `docs/sessions.md`），用于推理强度同步和按模型限制图片/音频/PDF 附件；标准 ACP 本身没有按模型声明多模态的字段，因此这属于 ACP Remote 的兼容扩展约定。
 - 各个 Harness 的供应商和 Key 通常由自己的环境变量或配置文件管理：
   - Host 当前在启动时加载 `~/.acp-remote/env`（只补未设置的变量）；
   - 每个插件 Harness 可在描述符中配置 `env`（明文写入 Host 注册表，不应放密钥），或通过 `secrets` 映射注入环境变量；
@@ -776,7 +776,7 @@ export default function activate(ctx) {
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
 - **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
-- `official.smartrouter` 0.10.5 与 `official.session-title` 0.2.3 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页 Harness/模型选择，自动标签在旧核心上退回仅标题；`visibleWhen` 等新表单能力要求 Beta12 核心）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）；`official.quota-commons` 0.1.15 提供凭据设置快捷入口。Beta13 的 `official.harness-dsh` 0.7.0 与其余 15 个官方 Harness 插件 0.4.0 要求 `>=0.1.0-beta.13`。旧版核心会忽略 `setup` 安装、设置与认证元数据，仍可启动已安装的命令。
+- `official.smartrouter` 0.10.6 与 `official.session-title` 0.2.3 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页 Harness/模型选择，自动标签在旧核心上退回仅标题；`visibleWhen` 等新表单能力要求 Beta12 核心；0.10.6 的模型输入模态元数据透传配合 Beta13 核心按模型限制附件）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）；`official.quota-commons` 0.1.15 提供凭据设置快捷入口。Beta13 的 `official.harness-dsh` 0.7.0 与其余 15 个官方 Harness 插件 0.4.0 要求 `>=0.1.0-beta.13`。旧版核心会忽略 `setup` 安装、设置与认证元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。
 

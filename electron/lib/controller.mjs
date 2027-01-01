@@ -83,6 +83,16 @@ import {
   updateHarnessProfile,
   upsertHarnessProfile,
 } from "./harness-profiles.mjs";
+import {
+  configOptionChoices,
+  configOptionsShape,
+  effectivePromptCapabilities,
+  extractOptionCapabilityMetadata,
+  extractRecommendedValue,
+  modelAndReasoningDefaults,
+  modelConfigOption,
+  reasoningConfigOption,
+} from "./config-options.mjs";
 
 const STATUS_LABELS = {
   idle: "Ready",
@@ -261,31 +271,6 @@ const PLUGIN_MODEL_HARNESS_ID_MAX_CHARS = 500;
 const PLUGIN_MODEL_RESPONSE_MAX_CHARS = 100_000;
 const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
 
-/** Find the model choice option exposed by an ACP Harness. */
-function modelConfigOption(configOptions) {
-  const list = Array.isArray(configOptions) ? configOptions : [];
-  return (
-    list.find((option) => option?.category === "model") ||
-    list.find(
-      (option) =>
-        option &&
-        typeof option === "object" &&
-        (option.id === "model" ||
-          /(^|[._-])model($|[._-])/i.test(String(option.id || "")) ||
-          /^(model|模型)$/i.test(String(option.name || ""))),
-    ) || null
-  );
-}
-
-function reasoningConfigOption(configOptions) {
-  const list = Array.isArray(configOptions) ? configOptions : [];
-  return (
-    list.find((option) => option?.category === "thought_level") ||
-    list.find((option) => /(^|[._-])(?:effort|thought[._-]level|reasoning(?:[._-]effort)?)$/i.test(option?.id || "")) ||
-    null
-  );
-}
-
 // The same Harness may be configured with a different provider catalog on
 // each Host. Preserve its exact option IDs and route values in that scope.
 function newConversationDefaultsKey(profileId, harnessId) {
@@ -310,33 +295,6 @@ function sanitizeNewConversationDefaults(input) {
     if (selections.length) defaults[key] = selections;
   }
   return defaults;
-}
-
-function configOptionChoices(option) {
-  if (!option || typeof option !== "object") return [];
-  if (Array.isArray(option.choices)) return option.choices;
-  if (Array.isArray(option.options)) return option.options;
-  return [];
-}
-
-/** Compare option catalogs without their per-session current selections. */
-function configOptionsShape(configOptions) {
-  const list = Array.isArray(configOptions) ? configOptions : [];
-  return JSON.stringify(list.map((option) => ({
-    id: option.id,
-    name: option.name,
-    type: option.type,
-    category: option.category,
-    choices: configOptionChoices(option).map((choice) => {
-      const group = choice?.group;
-      return {
-        value: choice?.value,
-        name: choice?.name,
-        description: choice?.description ?? null,
-        group: group && typeof group === "object" ? group.id ?? null : group ?? null,
-      };
-    }),
-  })));
 }
 
 /** Resolve a user-facing model id/name to one of the Harness's choices. */
@@ -1218,6 +1176,7 @@ function normalizePluginConfigOptions(input) {
       if (!choice || typeof choice !== "object") continue;
       const value = typeof choice.value === "string" ? choice.value : typeof choice.id === "string" ? choice.id : null;
       if (value === null) continue;
+      const metadata = extractOptionCapabilityMetadata(choice) || {};
       choices.push({
         value,
         name: typeof choice.name === "string" && choice.name ? choice.name : value,
@@ -1227,15 +1186,23 @@ function normalizePluginConfigOptions(input) {
           : typeof choice.group?.id === "string" && typeof choice.group.name === "string"
             ? { group: { id: choice.group.id, name: choice.group.name } }
           : {}),
+        ...metadata,
       });
     }
+    const optionMetadata = extractOptionCapabilityMetadata(raw) || {};
+    const recommendedValue = extractRecommendedValue(raw);
     out.push({
       id: raw.id,
       name: typeof raw.name === "string" && raw.name ? raw.name : raw.id,
       type: typeof raw.type === "string" ? raw.type : "select",
       ...(typeof raw.category === "string" ? { category: raw.category } : {}),
+      ...(typeof raw.description === "string" && raw.description
+        ? { description: raw.description.slice(0, 2000) }
+        : {}),
+      ...(recommendedValue ? { recommendedValue } : {}),
       currentValue: raw.currentValue ?? null,
       choices,
+      ...optionMetadata,
     });
   }
   return out;
@@ -1270,12 +1237,6 @@ function configValueAllowed(option, value) {
   if (value === null || value === undefined) return false;
   if (!Array.isArray(option.choices) || option.choices.length === 0) return true;
   return option.choices.some((choice) => choice.value === value);
-}
-
-function modelAndReasoningDefaults(configOptions) {
-  return [modelConfigOption(configOptions), reasoningConfigOption(configOptions)]
-    .filter((option) => typeof option?.currentValue === "string" && option.currentValue)
-    .map(({ id, currentValue }) => ({ id, currentValue }));
 }
 
 async function setDraftSessionOption(agent, sessionId, configOptions, { id, currentValue }) {
@@ -1930,20 +1891,26 @@ function commandSnapshot(source) {
   };
 }
 
-function sessionComposerState(rt, result) {
+function baseSessionPromptCapabilities(rt, result) {
+  const caps = result.capabilities?.promptCapabilities;
+  return {
+    attachments: rt.info?.capabilities?.promptAttachments === true,
+    image: caps?.image === true,
+    audio: caps?.audio === true,
+    embeddedContext: caps?.embeddedContext === true,
+  };
+}
+
+function sessionComposerState(rt, result, configOptions = result.configOptions) {
   const early = rt.pendingCommands?.get(result.sessionId);
   rt.pendingCommands?.delete(result.sessionId);
   const initial = commandSnapshot(result);
   if (!Array.isArray(result.availableCommands)) initial.availableCommands = undefined;
-  const caps = result.capabilities?.promptCapabilities;
+  const basePromptCapabilities = baseSessionPromptCapabilities(rt, result);
   return {
     ...(early && early.availableCommandsVersion >= initial.availableCommandsVersion ? early : initial),
-    promptCapabilities: {
-      attachments: rt.info?.capabilities?.promptAttachments === true,
-      image: caps?.image === true,
-      audio: caps?.audio === true,
-      embeddedContext: caps?.embeddedContext === true,
-    },
+    basePromptCapabilities,
+    promptCapabilities: effectivePromptCapabilities(basePromptCapabilities, configOptions),
   };
 }
 
@@ -4002,7 +3969,7 @@ export class Controller extends EventEmitter {
           this.flush();
         }
       }
-      let composer = sessionComposerState(rt, session);
+      let composer = sessionComposerState(rt, session, configOptions);
       if (!Array.isArray(composer.availableCommands) && session.agentInfo?.name === "deepseek-harness-acp") {
         const late = await waitForPendingCommands(rt, session.sessionId);
         if (late) composer = { ...composer, ...late };
@@ -4237,20 +4204,20 @@ export class Controller extends EventEmitter {
           { onlyModelAndReasoning: true },
         );
       }
-      this.runtime.set(id, {
-        ...sessionComposerState(rt, result),
-        hostSessionId: result.sessionId,
-        turnId: null,
-        running: false,
-        bridgeId: result.bridge?.id || null,
-        profileId: conv.profileId,
-      });
       // The model can change which effort levels and other choices exist.
       const modelId = modelConfigOption(conv.configOptions)?.id;
       const choices = [...(initialOptions ?? [])].sort((a, b) => Number(b.id === modelId) - Number(a.id === modelId));
       for (const option of choices) {
         conv.configOptions = await setDraftSessionOption(rt.agent, result.sessionId, conv.configOptions, option);
       }
+      this.runtime.set(id, {
+        ...sessionComposerState(rt, result, conv.configOptions),
+        hostSessionId: result.sessionId,
+        turnId: null,
+        running: false,
+        bridgeId: result.bridge?.id || null,
+        profileId: conv.profileId,
+      });
       // The session was already started with its bound bootstrap/default
       // Profile. Keep that immutable binding for native continuation while
       // making the selected route the default for the next conversation.
@@ -4407,7 +4374,7 @@ export class Controller extends EventEmitter {
       clearConversationError(conv);
       // Preserve the startup claim, including a cancellation while awaiting the Host.
       const entry = Object.assign(state || {}, {
-        ...sessionComposerState(rt, result),
+        ...sessionComposerState(rt, result, conv.configOptions),
         hostSessionId: result.sessionId,
         turnId: null,
         running: false,
@@ -4489,7 +4456,15 @@ export class Controller extends EventEmitter {
         ),
         SESSION_CREATE_TIMEOUT_MS,
       );
-      return { ok: true, configOptions: cloneConfigOptions(session.configOptions) };
+      const basePromptCapabilities = baseSessionPromptCapabilities(rt, session);
+      return {
+        ok: true,
+        configOptions: cloneConfigOptions(session.configOptions),
+        promptCapabilities: effectivePromptCapabilities(
+          basePromptCapabilities,
+          session.configOptions,
+        ),
+      };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     } finally {
@@ -4524,9 +4499,15 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: t("Host is not connected; reconnect to the server first") };
     }
+    const currentRuntime = this.runtime.get(conv.id);
     const probe = await this.probeConversationHarnessOptions(conv, rt);
     if (!probe.ok) return { ok: false, error: probe.error };
-    if (configOptionsShape(probe.configOptions) === configOptionsShape(conv.configOptions)) {
+    const sameShape = configOptionsShape(probe.configOptions) === configOptionsShape(conv.configOptions);
+    const capsChanged =
+      Boolean(currentRuntime?.promptCapabilities) &&
+      JSON.stringify(probe.promptCapabilities || null) !==
+        JSON.stringify(currentRuntime.promptCapabilities || null);
+    if (sameShape && !capsChanged) {
       return { ok: true };
     }
     // The probe yields to the Host; a turn, a reconnect or a deletion may have
@@ -5100,7 +5081,16 @@ export class Controller extends EventEmitter {
     // all stay small regardless of whether the Host already truncated them.
     update = sanitizeDisplayUpdate(update);
     if (update.sessionUpdate === "config_option_update") {
-      if (Array.isArray(update.configOptions)) conv.configOptions = update.configOptions;
+      if (Array.isArray(update.configOptions)) {
+        conv.configOptions = cloneConfigOptions(update.configOptions);
+        const entry = this.runtime.get(conv.id);
+        if (entry?.basePromptCapabilities) {
+          entry.promptCapabilities = effectivePromptCapabilities(
+            entry.basePromptCapabilities,
+            conv.configOptions,
+          );
+        }
+      }
       conv.updatedAt = nowIso();
       this.flush();
       this.emitState();
@@ -5589,6 +5579,12 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      if (entry?.basePromptCapabilities) {
+        entry.promptCapabilities = effectivePromptCapabilities(
+          entry.basePromptCapabilities,
+          conv.configOptions,
+        );
+      }
       const model = modelConfigOption(conv.configOptions);
       const reasoning = reasoningConfigOption(conv.configOptions);
       if (configId === model?.id || configId === reasoning?.id) {

@@ -289,6 +289,14 @@ export type ConfigOptionChoice = {
   name: string;
   description?: string | null;
   group?: { id: string; name: string };
+  /** Adapter-provided input modalities for this choice (for example ["text","image"]). */
+  inputModalities?: string[];
+  /** Adapter-provided prompt capability overrides for this choice. */
+  promptCapabilities?: {
+    image?: boolean;
+    audio?: boolean;
+    embeddedContext?: boolean;
+  };
 };
 
 export type ConfigOption = {
@@ -296,6 +304,14 @@ export type ConfigOption = {
   name: string;
   type: string;
   category?: string;
+  description?: string | null;
+  recommendedValue?: string | null;
+  inputModalities?: string[];
+  promptCapabilities?: {
+    image?: boolean;
+    audio?: boolean;
+    embeddedContext?: boolean;
+  };
   currentValue: string | null;
   choices: ConfigOptionChoice[];
 };

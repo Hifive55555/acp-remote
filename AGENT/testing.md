@@ -18,6 +18,7 @@ pnpm test
 - `tests/harness-auth-settings.test.mjs`：Harness 设置页引导式认证——`setup.auth` 元数据校验、API Key 表单保存/移除与 env 注入、登录任务输出/URL 动作/验证码回填/取消、Host `harnessAuth` 能力门控与失败状态。
 - `tests/harness-profile-seed.test.mjs`、`tests/host-auth.test.mjs`：Host 隔离 Profile 的 Codex/DSH 配置播种，以及 Host `harness.auth`/`authInput`/`authCancel` 流式输出、ANSI 清理、密钥脱敏、stdin、取消、失败与 Profile 环境。
 - `tests/host-selection-memory.test.mjs`：新建会话与 Harness 设置页共享并持久化上次选择的 Host。
+- `tests/config-options.test.mjs`、`tests/model-capabilities.test.mjs`：共享 ACP 配置项识别（模型/思考强度）、模型级输入模态元数据归一化、有效附件能力计算、推理强度随模型切换同步、附件按模型校验（Controller + Host）以及刷新目录时按元数据变化重连。
 - `tests/harness-auto-setup.test.mjs`：本机自动引导与插件升级自动更新适配器——市场 `detection` 归一化、命令扫描、自动安装对应插件与缺失 ACP 适配器、Harness 版本检查（`minVersion`/带版本包要求）、插件升级时刷新过期或未固定版本的 ACP 适配器、重复运行不重复安装。
 - `tests/harness-install-host.test.mjs`：直接启动 Host 子进程验证 `harness.install` 参数校验、假 npm 安装到 `~/.acp-remote/harness-tools/`、托管 PATH 前插、版本探测、失败输出截断/脱敏与新建目录清理。
 - `tests/harness-market.test.mjs`：官方 Harness 插件（`official.harness-*`，见 [docs/plugins.md](../docs/plugins.md) §4.11）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。

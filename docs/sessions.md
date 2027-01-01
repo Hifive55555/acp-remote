@@ -14,7 +14,7 @@
 - 命令取决于当前 ACP 适配器和会话，例如 `/compact` 和 `/goal`。命令作为首个文本块原样交给 Harness，客户端不展开为提示词。若尚未收到命令列表，客户端仅为已核对版本的 Codex ACP 2.17.0 和 Claude Agent ACP 0.119.2 提供补全提示。收到列表后以该列表为准，包括空列表（SmartRouter 会话由适配器提供 `/compact`：Claude/Antigravity 有，Codex 为空）。
 - 当 Harness 在 `session/update` 上用 `_meta["acp-remote.compaction"]` 标记上下文压缩结果时（`official.harness-dsh` 0.5.0+ 增强桥的 `/compact` 与自动压缩都会标记），或用 ACP 标准压缩约定发送 `compaction_update` / `compaction_summary_chunk` 时（如 Claude Agent ACP，客户端在握手时声明 `session.compaction` 后由 Host 向 Harness 声明），客户端都会把它显示为独立的压缩提示卡片：包含压缩状态、压缩条数与 token 数（如有），摘要可展开查看，不再混在普通助手回复里；旧客户端仍按附带的可读文本或旧式工具卡显示。其他 Harness 若只返回普通文本，则继续按普通消息显示。
 - 输入 `@` 浏览当前工作区，或用 `@src/` 逐层查找。选中文件会插入相对路径，如 `@"docs/设计 1.md"`。文件内容不会自动随引用发送。
-- 用回形针随消息发送本机文件。每次最多 4 个，共 2 MiB，其中 UTF-8 文本共 256 KiB。上传的 PNG/JPEG/WebP 图片会在客户端自动缩放并重新编码（最长边不超过 1024 像素，单张压缩后不超过 256 KiB，多图时按剩余总额度继续降低质量/尺寸，编码为 WebP 或 JPEG，必要时回退到 JPEG）；GIF 保持原样。图片、音频和 PDF 需要 Harness 声明相应的输入能力，实际解析取决于模型。若不支持内嵌资源，文本附件会以普通文本发送。共享会话暂不支持附件。
+- 用回形针随消息发送本机文件。每次最多 4 个，共 2 MiB，其中 UTF-8 文本共 256 KiB。上传的 PNG/JPEG/WebP 图片会在客户端自动缩放并重新编码（最长边不超过 1024 像素，单张压缩后不超过 256 KiB，多图时按剩余总额度继续降低质量/尺寸，编码为 WebP 或 JPEG，必要时回退到 JPEG）；GIF 保持原样。图片、音频和 PDF 需要 Harness 声明相应的输入能力；Beta13 起如果当前模型的 choice 提供 `inputModalities`（例如 `["text","image"]`）或 `promptCapabilities` 元数据，有效附件能力会再按模型收窄：文件选择器的可选类型、输入框校验与发送前校验（Controller 与 Host 两侧）都会拒绝该模型不支持的附件类型，切换模型后立即生效。没有模型级元数据时沿用 Harness 会话级能力，实际解析仍取决于模型/网关。若不支持内嵌资源，文本附件会以普通文本发送。共享会话暂不支持附件。
 - 附件内容会发给当前 Host 和 Harness（SmartRouter 会话由适配器上传到网关后随消息发送）。草稿只保存文字；待发送的附件按会话缓存在本次运行的内存中，切换会话后会保留，发送或移除后清除，重启客户端不会保留。图片附件在消息和输入框中显示缩略图。客户端在应用数据目录的 `attachments/` 下按会话保存已发送附件的本机副本，供消息预览使用。删除会话时会清理这些副本。模型回复、工具输出和服务端记录仍可能包含附件内容。
 - 点击左侧栏插件卡片的标题即可折叠或展开，客户端会记住每张卡片的状态。插件卡片的标题栏小图标（`headerActions`）可用于打开详情面板；回合结束时会自动刷新一次插件卡片，不需要手动刷新即可看到插件同步的额度/历史。
 
@@ -70,7 +70,7 @@
 
 ## 模型与推理强度
 
-客户端不直接访问模型网关，也不硬编码模型名。它显示的模型和推理强度选项来自 ACP `session/new`（以及运行中的 `config_option_update`）返回的 `configOptions`，也就是每个 Harness 自己报告的选项：
+客户端不直接访问模型网关，也不硬编码模型名。它显示的模型和推理强度选项来自 ACP `session/new`（以及运行中的 `config_option_update`）返回的 `configOptions`，也就是每个 Harness 自己报告的选项。模型列表、推理强度和其它配置项作为同一份 `configOptions` 一起探测与刷新；推理强度兼容 `category: "thought_level"` 以及 `thinking_level`、`reasoning_effort`、`effort`、`推理强度` 等常见 id/名称，新会话默认值、Profile 选择与刷新恢复都使用同一套识别规则。
 
 - DSH 的选项来自 DSH 的 provider/model 配置（服务器 B 上 `deepseek-flash` / `deepseek-v4-pro`）。
 - Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。Beta13 起隔离的 Codex Profile 会自动复制 Host 的 `~/.codex/config.toml` 与 `auth.json`（DSH 同理复制凭据与自定义 provider patch），因此自托管 provider 配置与已有登录无需手工复制；也可以在 Harness 设置页的认证区域登录或保存 API Key。
@@ -79,9 +79,9 @@
 
 模型菜单支持按模型或渠道名称搜索。Harness 提供渠道分组时，菜单按渠道列出模型，输入框下方只显示所选模型的名称。
 
-模型选择器旁的刷新按钮会重新连接当前会话：它会恢复原生会话（保留历史），重新读取 Harness 当前的 `configOptions`，再按 Harness 仍支持的选项恢复原来的选择。会话运行中不能刷新；新建会话在打开时就会读取当前 Harness 的选项。
+模型选择器旁的刷新按钮会重新连接当前会话：它会恢复原生会话（保留历史），重新读取 Harness 当前的 `configOptions`（包括模型级输入模态元数据与有效附件能力），再按 Harness 仍支持的选项恢复原来的选择。若只有选择值变化而选项目录和能力未变，刷新不会重建会话。切换模型时 Harness 返回的新 `configOptions` 会替换旧目录，因此不同模型对应的推理强度档位、当前值与附件能力会一起更新。会话运行中不能刷新；新建会话在打开时就会读取当前 Harness 的选项。
 
-每个会话的配置选择会随会话元数据写入 `state.json`。重新连接或重启后，客户端会按 Harness 当前支持的选项重新应用原会话的配置。成功切换模型或思考强度后，同一 Host 上使用同一 Harness 的新会话会沿用这组选择。当前 Harness 已不支持的值会使用它的默认值。插件自身创建的会话仍由插件决定初始配置。
+每个会话的配置选择会随会话元数据写入 `state.json`。重新连接或重启后，客户端会按 Harness 当前支持的选项重新应用原会话的配置。成功切换模型或思考强度后，同一 Host 上使用同一 Harness 的新会话会沿用“模型 + 思考强度”这组选择（包括 Harness 按模型返回的不同强度档位与回退默认值）；当前 Harness 已不支持的值会使用它的默认值。插件自身创建的会话仍由插件决定初始配置。
 
 ## 工具审批与提问卡片（ACP）
 
