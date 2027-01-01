@@ -17,7 +17,7 @@ import {
   diffConversationNotifications,
 } from "../src/lib/conversation-notifications.ts";
 
-async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
+async function waitFor(fn, { timeoutMs = 30000, intervalMs = 20 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const value = await fn();

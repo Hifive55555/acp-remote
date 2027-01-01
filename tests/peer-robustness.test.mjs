@@ -446,7 +446,7 @@ test("peer discovery: signed announce survives a loopback scan and verifies", { 
       selfPeerId: "p_scanner",
       targets: ["127.0.0.1"],
       discoveryPort,
-      timeoutMs: 2000,
+      timeoutMs: 500,
     });
     assert.equal(found.length, 1);
     assert.equal(verifyAnnounceSignature(found[0], identity.identityPub), true);
