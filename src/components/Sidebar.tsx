@@ -551,6 +551,7 @@ export function Sidebar({
   snapshot,
   selectedId,
   pendingConversation,
+  windowChrome = false,
   onPrepareShared,
   onSelect,
   onNew,
@@ -587,6 +588,8 @@ export function Sidebar({
   snapshot: AppSnapshot;
   selectedId: string | null;
   pendingConversation?: PendingConversation | null;
+  /** The desktop window titlebar owns the brand; keep the sidebar toolbar compact. */
+  windowChrome?: boolean;
   onPrepareShared?: (draft: PendingConversation) => void;
   onSelect: (id: string) => void;
   onNew: (target?: NewConversationTarget) => void;
@@ -936,6 +939,50 @@ export function Sidebar({
   const withShortcut = (label: string, shortcut?: string) =>
     shortcut ? `${label} · ${shortcut}` : label;
 
+  const newConversationButton = !android ? (
+    <button
+      data-guide="new"
+      className="new-chat-btn"
+      data-blocked-reason={onlineCount === 0 ? "host" : busy ? "busy" : undefined}
+      onClick={() => actions.newConversation()}
+      disabled={onlineCount === 0 || busy}
+    >
+      <Plus size={15} />
+      {t("New conversation")}
+    </button>
+  ) : null;
+  const searchButton = (
+    <button
+      type="button"
+      data-guide="search"
+      ref={searchToggleRef}
+      className="icon-btn sidebar-search-btn"
+      data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
+      aria-label={t("Search conversations")}
+      aria-expanded={searchOpen}
+      aria-controls="sidebar-search-input"
+      onClick={() => {
+        if (searchOpen) closeSearch();
+        else requestSearchFocus();
+      }}
+    >
+      <Search size={15} />
+    </button>
+  );
+  const collapseButton = (
+    <button
+      type="button"
+      className="icon-btn sidebar-collapse-btn"
+      data-guide="sidebar-close"
+      data-tooltip={t("Collapse sidebar")}
+      aria-label={t("Collapse sidebar")}
+      aria-expanded={true}
+      onClick={onToggle}
+    >
+      <PanelLeftClose size={15} />
+    </button>
+  );
+
   return (
     <aside
       className={`sidebar ${collapsed ? "collapsed" : "expanded"}`}
@@ -944,9 +991,11 @@ export function Sidebar({
     >
       <div className="sidebar-rail" aria-hidden={!collapsed} inert={!collapsed}>
         <div className="sidebar-rail-top">
-          <div className="sidebar-rail-mark" aria-hidden="true">
-            <BrandMark size={17} />
-          </div>
+          {!windowChrome && (
+            <div className="sidebar-rail-mark" aria-hidden="true">
+              <BrandMark size={17} />
+            </div>
+          )}
           <button
             type="button"
             className="icon-btn sidebar-expand-btn"
@@ -1032,60 +1081,33 @@ export function Sidebar({
         aria-hidden={collapsed}
         inert={collapsed}
       >
-        <div className="sidebar-head">
-          <div className="brand">
-            <div className="brand-mark">
-              <BrandMark size={17} />
+        {windowChrome ? (
+          <div className="sidebar-toolbar">
+            {newConversationButton}
+            {searchButton}
+            {collapseButton}
+          </div>
+        ) : (
+          <>
+            <div className="sidebar-head">
+              <div className="brand">
+                <div className="brand-mark">
+                  <BrandMark size={17} />
+                </div>
+                <div className="brand-text">
+                  <div className="brand-name">ACP Remote</div>
+                  <div className="brand-sub">{t("Remote Harness workspace")}</div>
+                </div>
+              </div>
+              <div className="sidebar-head-actions">
+                {searchButton}
+                {collapseButton}
+              </div>
             </div>
-            <div className="brand-text">
-              <div className="brand-name">ACP Remote</div>
-              <div className="brand-sub">{t("Remote Harness workspace")}</div>
-            </div>
-          </div>
-          <div className="sidebar-head-actions">
-            <button
-              type="button"
-              data-guide="search"
-              ref={searchToggleRef}
-              className="icon-btn sidebar-search-btn"
-              data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
-              aria-label={t("Search conversations")}
-              aria-expanded={searchOpen}
-              aria-controls="sidebar-search-input"
-              onClick={() => {
-                if (searchOpen) closeSearch();
-                else requestSearchFocus();
-              }}
-            >
-              <Search size={15} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn sidebar-collapse-btn"
-              data-guide="sidebar-close"
-              data-tooltip={t("Collapse sidebar")}
-              aria-label={t("Collapse sidebar")}
-              aria-expanded={true}
-              onClick={onToggle}
-            >
-              <PanelLeftClose size={15} />
-            </button>
-          </div>
-        </div>
-
-        {!android && (
-          <div className="sidebar-section">
-            <button
-              data-guide="new"
-              className="new-chat-btn"
-              data-blocked-reason={onlineCount === 0 ? "host" : busy ? "busy" : undefined}
-              onClick={() => actions.newConversation()}
-              disabled={onlineCount === 0 || busy}
-            >
-              <Plus size={15} />
-              {t("New conversation")}
-            </button>
-          </div>
+            {newConversationButton ? (
+              <div className="sidebar-section">{newConversationButton}</div>
+            ) : null}
+          </>
         )}
 
         <div className="conn-bar" ref={connectionBarRef}>
@@ -1174,22 +1196,24 @@ export function Sidebar({
           </button>
         </div>
 
-        <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : android || sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
-          {pluginScope ? (
-            <button
-              type="button"
-              className="sidebar-label-clear"
-              data-tooltip={t("Show all workspaces")}
-              onClick={() => {
-                setPluginScope(null);
-                setSidebarRefreshToken((token) => token + 1);
-              }}
-            >
-              {t("All")}
-            </button>
-          ) : null}
-        </div>
+        {pluginScope || android || sharedOnly ? (
+          <div className="sidebar-label">
+            <span>{pluginScope ? pluginScope.label : t("Shared workspaces")}</span>
+            {pluginScope ? (
+              <button
+                type="button"
+                className="sidebar-label-clear"
+                data-tooltip={t("Show all workspaces")}
+                onClick={() => {
+                  setPluginScope(null);
+                  setSidebarRefreshToken((token) => token + 1);
+                }}
+              >
+                {t("All")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         {searchOpen ? (
           <div className="sidebar-search">

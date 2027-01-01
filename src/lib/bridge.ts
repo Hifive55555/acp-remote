@@ -31,6 +31,13 @@ import type {
 import { EMPTY_PEER_SETTINGS } from "./types";
 import { t } from "./i18n";
 
+export type WindowControlAction = "minimize" | "toggleMaximize" | "close";
+export type WindowState = {
+  maximized: boolean;
+  fullscreen: boolean;
+  focused: boolean;
+};
+
 export type AcpRemoteBridge = {
   platform: string;
   /** System display languages in preference order (from Electron). */
@@ -39,6 +46,10 @@ export type AcpRemoteBridge = {
   /** Tell the main process which interface language is active. */
   setLocale(locale: string): Promise<ActionResult & { locale?: string }>;
   setNetworkProxy(settings: NetworkProxySettings): Promise<ActionResult & { networkProxy?: NetworkProxySettings }>;
+  /** Minimize, toggle maximize/fullscreen restore, or close the desktop window. */
+  windowControl(action: WindowControlAction): Promise<ActionResult & Partial<WindowState>>;
+  getWindowState(): Promise<ActionResult & Partial<WindowState>>;
+  onWindowState(callback: (state: WindowState) => void): () => void;
   getDrafts(): Promise<DraftsResult>;
   saveDraft(conversationId: string, scope: import("./drafts").DraftScope, text: string): Promise<ActionResult>;
   getSystemFonts(): Promise<SystemFontsResult>;
@@ -807,6 +818,14 @@ export function createDemoBridge(): AcpRemoteBridge {
     platform: "linux",
     getState: async () => snapshot,
     setLocale: async (locale) => ({ ok: true, locale }),
+    windowControl: async () => ({ ok: true }),
+    getWindowState: async () => ({
+      ok: true,
+      maximized: false,
+      fullscreen: false,
+      focused: true,
+    }),
+    onWindowState: () => () => {},
     getDrafts: async () => {
       try {
         const raw = localStorage.getItem("acp-remote-drafts");

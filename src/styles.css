@@ -31,6 +31,7 @@
     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --ui-font-scale: 1;
+  --window-titlebar-height: 0px;
   --radius: 0.625rem;
   --radius-lg: 0.875rem;
 
@@ -180,11 +181,167 @@ textarea {
 /* ---------------------------------------------------------------------------
    Shell
    --------------------------------------------------------------------------- */
+.app-frame {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.app-frame.has-window-titlebar {
+  --window-titlebar-height: 38px;
+}
+.app-frame > .app-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
 .app-shell {
   position: relative;
   display: flex;
   height: 100%;
   background: var(--background);
+}
+
+/* Custom desktop window chrome ------------------------------------------- */
+.window-titlebar {
+  position: relative;
+  z-index: 45;
+  flex: 0 0 var(--window-titlebar-height, 38px);
+  height: var(--window-titlebar-height, 38px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar);
+  color: var(--sidebar-foreground);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.window-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  pointer-events: none;
+}
+.window-titlebar-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: var(--shadow-sm);
+}
+.window-titlebar-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.window-titlebar-spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+  align-self: stretch;
+}
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+.window-control {
+  position: relative;
+  width: 34px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.window-control:hover {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+.window-control:active {
+  background: var(--accent);
+}
+.window-control.close:hover {
+  background: color-mix(in oklab, var(--destructive) 16%, transparent);
+  color: var(--destructive);
+}
+.window-titlebar.inactive .window-titlebar-title,
+.window-titlebar.inactive .window-control {
+  opacity: 0.62;
+}
+.window-titlebar.inactive .window-control:hover {
+  opacity: 1;
+}
+/* macOS places circular window controls on the left, per platform convention. */
+.window-titlebar.mac {
+  padding: 0 10px;
+}
+.window-titlebar.mac .window-controls {
+  order: 0;
+  gap: 0;
+  padding-right: 8px;
+}
+.window-titlebar.mac .window-titlebar-brand {
+  order: 1;
+}
+.window-titlebar.mac .window-titlebar-spacer {
+  order: 2;
+}
+.window-titlebar.mac .window-control {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: transparent;
+}
+.window-titlebar.mac .window-control::before {
+  content: "";
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+.window-titlebar.mac .window-control:hover {
+  background: transparent;
+}
+.window-titlebar.mac .window-control:hover::before {
+  filter: brightness(0.96);
+}
+.window-titlebar.mac .window-control.close::before {
+  background: oklch(0.67 0.2 25);
+}
+.window-titlebar.mac .window-control.minimize::before {
+  background: oklch(0.82 0.16 85);
+}
+.window-titlebar.mac .window-control.maximize::before {
+  background: oklch(0.72 0.17 145);
+}
+.window-titlebar.mac .window-control svg {
+  width: 8px;
+  height: 8px;
+  opacity: 0;
+  color: oklch(0.25 0 0);
+  transition: opacity 0.12s ease;
+}
+.window-titlebar.mac .window-controls:hover .window-control svg {
+  opacity: 0.78;
 }
 
 /* Sidebar ------------------------------------------------------------------ */
@@ -216,6 +373,37 @@ textarea {
   display: flex;
   gap: 4px;
   flex: none;
+}
+.sidebar-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 12px 8px;
+}
+.sidebar-toolbar .new-chat-btn {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.sidebar-toolbar .icon-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  box-shadow: var(--shadow-sm);
+}
+.sidebar-toolbar .icon-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--accent);
+  color: var(--foreground);
+}
+.sidebar-toolbar .sidebar-search-btn[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: var(--accent);
+  color: var(--foreground);
 }
 .sidebar-view-select {
   max-width: 112px;
@@ -4381,12 +4569,12 @@ textarea.input {
 /* Conversation notifications ----------------------------------------------- */
 .notification-center {
   position: fixed;
-  /* Below the 58px conversation header so header actions stay clickable. */
-  top: 70px;
+  /* Below the titlebar and 58px conversation header so header actions stay clickable. */
+  top: calc(70px + var(--window-titlebar-height, 0px));
   right: 16px;
   z-index: 85;
   width: min(380px, calc(100vw - 24px));
-  max-height: calc(100dvh - 86px);
+  max-height: calc(100dvh - 86px - var(--window-titlebar-height, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4403,7 +4591,7 @@ textarea.input {
   margin: -2px;
 }
 .notification-list.expanded {
-  max-height: min(70dvh, calc(100dvh - 150px));
+  max-height: min(70dvh, calc(100dvh - 150px - var(--window-titlebar-height, 0px)));
   padding-right: 4px;
 }
 .notification-card {
@@ -4532,7 +4720,7 @@ textarea.input {
 
 .skip-link {
   position: fixed;
-  top: 8px;
+  top: calc(8px + var(--window-titlebar-height, 0px));
   left: 8px;
   z-index: 300;
   padding: 8px 12px;

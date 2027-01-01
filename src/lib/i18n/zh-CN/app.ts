@@ -41,6 +41,12 @@ const messages: Record<string, string> = {
   "The window is too narrow to open the file preview.": "窗口宽度不足，无法打开文件预览",
   "Skip to main content": "跳到主要内容",
   "Close notification": "关闭通知",
+  // WindowTitleBar.tsx
+  "Window controls": "窗口控制",
+  Minimize: "最小化",
+  Maximize: "最大化",
+  Restore: "还原",
+  "Close window": "关闭窗口",
   "Session interrupted: {title}": "会话已中断：{title}",
   "Session completed: {title}": "会话已完成：{title}",
   "{count} sessions finished": "{count} 个会话已结束",

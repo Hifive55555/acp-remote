@@ -10,6 +10,7 @@ import { DraftStore } from "./lib/drafts.mjs";
 import { zoomActionForInput, zoomLevelForAction } from "./lib/zoom-shortcuts.mjs";
 import { listSystemFonts } from "./lib/system-fonts.mjs";
 import { createAutomation } from "./lib/automation.mjs";
+import { applyWindowControl, windowStateOf } from "./lib/window-controls.mjs";
 import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
@@ -173,6 +174,8 @@ function createWindow() {
     title: "ACP Remote",
     icon: windowIcon,
     backgroundColor: "#f7f7f5",
+    // The renderer draws its own titlebar and window controls.
+    frame: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
@@ -201,6 +204,22 @@ function createWindow() {
     if (isHttpUrl(url)) void shellBridge.openExternal(url);
     return { action: "deny" };
   });
+  const notifyWindowState = () => {
+    const state = windowStateOf(mainWindow);
+    if (!state || !mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send("window-state", state);
+  };
+  for (const eventName of [
+    "maximize",
+    "unmaximize",
+    "restore",
+    "enter-full-screen",
+    "leave-full-screen",
+    "focus",
+    "blur",
+  ]) {
+    mainWindow.on(eventName, notifyWindowState);
+  }
   if (DEV_SERVER_URL) {
     mainWindow.loadURL(DEV_SERVER_URL);
   } else {
@@ -326,6 +345,17 @@ function registerIpc() {
     return { ok: true, drafts: draftStore.snapshot() };
   });
   handle("app:fonts", () => listSystemFonts());
+  handle("window:state", () => {
+    const state = windowStateOf(mainWindow);
+    if (!state) return { ok: false, error: "Window is not available" };
+    return { ok: true, ...state };
+  });
+  handle("window:control", (action) => {
+    if (!applyWindowControl(mainWindow, action)) {
+      return { ok: false, error: "Unknown window action" };
+    }
+    return { ok: true, ...(windowStateOf(mainWindow) || {}) };
+  });
   handle("drafts:set", (payload) => {
     const draft = validateDraftPayload(payload);
     if (!draftStore) draftStore = new DraftStore(join(stateDir(), "drafts.json"));

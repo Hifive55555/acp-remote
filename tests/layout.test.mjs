@@ -263,7 +263,7 @@ test("layout: notification CSS clears headers without blocking pointer events", 
   );
   const baseRule = /\.notification-center\s*\{([^}]*)\}/.exec(styles);
   assert.ok(baseRule, "missing .notification-center rule");
-  assert.match(baseRule[1], /top:\s*70px/);
+  assert.match(baseRule[1], /top:\s*calc\(70px \+ var\(--window-titlebar-height/);
   assert.match(baseRule[1], /pointer-events:\s*none/);
   const listRule = /\.notification-list\s*\{([^}]*)\}/.exec(styles);
   assert.ok(listRule, "missing .notification-list rule");

@@ -193,21 +193,21 @@
 }
 
 .app-shell.narrow .notification-center {
-  top: calc(58px + env(safe-area-inset-top, 0px));
+  top: calc(58px + var(--window-titlebar-height, 0px) + env(safe-area-inset-top, 0px));
   right: 8px;
   width: calc(100vw - 16px);
-  max-height: calc(100dvh - 70px);
+  max-height: calc(100dvh - 70px - var(--window-titlebar-height, 0px));
 }
 .app-shell.narrow .notification-list.expanded {
-  max-height: calc(100dvh - 130px);
+  max-height: calc(100dvh - 130px - var(--window-titlebar-height, 0px));
 }
 .app-shell.narrow .notification-center.preview-fullscreen {
   /* Clear the preview topbar (46px) and tab strip (34px) when fullscreen. */
-  top: calc(46px + 34px + 16px + env(safe-area-inset-top, 0px));
-  max-height: calc(100dvh - 108px);
+  top: calc(46px + 34px + 16px + var(--window-titlebar-height, 0px) + env(safe-area-inset-top, 0px));
+  max-height: calc(100dvh - 108px - var(--window-titlebar-height, 0px));
 }
 .app-shell.narrow .notification-center.preview-fullscreen .notification-list.expanded {
-  max-height: calc(100dvh - 168px);
+  max-height: calc(100dvh - 168px - var(--window-titlebar-height, 0px));
 }
 
 .app-shell.narrow .peer-pairing-card {

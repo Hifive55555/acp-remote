@@ -11,6 +11,13 @@ contextBridge.exposeInMainWorld("acpRemote", {
   saveDraft: (conversationId, shared, text) =>
     ipcRenderer.invoke("drafts:set", { conversationId, shared, text }),
   getSystemFonts: () => ipcRenderer.invoke("app:fonts"),
+  windowControl: (action) => ipcRenderer.invoke("window:control", action),
+  getWindowState: () => ipcRenderer.invoke("window:state"),
+  onWindowState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on("window-state", listener);
+    return () => ipcRenderer.removeListener("window-state", listener);
+  },
   getConversationMessages: (conversationId, options) =>
     ipcRenderer.invoke("conversation:getMessages", conversationId, options),
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),

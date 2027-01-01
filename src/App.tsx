@@ -35,6 +35,7 @@ import { LinkContextMenu } from "./components/LinkContextMenu";
 import type { RenameTarget } from "./components/RenameConversationModal";
 import { Sidebar } from "./components/Sidebar";
 import { Spinner } from "./components/ui";
+import { WindowTitleBar } from "./components/WindowTitleBar";
 import { availablePluginUpdates } from "./lib/plugin-market";
 import {
   PREVIEW_DEFAULT_WIDTH,
@@ -262,6 +263,7 @@ function AppContent({
   demo: boolean;
 }) {
   const android = api.platform === "android";
+  const desktopWindow = !android && !demo;
   const locale = useLocale();
   // Keep the main process, plugin host, and existing menus on the same
   // language as the renderer (the preference is stored in localStorage).
@@ -1845,6 +1847,8 @@ function AppContent({
   return (
     <MarkdownFileLinkContext.Provider value={openWorkspaceLink}>
       <MarkdownFileLinkTargetContext.Provider value={resolveWorkspaceLinkTarget}>
+      <div className={`app-frame${desktopWindow ? " has-window-titlebar" : ""}`}>
+      {desktopWindow ? <WindowTitleBar api={api} platform={api.platform} /> : null}
       <div
         ref={shellRef}
         className={`app-shell${android ? " android" : ""}${layout.narrow ? " narrow" : ""}${activeSidebar ? ` show-${activeSidebar}` : ""}`}
@@ -1861,6 +1865,7 @@ function AppContent({
         snapshot={snapshot}
         selectedId={effectiveSelectedId}
         pendingConversation={pendingConversation}
+        windowChrome={desktopWindow}
         onPrepareShared={showPendingConversation}
         onSelect={selectConversation}
         onNew={(target) =>
@@ -2193,6 +2198,7 @@ function AppContent({
           </button>
         </div>
       ) : null}
+      </div>
       </div>
       <PetOverlay snapshot={snapshot} api={api} />
       <LinkContextMenu
