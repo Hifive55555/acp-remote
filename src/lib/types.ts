@@ -179,6 +179,9 @@ export type CompactionBlock = {
   trigger?: "manual" | "auto" | null;
   items?: number | null;
   tokens?: number | null;
+  preTokens?: number | null;
+  postTokens?: number | null;
+  durationMs?: number | null;
   summary?: string | null;
   error?: string | null;
   id?: string | null;
@@ -233,6 +236,8 @@ export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
   text?: string;
+  /** A slash command sent as a user prompt (e.g. /compact) rather than prose. */
+  slashCommand?: boolean;
   blocks?: Block[];
   /** Files attached to a user prompt (bytes stay in the local attachment store). */
   attachments?: MessageAttachment[];
@@ -472,6 +477,8 @@ export type Conversation = {
   /** Optional plugin-provided sidebar marker override (e.g. provider icon + badge). */
   marker?: ConversationMarker | null;
   usage: Usage | null;
+  /** The last compaction did not report new context usage; show "unknown" until a usage update arrives. */
+  contextUsageUnknown?: boolean;
   currentModeId: string | null;
   pendingPermission: PendingPermission | null;
   /** Pending ACP elicitation questions (absent in conversations saved by older versions). */

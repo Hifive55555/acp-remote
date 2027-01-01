@@ -65,3 +65,30 @@ test("conversation metrics show reported context tokens and occupancy", () => {
     },
   });
 });
+
+test("conversation metrics show an unknown context after compaction without new usage", () => {
+  setLocale("en");
+  const activity = { turns: 1, toolCalls: 0 };
+  assert.deepEqual(
+    formatConversationMetrics(
+      activity,
+      { contextUsed: 10000, contextSize: 20000 },
+      false,
+      true,
+    ),
+    {
+      turns: "1 turn",
+      toolCalls: "0 tool calls",
+      context: {
+        summary: "Context usage unknown",
+        share: null,
+        detail: "No post-compaction context usage was reported; it will update when the Harness reports it.",
+      },
+    },
+  );
+  setLocale("zh-CN");
+  assert.equal(
+    formatConversationMetrics(activity, null, false, true).context.summary,
+    "上下文占用未知",
+  );
+});

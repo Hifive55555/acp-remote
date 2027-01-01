@@ -564,6 +564,7 @@ export function Sidebar({
   onDisconnect,
   onRefresh,
   conversationGroupMode,
+  showConversationTags = false,
   theme,
   harnessMarker,
   onToggleTheme,
@@ -599,6 +600,8 @@ export function Sidebar({
   onDisconnect: (profileId: string) => void;
   onRefresh: (profileId: string) => void;
   conversationGroupMode: ConversationGroupMode;
+  /** Show tag chips below each conversation row (off by default). */
+  showConversationTags?: boolean;
   theme: "light" | "dark";
   harnessMarker: HarnessMarkerStyle;
   onToggleTheme: () => void;
@@ -870,14 +873,19 @@ export function Sidebar({
       ),
     [visibleScopedConversations, searchQuery, tags, tagFilter],
   );
+  const filterableTags = useMemo(() => {
+    const used = new Set<string>();
+    for (const conv of [...conversations, ...sharedConversations]) {
+      for (const id of conv.tagIds || []) used.add(id);
+    }
+    return tags.filter(
+      (tag) => !tag.system && tag.id !== "system:archived" && used.has(tag.id),
+    );
+  }, [conversations, sharedConversations, tags]);
   useEffect(() => {
     if (!tagFilter || tagFilter === UNTAGGED_TAG_FILTER) return;
-    if (!tags.some((tag) => tag.id === tagFilter)) setTagFilter(null);
-  }, [tags, tagFilter]);
-  const filterableTags = useMemo(
-    () => tags.filter((tag) => !tag.system && tag.id !== "system:archived"),
-    [tags],
-  );
+    if (!filterableTags.some((tag) => tag.id === tagFilter)) setTagFilter(null);
+  }, [filterableTags, tagFilter]);
   const tagFilterOptions = useMemo(
     () => [
       { value: "", label: t("All tags") },
@@ -1369,9 +1377,13 @@ export function Sidebar({
                             archived={Boolean(conv.archivedAt)}
                             menu={rowMenu?.id === conv.id ? rowMenu : null}
                             shared={shared}
-                            tags={(conv.tagIds || [])
-                              .map((tagId) => tags.find((tag) => tag.id === tagId))
-                              .filter((tag): tag is ConversationTag => Boolean(tag))}
+                            tags={
+                              showConversationTags
+                                ? (conv.tagIds || [])
+                                    .map((tagId) => tags.find((tag) => tag.id === tagId))
+                                    .filter((tag): tag is ConversationTag => Boolean(tag))
+                                : []
+                            }
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             marker={conv.marker}

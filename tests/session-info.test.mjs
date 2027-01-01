@@ -69,3 +69,16 @@ test("session info: hides unknown facts and marks empty conversations", () => {
   );
   assert.deepEqual(sessionInfo({}), { summary: "", detail: "" });
 });
+
+test("session info: marks context usage unknown after compaction until usage is reported", () => {
+  setLocale("zh-CN");
+  const info = sessionInfo({
+    messageCount: 2,
+    usage: { contextUsed: 10000, contextSize: 20000, cost: null },
+    contextUsageUnknown: true,
+    updatedAt: null,
+    harnessLabel: "Codex ACP · 0.16.0",
+  });
+  assert.equal(info.summary, "2 条消息 · 上下文占用未知");
+  assert.equal(info.detail, "Codex ACP · 0.16.0 · 2 条消息 · 上下文占用未知");
+});

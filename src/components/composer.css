@@ -1,6 +1,77 @@
 .composer-inner {
   position: relative;
 }
+.composer-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 8px 8px;
+  padding: 7px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--muted) 42%, transparent);
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+.composer-queue-title {
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+.composer-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.composer-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 0;
+}
+.composer-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.composer-queue-attachments {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.composer-queue-withdraw {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: inherit;
+  line-height: 1;
+}
+.composer-queue-withdraw:hover:not(:disabled) {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+.composer-queue-withdraw:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .composer-suggestions {
   position: absolute;
   z-index: 20;

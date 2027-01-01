@@ -90,6 +90,9 @@ test("sidebar, archive, tag, and plugin-package strings are localized in zh-CN",
     "No archived conversations": "没有已归档的会话",
     "Filter by tag": "按标签筛选",
     "Conversation tags": "会话标签",
+    "Type a tag and press Enter": "输入标签后按回车",
+    "Add tag": "添加标签",
+    "Remove tag “{name}”": "移除标签「{name}」",
   };
   for (const [key, value] of Object.entries(expected)) {
     assert.equal(t(key), value, key);
@@ -114,7 +117,6 @@ test("sidebar, archive, and tag UI literal translation keys stay in the zh-CN ca
     "src/components/Sidebar.tsx",
     "src/components/AppSettingsModal.tsx",
     "src/components/ConversationTagsModal.tsx",
-    "src/components/ConversationTagsSettings.tsx",
     "src/components/ConfirmDialog.tsx",
     "src/lib/format.ts",
   ];

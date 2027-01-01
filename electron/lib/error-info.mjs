@@ -175,6 +175,9 @@ const HARNESS_RUNTIME_FAILURE_RE =
 const HARNESS_BRIDGE_FAILURE_RE =
   /ERR_REQUIRE_ESM_RACE_CONDITION|ERR_REQUIRE_ASYNC_MODULE|acp-remote-bridge[\s\S]{0,300}?failed to (?:import|activate)|harness acp bridge failed to activate|harness acp 桥接入口未能激活|harness bridge failed to activate|harness 桥接入口未能激活/i;
 
+const MODEL_UNSUPPORTED_RE =
+  /model[\s\S]{0,60}?(?:not[\s_ -]+(?:found|supported|available|valid|enabled|allowed)|unsupported|unavailable|invalid|does[\s_ -]+not[\s_ -]+exist)|(?:unsupported|unknown|invalid|unavailable)[\s_ -]+model|does[\s_ -]+not[\s_ -]+support[\s\S]{0,40}?model|模型[\s\S]{0,40}?(?:不支持|不被[\s\S]{0,20}?支持|不存在|不可用|无效|未找到|没有找到)|不支持[\s\S]{0,40}?模型/i;
+
 /** Whether a raw error indicates an incompatible Node.js / Electron runtime. */
 export function isHarnessRuntimeError(input) {
   const message = asErrorParts(input).message;
@@ -185,6 +188,15 @@ export function isHarnessRuntimeError(input) {
 export function isHarnessBridgeError(input) {
   const message = asErrorParts(input).message;
   return Boolean(message && HARNESS_BRIDGE_FAILURE_RE.test(message));
+}
+
+/**
+ * Whether a prompt/setOption error says the selected model is not supported.
+ * The renderer uses this to refresh the Harness model catalog automatically.
+ */
+export function isModelUnsupportedError(input, code = null) {
+  const message = asErrorParts(input, code).message;
+  return Boolean(message && MODEL_UNSUPPORTED_RE.test(message));
 }
 
 /** Translate a message, falling back to the English source key. */

@@ -4826,6 +4826,15 @@ function sanitizeCompactionMetaForClient(raw) {
   if (typeof raw.tokens === "number" && Number.isFinite(raw.tokens) && raw.tokens >= 0) {
     out.tokens = Math.floor(raw.tokens);
   }
+  if (typeof raw.preTokens === "number" && Number.isFinite(raw.preTokens) && raw.preTokens >= 0) {
+    out.preTokens = Math.floor(raw.preTokens);
+  }
+  if (typeof raw.postTokens === "number" && Number.isFinite(raw.postTokens) && raw.postTokens >= 0) {
+    out.postTokens = Math.floor(raw.postTokens);
+  }
+  if (typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs) && raw.durationMs >= 0) {
+    out.durationMs = Math.floor(raw.durationMs);
+  }
   if (typeof raw.summary === "string" && raw.summary.trim()) {
     out.summary = truncateHostText(raw.summary, HOST_COMPACTION_SUMMARY_LIMIT);
   }

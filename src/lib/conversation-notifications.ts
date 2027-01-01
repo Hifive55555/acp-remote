@@ -35,6 +35,8 @@ export type TrackableConversation = Pick<Conversation, "id" | "title" | "status"
 type TrackedConversationState = {
   status: ConversationStatus;
   active: boolean;
+  /** True only while an actual prompt turn is running. */
+  running: boolean;
   cancelling: boolean;
   error: string | null;
   permissionRequestId: string | null;
@@ -105,6 +107,7 @@ export function diffConversationNotifications(
     const next: TrackedConversationState = {
       status: conversation.status,
       active: isConversationActive(conversation),
+      running: conversation.status === "running" || Boolean(conversation.running),
       cancelling: Boolean(conversation.cancelling),
       error,
       permissionRequestId: requestId,
@@ -162,7 +165,11 @@ export function diffConversationNotifications(
           interrupted: true,
         });
       } else if (
-        before.active &&
+        // A reconnect or option refresh can briefly pass through "starting"
+        // before returning to idle without running a turn. Only notify when
+        // an actual running turn has ended.
+        before.running &&
+        !next.running &&
         !next.active &&
         next.status === "idle" &&
         !error &&

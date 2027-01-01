@@ -7,6 +7,7 @@
 > 另见主题插件 `official.theme-smartrouter`：它参考 SmartRouter 客户端的暖色、低对比配色（浅色 `#faf9f5` / `#c96442`，深色 `#262624` / `#d97757`），在 ACP Remote「设置 → 外观 → 配色主题」中选择，并按浅色/深色模式自动切换。
 
 > 0.10.5 起，Windows 和 macOS 也显示 SmartRouter 的本机工作区入口。默认使用仅限项目目录的本机文件通道，支持列出、读取和写入文件，不执行本机命令。需要运行本机命令时，在「项目」设置页单独阅读风险说明并确认「完全本机权限」。Claude、Codex 和 Antigravity 都使用同一套会话级工作区入口。工具审批仍是独立选项，Claude 的审批设置不会替代本机工作区连接。
+> 0.10.6（配合 ACP Remote Beta13）起，`/compact` 与自动压缩帧会带 `_meta["acp-remote.compaction"]`（状态、触发方式、`preTokens`/`postTokens`/`durationMs`），客户端显示为结构化压缩卡片；压缩完成后的 `postTokens` 会作为 `usage_update` 的已用量上报（保留网关的上下文窗口大小），历史导入也生成同样的压缩块，用户发送的 `/compact` 等斜杠命令显示为命令行。
 
 ## 它解决什么问题
 
@@ -14,7 +15,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 
 1. **只配置 SmartRouter Key**：在「设置 → 插件 → SmartRouter → 设置」中添加 `cf2.` Key（侧栏卡片标题栏的齿轮会直接打开这里）；页面里只有 `cf2.` Key 一个输入框，项目、会话、可用对话类型和额度都自动拉取。
 2. **多服务器连接栏**：SmartRouter 允许保存多把 Key，但同一时间只连接一把（与 SmartRouter 桌面客户端一致）。插件在左侧服务器连接栏显示每个 SmartRouter 服务器图标，点击哪个就切换到哪个连接；下方工作区只显示该服务器的会话。侧栏卡片额度、额度面板与「项目」设置页会跟随**当前选中会话所属的 SmartRouter 连接**（即 `selectedHarness`），没有选中 SmartRouter 会话时跟随连接栏当前连接。
-3. **自动同步会话**：插件把每个连接的 SmartRouter 会话镜像为 ACP Remote 关联会话，工作区使用该会话所属 SmartRouter 项目绑定的本机文件夹；没有可用绑定时才回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器名>/<项目名>/`。导入历史并同步标题、模型列表等；历史中的任务计划（`TodoWrite`）、上下文压缩提示/摘要与用户附件名也会一并转换。会话绑定的 Harness 也按连接区分，切换当前连接不会改变已有会话使用的网关。旧版本从「新对话」直接创建的 SmartRouter 会话仍可按原生会话 ID 收编并保留原工作区/标题。
+3. **自动同步会话**：插件把每个连接的 SmartRouter 会话镜像为 ACP Remote 关联会话，工作区使用该会话所属 SmartRouter 项目绑定的本机文件夹；没有可用绑定时才回退到 `~/.acp-remote/workspaces/SmartRouter/<服务器名>/<项目名>/`。导入历史并同步标题、模型列表等；历史中的任务计划（`TodoWrite`）、上下文压缩卡片/摘要与用户附件名也会一并转换。会话绑定的 Harness 也按连接区分，切换当前连接不会改变已有会话使用的网关。旧版本从「新对话」直接创建的 SmartRouter 会话仍可按原生会话 ID 收编并保留原工作区/标题。
 4. **删除会同步归档**：在 ACP Remote 删除关联会话会归档对应的 SmartRouter 会话，并保留本地删除标记；刷新侧栏或下次同步不会重新导入。
 5. **会话选项与输入**：会话输入框上方可选择 SmartRouter 的模型、思考强度、权限模式和「隔离运行」选项；模型/思考强度/权限模式会随 `chat.send` 发送。Claude / Antigravity 会话提供 `/compact` 命令；图片、音频、PDF/文本附件经网关 `POST /v1/assets` 上传后随消息发送。
 6. **提问、计划审批与任务计划**：SmartRouter 的 `AskUserQuestion` 转成 ACP 提问卡片（`QuestionCard`，单选/多选，选择结果写回 `chat.permission-response` 的 `updatedInput.answers`）；`ExitPlanMode` 显示为「计划，等你确认」审批卡片（批准并执行 / 继续修改计划）；`TodoWrite` 实时和历史都转成 ACP 任务计划（`plan`）；每轮结束前上报上下文用量（`usage_update`）。
@@ -59,7 +60,8 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | `session/prompt` 附件 | 图片/音频/PDF/文本资源块先 `POST /v1/assets?name=&type=` 上传（原始字节），成功后图片记入 `options.images`，音频与 PDF/文本等资源记入 `options.files`，条目为 `{ path, name, size, mimeType }`；只有附件、没有正文时正文用「请查看附件。」；上传失败则本次发送报错 |
 | `session/update` 流式文本 / 思考 / 工具 | WS 的 `stream_delta`、`text`、`thinking`、`tool_use`、`tool_result` 转成 ACP 更新 |
 | `session/update` 任务计划 | WS `tool_use` / `tool_result` 中的 `TodoWrite` 转成 ACP `plan`（条目含 `content`/`priority`/`status`），不再显示普通工具卡；历史导入同样转换并抑制同 `toolId` 的 `tool_result` 工具卡 |
-| `session/update` 用量 | 每轮结束（`complete` 或取消）前读取最新 `messages` 页的 `tokenUsage`，在结束回合前发出 `usage_update { used, size }`；读取失败或超过约 3 秒超时不会阻塞回合结束，也不会在 `session/resume` 时产生额外通知 |
+| `session/update` 用量 | 每轮结束（`complete` 或取消）前读取最新 `messages` 页的 `tokenUsage`，在结束回合前发出 `usage_update { used, size }`；若本回合完成了压缩并拿到 `postTokens`，用它作为 `used` 并保留已知上下文窗口大小，避免网关旧计数覆盖压缩后占用；读取失败或超过约 3 秒超时不会阻塞回合结束，也不会在 `session/resume` 时产生额外通知 |
+| `session/update` 上下文压缩 | `text.compact` 帧转成带 `_meta["acp-remote.compaction"]` 的更新（`running`/`done`/`failed`、`trigger`、`preTokens`、`postTokens`、`durationMs`、`error`，同一轮压缩共享块 id 以便原地合并），同时保留可读文本供旧客户端显示；客户端显示为压缩卡片 |
 | `session/cancel` | WS `chat.abort`，30 秒未收到 `complete` 则按 `cancelled` 结束 |
 | `session/request_permission`（普通工具） | WS `permission_request` 转成 ACP 审批卡片（允许/拒绝）；允许时回复 `chat.permission-response { requestId, allow: true, updatedInput: 原始 input }`，拒绝或取消时带 `message` |
 | 提问（`AskUserQuestion`） | WS `permission_request` 中的 `AskUserQuestion`：客户端声明 `elicitation.form` 时转成 ACP `elicitation/create` 表单（`QuestionCard`；单选用 `oneOf`，多选用 `array` + `items.anyOf`），`accept` 把答案写入 `updatedInput.answers` 随 `chat.permission-response` 回传；跳过对应 `decline`（回传「用户跳过了这个问题」），取消/错误对应 `cancel`（`allow: false`）；客户端无表单能力时降级为普通审批卡片；`pending`/`resolved`/`cancelled` 与回合结束时都会清理待处理请求 |
@@ -68,7 +70,7 @@ SmartRouter 是另一套远程 AI 工作软件：网关保存在 VPS 上，客�
 | `conversation.renamed` | 事件只带 `conversationId`/`title`/`titleSource`；插件用 `ctx.conversations.list()` 查到会话属于本插件且有原生会话 ID / 连接 ID 时，调用 `PUT /v1/sessions/:id { summary }` 回写标题；失败只记日志 |
 | 回合事件回写 | 订阅 `turn.completed`/`turn.failed`/`turn.cancelled`/`message.completed`：对属于本插件的会话按连接防抖（约 200–300 ms）后强制同步该会话历史，使外部产生的消息与额度更新反映到侧栏；定时器由 `ctx.effect` 清理 |
 | 额度查询 | 面板/侧栏使用 `GET /v1/quota`；「刷新额度」调用 `POST /v1/quota/refresh` |
-| 会话历史 | `GET /v1/sessions/:id/messages` 分页导入：`text`/`thinking`/`tool_use`/`tool_result`/`error`；`TodoWrite` → `plan`；`text.compact` → 上下文压缩提示、`isCompactSummary` → 摘要正文；用户消息里的图片/文件在文本末尾追加「📎 名称」 |
+| 会话历史 | `GET /v1/sessions/:id/messages` 分页导入：`text`/`thinking`/`tool_use`/`tool_result`/`error`；`TodoWrite` → `plan`；`text.compact` → 结构化压缩块（含前后 token 与耗时）、`isCompactSummary` → 摘要正文；以 `/` 开头的用户命令标记为 `slashCommand`；用户消息里的图片/文件在文本末尾追加「📎 名称」 |
 | 项目与文件夹 | SmartRouter 来源/项目设置页使用 `GET /v1/projects`、`POST /v1/projects { name, folder? }`；Windows/UNC 绝对路径通过 `PUT /v1/projects/:id/folder { folder }` 保存到网关；本机 POSIX 绝对目录校验存在且为目录后写入 SmartRouter Client 的 `linux-folders.json`（不经过网关） |
 
 连接 WebSocket 时固定使用 `?client=mobile` 与 `smartrouter` + `key.<秘密>` 子协议：不会把用户的 SmartRouter 桌面客户端挤下线，也不要求项目先绑定本机文件夹。
@@ -179,7 +181,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **提问表单（`AskUserQuestion`）**：适配器把 `AskUserQuestion` 权限/提问转成 ACP `elicitation/create` 表单（`QuestionCard`，单选 `oneOf`、多选 `array` + `items.anyOf`），回答写回 `chat.permission-response` 的 `updatedInput.answers`；跳过对应 `decline`，取消对应 `cancel`；客户端没有 `elicitation.form` 能力时降级为普通审批卡片。
 - **计划审批（`ExitPlanMode`）**：显示为「计划，等你确认」审批卡片，选项为「批准并执行」/「继续修改计划」；拒绝时带修改意见提示（「用户没有批准这个计划，请继续规划」）。普通 permission 允许时也带 `updatedInput`。
 - **任务计划（`TodoWrite`）**：实时 `tool_use` 与历史导入都转成 ACP `plan`（`content`/`priority`/`status`），不再显示普通工具卡，也不重复显示对应的 `tool_result` 工具卡。
-- **上下文用量（`usage_update`）**：每轮结束前从最新 `messages` 页的 `tokenUsage` 读取用量并发送 `usage_update { used, size }`；读取失败或超时（约 3 秒）不影响回合结束，`session/resume` 不产生额外用量通知。
+- **上下文用量（`usage_update`）**：每轮结束前从最新 `messages` 页的 `tokenUsage` 读取用量并发送 `usage_update { used, size }`；压缩完成且有 `postTokens` 时优先使用压缩后用量，读取失败或超时（约 3 秒）不影响回合结束，`session/resume` 不产生额外用量通知。压缩卡片显示压缩前后 token 与耗时。
 - **命令（`availableCommands`）**：`session/new`、`session/resume`、`session/load` 的返回结果带 `availableCommands`；Claude 与 Antigravity 提供 `/compact`，Codex 为空；没有用 `session/update` 通知，避免破坏 resume 行为。
 - **附件上传**：`promptCapabilities` 的 `image`/`audio`/`embeddedContext` 均为 `true`；`session/prompt` 中的图片/音频/PDF/文本资源经 `POST /v1/assets` 上传后分别进入 `options.images` / `options.files`（`{ path, name, size, mimeType }`），无正文时用「请查看附件。」。
 - **历史转换增强**：`text.compact` 转成压缩提示、`isCompactSummary` 当作摘要正文、用户消息里的图片/文件在文本末尾追加「📎 名称」；`TodoWrite` 历史转 `plan`；原有 `text`/`thinking`/`tool_use`/`tool_result`/`error` 行为保留。

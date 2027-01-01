@@ -20,6 +20,7 @@ export function formatConversationMetrics(
   activity: ReturnType<typeof countTranscriptActivity>,
   usage: Usage | null | undefined,
   partial: boolean,
+  contextUnknown = false,
 ) {
   const locale = intlLocaleFor();
   const integer = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
@@ -31,6 +32,17 @@ export function formatConversationMetrics(
     count: labelCount(activity.toolCalls),
   });
 
+  if (contextUnknown) {
+    return {
+      turns,
+      toolCalls,
+      context: {
+        summary: t("Context usage unknown"),
+        share: null,
+        detail: t("No post-compaction context usage was reported; it will update when the Harness reports it."),
+      },
+    };
+  }
   const used = usage?.contextUsed;
   if (typeof used !== "number" || !Number.isFinite(used) || used < 0) {
     return { turns, toolCalls, context: null };

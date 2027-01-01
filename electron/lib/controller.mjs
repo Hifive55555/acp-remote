@@ -435,6 +435,9 @@ export function normalizeCompactionData(raw) {
     trigger,
     items: numeric(raw.items),
     tokens: numeric(raw.tokens),
+    preTokens: numeric(raw.preTokens),
+    postTokens: numeric(raw.postTokens),
+    durationMs: numeric(raw.durationMs),
     summary,
     error,
     id,
@@ -453,6 +456,9 @@ function sanitizeCompactionMetaForUpdate(raw) {
   if (normalized.trigger !== null) out.trigger = normalized.trigger;
   if (normalized.items !== null) out.items = normalized.items;
   if (normalized.tokens !== null) out.tokens = normalized.tokens;
+  if (normalized.preTokens !== null) out.preTokens = normalized.preTokens;
+  if (normalized.postTokens !== null) out.postTokens = normalized.postTokens;
+  if (normalized.durationMs !== null) out.durationMs = normalized.durationMs;
   if (normalized.summary !== null) out.summary = normalized.summary;
   if (normalized.error !== null) out.error = normalized.error;
   if (normalized.id !== null) out.id = normalized.id;
@@ -531,6 +537,9 @@ function ensureCompactionBlock(blocks, id) {
       trigger: null,
       items: null,
       tokens: null,
+      preTokens: null,
+      postTokens: null,
+      durationMs: null,
       summary: null,
       error: null,
       id: id ?? null,
@@ -540,7 +549,7 @@ function ensureCompactionBlock(blocks, id) {
   return block;
 }
 
-export function applyCompactionUpdate(blocks, update) {
+export function applyCompactionUpdate(blocks, update, events = null) {
   const custom = update?._meta?.[COMPACTION_META_KEY];
   if (custom) {
     const compaction = normalizeCompactionData(custom);
@@ -551,11 +560,25 @@ export function applyCompactionUpdate(blocks, update) {
     if (existing) {
       // Fields omitted from a follow-up update keep their previous values so
       // an id-addressed status/error patch does not erase the summary.
-      for (const key of ["status", "trigger", "items", "tokens", "summary", "error", "id"]) {
+      const wasDone = existing.status === "done";
+      for (const key of [
+        "status",
+        "trigger",
+        "items",
+        "tokens",
+        "preTokens",
+        "postTokens",
+        "durationMs",
+        "summary",
+        "error",
+        "id",
+      ]) {
         if (Object.prototype.hasOwnProperty.call(custom, key)) existing[key] = compaction[key];
       }
+      if (!wasDone && existing.status === "done" && events) events.compactionDone = true;
     } else {
       blocks.push({ type: "compaction", ...compaction });
+      if (compaction.status === "done" && events) events.compactionDone = true;
     }
     return true;
   }
@@ -577,7 +600,9 @@ export function applyCompactionUpdate(blocks, update) {
     const block = ensureCompactionBlock(blocks, id);
     if (Object.prototype.hasOwnProperty.call(update, "status")) {
       if (typeof update.status === "string") {
+        const wasDone = block.status === "done";
         block.status = normalizeCompactionData({ status: update.status }).status;
+        if (!wasDone && block.status === "done" && events) events.compactionDone = true;
       }
     }
     if (Object.prototype.hasOwnProperty.call(update, "summary")) {
@@ -1049,7 +1074,13 @@ function normalizeImportedMessages(input) {
     if (role === "user" || role === "system") {
       const text = typeof raw.text === "string" ? raw.text : "";
       if (!text.trim()) continue;
-      out.push({ id, role, text, at });
+      out.push({
+        id,
+        role,
+        text,
+        at,
+        ...(role === "user" && raw.slashCommand === true ? { slashCommand: true } : {}),
+      });
       continue;
     }
     const blocks = [];
@@ -4772,6 +4803,7 @@ export class Controller extends EventEmitter {
       const storedAttachments = attachments.length
         ? saveMessageAttachments(this.attachmentsDir, conv.id, attachments)
         : [];
+      const firstUserTurn = !conv.messages.some((message) => message?.role === "user");
       const userMessage = {
         id: randomUUID(),
         role: "user",
@@ -4831,6 +4863,7 @@ export class Controller extends EventEmitter {
       this.emitPluginEvent("message.completed", {
         conversationId: conv.id,
         turnId,
+        firstUserTurn,
         conversation: this.pluginConversationSnapshot(conv),
         message: {
           id: userMessage.id,
@@ -5009,6 +5042,13 @@ export class Controller extends EventEmitter {
       });
     }
     if (continuation && !promptError && !cancelled) conv.continuationInstructionSent = false;
+    if (entry?.pendingCompactionUsage) {
+      // A compaction finished but the Harness never reported the new context
+      // usage during this turn. Keep the old counters in storage, but stop
+      // showing them as current until a later usage_update arrives.
+      conv.contextUsageUnknown = true;
+      delete entry.pendingCompactionUsage;
+    }
     conv.status = promptError ? "error" : "idle";
     conv.interrupted = Boolean(promptError);
     if (!promptError && !cancelled) conv.unread = true;
@@ -5128,7 +5168,9 @@ export class Controller extends EventEmitter {
     if (!assistant) return;
     if (!Array.isArray(assistant.blocks)) assistant.blocks = [];
     const blocks = assistant.blocks;
-    if (applyCompactionUpdate(blocks, update)) {
+    const compactionEvents = {};
+    if (applyCompactionUpdate(blocks, update, compactionEvents)) {
+      if (compactionEvents.compactionDone) entry.pendingCompactionUsage = true;
       conv.updatedAt = nowIso();
       this.emitConversationMessage(conv.id, assistant);
       return;
@@ -5220,11 +5262,16 @@ export class Controller extends EventEmitter {
         break;
       }
       case "usage_update": {
+        const used = update.used;
         conv.usage = {
-          contextUsed: update.used ?? null,
+          contextUsed: used ?? null,
           contextSize: update.size ?? null,
           cost: update.cost ?? null,
         };
+        if (typeof used === "number" && Number.isFinite(used) && used >= 0) {
+          delete entry.pendingCompactionUsage;
+          delete conv.contextUsageUnknown;
+        }
         break;
       }
       default:

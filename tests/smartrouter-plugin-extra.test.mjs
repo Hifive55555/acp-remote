@@ -1053,6 +1053,7 @@ test("SmartRouter history import converts TodoWrite plans, compaction notices an
     },
     { id: "h8", kind: "text", role: "assistant", content: "", compact: { phase: "done", trigger: "auto" } },
     { id: "h9", kind: "text", role: "assistant", content: "自动压缩后的摘要" },
+    { id: "h10", kind: "text", role: "user", content: "/compact" },
   ]);
 
   const { controller } = await startController(t, home, "history");
@@ -1094,14 +1095,29 @@ test("SmartRouter history import converts TodoWrite plans, compaction notices an
   assert.equal(readTool.title, "Read");
   assert.equal(readTool.summary, "abc");
 
-  // Compaction frames become system notices; compact summaries stay assistant text.
+  // Compaction frames become structured blocks; compact summaries stay assistant text.
+  const compactionBlocks = conv.messages
+    .flatMap((message) => message.blocks || [])
+    .filter((block) => block.type === "compaction");
+  assert.equal(compactionBlocks.length, 2);
+  assert.equal(compactionBlocks[0].status, "done");
+  assert.equal(compactionBlocks[0].trigger, "manual");
+  assert.equal(compactionBlocks[0].preTokens, 1200);
+  assert.equal(compactionBlocks[0].postTokens, 200);
+  assert.equal(compactionBlocks[0].id, "h5");
+  assert.equal(compactionBlocks[1].status, "done");
+  assert.equal(compactionBlocks[1].trigger, "auto");
+  assert.equal(compactionBlocks[1].id, "h8");
   const systemTexts = conv.messages.filter((message) => message.role === "system").map((message) => message.text);
-  assert.deepEqual(systemTexts, ["上下文已压缩（手动 /compact）", "上下文已压缩（自动）"]);
+  assert.deepEqual(systemTexts, []);
   const assistantTexts = conv.messages
     .filter((message) => message.role === "assistant")
     .flatMap((message) => (message.blocks || []).filter((block) => block.type === "text").map((block) => block.text));
   assert.ok(assistantTexts.includes("压缩后的摘要内容"), "isCompactSummary stays normal assistant text");
   assert.ok(assistantTexts.includes("自动压缩后的摘要"));
+  const slashUser = conv.messages.findLast((message) => message.role === "user");
+  assert.equal(slashUser.text, "/compact");
+  assert.equal(slashUser.slashCommand, true, "a user slash command stays marked after history import");
 });
 
 test("SmartRouter writes renamed titles back and refreshes history after a turn", { timeout: 120000 }, async (t) => {

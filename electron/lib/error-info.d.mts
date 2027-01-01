@@ -33,6 +33,11 @@ export function isHarnessRuntimeError(
   input: string | { message?: string; error?: string; code?: string } | null | undefined,
 ): boolean;
 
+export function isModelUnsupportedError(
+  input: string | { message?: string; error?: string; code?: string } | null | undefined,
+  code?: string | null,
+): boolean;
+
 export function errorBrief(
   input: string | { message?: string; error?: string; code?: string } | null | undefined,
   code?: string | null,

@@ -163,6 +163,13 @@ test("normalizeCompactionData bounds fields and maps statuses", () => {
   assert.equal(normalized.trigger, "manual");
   assert.equal(normalized.items, 2);
   assert.equal(normalized.tokens, null);
+  assert.equal(normalized.preTokens, null);
+  assert.equal(normalized.postTokens, null);
+  assert.equal(normalized.durationMs, null);
+  const sized = normalizeCompactionData({ preTokens: 1200.9, postTokens: 280, durationMs: 950 });
+  assert.equal(sized.preTokens, 1200);
+  assert.equal(sized.postTokens, 280);
+  assert.equal(sized.durationMs, 950);
   assert.ok(normalized.summary.length <= 50000);
   assert.ok(normalized.error.length <= 4000);
   assert.equal(normalized.id.length, 200);
@@ -270,6 +277,24 @@ test("applyCompactionUpdate merges id-addressed custom notices and standard patc
     summary: [],
   });
   assert.equal(standard.summary, null);
+
+  const events = {};
+  assert.equal(
+    applyCompactionUpdate(blocks, {
+      sessionUpdate: "compaction_update",
+      compactionId: "std-2",
+      status: "completed",
+    }, events),
+    true,
+  );
+  assert.equal(events.compactionDone, true, "a freshly completed standard compaction reports the transition");
+  const repeated = {};
+  applyCompactionUpdate(blocks, {
+    sessionUpdate: "compaction_update",
+    compactionId: "std-2",
+    summary: [{ type: "text", text: "late summary" }],
+  }, repeated);
+  assert.equal(repeated.compactionDone, undefined, "a summary patch does not re-trigger the transition");
 });
 
 test("sanitizeDisplayUpdate keeps omitted custom compaction fields patchable", () => {
@@ -283,6 +308,9 @@ test("sanitizeDisplayUpdate keeps omitted custom compaction fields patchable", (
         trigger: "auto",
         items: 1,
         tokens: 10,
+        preTokens: 100,
+        postTokens: 25,
+        durationMs: 300,
         summary: "Kept",
       },
     },
@@ -295,13 +323,18 @@ test("sanitizeDisplayUpdate keeps omitted custom compaction fields patchable", (
     },
   });
   const blocks = [];
+  const events = {};
   assert.equal(applyCompactionUpdate(blocks, first), true);
-  assert.equal(applyCompactionUpdate(blocks, second), true);
+  assert.equal(applyCompactionUpdate(blocks, second, events), true);
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0].status, "done");
   assert.equal(blocks[0].summary, "Kept");
   assert.equal(blocks[0].trigger, "auto");
   assert.equal(blocks[0].items, 1);
   assert.equal(blocks[0].tokens, 10);
+  assert.equal(blocks[0].preTokens, 100);
+  assert.equal(blocks[0].postTokens, 25);
+  assert.equal(blocks[0].durationMs, 300);
+  assert.equal(events.compactionDone, true);
   assert.deepEqual(second._meta["acp-remote.compaction"], { status: "done", id: "c-2" });
 });

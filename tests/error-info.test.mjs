@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyError, errorBrief } from "../electron/lib/error-info.mjs";
+import {
+  classifyError,
+  errorBrief,
+  isModelUnsupportedError,
+} from "../electron/lib/error-info.mjs";
 
 const CONFIG_ERROR =
   "harness 进程已退出 (code=1, signal=null): Error: error loading config: " +
@@ -71,6 +75,32 @@ test("error-info: accepts Error-like objects and optional codes", () => {
   const info = classifyError({ message: "sshfs missing on server", code: "EMOUNT" });
   assert.equal(info.kind, "connection");
   assert.equal(info.code, "EMOUNT");
+});
+
+test("error-info: detects model-unsupported failures for automatic model-list refresh", () => {
+  for (const message of [
+    'The selected Harness does not support model "gpt-6"; using its default model',
+    "model not found",
+    "API error 400: model_not_found",
+    "invalid_model",
+    "Model is not supported by the gateway",
+    "unsupported model",
+    "Internal error (Harness internal error; a common cause is that the server gateway does not support the currently selected model. Switch models below the input box, or create a new conversation)",
+    "Internal error（Harness 内部错误；常见原因是当前所选模型不被服务端网关支持，可在输入框下方切换模型，或新建会话）",
+    "当前所选模型不被服务端网关支持",
+    "模型不存在",
+    "所选 Harness 不支持模型「deepseek-v9」",
+  ]) {
+    assert.equal(isModelUnsupportedError(message), true, message);
+  }
+  for (const message of [
+    "invalid api key",
+    "model call timed out",
+    "The selected Harness instance does not exist",
+    CONFIG_ERROR,
+  ]) {
+    assert.equal(isModelUnsupportedError(message), false, message);
+  }
 });
 
 test("error-info: errorBrief uses locale punctuation", () => {

@@ -21,7 +21,6 @@ import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { ShortcutsSettingsPage } from "./ShortcutsSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
-import { ConversationTagsSettings } from "./ConversationTagsSettings";
 import { startTutorial } from "../features/tutorial/store";
 import type { ConversationGroupMode } from "../lib/format";
 
@@ -65,6 +64,8 @@ export function AppSettingsModal({
   onSetHarnessMarker,
   conversationGroupMode,
   onSetConversationGroupMode,
+  showConversationTags,
+  onSetShowConversationTags,
   shortcutPlatform,
   shortcuts,
   onSetShortcut,
@@ -73,7 +74,6 @@ export function AppSettingsModal({
   snapshot,
   api,
   onConnectServer,
-  onToast,
   pluginId,
   onPluginIdChange,
   pluginUpdateCount,
@@ -95,6 +95,8 @@ export function AppSettingsModal({
   onSetHarnessMarker: (harnessMarker: HarnessMarkerStyle) => void;
   conversationGroupMode: ConversationGroupMode;
   onSetConversationGroupMode: (mode: ConversationGroupMode) => void;
+  showConversationTags: boolean;
+  onSetShowConversationTags: (show: boolean) => void;
   shortcutPlatform: string;
   shortcuts: ResolvedShortcuts;
   onSetShortcut: (actionId: string, binding: string | null) => void;
@@ -103,7 +105,6 @@ export function AppSettingsModal({
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
-  onToast: (text: string, error?: boolean) => void;
   pluginId: string | null;
   onPluginIdChange: (pluginId: string | null) => void;
   pluginUpdateCount: number;
@@ -268,14 +269,22 @@ export function AppSettingsModal({
                     ]}
                   />
                   <div className="field-hint">
-                    {t("This controls how conversations are grouped in the sidebar. Tags are also shown on each conversation row.")}
+                    {t("This controls how conversations are grouped in the sidebar.")}
                   </div>
                 </div>
-                <ConversationTagsSettings
-                  tags={snapshot.tags}
-                  api={api}
-                  onToast={onToast}
-                />
+                <div className="field">
+                  <label className="setting-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={showConversationTags}
+                      onChange={(event) => onSetShowConversationTags(event.target.checked)}
+                    />
+                    <span>{t("Show tags under conversation rows")}</span>
+                  </label>
+                  <div className="field-hint">
+                    {t("When enabled, tags appear below each conversation in the sidebar. Tag filtering and grouping still work when hidden.")}
+                  </div>
+                </div>
               </>
             ) : tab === "appearance" ? (
               <>
