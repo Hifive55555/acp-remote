@@ -204,9 +204,11 @@ test("turn picker: context menu covers attachments and selecting closes the pane
   assert.ok(userRowStart >= 0 && assistantRowStart > userRowStart);
   const userRow = conversationSource.slice(userRowStart, assistantRowStart);
   // The context menu is attached to the whole user row (including
-  // attachments / attachment-only messages), not just the text bubble.
-  assert.match(userRow, /onContextMenu=\{handleContextMenu\}/);
-  assert.equal((userRow.match(/onContextMenu=/g) || []).length, 1);
+  // attachments / attachment-only messages and slash-command rows), not just
+  // the text bubble; both user-row render paths share handleContextMenu.
+  assert.match(userRow, /className=\{`msg command/);
+  assert.match(userRow, /className=\{`msg user/);
+  assert.equal((userRow.match(/onContextMenu=\{handleContextMenu\}/g) || []).length, 2);
   assert.match(userRow, /querySelector<HTMLElement>\("\.msg-body"\)/);
   assert.match(userRow, /isTurnPickerLinkTarget\(event\.target\)/);
   assert.match(userRow, /className="bubble">/);
