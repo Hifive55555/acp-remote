@@ -172,6 +172,84 @@ export function validateWorkspaceReadPayload(payload) {
   };
 }
 
+const GIT_DIFF_SCOPES = new Set(["working", "staged", "untracked", "conflict", "commit"]);
+
+function validateGitHash(value, label) {
+  if (typeof value !== "string" || !/^[0-9a-fA-F]{7,64}$/.test(value)) {
+    throw new Error(t("Invalid argument: {label}", { label }));
+  }
+  return value.toLowerCase();
+}
+
+function validateGitDiffPath(value, label) {
+  const path = requireString(value, label, { maxLength: MAX_PATH });
+  if (
+    path.startsWith("/") ||
+    /^[A-Za-z]:/.test(path) ||
+    path.split("/").some((part) => part === "" || part === "." || part === "..")
+  ) {
+    throw new Error(t("Invalid argument: {label}", { label }));
+  }
+  return path;
+}
+
+function optionalGitLogInteger(value, label, fallback, min, max) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new Error(t("Invalid argument: {label}", { label }));
+  }
+  return value;
+}
+
+/** Payload for workspace:gitStatus (a conversation id). */
+export function validateWorkspaceGitPayload(payload) {
+  const source = requireObject(payload, t("workspace Git arguments"));
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+  };
+}
+
+/** Payload for workspace:gitLog (paging options). */
+export function validateWorkspaceGitLogPayload(payload) {
+  const source = requireObject(payload, t("workspace Git arguments"));
+  const conversationId = validateId(source.conversationId, t("conversation ID"));
+  const skip = optionalGitLogInteger(source.skip, t("Git log options"), 0, 0, 1_000_000);
+  const limit = optionalGitLogInteger(source.limit, t("Git log options"), 50, 1, 100);
+  return { conversationId, skip, limit };
+}
+
+/** Payload for workspace:gitShow (commit hash). */
+export function validateWorkspaceGitShowPayload(payload) {
+  const source = requireObject(payload, t("workspace Git arguments"));
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    hash: validateGitHash(source.hash, t("commit hash")),
+  };
+}
+
+/** Payload for workspace:gitDiff (scope, path and optional commit/old path). */
+export function validateWorkspaceGitDiffPayload(payload) {
+  const source = requireObject(payload, t("Git diff arguments"));
+  const conversationId = validateId(source.conversationId, t("conversation ID"));
+  if (typeof source.scope !== "string" || !GIT_DIFF_SCOPES.has(source.scope)) {
+    throw new Error(t("Invalid argument: {label}", { label: t("Git diff scope") }));
+  }
+  const path = validateGitDiffPath(source.path, t("file path"));
+  let oldPath;
+  if (source.oldPath !== undefined && source.oldPath !== null && source.oldPath !== "") {
+    oldPath = validateGitDiffPath(source.oldPath, t("old file path"));
+  }
+  const hash =
+    source.scope === "commit" ? validateGitHash(source.hash, t("commit hash")) : undefined;
+  return {
+    conversationId,
+    scope: source.scope,
+    path,
+    ...(oldPath ? { oldPath } : {}),
+    ...(hash ? { hash } : {}),
+  };
+}
+
 /** Payload for message attachment preview reads. */
 export function validateMessageAttachmentPayload(payload) {
   const source = requireObject(payload, t("message attachment arguments"));

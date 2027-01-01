@@ -68,6 +68,7 @@ export type HostInfo = {
     mount?: boolean;
     harnessInstall?: boolean;
     sessionContinue?: boolean;
+    workspaceGit?: boolean;
   } | null;
 };
 
@@ -1142,6 +1143,102 @@ export type WorkspaceListResult = ActionResult & {
 
 export type WorkspaceReadResult = ActionResult & {
   file?: WorkspaceFilePreview;
+};
+
+/** Read-only Git view data (Beta13 experiment). */
+export type GitRef = {
+  name: string;
+  type: "head" | "branch" | "tag" | "remote" | "other";
+  current?: boolean;
+};
+
+export type GitCommit = {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: { name: string; email: string };
+  date: string;
+  refs: GitRef[];
+  subject: string;
+  body: string;
+};
+
+export type GitChangedFile = {
+  path: string;
+  oldPath?: string;
+  status: string;
+  similarity?: number;
+};
+
+export type GitCommitDetail = GitCommit & {
+  files: GitChangedFile[];
+  fileCount: number;
+  filesTruncated: boolean;
+  patch: string;
+  patchTruncated: boolean;
+};
+
+export type GitChange = {
+  path: string;
+  oldPath?: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  untracked: boolean;
+  conflicted: boolean;
+};
+
+export type GitStatus = {
+  branch: string | null;
+  detached: boolean;
+  head: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+  shallow: boolean;
+  changes: GitChange[];
+};
+
+export type GitDiffScope = "working" | "staged" | "untracked" | "conflict" | "commit";
+
+export type GitDiffRequest = {
+  scope: GitDiffScope;
+  path: string;
+  oldPath?: string;
+  hash?: string;
+};
+
+export type GitDiff = {
+  scope: GitDiffScope;
+  path: string;
+  oldPath?: string;
+  hash?: string;
+  text: string;
+  truncated: boolean;
+  binary: boolean;
+};
+
+export type GitStatusResult = ActionResult & {
+  status?: GitStatus;
+};
+
+export type GitLogOptions = {
+  skip?: number;
+  limit?: number;
+};
+
+export type GitLogResult = ActionResult & {
+  commits?: GitCommit[];
+  hasMore?: boolean;
+  nextSkip?: number;
+};
+
+export type GitCommitResult = ActionResult & {
+  commit?: GitCommitDetail;
+};
+
+export type GitDiffResult = ActionResult & {
+  diff?: GitDiff;
 };
 
 export const EMPTY_CONNECTION: Connection = {

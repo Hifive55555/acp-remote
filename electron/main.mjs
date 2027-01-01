@@ -48,6 +48,10 @@ import {
   validateWorkspaceListPayload,
   validateDraftWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateWorkspaceGitPayload,
+  validateWorkspaceGitLogPayload,
+  validateWorkspaceGitShowPayload,
+  validateWorkspaceGitDiffPayload,
   validateMessageAttachmentPayload,
   validateDraftPayload,
   validateNetworkProxySettings,
@@ -362,6 +366,22 @@ function registerIpc() {
   handle("workspace:read", (payload) => {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);
     return controller.readWorkspaceFile(conversationId, path);
+  });
+  handle("workspace:gitStatus", (payload) => {
+    const { conversationId } = validateWorkspaceGitPayload(payload);
+    return controller.getWorkspaceGitStatus(conversationId);
+  });
+  handle("workspace:gitLog", (payload) => {
+    const { conversationId, skip, limit } = validateWorkspaceGitLogPayload(payload);
+    return controller.getWorkspaceGitLog(conversationId, { skip, limit });
+  });
+  handle("workspace:gitShow", (payload) => {
+    const { conversationId, hash } = validateWorkspaceGitShowPayload(payload);
+    return controller.getWorkspaceGitCommit(conversationId, hash);
+  });
+  handle("workspace:gitDiff", (payload) => {
+    const { conversationId, ...request } = validateWorkspaceGitDiffPayload(payload);
+    return controller.getWorkspaceGitDiff(conversationId, request);
   });
   handle("workspace:reveal", async (payload) => {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);

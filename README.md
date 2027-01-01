@@ -32,7 +32,7 @@
 
 ## 继续了解
 
-- [会话与文件预览](docs/sessions.md) · [附近电脑协同](docs/peer-collaboration.md) · [SmartRouter](docs/smartrouter.md)
+- [会话与文件预览](docs/sessions.md) · [Git 图（Beta13 实验）](docs/git-graph.md) · [附近电脑协同](docs/peer-collaboration.md) · [SmartRouter](docs/smartrouter.md)
 - [从源码运行与开发](AGENT/README.md) · [贡献指南](CONTRIBUTING.md) · [CLA](CLA.md)
 
 ## 许可证

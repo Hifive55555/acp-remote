@@ -4,9 +4,12 @@ import {
   Copy,
   File,
   FileCode2,
+  FileDiff,
   FileText,
   Folder,
   FolderOpen,
+  GitBranch,
+  GitCommitHorizontal,
   Image as ImageIcon,
   Info,
   PanelRightClose,
@@ -28,6 +31,11 @@ import { createPortal } from "react-dom";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type {
   Conversation,
+  GitCommit,
+  GitCommitDetail,
+  GitDiff,
+  GitDiffRequest,
+  GitStatus,
   MessageAttachment,
   SharedConversation,
   WorkspaceEntry,
@@ -47,8 +55,10 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { ImagePreview } from "./ImagePreview";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
-import { t } from "../lib/i18n";
+import { intlLocaleFor, t, useLocale } from "../lib/i18n";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { formatGitDateTime, gitDiffScopeLabel } from "../lib/git";
+import { GitCommitView, GitDiffView, GitOverview } from "./GitPanel";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -60,6 +70,12 @@ const TREE_MARGIN = 16;
 const TREE_WIDTH_STORAGE_KEY = "acp-remote-preview-tree-width";
 const CodePreview = lazy(() => import("./CodePreview").then((module) => ({ default: module.CodePreview })));
 const PdfPreview = lazy(() => import("./PdfPreview").then((module) => ({ default: module.PdfPreview })));
+const GIT_OVERVIEW_KEY = "git:overview";
+const GIT_PAGE_SIZE = 50;
+
+type GitTabTarget =
+  | { kind: "commit"; hash: string }
+  | { kind: "diff"; request: GitDiffRequest };
 
 type PreviewTab = {
   /** Stable identity: `file:<path>` for workspace files, `attachment:<id>` for message attachments. */
@@ -68,8 +84,12 @@ type PreviewTab = {
   path?: string;
   /** Attachment metadata for tabs opened from sent messages. */
   attachment?: MessageAttachment;
+  /** Git commit or diff tabs (Beta13 experiment). */
+  git?: GitTabTarget;
   loading: boolean;
   file?: WorkspaceFilePreview;
+  commit?: GitCommitDetail;
+  diff?: GitDiff;
   error?: string | null;
   markdownMode: "preview" | "source";
 };
@@ -78,6 +98,23 @@ type NavigatorMode = "push" | "overlay" | "fill";
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function previewTabName(tab: PreviewTab): string {
+  if (tab.git?.kind === "commit") return tab.commit?.shortHash || tab.git.hash.slice(0, 7);
+  if (tab.git?.kind === "diff") return fileNameOf(tab.git.request.path);
+  return tab.file?.name || tab.attachment?.name || fileNameOf(tab.path || "");
+}
+
+function previewTabTitle(tab: PreviewTab): string {
+  if (tab.git?.kind === "commit") return tab.commit?.subject || tab.git.hash;
+  if (tab.git?.kind === "diff") {
+    const { request } = tab.git;
+    return `${gitDiffScopeLabel(request.scope)} · ${request.path}${
+      request.hash ? ` · ${request.hash.slice(0, 7)}` : ""
+    }`;
+  }
+  return tab.path || tab.attachment?.name || tab.key;
 }
 
 function readStoredWidth(key: string, fallback: number): number {
@@ -226,6 +263,7 @@ export function PreviewSidebar({
   onOpenAttachmentRequestHandled?: () => void;
   onToast?: (text: string, error?: boolean) => void;
 }) {
+  const localeTag = intlLocaleFor(useLocale());
   const shared = "shared" in conversation ? conversation.shared : null;
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
   const workspaceSource = shared
@@ -251,9 +289,20 @@ export function PreviewSidebar({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [gitStatusError, setGitStatusError] = useState<string | null>(null);
+  const [gitStatusLoading, setGitStatusLoading] = useState(false);
+  const [gitCommits, setGitCommits] = useState<GitCommit[]>([]);
+  const [gitHasMore, setGitHasMore] = useState(false);
+  const [gitLogError, setGitLogError] = useState<string | null>(null);
+  const [gitLogLoading, setGitLogLoading] = useState(false);
+  const [gitLogLoadingMore, setGitLogLoadingMore] = useState(false);
+  const [gitLoaded, setGitLoaded] = useState(false);
 
   const treeGeneration = useRef(0);
   const fileGeneration = useRef(0);
+  const gitGeneration = useRef(0);
+  const gitCommitsRef = useRef<GitCommit[]>([]);
   const fileRequests = useRef<Record<string, number>>({});
   const tabsRef = useRef<PreviewTab[]>([]);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -359,6 +408,79 @@ export function PreviewSidebar({
     [api, conversation.id],
   );
 
+  const refreshGit = useCallback(async () => {
+    const generation = ++gitGeneration.current;
+    setGitStatusLoading(true);
+    setGitLogLoading(true);
+    setGitLogLoadingMore(false);
+    setGitStatusError(null);
+    setGitLogError(null);
+    try {
+      const [statusResult, logResult] = await Promise.all([
+        api.getWorkspaceGitStatus(conversation.id),
+        api.getWorkspaceGitLog(conversation.id, { skip: 0, limit: GIT_PAGE_SIZE }),
+      ]);
+      if (generation !== gitGeneration.current) return;
+      if (statusResult.ok && statusResult.status) {
+        setGitStatus(statusResult.status);
+        setGitStatusError(null);
+      } else {
+        setGitStatusError(statusResult.error || t("Failed to load Git repository"));
+      }
+      if (logResult.ok) {
+        const commits = logResult.commits ?? [];
+        gitCommitsRef.current = commits;
+        setGitCommits(commits);
+        setGitHasMore(Boolean(logResult.hasMore));
+        setGitLogError(null);
+      } else {
+        setGitLogError(logResult.error || t("Failed to load Git history"));
+      }
+    } catch (error) {
+      if (generation !== gitGeneration.current) return;
+      const message = errorText(error) || t("Failed to load Git repository");
+      setGitStatusError(message);
+      setGitLogError(message);
+    } finally {
+      if (generation === gitGeneration.current) {
+        setGitStatusLoading(false);
+        setGitLogLoading(false);
+        setGitLoaded(true);
+      }
+    }
+  }, [api, conversation.id]);
+
+  const loadMoreGit = useCallback(async () => {
+    if (gitLogLoadingMore) return;
+    const generation = gitGeneration.current;
+    const skip = gitCommitsRef.current.length;
+    setGitLogLoadingMore(true);
+    setGitLogError(null);
+    try {
+      const result = await api.getWorkspaceGitLog(conversation.id, {
+        skip,
+        limit: GIT_PAGE_SIZE,
+      });
+      if (generation !== gitGeneration.current) return;
+      if (!result.ok) {
+        setGitLogError(result.error || t("Failed to load Git history"));
+        return;
+      }
+      const seen = new Set(gitCommitsRef.current.map((commit) => commit.hash));
+      const appended = (result.commits ?? []).filter((commit) => !seen.has(commit.hash));
+      const merged = [...gitCommitsRef.current, ...appended];
+      gitCommitsRef.current = merged;
+      setGitCommits(merged);
+      setGitHasMore(Boolean(result.hasMore));
+    } catch (error) {
+      if (generation === gitGeneration.current) {
+        setGitLogError(errorText(error) || t("Failed to load Git history"));
+      }
+    } finally {
+      setGitLogLoadingMore(false);
+    }
+  }, [api, conversation.id, gitLogLoadingMore]);
+
   useEffect(() => {
     setDirs({});
     setExpanded(new Set());
@@ -369,14 +491,32 @@ export function PreviewSidebar({
     setActiveKey(null);
     setCopied(false);
     setTabMenu(null);
+    setGitStatus(null);
+    setGitStatusError(null);
+    setGitStatusLoading(false);
+    setGitCommits([]);
+    setGitHasMore(false);
+    setGitLogError(null);
+    setGitLogLoading(false);
+    setGitLogLoadingMore(false);
+    setGitLoaded(false);
+    gitCommitsRef.current = [];
     fileRequests.current = {};
     fileGeneration.current += 1;
+    gitGeneration.current += 1;
     void reloadTree([""]);
     return () => {
       treeGeneration.current += 1;
       fileGeneration.current += 1;
+      gitGeneration.current += 1;
     };
   }, [conversation.id, reloadTree, setTabsSynced]);
+
+  useEffect(() => {
+    if (activeKey === GIT_OVERVIEW_KEY && !gitLoaded && !gitStatusLoading) {
+      void refreshGit();
+    }
+  }, [activeKey, gitLoaded, gitStatusLoading, refreshGit]);
 
   const loadTabFile = useCallback(
     async (key: string) => {
@@ -391,28 +531,52 @@ export function PreviewSidebar({
         ),
       );
       try {
-        const result = tab.attachment
-          ? await api.readMessageAttachment(conversation.id, tab.attachment.id)
-          : await api.readWorkspaceFile(conversation.id, tab.path ?? "");
+        let file: WorkspaceFilePreview | undefined;
+        let commit: GitCommitDetail | undefined;
+        let diff: GitDiff | undefined;
+        let failure: string | null = null;
+        if (tab.git?.kind === "commit") {
+          const result = await api.getWorkspaceGitCommit(conversation.id, tab.git.hash);
+          if (result.ok && result.commit) commit = result.commit;
+          else failure = result.error || t("Failed to read commit");
+        } else if (tab.git?.kind === "diff") {
+          const result = await api.getWorkspaceGitDiff(conversation.id, tab.git.request);
+          if (result.ok && result.diff) diff = result.diff;
+          else failure = result.error || t("Failed to read diff");
+        } else {
+          const result = tab.attachment
+            ? await api.readMessageAttachment(conversation.id, tab.attachment.id)
+            : await api.readWorkspaceFile(conversation.id, tab.path ?? "");
+          if (result.ok && result.file) file = result.file;
+          else failure = result.error || t("Failed to read file");
+        }
         if (generation !== fileGeneration.current) return;
         if (fileRequests.current[key] !== requestId) return;
         setTabsSynced((previous) =>
           previous.map((tab) => {
             if (tab.key !== key) return tab;
-            if (result.ok && result.file) {
-              return { ...tab, loading: false, file: result.file, error: null };
+            if (!failure) {
+              return { ...tab, loading: false, file, commit, diff, error: null };
             }
             return {
               ...tab,
               loading: false,
               file: undefined,
-              error: result.error || t("Failed to read file"),
+              commit: undefined,
+              diff: undefined,
+              error: failure,
             };
           }),
         );
       } catch (error) {
         if (generation !== fileGeneration.current) return;
         if (fileRequests.current[key] !== requestId) return;
+        const fallbackError =
+          tab.git?.kind === "commit"
+            ? t("Failed to read commit")
+            : tab.git?.kind === "diff"
+              ? t("Failed to read diff")
+              : t("Failed to read file");
         setTabsSynced((previous) =>
           previous.map((tab) =>
             tab.key === key
@@ -420,7 +584,9 @@ export function PreviewSidebar({
                   ...tab,
                   loading: false,
                   file: undefined,
-                  error: errorText(error) || t("Failed to read file"),
+                  commit: undefined,
+                  diff: undefined,
+                  error: errorText(error) || fallbackError,
                 }
               : tab,
           ),
@@ -456,6 +622,58 @@ export function PreviewSidebar({
         setTabsSynced((previous) => [
           ...previous,
           { key, attachment, loading: true, error: null, markdownMode: "preview" },
+        ]);
+      }
+      setActiveKey(key);
+      setCopied(false);
+      if (!existing) void loadTabFile(key);
+    },
+    [loadTabFile, setTabsSynced],
+  );
+
+  const selectGitOverview = useCallback(() => {
+    if (navigatorMode === "fill") setTreeOpen(false);
+    setActiveKey(GIT_OVERVIEW_KEY);
+    setCopied(false);
+  }, [navigatorMode]);
+
+  const openGitCommit = useCallback(
+    (hash: string) => {
+      const key = `git-commit:${hash}`;
+      const existing = tabsRef.current.some((tab) => tab.key === key);
+      if (!existing) {
+        setTabsSynced((previous) => [
+          ...previous,
+          {
+            key,
+            git: { kind: "commit", hash },
+            loading: true,
+            error: null,
+            markdownMode: "preview",
+          },
+        ]);
+      }
+      setActiveKey(key);
+      setCopied(false);
+      if (!existing) void loadTabFile(key);
+    },
+    [loadTabFile, setTabsSynced],
+  );
+
+  const openGitDiff = useCallback(
+    (request: GitDiffRequest) => {
+      const key = `git-diff:${request.scope}:${request.hash || ""}:${request.oldPath || ""}:${request.path}`;
+      const existing = tabsRef.current.some((tab) => tab.key === key);
+      if (!existing) {
+        setTabsSynced((previous) => [
+          ...previous,
+          {
+            key,
+            git: { kind: "diff", request: { ...request } },
+            loading: true,
+            error: null,
+            markdownMode: "preview",
+          },
         ]);
       }
       setActiveKey(key);
@@ -596,6 +814,7 @@ export function PreviewSidebar({
     setLoadingDirs({});
     void reloadTree(["", ...Array.from(expanded)]);
     for (const tab of tabsRef.current) void loadTabFile(tab.key);
+    if (gitLoaded || activeKey === GIT_OVERVIEW_KEY) void refreshGit();
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -673,6 +892,15 @@ export function PreviewSidebar({
   const activeTab = activeKey
     ? tabs.find((tab) => tab.key === activeKey) ?? null
     : null;
+  const gitOverviewActive = activeKey === GIT_OVERVIEW_KEY;
+  const activeGitCommitTab = activeTab?.git?.kind === "commit" ? activeTab : null;
+  const activeGitDiffTab = activeTab?.git?.kind === "diff" ? activeTab : null;
+  const workspaceBusy =
+    rootLoading ||
+    gitStatusLoading ||
+    gitLogLoading ||
+    gitLogLoadingMore ||
+    Boolean(activeTab?.loading);
   const file = activeTab?.file;
   const selectedTreePath = activeTab?.path ?? null;
   const showMarkdown = Boolean(file?.kind === "text" && isMarkdownPath(file.path));
@@ -770,7 +998,83 @@ export function PreviewSidebar({
       ) : null}
       <div className="preview-topbar">
         <div className="preview-topbar-info">
-          {activeTab ? (
+          {activeGitCommitTab ? (
+            <>
+              <div className="preview-topbar-title">
+                <span
+                  className="preview-topbar-name"
+                  data-tooltip={
+                    activeGitCommitTab.commit?.subject ||
+                    (activeGitCommitTab.git?.kind === "commit"
+                      ? activeGitCommitTab.git.hash
+                      : undefined)
+                  }
+                >
+                  {activeGitCommitTab.commit?.subject ||
+                    (activeGitCommitTab.git?.kind === "commit"
+                      ? activeGitCommitTab.git.hash.slice(0, 7)
+                      : "")}
+                </span>
+                <span className="preview-kind-badge">{t("Commit")}</span>
+              </div>
+              <div className="preview-topbar-sub">
+                {activeGitCommitTab.commit ? (
+                  <>
+                    <code>{activeGitCommitTab.commit.shortHash}</code>
+                    <span>{activeGitCommitTab.commit.author.name}</span>
+                    <span title={activeGitCommitTab.commit.date}>
+                      {formatGitDateTime(activeGitCommitTab.commit.date, localeTag)}
+                    </span>
+                  </>
+                ) : activeGitCommitTab.git?.kind === "commit" ? (
+                  <code>{activeGitCommitTab.git.hash.slice(0, 7)}</code>
+                ) : null}
+              </div>
+            </>
+          ) : activeGitDiffTab ? (
+            <>
+              <div className="preview-topbar-title">
+                <span
+                  className="preview-topbar-name"
+                  data-tooltip={
+                    activeGitDiffTab.git?.kind === "diff"
+                      ? activeGitDiffTab.git.request.path
+                      : undefined
+                  }
+                >
+                  {activeGitDiffTab.git?.kind === "diff"
+                    ? fileNameOf(activeGitDiffTab.git.request.path)
+                    : t("Diff")}
+                </span>
+                {activeGitDiffTab.git?.kind === "diff" ? (
+                  <span className="preview-kind-badge">
+                    {gitDiffScopeLabel(activeGitDiffTab.git.request.scope)}
+                  </span>
+                ) : null}
+              </div>
+              <div
+                className="preview-topbar-sub"
+                data-tooltip={
+                  activeGitDiffTab.git?.kind === "diff"
+                    ? activeGitDiffTab.git.request.path
+                    : undefined
+                }
+              >
+                {activeGitDiffTab.git?.kind === "diff" ? (
+                  <>
+                    <code>{activeGitDiffTab.git.request.path}</code>
+                    {activeGitDiffTab.git.request.oldPath &&
+                    activeGitDiffTab.git.request.oldPath !== activeGitDiffTab.git.request.path ? (
+                      <span>← {activeGitDiffTab.git.request.oldPath}</span>
+                    ) : null}
+                    {activeGitDiffTab.git.request.hash ? (
+                      <code>{activeGitDiffTab.git.request.hash.slice(0, 7)}</code>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </>
+          ) : activeTab ? (
             <>
               <div className="preview-topbar-title">
                 <span className="preview-topbar-name" data-tooltip={currentPath}>
@@ -780,6 +1084,17 @@ export function PreviewSidebar({
               </div>
               <div className="preview-topbar-sub" data-tooltip={currentPath}>
                 {metadata || currentPath}
+              </div>
+            </>
+          ) : gitOverviewActive ? (
+            <>
+              <div className="preview-topbar-title">
+                <span className="preview-topbar-name">{t("Git")}</span>
+                <span className="preview-beta-badge">{t("Beta13 experiment")}</span>
+              </div>
+              <div className="preview-topbar-sub" data-tooltip={workspacePath}>
+                <span className="preview-source-badge">{workspaceSource}</span>
+                <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
               </div>
             </>
           ) : (
@@ -831,12 +1146,12 @@ export function PreviewSidebar({
           <button
             type="button"
             className="icon-btn"
-            data-tooltip={t("Refresh file list and open files")}
-            aria-label={t("Refresh file list and open files")}
+            data-tooltip={t("Refresh files and Git")}
+            aria-label={t("Refresh files and Git")}
             onClick={refresh}
-            disabled={rootLoading}
+            disabled={workspaceBusy}
           >
-            <RefreshCw size={14} className={rootLoading ? "spin" : undefined} />
+            <RefreshCw size={14} className={workspaceBusy ? "spin" : undefined} />
           </button>
           <button
             type="button"
@@ -860,56 +1175,76 @@ export function PreviewSidebar({
         </div>
       </div>
 
-      {tabs.length > 0 ? (
-        <div
-          ref={tabBarRef}
-          className="preview-tabbar"
-          role="tablist"
-          aria-label={t("Open files")}
+      <div
+        ref={tabBarRef}
+        className="preview-tabbar"
+        role="tablist"
+        aria-label={t("Open files")}
+      >
+        <button
+          type="button"
+          role="tab"
+          className={`preview-tab preview-tab-pinned ${gitOverviewActive ? "active" : ""}`}
+          aria-selected={gitOverviewActive}
+          data-tab-key={GIT_OVERVIEW_KEY}
+          data-tooltip={t("Git history (Beta13 experiment)")}
+          onClick={selectGitOverview}
         >
-          {tabs.map((tab) => {
-            const active = tab.key === activeKey;
-            const name = tab.file?.name || tab.attachment?.name || fileNameOf(tab.path || "");
-            const title = tab.path || tab.attachment?.name || tab.key;
-            return (
-              <div
-                key={tab.key}
-                data-tab-key={tab.key}
-                role="presentation"
-                className={`preview-tab ${active ? "active" : ""}`}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  setTabMenu({ key: tab.key, x: event.clientX, y: event.clientY });
+          <GitBranch size={12} />
+          <span className="preview-tab-name">{t("Git")}</span>
+          <span className="preview-beta-badge">{t("Beta13 experiment")}</span>
+        </button>
+        {tabs.map((tab) => {
+          const active = tab.key === activeKey;
+          const name = previewTabName(tab);
+          const title = previewTabTitle(tab);
+          return (
+            <div
+              key={tab.key}
+              data-tab-key={tab.key}
+              role="presentation"
+              className={`preview-tab ${active ? "active" : ""}`}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setTabMenu({ key: tab.key, x: event.clientX, y: event.clientY });
+              }}
+            >
+              <button
+                type="button"
+                role="tab"
+                className="preview-tab-main"
+                aria-selected={active}
+                aria-busy={tab.loading || undefined}
+                data-tooltip={title}
+                onClick={() => activateTab(tab.key)}
+              >
+                {tab.git ? (
+                  <span className="preview-tab-icon">
+                    {tab.git.kind === "commit" ? (
+                      <GitCommitHorizontal size={11} />
+                    ) : (
+                      <FileDiff size={11} />
+                    )}
+                  </span>
+                ) : null}
+                <span className="preview-tab-name">{name}</span>
+              </button>
+              <button
+                type="button"
+                className="preview-tab-close"
+                data-tooltip={t("Close tab")}
+                aria-label={t("Close {name}", { name })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  closeTab(tab.key);
                 }}
               >
-                <button
-                  type="button"
-                  role="tab"
-                  className="preview-tab-main"
-                  aria-selected={active}
-                  aria-busy={tab.loading || undefined}
-                  data-tooltip={title}
-                  onClick={() => activateTab(tab.key)}
-                >
-                  <span className="preview-tab-name">{name}</span>
-                </button>
-                <button
-                  type="button"
-                  className="preview-tab-close"
-                  data-tooltip={t("Close tab")}
-                  aria-label={t("Close {name}", { name })}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    closeTab(tab.key);
-                  }}
-                >
-                  <X size={11} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
+                <X size={11} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
 
       {tabMenu ? (
         <TabContextMenu
@@ -944,7 +1279,25 @@ export function PreviewSidebar({
         >
           {activeTab ? (
             <div className="preview-file-view" key={activeTab.key}>
-              {activeTab.loading ? (
+              {activeTab.git ? (
+                activeTab.git.kind === "commit" ? (
+                  <GitCommitView
+                    commit={activeTab.commit ?? null}
+                    loading={activeTab.loading}
+                    error={activeTab.error ?? null}
+                    onRetry={() => void loadTabFile(activeTab.key)}
+                    onOpenCommit={openGitCommit}
+                    onOpenDiff={openGitDiff}
+                  />
+                ) : (
+                  <GitDiffView
+                    diff={activeTab.diff ?? null}
+                    loading={activeTab.loading}
+                    error={activeTab.error ?? null}
+                    onRetry={() => void loadTabFile(activeTab.key)}
+                  />
+                )
+              ) : activeTab.loading ? (
                 <div className="preview-content-state">
                   <Spinner size={16} />
                   {t("Reading file…")}
@@ -1026,6 +1379,23 @@ export function PreviewSidebar({
                   {t("Reading file…")}
                 </div>
               )}
+            </div>
+          ) : gitOverviewActive ? (
+            <div className="preview-file-view" key="git-overview">
+              <GitOverview
+                status={gitStatus}
+                statusLoading={gitStatusLoading}
+                statusError={gitStatusError}
+                commits={gitCommits}
+                logLoading={gitLogLoading}
+                logLoadingMore={gitLogLoadingMore}
+                logError={gitLogError}
+                hasMore={gitHasMore}
+                onRetry={() => void refreshGit()}
+                onLoadMore={() => void loadMoreGit()}
+                onOpenCommit={openGitCommit}
+                onOpenDiff={openGitDiff}
+              />
             </div>
           ) : (
             <div className="preview-placeholder">

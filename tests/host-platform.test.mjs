@@ -17,8 +17,8 @@ test("HOST_PROTOCOL is 2", () => {
   assert.equal(HOST_PROTOCOL, 2);
 });
 
-test("HOST_VERSION is 0.7.0", () => {
-  assert.equal(HOST_VERSION, "0.7.0");
+test("HOST_VERSION is 0.8.0", () => {
+  assert.equal(HOST_VERSION, "0.8.0");
 });
 
 test("resolveCommandOnPath finds bare commands on a POSIX PATH", () => {
@@ -307,6 +307,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     sessionContinue: true,
     processTreeKill: true,
     mount: false,
+    workspaceGit: true,
   });
   // sshfs on a Windows host does not make mounts available.
   assert.equal(hostCapabilities({ platform: "win32", hasSshfs: true }).mount, false);
@@ -319,6 +320,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     sessionContinue: true,
     processTreeKill: true,
     mount: true,
+    workspaceGit: true,
   });
   assert.equal(hostCapabilities({ platform: "linux", hasSshfs: false }).mount, false);
   assert.equal(hostCapabilities({ platform: "linux" }).mount, false);

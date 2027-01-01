@@ -27,6 +27,7 @@ pnpm test
 - `tests/plugin-sidebar-refresh.test.mjs`：插件侧栏卡片刷新逻辑——会话运行状态识别（`starting`/`running`）、回合结束时触发刷新、流式期间不重复触发与空输入安全。
 - `tests/plugins.test.mjs` 的模型调用用例：插件通过 `ctx.models.complete` 启动临时 Harness 会话生成文本（默认使用会话当前模型，可指定模型），验证临时会话不进入会话列表、不向原会话追加消息，以及模型调用失败回落本地规则。
 - `tests/plugins.test.mjs` 的插件市场批量更新用例：一键更新多个插件只重载扩展宿主一次，取消个别插件不触发额外重载，激活失败会回滚旧版本并统一再重载一次。
+- `tests/git-workspace.test.mjs`：Beta13 实验性只读 Git 视图的后端与 Controller——`electron/lib/git.mjs` 与 Host 内联实现的固定 argv Git 查询、状态解析（分支跟踪/暂存/未暂存/重命名/未跟踪/冲突/分离 HEAD/空仓库/浅克隆/子目录工作区）、结构化提交图数据与分页、根提交/合并提交详情、各 scope diff、未跟踪合成 diff/二进制/补丁截断、路径与哈希注入拒绝、Host JSON-RPC `workspace.git*`、A 侧本地与 B 侧回环 sshd 远程 Controller、旧 Host `capabilities.workspaceGit` 降级、共享工作区提示及 IPC 校验。`tests/git-graph.test.mjs` 覆盖 lane 布局（线性/分支合并/octopus/分页前缀稳定）、更改分组与 diff 请求、日期与中英文标签、Beta13 实验界面接线和文档标记。详见 [docs/git-graph.md](../docs/git-graph.md)。
 
 对等协同演示（无需真实 Harness，零第三方依赖；在临时目录用 mock Harness 模拟两台对称的电脑，覆盖双工自动连接/同步、按方向只读与审批、按方向断开/重连与取消配对）：
 

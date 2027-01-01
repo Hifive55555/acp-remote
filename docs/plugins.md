@@ -1,6 +1,6 @@
 # ACP Remote 插件系统设计与路线（Beta12）
 
-> Beta12 是破坏式更新，客户端、Host 与插件市场按同一版本线发布，不再承诺旧版本兼容。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`，Host 0.7.0 新增 `session.continue` 上游继续与压缩通知转发。本版还支持表单型新对话来源、列表条目的行内目录选择动作、统一字段的插件设置表单、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）；首次连接本机 Host 时增加 Harness 自动检测、官方插件自动安装与缺失 ACP 适配器自动安装，并由客户端托管 Node、Harness CLI、ACP 适配器和 Profile。
+> Beta12 是破坏式更新，客户端、Host 与插件市场按同一版本线发布，不再承诺旧版本兼容。Host 0.5.0 起所有 Harness 均由插件提供。Host 0.6.0 新增 `harness.install`，Host 0.7.0 新增 `session.continue` 上游继续与压缩通知转发，Host 0.8.0 新增只读 `workspace.git*` 能力（Beta13 实验性 Git 图，非插件能力；见 [git-graph.md](git-graph.md)）。本版还支持表单型新对话来源、列表条目的行内目录选择动作、统一字段的插件设置表单、按 Host 配置启动参数（§4.12）、主题插件（§4.13）、桌宠插件（§4.14）和定时任务插件（§4.15）；首次连接本机 Host 时增加 Harness 自动检测、官方插件自动安装与缺失 ACP 适配器自动安装，并由客户端托管 Node、Harness CLI、ACP 适配器和 Profile。
 > 本文记录插件系统的讨论结论、架构设计、阶段路线，以及"统一供应商管理"（API Key / 额度）方向的调研。
 > 最小实现的代码在 `electron/lib/plugins.mjs`、`electron/lib/plugin-host.mjs`、`electron/lib/plugin-protocol.mjs`、`electron/lib/theme-protocol.mjs`、`electron/lib/plugin-market.mjs`；插件贡献 Harness 的 Host 侧部署在 `host/host.mjs` 的 `harness.sync`，控制器侧在 `electron/lib/controller.mjs`；主题的渲染层实现在 `src/lib/themes.ts` 与 `src/styles.css`。对应设计见 §4 与 §11。插件源码和静态市场内容不再放在本仓库，而在独立的 `acp-remote-extensions` 仓库。
 >

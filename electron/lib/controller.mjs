@@ -57,6 +57,12 @@ import {
   resolveWorkspaceFilePath,
 } from "./workspace-files.mjs";
 import {
+  getGitCommit,
+  getGitDiff,
+  getGitLog,
+  getGitStatus,
+} from "./git.mjs";
+import {
   copyConversationAttachments,
   readStoredAttachment,
   removeConversationAttachments,
@@ -5955,6 +5961,108 @@ export class Controller extends EventEmitter {
       }
       const file = await readWorkspaceEntry(ctx.root, relativePath);
       return { ok: true, file };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  /**
+   * Resolve the workspace alongside its Git source. Files on A run the local
+   * read-only Git helpers; files on B use the Host RPCs when the Host
+   * advertises `capabilities.workspaceGit`; shared peer workspaces are not
+   * covered by the Beta13 experimental Git view yet.
+   */
+  workspaceGitContext(conversationId) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: t("Missing conversation") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t("This Git view is not supported for shared workspaces yet"),
+      };
+    }
+    const conv = this.findConversation(conversationId);
+    const ctx = this.workspaceReadContext(conv);
+    if (!ctx.ok) return ctx;
+    if (ctx.remote) {
+      const rt = this.connectionFor(conv.profileId);
+      if (rt?.info?.capabilities?.workspaceGit !== true) {
+        return {
+          ok: false,
+          error: t(
+            "This server's Host does not support Git view; reconnect to update the Host",
+          ),
+        };
+      }
+    }
+    return ctx;
+  }
+
+  async getWorkspaceGitStatus(conversationId) {
+    const ctx = this.workspaceGitContext(conversationId);
+    if (!ctx.ok) return ctx;
+    try {
+      if (ctx.remote) {
+        const status = await ctx.agent.request("workspace.gitStatus", { root: ctx.root }, 30000);
+        return { ok: true, status };
+      }
+      const status = await getGitStatus(ctx.root);
+      return { ok: true, status };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async getWorkspaceGitLog(conversationId, options = {}) {
+    const ctx = this.workspaceGitContext(conversationId);
+    if (!ctx.ok) return ctx;
+    try {
+      const params = {
+        skip: options && Number.isFinite(Number(options.skip)) ? Math.trunc(Number(options.skip)) : 0,
+        limit: options && Number.isFinite(Number(options.limit)) ? Math.trunc(Number(options.limit)) : 50,
+      };
+      const result = ctx.remote
+        ? await ctx.agent.request("workspace.gitLog", { root: ctx.root, ...params }, 30000)
+        : await getGitLog(ctx.root, params);
+      return {
+        ok: true,
+        commits: Array.isArray(result?.commits) ? result.commits : [],
+        hasMore: result?.hasMore === true,
+        nextSkip: Number.isInteger(result?.nextSkip) ? result.nextSkip : params.skip,
+      };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async getWorkspaceGitCommit(conversationId, hash) {
+    const ctx = this.workspaceGitContext(conversationId);
+    if (!ctx.ok) return ctx;
+    try {
+      const commit = ctx.remote
+        ? await ctx.agent.request("workspace.gitShow", { root: ctx.root, hash }, 30000)
+        : await getGitCommit(ctx.root, hash);
+      return { ok: true, commit };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async getWorkspaceGitDiff(conversationId, request = {}) {
+    const ctx = this.workspaceGitContext(conversationId);
+    if (!ctx.ok) return ctx;
+    try {
+      const payload = {
+        scope: request?.scope,
+        path: request?.path,
+      };
+      if (typeof request?.oldPath === "string" && request.oldPath) payload.oldPath = request.oldPath;
+      if (typeof request?.hash === "string" && request.hash) payload.hash = request.hash;
+      const diff = ctx.remote
+        ? await ctx.agent.request("workspace.gitDiff", { root: ctx.root, ...payload }, 30000)
+        : await getGitDiff(ctx.root, payload);
+      return { ok: true, diff };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
