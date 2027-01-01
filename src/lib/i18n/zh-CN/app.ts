@@ -92,6 +92,7 @@ const messages: Record<string, string> = {
   Dark: "深色",
   "Color theme": "配色主题",
   Default: "默认",
+  "Current theme: {theme}": "当前主题：{theme}",
   "Current theme: {theme} · {variant}": "当前主题：{theme} · {variant}",
   "Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.":
     "主题插件可提供浅色与深色配色，应用会按当前外观模式自动选择对应配色。",

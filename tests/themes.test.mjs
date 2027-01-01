@@ -7,7 +7,9 @@ import {
   collectThemePacks,
   resolveColorTheme,
   themeCssVariables,
+  themeCurrentLabel,
   themePackKey,
+  themeVariantIncludesPackName,
   themeVariantLabel,
 } from "../src/lib/themes.ts";
 import {
@@ -152,6 +154,29 @@ test("renderer collects enabled theme packs and resolves light/dark variants", (
   assert.equal(themeVariantLabel(packs[0].themes[1]), "深色");
   assert.equal(themeVariantLabel({ id: "x", mode: "light", colors: {} }), "浅色");
   assert.equal(COLOR_THEME_STORAGE_KEY, "acp-remote-color-theme");
+});
+
+test("theme hint omits a pack name repeated by the variant label", () => {
+  setLocale("zh-CN");
+  const dracula = { id: "dracula", mode: "dark", name: "Dracula", colors: {} };
+  const alucard = { id: "alucard", mode: "light", name: "Dracula Alucard", colors: {} };
+  assert.equal(themeVariantIncludesPackName("Dracula", "Dracula"), true);
+  assert.equal(themeVariantIncludesPackName("Dracula", "Dracula Alucard"), true);
+  assert.equal(themeVariantIncludesPackName("Dracula", "Draculaura"), false);
+  assert.equal(themeVariantIncludesPackName("过年主题色", "浅色"), false);
+  assert.equal(themeCurrentLabel({ name: "Dracula" }, dracula), "当前主题：Dracula");
+  assert.equal(themeCurrentLabel({ name: "Dracula" }, alucard), "当前主题：Dracula Alucard");
+  assert.equal(
+    themeCurrentLabel({ name: "Dracula" }, { id: "dark", mode: "dark", colors: {} }),
+    "当前主题：Dracula · 深色",
+  );
+  assert.equal(
+    themeCurrentLabel({ name: "过年主题色" }, { id: "light", mode: "light", name: "浅色", colors: {} }),
+    "当前主题：过年主题色 · 浅色",
+  );
+  setLocale("en");
+  assert.equal(themeCurrentLabel({ name: "Dracula" }, dracula), "Current theme: Dracula");
+  setLocale("zh-CN");
 });
 
 test("theme colors map to known CSS variables and clear removed tokens", () => {

@@ -8,8 +8,8 @@ import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import {
   collectThemePacks,
   resolveColorTheme,
+  themeCurrentLabel,
   themePackKey,
-  themeVariantLabel,
 } from "../lib/themes";
 import { Modal } from "./ui";
 import { Dropdown } from "./Dropdown";
@@ -273,10 +273,11 @@ export function AppSettingsModal({
               <>
                 <div className="field">
                   <div className="field-label">{t("Theme")}</div>
-                  <div className="segmented">
+                  <div className="segmented" role="group" aria-label={t("Theme")}>
                     <button
                       type="button"
                       className={theme === "light" ? "active" : ""}
+                      aria-pressed={theme === "light"}
                       onClick={() => onSetTheme("light")}
                     >
                       {t("Light")}
@@ -284,6 +285,7 @@ export function AppSettingsModal({
                     <button
                       type="button"
                       className={theme === "dark" ? "active" : ""}
+                      aria-pressed={theme === "dark"}
                       onClick={() => onSetTheme("dark")}
                     >
                       {t("Dark")}
@@ -311,10 +313,7 @@ export function AppSettingsModal({
                     />
                     <div className="field-hint">
                       {activeColorTheme
-                        ? t("Current theme: {theme} · {variant}", {
-                            theme: activeColorTheme.pack.name,
-                            variant: themeVariantLabel(activeColorTheme.variant),
-                          })
+                        ? themeCurrentLabel(activeColorTheme.pack, activeColorTheme.variant)
                         : colorThemeId
                           ? t("The selected theme is unavailable; using the default theme.")
                           : t("Theme plugins can provide light and dark variants; the app picks the variant matching the current appearance mode.")}

@@ -81,6 +81,31 @@ export function themeVariantLabel(variant: PluginThemeVariant): string {
   return t(variant.mode === "dark" ? "Dark" : "Light");
 }
 
+/** True when a variant label already carries the pack name (e.g. "Dracula Alucard"). */
+export function themeVariantIncludesPackName(packName: string, variantLabel: string): boolean {
+  const pack = String(packName || "").trim().toLowerCase();
+  const label = String(variantLabel || "").trim().toLowerCase();
+  if (!pack || !label) return false;
+  if (label === pack) return true;
+  if (!label.startsWith(pack)) return false;
+  return /[\s·:\-–—/]/.test(label.charAt(pack.length));
+}
+
+/** Non-redundant hint for the currently active color theme. */
+export function themeCurrentLabel(
+  pack: Pick<ThemePack, "name">,
+  variant: PluginThemeVariant,
+): string {
+  const variantLabel = themeVariantLabel(variant);
+  if (themeVariantIncludesPackName(pack.name, variantLabel)) {
+    return t("Current theme: {theme}", { theme: variantLabel });
+  }
+  return t("Current theme: {theme} · {variant}", {
+    theme: pack.name,
+    variant: variantLabel,
+  });
+}
+
 /** Safe subset of theme colors as CSS custom properties. */
 export function themeCssVariables(colors: Record<string, string> | null | undefined): Record<string, string> {
   const variables: Record<string, string> = {};
