@@ -31,7 +31,7 @@ import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
-import { matchLocale } from "./locale.mjs";
+import { intlLocale, matchLocale } from "./locale.mjs";
 import { PluginManager } from "./plugins.mjs";
 import { NetworkService } from "./node-network/service.mjs";
 import {
@@ -81,6 +81,38 @@ import {
 const STATUS_LABELS = {
   idle: "Ready",
 };
+
+const HARNESS_HEALTH_STATUS_KEYS = Object.freeze({
+  unknown: "Unknown",
+  checking: "Checking",
+  healthy: "Healthy",
+  degraded: "Degraded",
+  unavailable: "Unavailable",
+});
+
+function harnessHealthStatusLabel(status) {
+  return t(HARNESS_HEALTH_STATUS_KEYS[status] || "Unknown");
+}
+
+function formatHarnessHealthTimestamp(value, locale) {
+  if (typeof value !== "string" || !value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const tag = intlLocale(locale);
+  try {
+    return new Intl.DateTimeFormat(tag, {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toLocaleString(tag);
+  }
+}
 
 // The Host enforces an idle timeout on session.prompt (30 minutes by default);
 // mirror it with an extra minute and reset the client timer on Host session
@@ -7048,7 +7080,7 @@ export class Controller extends EventEmitter {
     rows.push({
       label: t("Health"),
       value: health
-        ? `${health.status}${health.checkedAt ? ` · ${new Date(health.checkedAt).toLocaleString()}` : ""}${health.error ? ` · ${health.error}` : ""}`
+        ? `${harnessHealthStatusLabel(health.status)}${health.checkedAt ? ` · ${formatHarnessHealthTimestamp(health.checkedAt, this.locale)}` : ""}${health.error ? ` · ${health.error}` : ""}`
         : t("Not checked yet"),
       guide: "health-status",
     });

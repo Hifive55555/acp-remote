@@ -102,6 +102,9 @@ export default {
     "尚未连接目标服务器，请先连接本机或服务器",
   "The selected Harness instance does not exist": "选择的 Harness 实例不存在",
   "Harness unavailable: {reason}": "Harness 不可用: {reason}",
+  "Harness is not available on the Host": "Host 上没有可用的 Harness",
+  "The specified harness instance is unavailable": "指定的 Harness 实例不可用",
+  "The specified Harness instance is unavailable": "指定的 Harness 实例不可用",
   'Harness "{name}" only creates conversations through its plugin, not through New Conversation':
     "Harness「{name}」只能通过插件创建会话，不能用于通用「新对话」",
   'When workspace files are on server B, only "Only B environment" is currently supported':
@@ -242,6 +245,10 @@ export default {
   "Managed profiles": "托管 Profile",
   "Created automatically after selecting a model": "选择模型后自动创建",
   "Health": "健康状态",
+  Healthy: "健康",
+  Degraded: "降级",
+  Unavailable: "不可用",
+  Checking: "检查中",
   "Not checked yet": "尚未检查",
   "Created after choosing a model in the first conversation": "在第一次会话中选择模型后创建",
   "The first model/provider choice creates an isolated Profile for this Host and Harness.": "第一次选择模型或供应商后，会为此 Host 和 Harness 创建隔离的 Profile。",
@@ -336,6 +343,12 @@ export default {
     "启动设置会明文保存在本机状态与 Host 注册表中，请不要填写 API Key 或 Token。",
   "Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.":
     "这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+  "Use the template in the field as a starting point. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.":
+    "可以字段中的模板作为起点。这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+  "Use the template in the field as a starting point. One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.":
+    "可以字段中的模板作为起点。每行一个 KEY=value；以 # 开头的行为注释。这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+  "# Example for a non-secret variable\n# BASE_URL=https://api.example.com\n# LOG_LEVEL=info":
+    "# 非密钥变量示例\n# BASE_URL=https://api.example.com\n# LOG_LEVEL=info",
   "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here.":
     "每行一个 KEY=value；以 # 开头的行为注释。这些值会明文保存，请不要填写 API Key 或 Token。",
   "One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.":
@@ -367,4 +380,11 @@ export default {
     "自动安装 Harness 插件失败：{error}",
   "Automatic Harness dependency installation failed: {label}":
     "自动安装 Harness 依赖失败：{label}",
+  "已归档": "已归档",
+  "Failed to continue": "继续失败",
+  "A running conversation cannot be archived": "运行中的会话无法归档",
+  "Tag name cannot be empty": "标签名称不能为空",
+  "A tag with this name already exists": "已存在同名标签",
+  "Tag not found": "未找到标签",
+  "This tag is managed by the system": "该标签由系统管理",
 };

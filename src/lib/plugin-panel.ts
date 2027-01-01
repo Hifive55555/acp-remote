@@ -7,6 +7,7 @@ import type {
   PluginConversationFormField,
   PluginFormField,
   PluginFormFieldType,
+  PluginFormFieldVisibility,
   PluginPanelField,
   PluginPanelFieldOption,
 } from "./types";
@@ -36,6 +37,25 @@ export function isPluginFormFieldType(value: unknown): value is PluginFormFieldT
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizePluginFormFieldVisibility(raw: unknown): PluginFormFieldVisibility | null {
+  if (!isRecord(raw) || typeof raw.field !== "string" || !raw.field) return null;
+  const visibility: PluginFormFieldVisibility = { field: raw.field };
+  if (typeof raw.equals === "string") visibility.equals = raw.equals;
+  if (typeof raw.notEquals === "string") visibility.notEquals = raw.notEquals;
+  if (Array.isArray(raw.in)) {
+    const values = raw.in.filter((item): item is string => typeof item === "string");
+    if (values.length) visibility.in = values;
+  }
+  if (
+    visibility.equals === undefined &&
+    visibility.notEquals === undefined &&
+    visibility.in === undefined
+  ) {
+    return null;
+  }
+  return visibility;
 }
 
 /**
@@ -102,6 +122,8 @@ export function normalizePluginFormField(
   if (typeof raw.placeholder === "string") field.placeholder = raw.placeholder;
   if (raw.required === true) field.required = true;
   if (typeof raw.hint === "string") field.hint = raw.hint;
+  const visibleWhen = normalizePluginFormFieldVisibility(raw.visibleWhen);
+  if (visibleWhen) field.visibleWhen = visibleWhen;
   if (type === "textarea" && typeof raw.rows === "number" && Number.isFinite(raw.rows)) {
     field.rows = raw.rows;
   }
@@ -149,6 +171,28 @@ export function isPluginFormFieldMissing(
   return typeof value !== "string" || !value.trim();
 }
 
+/** Whether a field should be rendered and validated for the current values. */
+export function isPluginFormFieldVisible(
+  field: PluginFormField,
+  values: Record<string, string>,
+): boolean {
+  const rule = field.visibleWhen;
+  if (!rule) return true;
+  const current = typeof values[rule.field] === "string" ? values[rule.field] : "";
+  if (rule.equals !== undefined && current !== rule.equals) return false;
+  if (rule.notEquals !== undefined && current === rule.notEquals) return false;
+  if (rule.in !== undefined && !rule.in.includes(current)) return false;
+  return true;
+}
+
+/** Fields currently visible for the given form values. */
+export function visiblePluginPanelFields(
+  fields: readonly PluginPanelField[],
+  values: Record<string, string>,
+): PluginPanelField[] {
+  return fields.filter((field) => isPluginFormFieldVisible(field, values));
+}
+
 /** Initial controlled-form values: every field gets a string ("" when unset). */
 export function initialPluginPanelValues(
   fields: readonly PluginPanelField[],
@@ -167,9 +211,62 @@ export function firstMissingRequiredPluginPanelField(
 ): string | null {
   for (const field of fields) {
     if (!field.required) continue;
+    if (!isPluginFormFieldVisible(field, values)) continue;
     if (isPluginFormFieldMissing(field, values[field.name])) return field.name;
   }
   return null;
+}
+
+export type PluginPanelFieldTranslate = (
+  key: string,
+  vars?: Record<string, string | number>,
+) => string;
+
+/** Validate one `env` textarea using the same rules and copy as the backend. */
+export function pluginEnvironmentFieldError(
+  value: string,
+  translate: PluginPanelFieldTranslate,
+): string | null {
+  const lines = String(value ?? "").split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line || line.startsWith("#")) continue;
+    if (!/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.test(line)) {
+      return translate("Invalid environment line {line}: expected KEY=value or a comment", {
+        line: index + 1,
+      });
+    }
+  }
+  return null;
+}
+
+/**
+ * Validate all visible plugin form fields before submitting. Returns a map of
+ * field name to localized error message; hidden fields are ignored.
+ */
+export function validatePluginPanelFields(
+  fields: readonly PluginPanelField[],
+  values: Record<string, string>,
+  translate: PluginPanelFieldTranslate,
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const field of fields) {
+    if (!isPluginFormFieldVisible(field, values)) continue;
+    if (field.required && isPluginFormFieldMissing(field, values[field.name])) {
+      errors[field.name] =
+        field.type === "select" || field.type === "radio"
+          ? translate("Please select {label}", { label: field.label })
+          : field.type === "checkbox"
+            ? translate("Please check {label}", { label: field.label })
+            : translate("Please fill in {label}", { label: field.label });
+      continue;
+    }
+    if (field.name === "env" || field.type === "env") {
+      const envError = pluginEnvironmentFieldError(values[field.name] ?? "", translate);
+      if (envError) errors[field.name] = envError;
+    }
+  }
+  return errors;
 }
 
 /**

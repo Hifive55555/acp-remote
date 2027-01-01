@@ -25,7 +25,8 @@ const messages: Record<string, string> = {
   Official: "官方",
   "Local source": "本地",
   "Operation failed": "操作失败",
-  "Line {line} must use KEY=value or start with #": "第 {line} 行必须使用 KEY=value，或以 # 开头",
+  "Invalid environment line {line}: expected KEY=value or a comment":
+    "环境变量行无效（第 {line} 行）：应使用 KEY=value 或 # 注释",
   "Insert template": "插入模板",
   "Configure Harness credentials": "配置 Harness 凭据",
   "Failed to reload plugins": "重新加载失败",
@@ -121,6 +122,10 @@ const messages: Record<string, string> = {
 
   // PluginPanelView
   Submit: "提交",
+  Saved: "已保存",
+  "Please fill in {label}": "请填写{label}",
+  "Please select {label}": "请选择{label}",
+  "Please check {label}": "请勾选{label}",
   "Failed to load the plugin page": "加载插件页面失败",
   "Failed to save": "保存失败",
   "Plugin action failed": "插件操作失败",
