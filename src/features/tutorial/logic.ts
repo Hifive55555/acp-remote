@@ -74,8 +74,16 @@ export const TUTORIAL_PLUGIN_LIST_SELECTORS = new Set([
   "[data-guide=harness-settings]",
 ]);
 
+export const TUTORIAL_CREDENTIAL_SELECTOR =
+  '[data-guide^="auth-save:"], [data-guide=credential-save], [data-guide=profile-save], [data-guide=auth-status]';
+
 export const TUTORIAL_PLUGIN_DETAIL_SELECTORS = new Set([
+  TUTORIAL_CREDENTIAL_SELECTOR,
   "[data-guide=credential-save], [data-guide=profile-save]",
+  '[data-guide^="auth-save:"]',
+  "[data-guide=credential-save]",
+  "[data-guide=profile-save]",
+  "[data-guide=auth-status]",
   "[data-guide=health]",
   "[data-guide=health-status]",
   "[data-guide=profile-status]",
@@ -88,6 +96,18 @@ export const TUTORIAL_NEW_CONVERSATION_SELECTORS = new Set([
   "[data-guide=directory]",
   "[data-guide=choose-directory]",
 ]);
+
+/** Whether a completed plugin action satisfies the credential setup step. */
+export function tutorialCredentialActionMatches(
+  selector: string,
+  actionId: string | null | undefined,
+): boolean {
+  if (!selector || !actionId) return false;
+  if (actionId === "credential-save") return selector.includes("[data-guide=credential-save]");
+  if (actionId === "profile-save") return selector.includes("[data-guide=profile-save]");
+  if (actionId.startsWith("auth-save:")) return selector.includes("auth-save");
+  return false;
+}
 
 /**
  * Preferred entry point to reveal when a step target is not mounted in the

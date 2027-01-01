@@ -9,6 +9,7 @@ export type TutorialProgress = { run: Guide; index: number };
 type Run = Guide | "library" | null;
 let current: Run = null;
 let startIndex = 0;
+let resumeRequest: TutorialProgress | null = null;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -75,6 +76,7 @@ function setRun(run: Run, index = 0) {
 }
 
 export function startTutorial(run: Run = "library") {
+  resumeRequest = null;
   if (run && run !== "library") clearTutorialProgress();
   setRun(run, 0);
 }
@@ -83,8 +85,18 @@ export function startTutorial(run: Run = "library") {
 export function resumeTutorial(): boolean {
   const progress = loadTutorialProgress();
   if (!progress) return false;
+  resumeRequest = { ...progress };
   setRun(progress.run, progress.index);
   return true;
+}
+
+/** Progress that triggered the current resume, used to restore page context once. */
+export function getTutorialResumeRequest(): TutorialProgress | null {
+  return resumeRequest;
+}
+
+export function clearTutorialResumeRequest(): void {
+  resumeRequest = null;
 }
 
 export function getTutorialStartIndex(run: Guide): number {
@@ -93,6 +105,7 @@ export function getTutorialStartIndex(run: Guide): number {
 
 export function closeTutorial() {
   // Closing keeps the saved step so the tutorial library can offer Resume.
+  resumeRequest = null;
   setRun(null, 0);
 }
 

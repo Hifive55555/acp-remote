@@ -87,6 +87,8 @@ test("tutorial: feature stays off the real app runtime surface", () => {
 test("Harness tutorial opens the market before installing and includes credential setup", () => {
   const source = readFileSync(fileURLToPath(new URL("../src/features/tutorial/guides.ts", import.meta.url)), "utf8");
   const harness = source.slice(source.indexOf("    harness:"), source.indexOf("    servers:"));
+  const credentialSelector =
+    '[data-guide^="auth-save:"], [data-guide=credential-save], [data-guide=profile-save], [data-guide=auth-status]';
   const selectors = [
     '[data-guide=empty-workspace]',
     '[data-guide=settings]',
@@ -94,7 +96,7 @@ test("Harness tutorial opens the market before installing and includes credentia
     '[data-guide=market-harness]',
     '[data-guide=harness-choice]',
     '[data-guide=harness-settings]',
-    '[data-guide=credential-save], [data-guide=profile-save]',
+    credentialSelector,
   ];
   let previous = -1;
   for (const selector of selectors) {
@@ -104,13 +106,18 @@ test("Harness tutorial opens the market before installing and includes credentia
   }
   assert.match(harness, /action: t\("Show Harness plugins"\)/);
   assert.match(harness, /actionKind: "waitForInstall"/);
-  assert.match(harness, /selector: "\[data-guide=credential-save\], \[data-guide=profile-save\]"[\s\S]*?actionKind: "waitForCredential"[\s\S]*?optional: true/);
+  assert.match(
+    harness,
+    /selector: '\[data-guide\^="auth-save:"\], \[data-guide=credential-save\], \[data-guide=profile-save\], \[data-guide=auth-status\]'[\s\S]*?actionKind: "waitForCredential"[\s\S]*?optional: true/,
+  );
   assert.match(harness, /actionKind: "waitForHealth"/);
   assert.match(harness, /selector: "\[data-guide=profile-status\]"/);
 });
 
 import {
+  clearTutorialResumeRequest,
   completeTutorial,
+  getTutorialResumeRequest,
   getTutorialStartIndex,
   loadTutorialProgress,
   resumeTutorial,
@@ -120,6 +127,9 @@ import {
 import {
   nextTutorialPosition,
   resolveTutorialBlocker,
+  TUTORIAL_CREDENTIAL_SELECTOR,
+  TUTORIAL_PLUGIN_DETAIL_SELECTORS,
+  tutorialCredentialActionMatches,
   tutorialFallbackSelector,
 } from "../src/features/tutorial/logic.ts";
 import { zhCN } from "../src/lib/i18n/zh-CN/index.ts";
@@ -199,8 +209,90 @@ test("tutorial: fallback anchors recover closed dialogs, tabs, and narrow sideba
   assert.equal(tutorialFallbackSelector("[data-guide=market-harness]"), "[data-guide=market]");
   assert.equal(tutorialFallbackSelector("[data-guide=harness-settings]"), "[data-guide=installed]");
   assert.equal(tutorialFallbackSelector("[data-guide=health]"), "[data-guide=harness-settings]");
+  assert.equal(
+    tutorialFallbackSelector(TUTORIAL_CREDENTIAL_SELECTOR),
+    "[data-guide=harness-settings]",
+  );
   assert.equal(tutorialFallbackSelector("[data-guide=empty-workspace]"), null);
   assert.equal(tutorialFallbackSelector("[data-guide=close-settings]"), null);
+});
+
+test("tutorial: credential step recognizes guided auth forms and legacy credential pages", () => {
+  const guides = readFileSync(
+    fileURLToPath(new URL("../src/features/tutorial/guides.ts", import.meta.url)),
+    "utf8",
+  );
+  assert.ok(guides.includes(TUTORIAL_CREDENTIAL_SELECTOR));
+  assert.ok(TUTORIAL_PLUGIN_DETAIL_SELECTORS.has(TUTORIAL_CREDENTIAL_SELECTOR));
+  assert.ok(TUTORIAL_PLUGIN_DETAIL_SELECTORS.has('[data-guide^="auth-save:"]'));
+  assert.ok(TUTORIAL_PLUGIN_DETAIL_SELECTORS.has("[data-guide=auth-status]"));
+  assert.ok(TUTORIAL_PLUGIN_DETAIL_SELECTORS.has("[data-guide=credential-save]"));
+  assert.ok(TUTORIAL_PLUGIN_DETAIL_SELECTORS.has("[data-guide=profile-save]"));
+  // The new auth form is preferred before the fallback status row.
+  assert.ok(TUTORIAL_CREDENTIAL_SELECTOR.indexOf("auth-save") < TUTORIAL_CREDENTIAL_SELECTOR.indexOf("auth-status"));
+
+  assert.equal(tutorialCredentialActionMatches(TUTORIAL_CREDENTIAL_SELECTOR, "auth-save:api-key"), true);
+  assert.equal(tutorialCredentialActionMatches(TUTORIAL_CREDENTIAL_SELECTOR, "credential-save"), true);
+  assert.equal(tutorialCredentialActionMatches(TUTORIAL_CREDENTIAL_SELECTOR, "profile-save"), true);
+  assert.equal(tutorialCredentialActionMatches(TUTORIAL_CREDENTIAL_SELECTOR, "health"), false);
+  assert.equal(tutorialCredentialActionMatches(TUTORIAL_CREDENTIAL_SELECTOR, "auth-clear:api-key"), false);
+  assert.equal(tutorialCredentialActionMatches(TUTORIAL_CREDENTIAL_SELECTOR, "auth-login:login"), false);
+  assert.equal(tutorialCredentialActionMatches("[data-guide=profile-save]", "profile-save"), true);
+  assert.equal(tutorialCredentialActionMatches("[data-guide=profile-save]", "credential-save"), false);
+
+  const controller = readFileSync(
+    fileURLToPath(new URL("../electron/lib/controller.mjs", import.meta.url)),
+    "utf8",
+  );
+  assert.match(controller, /id: `auth-save:\$\{method\.id\}`/);
+  assert.match(controller, /guide: "auth-status"/);
+  const experience = readFileSync(
+    fileURLToPath(new URL("../src/features/tutorial/TutorialExperience.tsx", import.meta.url)),
+    "utf8",
+  );
+  assert.match(experience, /tutorialCredentialActionMatches\(stepSelector/);
+  assert.match(experience, /for \(const candidate of selector\.split\(","\)\)/);
+});
+
+test("tutorial: library closes on Escape and returns focus to its opener", () => {
+  const experience = readFileSync(
+    fileURLToPath(new URL("../src/features/tutorial/TutorialExperience.tsx", import.meta.url)),
+    "utf8",
+  );
+  assert.match(experience, /if \(run !== "library"\) return;\s*\n\s*const active = document\.activeElement;/);
+  assert.match(
+    experience,
+    /event\.key !== "Escape"[\s\S]*?event\.defaultPrevented[\s\S]*?closeWithFocus\(returnFocusRef\.current\)/,
+  );
+  assert.match(experience, /visibleMatch\("\[data-guide=settings\]"\)[\s\S]*?visibleMatch\(MOBILE_MENU_SELECTOR\)/);
+  assert.match(experience, /if \(focusNode && focusNode\.isConnected && !focusNode\.closest\("\[inert\]"\)\)/);
+  assert.match(experience, /onClick=\{\(\) => closeWithFocus\(returnFocusRef\.current\)\}/);
+  // Step mode keeps its own Escape handler.
+  assert.match(experience, /closeWithFocus\(activeTarget\.node\)/);
+});
+
+test("tutorial: resuming from the library restores page context and reveal fallbacks", () => {
+  const experience = readFileSync(
+    fileURLToPath(new URL("../src/features/tutorial/TutorialExperience.tsx", import.meta.url)),
+    "utf8",
+  );
+  assert.match(experience, /getTutorialResumeRequest\(\)/);
+  assert.match(experience, /clearTutorialResumeRequest\(\)/);
+  assert.match(experience, /if \(!restorePending \|\| run === "library" \|\| !guide\) return;/);
+  assert.match(experience, /autoClickedRef\.current\.add\(node\);[\s\S]*?node\.click\(\);/);
+  // Fallbacks keep the step selector (so activeTarget matches) and are marked
+  // as reveal anchors so the card offers the primary open action.
+  assert.match(experience, /origin: string = selector/);
+  assert.match(experience, /revealFallback = false/);
+  assert.match(experience, /resolved\(origin, direct, revealFallback\)/);
+  assert.match(experience, /const fallbackTo = \(next: string\) =>[\s\S]*?origin, true\)/);
+  assert.match(experience, /resolved\(origin, pluginsNav, true\)/);
+  assert.match(experience, /resolved\(origin, marketTab, true\)/);
+  assert.match(experience, /resolved\(origin, harnessCategory, true\)/);
+  assert.match(experience, /specialAction && !activeTarget\.reveal/);
+  assert.match(experience, /if \(node\.matches\("\[data-guide=settings\]"\)\) return t\("Open settings"\)/);
+  assert.match(experience, /if \(node\.matches\("\[data-guide=plugins\]"\)\) return t\("Open plugin market"\)/);
+  assert.match(experience, /if \(node\.matches\("\[data-guide=market-harness\]"\)\) return t\("Show Harness plugins"\)/);
 });
 
 test("tutorial: paused guides can be resumed from saved progress and cleared on completion", () => {
@@ -220,9 +312,13 @@ test("tutorial: paused guides can be resumed from saved progress and cleared on 
     closeTutorial();
     assert.deepEqual(loadTutorialProgress(), { run: "harness", index: 5 });
     startTutorial("library");
+    assert.equal(getTutorialResumeRequest(), null);
     assert.equal(resumeTutorial(), true);
     assert.equal(active(), "harness");
     assert.equal(getTutorialStartIndex("harness"), 5);
+    assert.deepEqual(getTutorialResumeRequest(), { run: "harness", index: 5 });
+    clearTutorialResumeRequest();
+    assert.equal(getTutorialResumeRequest(), null);
     skipTutorial();
     assert.equal(loadTutorialProgress(), null);
     assert.equal(active(), "");
