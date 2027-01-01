@@ -9,6 +9,7 @@ import {
   formatCombo,
   isBindableBinding,
   isEditableTarget,
+  isModifierOnlyKey,
   isReservedBinding,
   loadShortcutOverrides,
   parseCombo,
@@ -148,9 +149,19 @@ test("shortcuts: keyboard events normalize by physical key and platform", () => 
     comboFromEvent(keyEvent({ key: "+", ctrlKey: true }), "linux"),
     "Mod+=",
   );
-  // Modifier-only events do not produce a combo.
+  // Modifier-only events do not produce a combo and are ignored by recorders.
   assert.equal(comboFromEvent(keyEvent({ key: "Shift", code: "ShiftLeft", shiftKey: true })), null);
   assert.equal(comboFromEvent(keyEvent({ key: "Control", code: "ControlLeft", ctrlKey: true })), null);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "Control", code: "ControlLeft", ctrlKey: true })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "Alt", code: "AltLeft", altKey: true })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "Shift", code: "ShiftRight", shiftKey: true })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "Meta", code: "MetaLeft", metaKey: true })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "AltGraph", code: "AltRight" })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "", code: "ControlLeft" })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "Unidentified" })), true);
+  assert.equal(isModifierOnlyKey(keyEvent({ key: "k", code: "KeyK", ctrlKey: true })), false);
+  assert.equal(isModifierOnlyKey(keyEvent({})), false);
+  assert.equal(isModifierOnlyKey(null), false);
   // IME composition and AltGraph are ignored.
   assert.equal(
     comboFromEvent(keyEvent({ key: "k", code: "KeyK", ctrlKey: true, isComposing: true })),

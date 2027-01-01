@@ -265,6 +265,21 @@ const MODIFIER_KEY_NAMES = new Set([
   "Unidentified",
 ]);
 
+const MODIFIER_CODE_RE = /^(?:Shift|Control|Alt|Meta|OS|CapsLock|Fn|AltGraph)(?:Left|Right)?$/;
+
+/**
+ * True for keydown events that only press or release a modifier (Ctrl, Alt,
+ * Shift, Meta, …). Recorders use this to keep waiting instead of treating the
+ * modifier as an invalid chord.
+ */
+export function isModifierOnlyKey(event: KeyboardEventLike | null | undefined): boolean {
+  if (!event) return false;
+  const key = typeof event.key === "string" ? event.key : "";
+  if (key && MODIFIER_KEY_NAMES.has(key)) return true;
+  const code = typeof event.code === "string" ? event.code : "";
+  return Boolean(code && MODIFIER_CODE_RE.test(code));
+}
+
 export function isMacPlatform(platform: ShortcutPlatform | null | undefined): boolean {
   const value = String(platform || "").toLowerCase();
   return value === "darwin" || value === "macos" || value === "mac";
