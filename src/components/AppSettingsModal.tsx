@@ -272,14 +272,14 @@ export function AppSettingsModal({
                 </div>
                 <div className="setting-row">
                   <div className="setting-row-copy">
-                    <div className="setting-row-label">{t("Show tags under conversation rows")}</div>
+                    <div className="setting-row-label">{t("Show conversation tags")}</div>
                   </div>
                   <div className="setting-row-control setting-row-control-end">
                     <input
                       type="checkbox"
                       className="settings-checkbox"
                       checked={showConversationTags}
-                      aria-label={t("Show tags under conversation rows")}
+                      aria-label={t("Show conversation tags")}
                       onChange={(event) => onSetShowConversationTags(event.target.checked)}
                     />
                   </div>
@@ -379,7 +379,7 @@ export function AppSettingsModal({
                 <div className="setting-row">
                   <div className="setting-row-copy">
                     <div className="setting-row-label">
-                      {t("Harness marker in conversation list")}
+                      {t("Harness marker")}
                     </div>
                   </div>
                   <div className="setting-row-control">
@@ -387,7 +387,7 @@ export function AppSettingsModal({
                       className="select"
                       value={harnessMarker}
                       onChange={(value) => onSetHarnessMarker(normalizeHarnessMarker(value))}
-                      ariaLabel={t("Harness marker in conversation list")}
+                      ariaLabel={t("Harness marker")}
                       options={[
                         { value: "color", label: t("Color bars") },
                         { value: "icon", label: t("Official icons") },

@@ -1667,6 +1667,8 @@ export class PluginManager {
     this.marketUrl = marketUrl || DEFAULT_PLUGIN_MARKET_URL;
     this.fetchImpl = typeof fetchImpl === "function" ? fetchImpl : null;
     this.marketBusy = new Set();
+    /** Serializes plugin-host activation commits across concurrent market operations. */
+    this.marketCommitQueue = Promise.resolve();
     this.development = new Map();
     this.pluginLogs = new Map();
     this.statePath = join(stateDir, "plugins.json");
@@ -2799,6 +2801,16 @@ export class PluginManager {
     return this.fetchImpl ? { fetchImpl: this.fetchImpl } : {};
   }
 
+  /** Run scan/restart/rollback commits one at a time so concurrent installs cannot race. */
+  serializeMarketCommit(task) {
+    const run = this.marketCommitQueue.then(task, task);
+    this.marketCommitQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   async importLocalPlugin(input, { watch = false, confirm } = {}) {
     let staging;
     try {
@@ -3067,7 +3079,11 @@ export class PluginManager {
    * scanning or restarting the extension host. Callers commit the batch with a
    * single scan/restart/activation pass.
    */
-  async stageMarketPlugin(pluginId, index, { enable = true, confirm, requireInstalled = false } = {}) {
+  async stageMarketPlugin(
+    pluginId,
+    index,
+    { enable = true, confirm, requireInstalled = false, onProgress } = {},
+  ) {
     let stagingDir = null;
     try {
       const entry = index.plugins.find((item) => item.id === pluginId);
@@ -3099,6 +3115,15 @@ export class PluginManager {
           }),
         };
       }
+      const localizedName = localizedField(entry.locales, "name", this.locale, entry.name);
+      const report = (update) => {
+        if (typeof onProgress !== "function") return;
+        try {
+          onProgress({ pluginId, name: localizedName, ...update });
+        } catch {
+          /* progress reporting is best-effort */
+        }
+      };
       const existing = this.plugins.find((item) => item.id === pluginId) || null;
       if (requireInstalled && !existing) {
         return { ok: false, error: t("Plugin is not installed yet") };
@@ -3134,6 +3159,7 @@ export class PluginManager {
       // its digest. Background callers have no confirmation callback.
       if (!this.isOfficialMarketPlugin(entry.id)) {
         if (!confirm) return { ok: false, error: t("Plugin installation requires confirmation") };
+        report({ phase: "confirming", bytes: 0, totalBytes: null, percent: null });
         const accepted = await confirm({
           id: entry.id,
           version: entry.version,
@@ -3143,6 +3169,10 @@ export class PluginManager {
         });
         if (accepted !== true) return { ok: false, cancelled: true };
       }
+      const declaredBytes = Number(entry.download?.size);
+      const totalBytes =
+        Number.isFinite(declaredBytes) && declaredBytes > 0 ? declaredBytes : null;
+      report({ phase: "downloading", bytes: 0, totalBytes, percent: totalBytes ? 0 : null });
       mkdirSync(this.userPluginsDir, { recursive: true });
       stagingDir = join(
         this.userPluginsDir,
@@ -3154,8 +3184,17 @@ export class PluginManager {
       const downloaded = await downloadPluginPackage(
         entry,
         archivePath,
-        this.marketFetchOptions(),
+        {
+          ...this.marketFetchOptions(),
+          onProgress: (update) => report(update),
+        },
       );
+      report({
+        phase: "extracting",
+        bytes: downloaded.bytes,
+        totalBytes: totalBytes || downloaded.bytes,
+        percent: 100,
+      });
       const packageRoot = extractPluginPackage(archivePath, join(stagingDir, "extract"));
       let manifestRaw;
       try {
@@ -3267,7 +3306,7 @@ export class PluginManager {
     }
   }
 
-  async installMarketPlugin(pluginId, { enable = true, confirm } = {}) {
+  async installMarketPlugin(pluginId, { enable = true, confirm, onProgress } = {}) {
     if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: t("Missing plugin id") };
     if (this.marketBusy.has(pluginId)) {
       return { ok: false, error: t("This plugin is already being installed or updated") };
@@ -3277,7 +3316,11 @@ export class PluginManager {
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
       this.rememberMarketIndex(index);
-      const stagedResult = await this.stageMarketPlugin(pluginId, index, { enable, confirm });
+      const stagedResult = await this.stageMarketPlugin(pluginId, index, {
+        enable,
+        confirm,
+        onProgress,
+      });
       const staged = stagedResult.staging;
       if (!staged) {
         const outcome = { ...stagedResult };
@@ -3296,47 +3339,59 @@ export class PluginManager {
         return outcome;
       }
       stagingDir = staged.stagingDir;
-      this.scan();
-      const started = await this.restart();
-      const current = this.plugins.find(p => p.id === pluginId);
-      if (!current || !current.valid || (current.enabled && (!started.ok || current.status !== "active"))) {
-        const reason = current?.error || started.error || t("Activation failed");
-        if (staged.backupDir) {
-          // Keep the previous package even if a file lock prevents restoration.
-          const recovery = staged.backupDir;
-          const failed = join(staged.stagingDir, "failed");
-          stagingDir = null;
-          try {
-            renameSync(staged.targetDir, failed);
-            renameSync(recovery, staged.targetDir);
-          } catch (error) {
-            throw new Error(t("Restore failed. Backup at {path}: {error}", { path: recovery, error: error.message }));
-          }
-          stagingDir = dirname(recovery);
-          // A withdrawn build must not automatically run again.
-          if (staged.index.revoked.some(r => r.id === staged.existing?.id && r.version === staged.existing.version)) {
-            this.enabled[staged.entry.id] = false;
-            this.saveState();
-          }
-          this.scan();
-          await this.restart();
-          return { ok: false, error: t("Previous package restored. Update failed: {error}", { error: reason }) };
-        }
-        return { ok: false, installed: true, error: t("Installed but failed to activate: {error}", { error: reason }) };
+      try {
+        onProgress?.({
+          pluginId,
+          name: localizedField(staged.entry.locales, "name", this.locale, staged.entry.name),
+          phase: "activating",
+          percent: 100,
+        });
+      } catch {
+        /* progress reporting is best-effort */
       }
-      this.setInstallInfo(pluginId, {
-        origin: "market",
-        marketUrl: this.marketUrl,
-        official: this.isOfficialMarketPlugin(pluginId),
-        publisher: staged.entry.publisher,
+      return await this.serializeMarketCommit(async () => {
+        this.scan();
+        const started = await this.restart();
+        const current = this.plugins.find(p => p.id === pluginId);
+        if (!current || !current.valid || (current.enabled && (!started.ok || current.status !== "active"))) {
+          const reason = current?.error || started.error || t("Activation failed");
+          if (staged.backupDir) {
+            // Keep the previous package even if a file lock prevents restoration.
+            const recovery = staged.backupDir;
+            const failed = join(staged.stagingDir, "failed");
+            stagingDir = null;
+            try {
+              renameSync(staged.targetDir, failed);
+              renameSync(recovery, staged.targetDir);
+            } catch (error) {
+              throw new Error(t("Restore failed. Backup at {path}: {error}", { path: recovery, error: error.message }));
+            }
+            stagingDir = dirname(recovery);
+            // A withdrawn build must not automatically run again.
+            if (staged.index.revoked.some(r => r.id === staged.existing?.id && r.version === staged.existing.version)) {
+              this.enabled[staged.entry.id] = false;
+              this.saveState();
+            }
+            this.scan();
+            await this.restart();
+            return { ok: false, error: t("Previous package restored. Update failed: {error}", { error: reason }) };
+          }
+          return { ok: false, installed: true, error: t("Installed but failed to activate: {error}", { error: reason }) };
+        }
+        this.setInstallInfo(pluginId, {
+          origin: "market",
+          marketUrl: this.marketUrl,
+          official: this.isOfficialMarketPlugin(pluginId),
+          publisher: staged.entry.publisher,
+        });
+        return {
+          ok: true,
+          installed: true,
+          updated: Boolean(staged.existing),
+          version: staged.entry.version,
+          sha256: stagedResult.sha256,
+        };
       });
-      return {
-        ok: true,
-        installed: true,
-        updated: Boolean(staged.existing),
-        version: staged.entry.version,
-        sha256: stagedResult.sha256,
-      };
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
     } finally {
@@ -3418,7 +3473,7 @@ export class PluginManager {
         results[position] = result;
         stagedItems.push({ staged, result });
       }
-      if (stagedItems.length) {
+      if (stagedItems.length) await this.serializeMarketCommit(async () => {
         this.scan();
         const started = await this.restart();
         let restoredAny = false;
@@ -3477,7 +3532,7 @@ export class PluginManager {
           savedInfo = true;
         }
         if (savedInfo) this.saveState();
-      }
+      });
     } catch (error) {
       return {
         ok: false,
@@ -3498,7 +3553,7 @@ export class PluginManager {
     return { ok: true, results };
   }
 
-  async updateMarketPlugin(pluginId, { confirm } = {}) {
+  async updateMarketPlugin(pluginId, { confirm, onProgress } = {}) {
     const existing = this.plugins.find((item) => item.id === pluginId);
     if (!existing) return { ok: false, error: t("Plugin is not installed yet") };
     try {
@@ -3517,7 +3572,7 @@ export class PluginManager {
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
     }
-    return this.installMarketPlugin(pluginId, { confirm });
+    return this.installMarketPlugin(pluginId, { confirm, onProgress });
   }
 
   emitEvent(name, payload) {

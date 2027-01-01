@@ -329,9 +329,17 @@ export async function fetchMarketIndex(
 export async function downloadPluginPackage(
   entry,
   archivePath,
-  { fetchImpl = globalThis.fetch, timeoutMs = 30000 } = {},
+  { fetchImpl = globalThis.fetch, timeoutMs = 30000, onProgress } = {},
 ) {
   if (typeof fetchImpl !== "function") throw new Error(t("Network requests are not supported in this environment"));
+  const reportProgress = (update) => {
+    if (typeof onProgress !== "function") return;
+    try {
+      onProgress(update);
+    } catch {
+      /* progress reporting is best-effort */
+    }
+  };
   let response;
   try {
     response = await fetchImpl(entry.download.url, {
@@ -354,8 +362,75 @@ export async function downloadPluginPackage(
   if (Number.isFinite(contentLength) && contentLength > MAX_PACKAGE_BYTES) {
     throw new Error(t("Plugin package is too large"));
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const declaredSize = Number(entry.download?.size);
+  const totalBytes =
+    Number.isFinite(declaredSize) && declaredSize > 0
+      ? declaredSize
+      : Number.isFinite(contentLength) && contentLength > 0
+        ? contentLength
+        : null;
+  const percentFor = (bytes) =>
+    totalBytes ? Math.min(100, Math.max(0, Math.round((bytes / totalBytes) * 100))) : null;
+  let buffer;
+  const body = response.body;
+  if (body && typeof body.getReader === "function") {
+    const chunks = [];
+    let received = 0;
+    let tooLarge = false;
+    reportProgress({ phase: "downloading", bytes: 0, totalBytes, percent: totalBytes ? 0 : null });
+    try {
+      const reader = body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value == null) continue;
+        const chunk = Buffer.from(value);
+        received += chunk.length;
+        if (received > MAX_PACKAGE_BYTES) {
+          tooLarge = true;
+          try {
+            await reader.cancel();
+          } catch {
+            /* best-effort cancel */
+          }
+          break;
+        }
+        chunks.push(chunk);
+        reportProgress({
+          phase: "downloading",
+          bytes: received,
+          totalBytes,
+          percent: percentFor(received),
+        });
+      }
+    } catch (error) {
+      throw new Error(
+        t("Failed to download plugin package: {error}", {
+          error: error?.message ? String(error.message) : String(error),
+        }),
+      );
+    }
+    if (tooLarge) throw new Error(t("Plugin package is too large"));
+    buffer = Buffer.concat(chunks, received);
+  } else if (typeof response.arrayBuffer === "function") {
+    reportProgress({ phase: "downloading", bytes: 0, totalBytes, percent: totalBytes ? 0 : null });
+    buffer = Buffer.from(await response.arrayBuffer());
+    reportProgress({
+      phase: "downloading",
+      bytes: buffer.length,
+      totalBytes,
+      percent: percentFor(buffer.length),
+    });
+  } else {
+    throw new Error(t("Failed to download plugin package: {error}", { error: "empty response body" }));
+  }
   if (buffer.length > MAX_PACKAGE_BYTES) throw new Error(t("Plugin package is too large"));
+  reportProgress({
+    phase: "verifying",
+    bytes: buffer.length,
+    totalBytes: totalBytes || buffer.length,
+    percent: 100,
+  });
   const sha256 = createHash("sha256").update(buffer).digest("hex");
   if (sha256 !== entry.download.sha256) {
     throw new Error(t("Plugin package SHA-256 verification failed"));

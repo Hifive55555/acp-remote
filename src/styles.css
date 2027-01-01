@@ -5984,6 +5984,32 @@ summary:focus-visible {
   background: var(--info);
   transition: width 160ms ease;
 }
+.plugin-update-progress-bar.indeterminate > span {
+  width: 35%;
+  transition: none;
+  animation: plugin-progress-indeterminate 1.25s ease-in-out infinite;
+}
+@keyframes plugin-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+.plugin-operation-list {
+  margin-bottom: 10px;
+}
+.plugin-operation-banner .plugin-update-progress {
+  margin: 6px 0;
+}
+.plugin-operation-banner > div > .plugin-update-progress-bar,
+.harness-install-banner > div > .plugin-update-progress-bar {
+  margin-top: 5px;
+}
+.plugin-operation-banner.succeeded > svg {
+  color: var(--info);
+}
 
 .harness-install-status {
   display: flex;
@@ -8440,9 +8466,11 @@ body.preview-tree-resizing {
 }
 .setting-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(150px, 220px);
+  grid-template-columns: minmax(120px, 170px) minmax(0, 280px);
+  justify-content: start;
   align-items: center;
-  gap: 10px 18px;
+  gap: 10px 16px;
+  max-width: 466px;
   padding: 10px 0;
 }
 .setting-row + .setting-row {
@@ -8533,6 +8561,7 @@ body.preview-tree-resizing {
 
 /* Shortcuts: flat, compact rows without nested boxes. */
 .modal.settings .shortcut-toolbar {
+  max-width: 466px;
   gap: 6px;
   flex-wrap: nowrap;
   align-items: center;
@@ -8557,10 +8586,12 @@ body.preview-tree-resizing {
   color: var(--muted-foreground);
 }
 .modal.settings .shortcut-status {
+  max-width: 466px;
   font-size: calc(11px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
 }
 .modal.settings .shortcut-group {
+  max-width: 466px;
   gap: 3px;
 }
 .modal.settings .shortcut-group + .shortcut-group {
@@ -8576,10 +8607,11 @@ body.preview-tree-resizing {
   gap: 1px;
 }
 .shortcut-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(110px, 170px) minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  justify-content: start;
+  gap: 2px 16px;
   margin: 0 -6px;
   padding: 2px 6px;
   border: 0;
@@ -8614,16 +8646,17 @@ body.preview-tree-resizing {
   flex: none;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 2px;
 }
 .shortcut-record-btn {
   min-width: 96px;
   height: 22px;
-  padding: 0 4px;
+  padding: 0;
   border: 0;
   border-radius: 5px;
   background: transparent;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 .shortcut-record-btn:hover {
   border: 0;
@@ -8682,6 +8715,9 @@ body.preview-tree-resizing {
 .shortcut-fixed-row {
   font-size: calc(11.5px * var(--ui-font-scale, 1));
   color: var(--muted-foreground);
+}
+.shortcut-fixed-row kbd {
+  justify-self: start;
 }
 
 /* Settings list rows (servers, peers, discovered devices). */
@@ -9256,9 +9292,18 @@ body.preview-tree-resizing {
   .setting-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
+    max-width: none;
     padding: 9px 0;
   }
   .setting-row-control-end {
+    justify-content: flex-start;
+  }
+  .shortcut-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .shortcut-controls {
+    margin-left: 0;
     justify-content: flex-start;
   }
   .plugin-item {

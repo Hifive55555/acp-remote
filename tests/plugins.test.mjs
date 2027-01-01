@@ -14,6 +14,7 @@ import {
   satisfiesVersion,
   validatePluginManifest,
 } from "../electron/lib/plugins.mjs";
+import { downloadPluginPackage } from "../electron/lib/plugin-market.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import {
   validatePluginActionPayload,
@@ -776,6 +777,266 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   assert.equal(latest.ok, true, latest.error);
   assert.equal(latest.updated, false);
   manager.dispose();
+});
+
+test("plugin market download reports streamed byte progress before verification", async (t) => {
+  const chunks = [Buffer.alloc(256, 1), Buffer.alloc(1024, 2), Buffer.alloc(768, 3)];
+  const payload = Buffer.concat(chunks);
+  const sha256 = createHash("sha256").update(payload).digest("hex");
+  const entry = {
+    id: "test.progress",
+    download: {
+      url: "https://market.invalid/test.progress.tar.gz",
+      sha256,
+      size: payload.length,
+    },
+  };
+  const fetchImpl = async () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "content-length": String(payload.length) } },
+    );
+  const dir = mkdtempSync(join(tmpdir(), "acp-remote-market-progress-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const progress = [];
+  const downloaded = await downloadPluginPackage(entry, join(dir, "pkg.tar.gz"), {
+    fetchImpl,
+    onProgress: (update) => progress.push(update),
+  });
+  assert.equal(downloaded.sha256, sha256);
+  assert.equal(downloaded.bytes, payload.length);
+  assert.equal(existsSync(join(dir, "pkg.tar.gz")), true);
+  const downloading = progress.filter((item) => item.phase === "downloading");
+  assert.ok(downloading.length >= 4, `expected streamed chunks, got ${JSON.stringify(progress)}`);
+  assert.deepEqual(
+    downloading.map((item) => [item.bytes, item.totalBytes, item.percent]),
+    [
+      [0, payload.length, 0],
+      [256, payload.length, 13],
+      [1280, payload.length, 63],
+      [2048, payload.length, 100],
+    ],
+  );
+  const verifying = progress.filter((item) => item.phase === "verifying");
+  assert.equal(verifying.length, 1);
+  assert.deepEqual(
+    { bytes: verifying[0].bytes, totalBytes: verifying[0].totalBytes, percent: verifying[0].percent },
+    { bytes: payload.length, totalBytes: payload.length, percent: 100 },
+  );
+});
+
+test("plugin market installs different plugins concurrently and serializes host commits", async (t) => {
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-concurrent-"));
+  const manifestFor = (id, name) => ({
+    id,
+    name,
+    version: "1.0.0",
+    description: `${name} concurrent install`,
+    apiVersion: 1,
+    engines: { acpRemote: ">=0.1.0-beta.1" },
+  });
+  const alpha = writeMarketPackage(
+    marketDir,
+    manifestFor("test.concurrent-alpha", "Alpha"),
+    "export default function activate() {}\n",
+  );
+  const beta = writeMarketPackage(
+    marketDir,
+    manifestFor("test.concurrent-beta", "Beta"),
+    "export default function activate() {}\n",
+  );
+  writeMarketIndex(marketDir, [alpha, beta]);
+  const server = await startMarketServer(marketDir);
+  t.after(() => server.close());
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-concurrent-state-"));
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0-beta.1",
+    marketUrl: server.url,
+    fetchImpl: async (url, options) => {
+      if (String(url).endsWith(".tar.gz")) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      return fetch(url, options);
+    },
+  });
+  t.after(() => manager.dispose());
+  manager.load();
+  await manager.waitReady();
+
+  let activeRestarts = 0;
+  let maxActiveRestarts = 0;
+  const originalRestart = manager.restart.bind(manager);
+  manager.restart = async () => {
+    activeRestarts += 1;
+    maxActiveRestarts = Math.max(maxActiveRestarts, activeRestarts);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    try {
+      return await originalRestart();
+    } finally {
+      activeRestarts -= 1;
+    }
+  };
+
+  const progressAlpha = [];
+  const progressBeta = [];
+  const [installedAlpha, installedBeta] = await Promise.all([
+    manager.installMarketPlugin("test.concurrent-alpha", {
+      confirm: () => true,
+      onProgress: (update) => progressAlpha.push(update),
+    }),
+    manager.installMarketPlugin("test.concurrent-beta", {
+      confirm: () => true,
+      onProgress: (update) => progressBeta.push(update),
+    }),
+  ]);
+  assert.equal(installedAlpha.ok, true, installedAlpha.error);
+  assert.equal(installedBeta.ok, true, installedBeta.error);
+  assert.equal(maxActiveRestarts, 1, "activation commits must not overlap");
+  for (const [id, name, progress] of [
+    ["test.concurrent-alpha", "Alpha", progressAlpha],
+    ["test.concurrent-beta", "Beta", progressBeta],
+  ]) {
+    assert.ok(progress.every((item) => item.pluginId === id && item.name === name));
+    const phases = new Set(progress.map((item) => item.phase));
+    for (const phase of ["confirming", "downloading", "verifying", "extracting", "activating"]) {
+      assert.ok(phases.has(phase), `${id} reports ${phase} phase: ${[...phases].join(", ")}`);
+    }
+    const plugin = manager.list().find((item) => item.id === id);
+    assert.equal(plugin?.version, "1.0.0");
+    assert.equal(plugin?.status, "active");
+  }
+});
+
+test("controller keeps persistent plugin market operations for concurrent installs and failures", async (t) => {
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-ops-market-"));
+  const manifestFor = (id, name) => ({
+    id,
+    name,
+    version: "1.0.0",
+    description: `${name} operation tracking`,
+    apiVersion: 1,
+    engines: { acpRemote: ">=0.1.0-beta.1" },
+  });
+  const alphaEntry = writeMarketPackage(
+    marketDir,
+    manifestFor("test.ops-alpha", "Ops Alpha"),
+    "export default function activate() {}\n",
+  );
+  const betaEntry = writeMarketPackage(
+    marketDir,
+    manifestFor("test.ops-beta", "Ops Beta"),
+    "export default function activate() {}\n",
+  );
+  const brokenEntry = writeMarketPackage(
+    marketDir,
+    manifestFor("test.ops-broken", "Ops Broken"),
+    "export default function activate() {}\n",
+  );
+  brokenEntry.download.sha256 = "0".repeat(64);
+  writeMarketIndex(marketDir, [alphaEntry, betaEntry, brokenEntry]);
+  const server = await startMarketServer(marketDir);
+  t.after(() => server.close());
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-ops-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    pluginMarketUrl: server.url,
+    appVersion: "0.1.0-beta.13",
+  });
+  controller.pluginManager.fetchImpl = async (url, options) => {
+    const response = await fetch(url, options);
+    if (!String(url).endsWith(".tar.gz")) return response;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const half = Math.max(1, Math.floor(bytes.length / 2));
+    return new Response(
+      new ReadableStream({
+        async start(stream) {
+          stream.enqueue(bytes.subarray(0, half));
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          stream.enqueue(bytes.subarray(half));
+          stream.close();
+        },
+      }),
+      { status: response.status, headers: response.headers },
+    );
+  };
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const installAlpha = controller.installPluginFromMarket("test.ops-alpha", { confirm: () => true });
+  const installBeta = controller.installPluginFromMarket("test.ops-beta", { confirm: () => true });
+  const duplicate = await controller.installPluginFromMarket("test.ops-alpha", {
+    confirm: () => true,
+  });
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.error, /already being installed or updated|正在安装或更新/);
+
+  await waitFor(() => {
+    const operations = controller.getRendererSnapshot().pluginOperations || [];
+    return ["test.ops-alpha", "test.ops-beta"].every((pluginId) => {
+      const operation = operations.find((entry) => entry.pluginId === pluginId);
+      return (
+        operation?.status === "running" &&
+        operation.phase === "downloading" &&
+        typeof operation.percent === "number" &&
+        operation.percent > 0
+      );
+    });
+  });
+  const running = controller.getRendererSnapshot().pluginOperations;
+  const alphaOperation = running.find((entry) => entry.pluginId === "test.ops-alpha");
+  assert.equal(alphaOperation.name, "Ops Alpha");
+  assert.equal(alphaOperation.kind, "install");
+  assert.equal(alphaOperation.totalBytes, alphaEntry.download.size);
+  assert.ok(alphaOperation.bytes > 0 && alphaOperation.bytes < alphaEntry.download.size);
+  assert.ok(alphaOperation.percent > 0 && alphaOperation.percent < 100);
+  const betaOperation = running.find((entry) => entry.pluginId === "test.ops-beta");
+  assert.equal(betaOperation.status, "running");
+
+  const [installedAlpha, installedBeta] = await Promise.all([installAlpha, installBeta]);
+  assert.equal(installedAlpha.ok, true, installedAlpha.error);
+  assert.equal(installedBeta.ok, true, installedBeta.error);
+  const afterInstall = controller.getRendererSnapshot().pluginOperations;
+  assert.ok(
+    afterInstall.some(
+      (entry) => entry.pluginId === "test.ops-alpha" && entry.status === "succeeded",
+    ),
+  );
+
+  const failed = await controller.installPluginFromMarket("test.ops-broken", { confirm: () => true });
+  assert.equal(failed.ok, false);
+  const failedOperation = controller
+    .getRendererSnapshot()
+    .pluginOperations.find((entry) => entry.pluginId === "test.ops-broken");
+  assert.equal(failedOperation.status, "failed");
+  assert.equal(failedOperation.phase, "failed");
+  assert.match(failedOperation.error, /SHA-256|校验/);
+  // Failed operations stay in full snapshots so reopening settings still shows them.
+  assert.ok(
+    controller
+      .getSnapshot()
+      .pluginOperations.some(
+        (entry) => entry.pluginId === "test.ops-broken" && entry.status === "failed",
+      ),
+  );
+  assert.deepEqual(controller.dismissPluginOperation("test.ops-broken"), { ok: true });
+  assert.equal(
+    controller
+      .getRendererSnapshot()
+      .pluginOperations.some((entry) => entry.pluginId === "test.ops-broken"),
+    false,
+  );
 });
 
 test("plugin market batch update restarts once, skips cancelled plugins, and rolls back activation failures", async (t) => {

@@ -164,9 +164,22 @@ const messages: Record<string, string> = {
   "Harness CLI dependency installation failed: {label}":
     "Harness CLI 依赖安装失败：{label}",
   "Installation failed": "安装失败",
+  "Update failed": "更新失败",
   "Installation log": "安装日志",
   "Retry installation": "重试安装",
   "Installing {name}…": "正在安装 {name}…",
+  "Installing…": "正在安装…",
+  "Updating…": "正在更新…",
+  "Preparing…": "正在准备…",
+  "Waiting for confirmation…": "等待确认…",
+  "Downloading plugin…": "正在下载插件…",
+  "Downloading update…": "正在下载更新…",
+  "Verifying package…": "正在校验插件包…",
+  "Extracting package…": "正在解压插件包…",
+  "Activating plugin…": "正在激活插件…",
+  "Installed": "已安装",
+  "Updated": "已更新",
+  "Dismiss": "关闭",
   "Other plugin actions are temporarily paused until this installation finishes.":
     "安装完成前，其它插件操作会暂时停用。",
   "Market is busy while another installation is running.":

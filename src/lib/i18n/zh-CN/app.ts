@@ -101,6 +101,7 @@ const messages: Record<string, string> = {
   "This controls how conversations are grouped in the sidebar.":
     "此选项控制侧栏中会话的分组方式。",
   "Show tags under conversation rows": "在会话行下方显示标签",
+  "Show conversation tags": "显示会话标签",
   "When enabled, tags appear below each conversation in the sidebar. Tag filtering and grouping still work when hidden.":
     "开启后会在侧栏每个会话下方显示标签；关闭时仍可按标签筛选和分组。",
   "Conversation tags": "会话标签",
@@ -146,6 +147,7 @@ const messages: Record<string, string> = {
   "Font size": "字号",
   "Interface font size": "界面字号",
   "Harness marker in conversation list": "会话列表中的 Harness 标识",
+  "Harness marker": "Harness 标识",
   "Color bars": "色条",
   "Official icons": "官方图标",
   "{size} px (Default)": "{size} px（默认）",

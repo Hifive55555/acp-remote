@@ -240,6 +240,7 @@ export type AcpRemoteBridge = {
   retryHarnessInstall(
     pluginId: string,
   ): Promise<ActionResult & { harnessInstalls?: HarnessInstallResult[] }>;
+  dismissPluginOperation?(pluginId: string): Promise<ActionResult>;
   onPluginMarketUpdateProgress?(
     callback: (progress: PluginMarketUpdateProgress) => void,
   ): () => void;
@@ -1853,6 +1854,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
     updatePluginsFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
     retryHarnessInstall: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
+    dismissPluginOperation: async () => ({ ok: true }),
     sharedContribution: async () => ({ ok: false, error: t("Operation failed") }),
     configureSharedConversation: async () => ({ ok: true, configOptions: [] }),
     createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),

@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpCircle,
+  CheckCircle2,
   Download,
   FolderOpen,
   Palette,
@@ -22,6 +23,7 @@ import type {
   HarnessInstallProgress,
   PluginInfo,
   PluginMarketEntry,
+  PluginMarketOperation,
 } from "../lib/types";
 import { t, useLocale, type Locale } from "../lib/i18n";
 import {
@@ -87,6 +89,42 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function formatPluginBytes(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value) || value < 0) return "—";
+  const units = ["B", "KB", "MB", "GB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+}
+
+function pluginOperationTitle(operation: PluginMarketOperation): string {
+  const updating = operation.kind === "update";
+  switch (operation.phase) {
+    case "queued":
+      return t("Preparing…");
+    case "confirming":
+      return t("Waiting for confirmation…");
+    case "downloading":
+      return updating ? t("Downloading update…") : t("Downloading plugin…");
+    case "verifying":
+      return t("Verifying package…");
+    case "extracting":
+      return t("Extracting package…");
+    case "activating":
+      return t("Activating plugin…");
+    case "installed":
+      return updating ? t("Updated") : t("Installed");
+    case "failed":
+      return updating ? t("Update failed") : t("Installation failed");
+    default:
+      return t("Installing…");
+  }
+}
+
 function PluginLogs({ api, pluginId }: { api: AcpRemoteBridge; pluginId: string }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -149,7 +187,7 @@ export function PluginSettingsPage({
   const [marketWarnings, setMarketWarnings] = useState<string[]>([]);
   const [marketLoading, setMarketLoading] = useState(false);
   const [marketError, setMarketError] = useState<string | null>(null);
-  const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
+  const [pendingMarketIds, setPendingMarketIds] = useState<Set<string>>(() => new Set());
   const [marketMessage, setMarketMessage] = useState<string | null>(null);
   const [batchUpdating, setBatchUpdating] = useState(false);
   const [batchProgress, setBatchProgress] = useState<BatchUpdateProgress | null>(null);
@@ -162,6 +200,7 @@ export function PluginSettingsPage({
   const [retryingInstallId, setRetryingInstallId] = useState<string | null>(null);
   const [installClock, setInstallClock] = useState(() => Date.now());
   const harnessInstallProgress = snapshot.harnessInstallProgress ?? [];
+  const pluginOperations = snapshot.pluginOperations ?? [];
   const activeHarnessInstalls = harnessInstallProgress.filter(
     (entry) => entry.status === "installing",
   );
@@ -169,6 +208,22 @@ export function PluginSettingsPage({
     (entry) => entry.status === "failed",
   );
   const harnessInstallActive = activeHarnessInstalls.length > 0;
+  const anyMarketOperationRunning =
+    pendingMarketIds.size > 0 ||
+    pluginOperations.some((operation) => operation.status === "running");
+  const isMarketBusy = (pluginId: string) =>
+    pendingMarketIds.has(pluginId) ||
+    pluginOperations.some(
+      (operation) => operation.pluginId === pluginId && operation.status === "running",
+    );
+  const setMarketPending = (pluginId: string, pending: boolean) => {
+    setPendingMarketIds((current) => {
+      const next = new Set(current);
+      if (pending) next.add(pluginId);
+      else next.delete(pluginId);
+      return next;
+    });
+  };
   const hasInstalledHarness = plugins.some(
     (plugin) => plugin.status === "active" && (plugin.harnesses?.length ?? 0) > 0,
   );
@@ -327,6 +382,9 @@ export function PluginSettingsPage({
                     {t("Target directory: {dir}", { dir: entry.dir })}
                   </div>
                 ) : null}
+                <div className="plugin-update-progress-bar indeterminate" aria-hidden="true">
+                  <span />
+                </div>
                 <div className="field-hint">
                   {t("npm is running in the background; other plugins can still be installed, updated, or removed.")}
                 </div>
@@ -403,9 +461,132 @@ export function PluginSettingsPage({
     );
   };
 
-  const runMarketAction = async (entry: PluginMarketEntry) => {
-    if (marketBusyId) return;
-    setMarketBusyId(entry.id);
+  const pluginOperationStatus = (compact = false) => {
+    if (!pluginOperations.length) return null;
+    return (
+      <div
+        className={`harness-install-status plugin-operation-list${compact ? " compact" : ""}`}
+        aria-busy={anyMarketOperationRunning || undefined}
+      >
+        {pluginOperations.map((operation) => {
+          const running = operation.status === "running";
+          const failed = operation.status === "failed";
+          const succeeded = operation.status === "succeeded";
+          const name =
+            operation.name ||
+            marketPlugins.find((entry) => entry.id === operation.pluginId)?.name ||
+            plugins.find((plugin) => plugin.id === operation.pluginId)?.name ||
+            operation.pluginId;
+          const percent =
+            typeof operation.percent === "number"
+              ? Math.max(0, Math.min(100, operation.percent))
+              : null;
+          const indeterminate =
+            running &&
+            operation.phase !== "downloading" &&
+            operation.phase !== "installed";
+          return (
+            <div
+              className={`banner ${failed ? "error" : "info"} harness-install-banner plugin-operation-banner${succeeded ? " succeeded" : ""}`}
+              role={failed ? "alert" : "status"}
+              aria-live={failed ? "assertive" : "polite"}
+              key={operation.pluginId}
+              data-plugin-operation={operation.pluginId}
+              data-plugin-operation-status={operation.status}
+              data-plugin-operation-phase={operation.phase}
+            >
+              {running ? (
+                <Spinner size={14} />
+              ) : failed ? (
+                <AlertTriangle size={14} />
+              ) : (
+                <CheckCircle2 size={14} />
+              )}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="harness-install-title">
+                  {name} · {pluginOperationTitle(operation)}
+                </div>
+                {running && operation.phase === "downloading" ? (
+                  <>
+                    <div className="plugin-update-progress" aria-hidden="true">
+                      <div className="plugin-update-progress-bar">
+                        <span style={{ width: `${percent ?? 0}%` }} />
+                      </div>
+                    </div>
+                    <div className="harness-install-meta">
+                      {percent !== null ? `${percent}% · ` : ""}
+                      {formatPluginBytes(operation.bytes)} /{" "}
+                      {formatPluginBytes(operation.totalBytes)}
+                    </div>
+                  </>
+                ) : null}
+                {running && operation.phase === "verifying" ? (
+                  <div className="harness-install-meta">
+                    {formatPluginBytes(operation.bytes)}
+                    {operation.totalBytes
+                      ? ` / ${formatPluginBytes(operation.totalBytes)}`
+                      : ""}
+                  </div>
+                ) : null}
+                {indeterminate ? (
+                  <div
+                    className="plugin-update-progress-bar indeterminate"
+                    aria-hidden="true"
+                  >
+                    <span />
+                  </div>
+                ) : null}
+                {failed ? (
+                  <div className="harness-install-error">
+                    {operation.error || t("Operation failed")}
+                  </div>
+                ) : null}
+                {failed ? (
+                  <div className="plugin-local-actions">
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      onClick={() =>
+                        void runMarketAction({
+                          id: operation.pluginId,
+                          installed: operation.kind === "update",
+                        })
+                      }
+                    >
+                      <RefreshCw size={12} />
+                      {t("Retry")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => void dismissPluginOperation(operation.pluginId)}
+                    >
+                      {t("Dismiss")}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const dismissPluginOperation = async (pluginId: string) => {
+    try {
+      const result = await api.dismissPluginOperation?.(pluginId);
+      if (result && !result.ok) {
+        setMarketError(result.error || t("Operation failed"));
+      }
+    } catch (err) {
+      setMarketError(errorMessage(err));
+    }
+  };
+
+  const runMarketAction = async (entry: { id: string; installed?: boolean }) => {
+    if (isMarketBusy(entry.id)) return;
+    setMarketPending(entry.id, true);
     setRecentId(null);
     setMarketError(null);
     setMarketMessage(null);
@@ -414,10 +595,12 @@ export function PluginSettingsPage({
         ? await api.updatePluginFromMarket(entry.id)
         : await api.installPluginFromMarket(entry.id);
       if (result.cancelled) return;
-      setRecentId(entry.id);
       if (!result.ok) {
-        setMarketError(result.error || t("Operation failed"));
+        // The controller keeps the failed operation in the snapshot so the
+        // error remains visible after closing and reopening settings.
+        return;
       } else {
+        setRecentId(entry.id);
         setMarketMessage(
           result.message ||
             (result.updated
@@ -436,12 +619,12 @@ export function PluginSettingsPage({
     } catch (err) {
       setMarketError(errorMessage(err));
     } finally {
-      setMarketBusyId(null);
+      setMarketPending(entry.id, false);
     }
   };
 
   const runUpdateAll = async (targets: PluginMarketEntry[]) => {
-    if (batchUpdating || marketBusyId || marketLoading || targets.length === 0) return;
+    if (batchUpdating || anyMarketOperationRunning || marketLoading || targets.length === 0) return;
     const targetNames = new Map(targets.map((entry) => [entry.id, entry.name]));
     setBatchUpdating(true);
     setRecentId(null);
@@ -455,7 +638,6 @@ export function PluginSettingsPage({
       try {
         result = await api.updatePluginsFromMarket(targets.map((entry) => entry.id));
       } finally {
-        setMarketBusyId(null);
         setBatchProgress(null);
       }
       if (!result.ok) {
@@ -515,7 +697,6 @@ export function PluginSettingsPage({
     } catch (err) {
       setMarketError(errorMessage(err));
     } finally {
-      setMarketBusyId(null);
       setBatchProgress(null);
       setBatchUpdating(false);
     }
@@ -544,7 +725,7 @@ export function PluginSettingsPage({
   const batchUpdateDisabled =
     batchUpdating ||
     marketLoading ||
-    marketBusyId !== null ||
+    anyMarketOperationRunning ||
     availableUpdates.length === 0;
   const batchUpdateButton = (
     <button
@@ -643,6 +824,7 @@ export function PluginSettingsPage({
     return (
       <div className="plugin-settings-detail">
         {harnessInstallStatus(true)}
+        {pluginOperationStatus(true)}
         {activeSetting && selectedPlugin.status === "active" ? (
           <>
             {selectedSettings.length > 1 ? (
@@ -712,7 +894,7 @@ export function PluginSettingsPage({
   return (
     <div
       className="plugin-page"
-      aria-busy={marketBusyId !== null || batchUpdating || undefined}
+      aria-busy={anyMarketOperationRunning || batchUpdating || undefined}
       data-plugin-market-state={
         marketError ? "error" : marketLoading || marketPlugins.length === 0 ? "loading" : "ready"
       }
@@ -756,25 +938,7 @@ export function PluginSettingsPage({
       </div>
 
       {harnessInstallStatus()}
-
-      {marketBusyId ? (
-        <div className="banner info harness-install-banner" role="status" aria-live="polite">
-          <Spinner size={14} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div>
-              {t("Installing {name}…", {
-                name:
-                  marketPlugins.find((entry) => entry.id === marketBusyId)?.name ||
-                  plugins.find((plugin) => plugin.id === marketBusyId)?.name ||
-                  marketBusyId,
-              })}
-            </div>
-            <div className="field-hint">
-              {t("Other plugin actions are temporarily paused until this installation finishes.")}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {pluginOperationStatus()}
 
       {marketError ? (
         <div className="banner error" role="alert">
@@ -881,7 +1045,7 @@ export function PluginSettingsPage({
             <div className="plugin-market-list">
               {[...updates.values()].map((item) => {
                 const Icon = CATEGORY_ICONS[getPluginCategory(item)];
-                const busy = marketBusyId === item.id;
+                const busy = isMarketBusy(item.id);
                 return (
                   <article className="plugin-item" key={item.id}>
                     <span className="plugin-item-icon" aria-hidden="true">
@@ -908,16 +1072,13 @@ export function PluginSettingsPage({
                       <button
                         className="btn sm primary"
                         type="button"
-                        title={
-                          marketBusyId !== null && marketBusyId !== item.id
-                            ? t("Market is busy while another installation is running.")
-                            : undefined
-                        }
-                        disabled={!item.compatible || batchUpdating || !!marketBusyId || marketLoading}
+                        disabled={!item.compatible || batchUpdating || busy || marketLoading}
                         onClick={() => void runMarketAction(item)}
                       >
                         {busy ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
-                        {t("Update to v{version}", { version: item.version })}
+                        {busy
+                          ? t("Updating…")
+                          : t("Update to v{version}", { version: item.version })}
                       </button>
                     </div>
                   </article>
@@ -1007,7 +1168,7 @@ export function PluginSettingsPage({
                 const dev = plugin.development;
                 const sourceBadge = pluginSourceBadge(plugin, market, locale);
                 const update = dev ? undefined : updates.get(plugin.id);
-                const updating = marketBusyId === plugin.id;
+                const updating = isMarketBusy(plugin.id);
                 const Icon = CATEGORY_ICONS[category];
                 return (
                   <article className={`plugin-item ${plugin.status}`} key={plugin.id}>
@@ -1163,18 +1324,13 @@ export function PluginSettingsPage({
                         <button
                           type="button"
                           className="btn sm update"
-                          title={
-                            marketBusyId !== null && marketBusyId !== plugin.id
-                              ? t("Market is busy while another installation is running.")
-                              : undefined
-                          }
-                          disabled={
-                            !update.compatible || batchUpdating || marketBusyId !== null || marketLoading
-                          }
+                          disabled={!update.compatible || batchUpdating || updating || marketLoading}
                           onClick={() => void runMarketAction(update)}
                         >
                           {updating ? <Spinner size={12} /> : <ArrowUpCircle size={12} />}
-                          {t("Update to v{version}", { version: update.version })}
+                          {updating
+                            ? t("Updating…")
+                            : t("Update to v{version}", { version: update.version })}
                         </button>
                       ) : null}
                       <button
@@ -1192,7 +1348,7 @@ export function PluginSettingsPage({
                       <button
                         type="button"
                         className={`btn sm ${plugin.enabled ? "ghost" : "primary"}`}
-                        disabled={!plugin.valid || !!busyId || reloading}
+                        disabled={!plugin.valid || !!busyId || reloading || updating}
                         onClick={() =>
                           void runLocalAction(plugin.id, () =>
                             api.setPluginEnabled(plugin.id, !plugin.enabled),
@@ -1207,12 +1363,7 @@ export function PluginSettingsPage({
                         <button
                           type="button"
                           className="btn sm danger"
-                          title={
-                            marketBusyId !== null
-                              ? t("Market is busy while another installation is running.")
-                              : undefined
-                          }
-                          disabled={!!busyId || reloading || marketBusyId !== null}
+                          disabled={!!busyId || reloading || updating}
                           onClick={() =>
                             void runLocalAction(plugin.id, () => api.removePlugin(plugin.id))
                           }
@@ -1274,7 +1425,7 @@ export function PluginSettingsPage({
           {filteredMarketPlugins.length > 0 ? (
             <div className="plugin-market-list">
               {filteredMarketPlugins.map((entry) => {
-                const busy = marketBusyId === entry.id;
+                const busy = isMarketBusy(entry.id);
                 const category = getPluginCategory(entry);
                 const tags = getPluginMarketTags(entry);
                 const Icon = CATEGORY_ICONS[category];
@@ -1352,16 +1503,11 @@ export function PluginSettingsPage({
                         type="button"
                         className="btn sm primary"
                         data-guide="install"
-                        title={
-                          marketBusyId !== null && !busy
-                            ? t("Market is busy while another installation is running.")
-                            : undefined
-                        }
-                        disabled={!entry.compatible || batchUpdating || !!marketBusyId || marketLoading}
+                        disabled={!entry.compatible || batchUpdating || busy || marketLoading}
                         onClick={() => void runMarketAction(entry)}
                       >
                         {busy ? <Spinner size={12} /> : <Download size={12} />}
-                        {t("Install")}
+                        {busy ? t("Installing…") : t("Install")}
                       </button>
                     </div>
                   </article>
