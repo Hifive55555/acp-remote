@@ -4,6 +4,7 @@ import type { Usage } from "./types";
 export type SessionInfoInput = {
   messageCount?: number | null;
   usage?: Usage | null;
+  contextUsageUnknown?: boolean;
   updatedAt?: string | null;
   harnessLabel?: string | null;
   hostName?: string | null;
@@ -82,6 +83,7 @@ export function sessionInfo(input: SessionInfoInput, now: number = Date.now()): 
       ? Math.round(input.messageCount)
       : null;
   const percent = contextUsagePercent(input.usage);
+  const usageUnknown = input.contextUsageUnknown === true;
   const relative = formatRelativeTime(input.updatedAt, now);
 
   const summaryParts: string[] = [];
@@ -92,7 +94,8 @@ export function sessionInfo(input: SessionInfoInput, now: number = Date.now()): 
         : t(count === 1 ? "1 message" : "{count} messages", { count: formatInteger(count) }),
     );
   }
-  if (percent !== null) summaryParts.push(t("Context {percent}%", { percent }));
+  if (usageUnknown) summaryParts.push(t("Context usage unknown"));
+  else if (percent !== null) summaryParts.push(t("Context {percent}%", { percent }));
   if (relative) summaryParts.push(relative);
 
   const detailParts: string[] = [];
@@ -108,7 +111,9 @@ export function sessionInfo(input: SessionInfoInput, now: number = Date.now()): 
 
   const used = input.usage?.contextUsed;
   const size = input.usage?.contextSize;
-  if (
+  if (usageUnknown) {
+    detailParts.push(t("Context usage unknown"));
+  } else if (
     typeof used === "number" &&
     typeof size === "number" &&
     Number.isFinite(used) &&

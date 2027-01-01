@@ -1083,7 +1083,14 @@ test("conversation compaction: stores structured compaction metadata as a notice
   assert.equal(compaction.trigger, "manual");
   assert.equal(compaction.items, 3);
   assert.equal(compaction.tokens, 120);
+  assert.equal(compaction.preTokens, 1200);
+  assert.equal(compaction.postTokens, 280);
+  assert.equal(compaction.durationMs, 1200);
   assert.equal(compaction.summary, "Earlier work was summarized.");
+  assert.equal(conv.usage.contextUsed, 280);
+  assert.equal(conv.usage.contextSize, 1000);
+  assert.equal(conv.contextUsageUnknown, undefined);
+  assert.equal(conv.messages.find((message) => message.role === "user")?.slashCommand, true);
   assert.equal(
     assistant.blocks.some((block) => block.type === "text" && /Compacted/.test(block.text || "")),
     false,
@@ -1095,7 +1102,7 @@ test("conversation compaction: stores structured compaction metadata as a notice
 
 test("conversation compaction: supports ACP compaction_update and summary chunks", { timeout: 120000 }, async (t) => {
   const { controller, home } = await localController(t, "basic", {
-    extraArgs: ["--compaction-standard"],
+    extraArgs: ["--compaction-standard", "--usage-update"],
   });
   assert.ok((await controller.connectProfile({ mode: "local" })).ok);
   const created = await controller.createConversation({ harnessId: "mock", localWorkspace: home });
@@ -1116,4 +1123,17 @@ test("conversation compaction: supports ACP compaction_update and summary chunks
   assert.equal(compactions[1].status, "done");
   assert.equal(compactions[1].summary, "Replacement summary.");
   assert.equal(compactions[1].error, null);
+  assert.equal(
+    conv.contextUsageUnknown,
+    true,
+    "a compaction without a usage report marks the context usage unknown instead of keeping stale counters",
+  );
+  assert.equal(conv.messages.find((message) => message.role === "user")?.slashCommand, true);
+
+  const next = await controller.sendPrompt(id, "hello again");
+  assert.ok(next.ok, next.error);
+  await waitFor(() => conv.status === "idle" && conv.usage);
+  assert.equal(conv.usage.contextUsed, 4096);
+  assert.equal(conv.usage.contextSize, 16384);
+  assert.equal(conv.contextUsageUnknown, undefined, "a later usage_update clears the unknown flag");
 });

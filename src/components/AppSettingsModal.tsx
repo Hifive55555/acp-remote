@@ -64,6 +64,8 @@ export function AppSettingsModal({
   onSetHarnessMarker,
   conversationGroupMode,
   onSetConversationGroupMode,
+  showConversationTags,
+  onSetShowConversationTags,
   shortcutPlatform,
   shortcuts,
   onSetShortcut,
@@ -93,6 +95,8 @@ export function AppSettingsModal({
   onSetHarnessMarker: (harnessMarker: HarnessMarkerStyle) => void;
   conversationGroupMode: ConversationGroupMode;
   onSetConversationGroupMode: (mode: ConversationGroupMode) => void;
+  showConversationTags: boolean;
+  onSetShowConversationTags: (show: boolean) => void;
   shortcutPlatform: string;
   shortcuts: ResolvedShortcuts;
   onSetShortcut: (actionId: string, binding: string | null) => void;
@@ -265,7 +269,20 @@ export function AppSettingsModal({
                     ]}
                   />
                   <div className="field-hint">
-                    {t("This controls how conversations are grouped in the sidebar. Tags are also shown on each conversation row.")}
+                    {t("This controls how conversations are grouped in the sidebar.")}
+                  </div>
+                </div>
+                <div className="field">
+                  <label className="setting-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={showConversationTags}
+                      onChange={(event) => onSetShowConversationTags(event.target.checked)}
+                    />
+                    <span>{t("Show tags under conversation rows")}</span>
+                  </label>
+                  <div className="field-hint">
+                    {t("When enabled, tags appear below each conversation in the sidebar. Tag filtering and grouping still work when hidden.")}
                   </div>
                 </div>
               </>

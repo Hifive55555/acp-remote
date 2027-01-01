@@ -8,6 +8,7 @@ import {
   Loader2,
   PanelRight,
   Pencil,
+  Terminal,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, TouchEvent, WheelEvent } from "react";
@@ -123,6 +124,32 @@ const MessageRow = memo(
           }),
         );
       };
+      if (message.slashCommand) {
+        return (
+          <div
+            className={`msg command${turnPickerActive ? " turn-picker-source" : ""}`}
+            data-message-id={message.id}
+            onContextMenu={handleContextMenu}
+          >
+            <div className="msg-body">
+              {body ? (
+                <div className="command-line">
+                  <Terminal size={12} aria-hidden="true" />
+                  <span className="command-text">{body}</span>
+                </div>
+              ) : null}
+              {attachments.length > 0 ? (
+                <UserMessageAttachments
+                  api={api}
+                  conversationId={conversationId}
+                  attachments={attachments}
+                  onOpen={onOpenAttachment}
+                />
+              ) : null}
+            </div>
+          </div>
+        );
+      }
       return (
         <div
           className={`msg user${turnPickerActive ? " turn-picker-source" : ""}`}
@@ -163,6 +190,7 @@ const MessageRow = memo(
     previous.message.id === next.message.id &&
     previous.message.role === next.message.role &&
     previous.message.text === next.message.text &&
+    previous.message.slashCommand === next.message.slashCommand &&
     blocksEqual(previous.message.blocks, next.message.blocks) &&
     messageAttachmentsEqual(previous.message.attachments, next.message.attachments) &&
     previous.conversationId === next.conversationId &&
@@ -190,7 +218,7 @@ function newestMessageSignature(messages: Message[]): string {
   const planEntries = lastBlock?.type === "plan" ? lastBlock.entries.length : 0;
   const compactionState =
     lastBlock?.type === "compaction"
-      ? `${lastBlock.id ?? ""}:${lastBlock.status}:${lastBlock.trigger ?? ""}:${lastBlock.summary?.length ?? 0}:${lastBlock.error?.length ?? 0}:${lastBlock.items ?? ""}:${lastBlock.tokens ?? ""}`
+      ? `${lastBlock.id ?? ""}:${lastBlock.status}:${lastBlock.trigger ?? ""}:${lastBlock.summary?.length ?? 0}:${lastBlock.error?.length ?? 0}:${lastBlock.items ?? ""}:${lastBlock.tokens ?? ""}:${lastBlock.preTokens ?? ""}:${lastBlock.postTokens ?? ""}:${lastBlock.durationMs ?? ""}`
       : "";
   const imageLength =
     lastBlock?.type === "image"
@@ -1225,6 +1253,7 @@ export function ConversationView({
           messages={conversation.messages}
           usage={conversation.usage}
           partial={hasOlderMessages || Boolean(shared?.historyTruncated)}
+          usageUnknown={Boolean(conversation.contextUsageUnknown)}
         />
       </div>
       {turnPicker ? (

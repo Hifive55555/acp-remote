@@ -19,6 +19,9 @@ const messages: Record<string, string> = {
   "{count} turns": "{count} 轮",
   "Older messages are missing from these counts": "统计尚未计入更早的消息",
   "{tokens} context tok": "上下文 {tokens} tok",
+  "Context usage unknown": "上下文占用未知",
+  "No post-compaction context usage was reported; it will update when the Harness reports it.":
+    "压缩后未收到新的上下文占用数据；等待 Harness 下次上报后会自动更新。",
   "Context: {used} / {size} tokens ({percent})": "上下文 {used} / {size} tokens（{percent}）",
   "Context: {used} tokens": "上下文 {used} tokens",
 
@@ -107,6 +110,7 @@ const messages: Record<string, string> = {
   "1 history item compacted": "已压缩 1 条历史",
   "{count} history items compacted": "已压缩 {count} 条历史",
   "~{tokens} tokens": "约 {tokens} tokens",
+  "{pre} → {post} tokens": "{pre} → {post} tokens",
 
   // Composer
   "Attachments aren't supported in shared conversations": "共享会话暂不支持附件",

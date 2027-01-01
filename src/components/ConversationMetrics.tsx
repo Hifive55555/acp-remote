@@ -8,13 +8,15 @@ export function ConversationMetrics({
   messages,
   usage,
   partial,
+  usageUnknown = false,
 }: {
   messages: Message[];
   usage: Usage | null;
   partial: boolean;
+  usageUnknown?: boolean;
 }) {
   const activity = useMemo(() => countTranscriptActivity(messages), [messages]);
-  const { turns, toolCalls, context } = formatConversationMetrics(activity, usage, partial);
+  const { turns, toolCalls, context } = formatConversationMetrics(activity, usage, partial, usageUnknown);
   return (
     <div className="conversation-metrics-wrap">
       <div className="composer-inner conversation-metrics" role="group" aria-label={t("Conversation statistics")}>

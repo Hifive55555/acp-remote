@@ -222,3 +222,21 @@ test("conversation tags: editor uses a chip input instead of a global tag list",
   assert.doesNotMatch(settings, /ConversationTagsSettings/);
   assert.doesNotMatch(read("src/App.tsx"), /onManageTags/);
 });
+
+test("conversation tags: row tag display is a persisted opt-in setting", () => {
+  const read = (path) =>
+    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const app = read("src/App.tsx");
+  assert.match(app, /readPreference\("acp-remote-show-conversation-tags"\) === "1"/);
+  assert.match(app, /savePreference\("acp-remote-show-conversation-tags"/);
+  assert.match(app, /showConversationTags=\{showConversationTags\}/);
+  const sidebar = read("src/components/Sidebar.tsx");
+  assert.match(sidebar, /showConversationTags = false/);
+  assert.match(sidebar, /showConversationTags\s*\?/);
+  const settings = read("src/components/AppSettingsModal.tsx");
+  assert.match(settings, /type="checkbox"[\s\S]*?showConversationTags/);
+  assert.match(settings, /Show tags under conversation rows/);
+  setLocale("zh-CN");
+  assert.equal(t("Show tags under conversation rows"), "在会话行下方显示标签");
+  assert.equal(t("Context usage unknown"), "上下文占用未知");
+});

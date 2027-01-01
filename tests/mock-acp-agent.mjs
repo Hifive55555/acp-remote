@@ -64,11 +64,13 @@
 //                           text equals the full received prompt, then end_turn
 //   --reply-image           session/prompt also emits one inline image chunk
 //   --prompt-usage          session/prompt result includes a per-turn usage object
+//   --usage-update          normal session/prompt turns also emit a usage_update
 //   --fail-first-prompt     the first session/prompt fails with -32000, later
 //                           prompts behave normally (combine with --echo-prompt)
 //   --fail-second-prompt    the second session/prompt fails with -32000, later
 //                           prompts behave normally (combine with --echo-prompt)
 //   --compaction            /compact emits a structured compaction notice update
+//                           (with pre/post token fields) and a post-compaction usage_update
 //   --compaction-standard   /compact emits ACP compaction_update/summary chunks
 //   --version, --help
 //
@@ -206,6 +208,7 @@ export function parseMockArgs(argv = []) {
     replyText: null,
     replyImage: false,
     promptUsage: false,
+    usageUpdate: false,
     failFirstPrompt: false,
     failSecondPrompt: false,
     compaction: false,
@@ -267,6 +270,9 @@ export function parseMockArgs(argv = []) {
         break;
       case "--prompt-usage":
         opts.promptUsage = true;
+        break;
+      case "--usage-update":
+        opts.usageUpdate = true;
         break;
       case "--fail-first-prompt":
         opts.failFirstPrompt = true;
@@ -351,6 +357,7 @@ export class MockAcpAgent {
       replyText: null,
       replyImage: false,
       promptUsage: false,
+      usageUpdate: false,
       failFirstPrompt: false,
       failSecondPrompt: false,
       compaction: false,
@@ -629,10 +636,17 @@ export class MockAcpAgent {
               trigger: "manual",
               items: 3,
               tokens: 120,
+              preTokens: 1200,
+              postTokens: 280,
+              durationMs: 1200,
               summary: "Earlier work was summarized.",
             },
           },
         },
+      });
+      this.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "usage_update", used: 280, size: 1000 },
       });
       session.promptCount += 1;
       this.sendResponse(id, { stopReason: "end_turn" });
@@ -882,6 +896,12 @@ export class MockAcpAgent {
     session.promptCount += 1;
     session.history.push({ role: "user", text: "mock prompt" });
     session.history.push({ role: "assistant", text: "Hello from mock ACP agent. Done." });
+    if (this.options.usageUpdate) {
+      this.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "usage_update", used: 4096, size: 16384 },
+      });
+    }
     return this.sendResponse(id, {
       stopReason: "end_turn",
       ...(this.options.promptUsage

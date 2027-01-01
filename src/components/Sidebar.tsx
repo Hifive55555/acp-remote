@@ -564,6 +564,7 @@ export function Sidebar({
   onDisconnect,
   onRefresh,
   conversationGroupMode,
+  showConversationTags = false,
   theme,
   harnessMarker,
   onToggleTheme,
@@ -599,6 +600,8 @@ export function Sidebar({
   onDisconnect: (profileId: string) => void;
   onRefresh: (profileId: string) => void;
   conversationGroupMode: ConversationGroupMode;
+  /** Show tag chips below each conversation row (off by default). */
+  showConversationTags?: boolean;
   theme: "light" | "dark";
   harnessMarker: HarnessMarkerStyle;
   onToggleTheme: () => void;
@@ -1374,9 +1377,13 @@ export function Sidebar({
                             archived={Boolean(conv.archivedAt)}
                             menu={rowMenu?.id === conv.id ? rowMenu : null}
                             shared={shared}
-                            tags={(conv.tagIds || [])
-                              .map((tagId) => tags.find((tag) => tag.id === tagId))
-                              .filter((tag): tag is ConversationTag => Boolean(tag))}
+                            tags={
+                              showConversationTags
+                                ? (conv.tagIds || [])
+                                    .map((tagId) => tags.find((tag) => tag.id === tagId))
+                                    .filter((tag): tag is ConversationTag => Boolean(tag))
+                                : []
+                            }
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             marker={conv.marker}

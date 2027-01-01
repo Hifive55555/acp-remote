@@ -92,8 +92,11 @@ const messages: Record<string, string> = {
   Workspaces: "工作区",
   "Workspaces · tags": "工作区 · 标签",
   "Tags · workspaces": "标签 · 工作区",
-  "This controls how conversations are grouped in the sidebar. Tags are also shown on each conversation row.":
-    "此选项控制侧栏中会话的分组方式。标签也会显示在每个会话行中。",
+  "This controls how conversations are grouped in the sidebar.":
+    "此选项控制侧栏中会话的分组方式。",
+  "Show tags under conversation rows": "在会话行下方显示标签",
+  "When enabled, tags appear below each conversation in the sidebar. Tag filtering and grouping still work when hidden.":
+    "开启后会在侧栏每个会话下方显示标签；关闭时仍可按标签筛选和分组。",
   "Conversation tags": "会话标签",
   "Tags are shown on conversation rows and can be used to filter or group the sidebar.":
     "标签会显示在会话行中，并可用于筛选或分组侧栏。",

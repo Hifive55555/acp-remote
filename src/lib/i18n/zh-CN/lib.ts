@@ -34,6 +34,7 @@ const messages: Record<string, string> = {
   "1 message": "1 条消息",
   "{count} messages": "{count} 条消息",
   "Context {percent}%": "上下文 {percent}%",
+  "Context usage unknown": "上下文占用未知",
   "Context {used} / {size} tokens": "上下文 {used} / {size} tokens",
   "Context {used} / {size} tokens ({percent}%)": "上下文 {used} / {size} tokens（{percent}%）",
   "Context {used} tokens": "上下文 {used} tokens",

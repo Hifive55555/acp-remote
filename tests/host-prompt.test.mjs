@@ -81,6 +81,9 @@ test("Host bounds structured compaction metadata on session updates", () => {
         trigger: "manual",
         items: 2.9,
         tokens: -5,
+        preTokens: 1200.7,
+        postTokens: 280.2,
+        durationMs: 950.9,
         summary: "x".repeat(60000),
         error: "e".repeat(5000),
         id: "a".repeat(300),
@@ -94,6 +97,9 @@ test("Host bounds structured compaction metadata on session updates", () => {
   assert.equal(meta.trigger, "manual");
   assert.equal(meta.items, 2);
   assert.equal("tokens" in meta, false);
+  assert.equal(meta.preTokens, 1200);
+  assert.equal(meta.postTokens, 280);
+  assert.equal(meta.durationMs, 950);
   assert.ok(meta.summary.length <= 50000);
   assert.ok(meta.summary.length < 60000, "compaction summary is bounded");
   assert.ok(meta.error.length <= 4000);

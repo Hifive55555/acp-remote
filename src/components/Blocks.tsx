@@ -14,6 +14,7 @@ import {
 import { memo, useState, type ReactNode } from "react";
 import type { Block, CompactionBlock, ImageBlock, TextBlock, ThoughtBlock, ToolBlock } from "../lib/types";
 import { intlLocaleFor, t, useLocale } from "../lib/i18n";
+import { formatTurnDuration } from "../lib/turn";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ReplyImageBlock } from "./ReplyImage";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -71,6 +72,9 @@ function blockEquals(a: Block, b: Block): boolean {
         a.trigger === other.trigger &&
         a.items === other.items &&
         a.tokens === other.tokens &&
+        a.preTokens === other.preTokens &&
+        a.postTokens === other.postTokens &&
+        a.durationMs === other.durationMs &&
         a.summary === other.summary &&
         a.error === other.error &&
         a.id === other.id
@@ -238,6 +242,18 @@ const CompactionCard = memo(
     if (typeof block.tokens === "number") {
       details.push(t("~{tokens} tokens", { tokens: integer.format(block.tokens) }));
     }
+    if (typeof block.preTokens === "number" && typeof block.postTokens === "number") {
+      details.push(
+        t("{pre} → {post} tokens", {
+          pre: integer.format(block.preTokens),
+          post: integer.format(block.postTokens),
+        }),
+      );
+    } else if (typeof block.postTokens === "number") {
+      details.push(t("~{tokens} tokens", { tokens: integer.format(block.postTokens) }));
+    }
+    const duration = formatTurnDuration(block.durationMs);
+    if (duration) details.push(t("Took {duration}", { duration }));
     const hasSummary = typeof block.summary === "string" && block.summary.trim().length > 0;
     return (
       <div className={`compaction-notice ${block.status}`}>

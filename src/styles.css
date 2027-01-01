@@ -2013,6 +2013,39 @@ textarea {
 .msg.system {
   justify-content: center;
 }
+/* Slash commands (e.g. /compact) are user actions, not prose bubbles. */
+.msg.command {
+  justify-content: center;
+}
+.msg.command .msg-body {
+  align-items: center;
+  transition: opacity 130ms ease;
+}
+.msg.command.turn-picker-source .msg-body {
+  opacity: 0;
+}
+.command-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 50%, transparent);
+  color: var(--muted-foreground);
+  padding: 3px 10px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+}
+.command-line svg {
+  flex: none;
+}
+.command-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
 
 /* Harness context-compaction notices: a quiet inline card instead of an
    assistant reply, with the summary available behind the disclosure row. */
@@ -5330,6 +5363,21 @@ summary:focus-visible {
 .plugin-checkbox:has(input:disabled) {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+.setting-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.setting-checkbox input {
+  margin: 0;
+  accent-color: var(--primary);
 }
 
 .plugin-conversation-form {

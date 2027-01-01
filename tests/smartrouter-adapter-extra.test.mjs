@@ -653,13 +653,27 @@ test("SmartRouter adapter converts compact/summary/attachment/TodoWrite history 
   assert.match(compactDone.content.text, /1000 → 300 tokens/);
   assert.match(compactDone.content.text, /1\.2 秒/);
   assert.ok(!compactDone.content.text.includes("phase") && !compactDone.content.text.includes("{"));
+  assert.deepEqual(compactDone._meta["acp-remote.compaction"], {
+    status: "done",
+    trigger: "manual",
+    preTokens: 1000,
+    postTokens: 300,
+    durationMs: 1200,
+  });
   const compactFailed = historyUpdate(
     { kind: "text", role: "assistant", content: "", compact: { phase: "failed", trigger: "auto", error: "超时" } },
     3,
   );
   assert.match(compactFailed.content.text, /\[上下文压缩\]/);
   assert.match(compactFailed.content.text, /自动压缩失败：超时/);
-  assert.match(historyUpdate({ kind: "text", role: "assistant", content: "", compact: { phase: "running" } }, 4).content.text, /进行中/);
+  assert.deepEqual(compactFailed._meta["acp-remote.compaction"], {
+    status: "failed",
+    trigger: "auto",
+    error: "超时",
+  });
+  const compactRunning = historyUpdate({ kind: "text", role: "assistant", content: "", compact: { phase: "running" } }, 4);
+  assert.match(compactRunning.content.text, /进行中/);
+  assert.deepEqual(compactRunning._meta["acp-remote.compaction"], { status: "running" });
   assert.deepEqual(
     historyUpdate({ kind: "text", role: "assistant", content: "摘要正文", isCompactSummary: true }, 5),
     { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "摘要正文" } },
@@ -712,11 +726,62 @@ test("SmartRouter adapter converts compact/summary/attachment/TodoWrite history 
   assert.ok(!updates.some((u) => u.sessionUpdate === "tool_call_update" && u.toolCallId === "todo-h2"));
   assert.equal(updates[2].sessionUpdate, "agent_message_chunk");
   assert.match(updates[2].content.text, /\[上下文压缩\]/);
+  assert.equal(updates[2]._meta["acp-remote.compaction"].status, "done");
+  assert.equal(updates[2]._meta["acp-remote.compaction"].id, "m4");
+  assert.equal(updates[2]._meta["acp-remote.compaction"].postTokens, 500);
   assert.equal(updates[3].sessionUpdate, "agent_message_chunk");
   assert.equal(updates[3].content.text, "历史摘要");
   assert.equal(updates[4].sessionUpdate, "agent_message_chunk");
   assert.equal(updates[4].content.text, "旧回答");
   assert.equal(updates.length, 5);
+});
+
+test("SmartRouter adapter emits structured live compaction and prefers postTokens usage", { timeout: 60000 }, async (t) => {
+  if (!pluginDir) return t.skip("acp-remote-extensions SmartRouter plugin checkout not found");
+  const gateway = await startFakeSmartRouter({
+    behavior: {
+      dispatch: async ({ frame, send, session }) => {
+        send({ kind: "cf_dispatched", clientMessageId: frame.clientMessageId });
+        send({ kind: "text", compact: { phase: "running", trigger: "manual" } });
+        send({ kind: "text", compact: { phase: "done", trigger: "manual", preTokens: 1200, postTokens: 300, durationMs: 1500 } });
+        // The gateway still reports the pre-compaction counters at turn end.
+        session.tokenUsage = { used: 1200, total: 4000 };
+        send({ kind: "complete" });
+        return true;
+      },
+    },
+  });
+  t.after(() => gateway.close());
+  const client = new FakeAcpClient(process.execPath, [adapterPath], {
+    env: { ACP_SMARTROUTER_TICKET: gateway.ticket },
+  });
+  t.after(() => client.close());
+  await client.request("initialize", { protocolVersion: 1 });
+  const { sessionId } = await client.request("session/new", { cwd: "/tmp/sr-extra-live-compact", mcpServers: [] });
+  const result = await client.request("session/prompt", {
+    sessionId,
+    prompt: [{ type: "text", text: "/compact" }],
+  });
+  assert.equal(result.stopReason, "end_turn");
+
+  const compactNotices = client.notifications
+    .filter((p) => p.update._meta?.["acp-remote.compaction"])
+    .map((p) => p.update);
+  assert.equal(compactNotices.length, 2);
+  const running = compactNotices[0]._meta["acp-remote.compaction"];
+  const done = compactNotices[1]._meta["acp-remote.compaction"];
+  assert.equal(running.status, "running");
+  assert.equal(done.status, "done");
+  assert.ok(running.id && running.id === done.id, "the done update patches the running block by id");
+  assert.equal(done.preTokens, 1200);
+  assert.equal(done.postTokens, 300);
+  assert.equal(done.durationMs, 1500);
+  assert.match(compactNotices[1].content.text, /1200 → 300 tokens/);
+
+  const usage = client.notifications.find((p) => p.update.sessionUpdate === "usage_update");
+  assert.ok(usage);
+  assert.equal(usage.update.used, 300, "post-compaction tokens override the stale gateway counters");
+  assert.equal(usage.update.size, 4000);
 });
 
 test("SmartRouter adapter emits usage_update before completing turns and tolerates usage read failures", { timeout: 60000 }, async (t) => {

@@ -326,6 +326,9 @@ function AppContent({
     const stored = localStorage.getItem("acp-remote-conversation-group-mode");
     return stored === "workspace-tag" || stored === "tag-workspace" ? stored : "workspace";
   });
+  const [showConversationTags, setShowConversationTags] = useState(
+    () => readPreference("acp-remote-show-conversation-tags") === "1",
+  );
   const [showArchived, setShowArchived] = useState(
     () => readPreference("acp-remote-show-archived") === "1",
   );
@@ -383,6 +386,10 @@ function AppContent({
   const changeConversationGroupMode = useCallback((mode: ConversationGroupMode) => {
     setConversationGroupMode(mode);
     localStorage.setItem("acp-remote-conversation-group-mode", mode);
+  }, []);
+  const changeShowConversationTags = useCallback((next: boolean) => {
+    setShowConversationTags(next);
+    savePreference("acp-remote-show-conversation-tags", next ? "1" : "0");
   }, []);
   const [notifications, setNotifications] = useState<ConversationNotification[]>([]);
   const androidNoticeCount = useRef(0);
@@ -1869,6 +1876,7 @@ function AppContent({
         onDisconnect={(profileId) => void disconnect(profileId)}
         onRefresh={(profileId) => void refreshHarnesses(profileId)}
         conversationGroupMode={conversationGroupMode}
+        showConversationTags={showConversationTags}
         theme={theme}
         harnessMarker={harnessMarker}
         onToggleTheme={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
@@ -2040,6 +2048,8 @@ function AppContent({
             onSetHarnessMarker={setHarnessMarker}
             conversationGroupMode={conversationGroupMode}
             onSetConversationGroupMode={changeConversationGroupMode}
+            showConversationTags={showConversationTags}
+            onSetShowConversationTags={changeShowConversationTags}
             shortcutPlatform={shortcutPlatform}
             shortcuts={shortcuts}
             onSetShortcut={setShortcutBinding}
