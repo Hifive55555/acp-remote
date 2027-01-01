@@ -29,6 +29,18 @@ function git(root, ...args) {
   });
 }
 
+const cleanupDir = (dir) =>
+  rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
+const waitExit = (child, timeoutMs = 3000) =>
+  new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    const timer = setTimeout(resolve, timeoutMs);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
 function initRepo(root) {
   git(root, "init", "-q");
   git(root, "symbolic-ref", "HEAD", "refs/heads/main");
@@ -73,7 +85,7 @@ async function makeBranchRepo() {
 
 test("git phase 2: refs listing and history filtering by branch, remote and tag", async (t) => {
   const root = await makeBranchRepo();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
 
   const { refs } = await getGitRefs(root);
   assert.deepEqual(
@@ -129,7 +141,7 @@ test("git phase 2: refs listing and history filtering by branch, remote and tag"
 
 test("git phase 2: per-turn snapshots capture working-tree changes without writing repo objects or index", async (t) => {
   const root = await makeBranchRepo();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
 
   // Pre-existing uncommitted work belongs to the baseline, not the turn.
   writeFileSync(join(root, "a.txt"), "one\npre-existing dirty\n");
@@ -184,7 +196,7 @@ test("git phase 2: per-turn snapshots capture working-tree changes without writi
 
   // A snapshot from another workspace root cannot be finished with this root.
   const other = await makeBranchRepo();
-  t.after(() => rm(other, { recursive: true, force: true }));
+  t.after(() => cleanupDir(other));
   const foreign = await beginGitTurnSnapshot(root);
   await assert.rejects(() => finishGitTurnSnapshot(other, foreign.token), /本轮改动记录已不可用/);
 });
@@ -196,14 +208,17 @@ test("git phase 2: controller caches status/refs/log per workspace source+path a
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "one");
   const stateDir = await mkdtemp(join(tmpdir(), "acp-git-phase2-cache-state-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
   const controller = new Controller({
     statePath: join(stateDir, "state.json"),
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
-  t.after(() => controller.dispose());
+  t.after(async () => {
+    controller.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await cleanupDir(stateDir);
+    await cleanupDir(root);
+  });
   const now = new Date().toISOString();
   const base = {
     title: "cache",
@@ -307,20 +322,11 @@ test("git phase 2: completed turn records exact changes, persists sidecar across
   const previousUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousUserProfile;
-  });
   const stateDir = await mkdtemp(join(tmpdir(), "acp-git-phase2-turn-state-"));
   const officialPluginsDir = writeMockHarnessPlugin({
     scenario: "cancelable",
     extraArgs: ["--prompt-delay-ms", "200"],
   });
-  t.after(() => rm(root, { recursive: true, force: true }));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
-  t.after(() => rm(home, { recursive: true, force: true }));
   const createController = () => {
     const controller = new Controller({
       statePath: join(stateDir, "state.json"),
@@ -331,7 +337,27 @@ test("git phase 2: completed turn records exact changes, persists sidecar across
     return controller;
   };
   const controller = createController();
-  t.after(() => controller.dispose());
+  let restarted = null;
+  t.after(async () => {
+    try {
+      controller.dispose();
+    } catch {
+      /* ignore */
+    }
+    try {
+      restarted?.dispose();
+    } catch {
+      /* ignore */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await cleanupDir(stateDir);
+    await cleanupDir(root);
+    await cleanupDir(home);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
   assert.equal((await controller.connectProfile({ mode: "local" })).ok, true);
   const created = await controller.createConversation({
     harnessId: "mock",
@@ -398,8 +424,7 @@ test("git phase 2: completed turn records exact changes, persists sidecar across
 
   // Sidecar survives a controller restart.
   controller.dispose();
-  const restarted = createController();
-  t.after(() => restarted.dispose());
+  restarted = createController();
   const restartedConv = restarted.findConversation(created.id);
   const restartedAssistant = restartedConv.messages.findLast(
     (message) => message.role === "assistant" && message.turnChanges,
@@ -434,14 +459,17 @@ test(
       extraArgs: ["--prompt-delay-ms", "200"],
     });
     const stateDir = await mkdtemp(join(tmpdir(), "acp-git-phase2-remote-state-"));
-    t.after(() => rm(stateDir, { recursive: true, force: true }));
     const controller = new Controller({
       statePath: join(stateDir, "state.json"),
       hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
       officialPluginsDir,
     });
     controller.load();
-    t.after(() => controller.dispose());
+    t.after(async () => {
+      controller.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await cleanupDir(stateDir);
+    });
     const connected = await controller.connectProfile({ ...sshd.profile, name: "git phase2 server" });
     assert.equal(connected.ok, true, connected.error);
     const workspaceDir = join(sshd.home, "phase2-git-workspace");
@@ -540,15 +568,27 @@ test("git phase 2: host RPC supports refs and turn snapshots and reports new cap
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "one");
   git(root, "tag", "v1");
-  t.after(() => rm(root, { recursive: true, force: true }));
 
   const hostScript = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
   const child = spawn(process.execPath, [hostScript], {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, ACP_REMOTE_LOCALE: "zh-CN" },
   });
-  t.after(() => child.kill("SIGKILL"));
   const lines = createInterface({ input: child.stdout });
+  t.after(async () => {
+    try {
+      lines.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+    await waitExit(child);
+    await cleanupDir(root);
+  });
   let nextId = 0;
   const pending = new Map();
   lines.on("line", (line) => {

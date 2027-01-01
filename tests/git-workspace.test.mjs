@@ -27,10 +27,22 @@ import {
 } from "../electron/lib/ipc-input.mjs";
 import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
 
+const cleanupDir = (dir) =>
+  rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
+const waitExit = (child, timeoutMs = 3000) =>
+  new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    const timer = setTimeout(resolve, timeoutMs);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
 function git(root, ...args) {
   return execFileSync("git", ["-C", root, ...args], {
     encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
+    env: { ...process.env, LC_ALL: "C", GIT_EDITOR: "true", GIT_MERGE_AUTOEDIT: "no" },
   });
 }
 
@@ -84,7 +96,7 @@ async function makeMergeRepo() {
 
 test("git workspace: status reports branch tracking, staged, unstaged, rename, untracked and conflicts", async (t) => {
   const root = await initRepo();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
   await writeFile(join(root, "staged.txt"), "base\n");
   await writeFile(join(root, "unstaged.txt"), "base\n");
   await writeFile(join(root, "old.txt"), "rename me\n");
@@ -104,7 +116,11 @@ test("git workspace: status reports branch tracking, staged, unstaged, rename, u
   await writeFile(join(root, "conflict.txt"), "main\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "main change");
-  const merged = spawnSync("git", ["-C", root, "merge", "side"], { encoding: "utf8" });
+  const merged = spawnSync("git", ["-C", root, "merge", "side"], {
+    encoding: "utf8",
+    timeout: 30000,
+    env: { ...process.env, GIT_EDITOR: "true", GIT_MERGE_AUTOEDIT: "no" },
+  });
   assert.notEqual(merged.status, 0, "merge should stop on the conflicting file");
 
   await writeFile(join(root, "staged.txt"), "staged change\n");
@@ -150,7 +166,7 @@ test("git workspace: status reports branch tracking, staged, unstaged, rename, u
 
 test("git workspace: status and log handle unborn, bare, shallow and subdirectory workspaces", async (t) => {
   const empty = await initRepo("acp-git-empty-");
-  t.after(() => rm(empty, { recursive: true, force: true }));
+  t.after(() => cleanupDir(empty));
   const emptyStatus = await getGitStatus(empty);
   assert.equal(emptyStatus.branch, "main");
   assert.equal(emptyStatus.head, null);
@@ -159,16 +175,16 @@ test("git workspace: status and log handle unborn, bare, shallow and subdirector
   assert.deepEqual(await getGitLog(empty), { commits: [], hasMore: false, nextSkip: 0 });
 
   const plain = await mkdtemp(join(tmpdir(), "acp-git-nonrepo-"));
-  t.after(() => rm(plain, { recursive: true, force: true }));
+  t.after(() => cleanupDir(plain));
   await assert.rejects(() => getGitStatus(plain), /不是 Git 仓库/);
 
   const bare = await mkdtemp(join(tmpdir(), "acp-git-bare-"));
-  t.after(() => rm(bare, { recursive: true, force: true }));
+  t.after(() => cleanupDir(bare));
   git(bare, "init", "-q", "--bare");
   await assert.rejects(() => getGitStatus(bare), /裸 Git 仓库/);
 
   const source = await makeMergeRepo();
-  t.after(() => rm(source.root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(source.root));
   await mkdir(join(source.root, "sub"), { recursive: true });
   await writeFile(join(source.root, "sub", "inside.txt"), "inside\n");
   await writeFile(join(source.root, "root.txt"), "root\n");
@@ -192,7 +208,7 @@ test("git workspace: status and log handle unborn, bare, shallow and subdirector
   assert.match(subDiff.text, /\+inside changed/);
 
   const cloneParent = await mkdtemp(join(tmpdir(), "acp-git-shallow-"));
-  t.after(() => rm(cloneParent, { recursive: true, force: true }));
+  t.after(() => cleanupDir(cloneParent));
   git(cloneParent, "clone", "-q", "--depth", "1", pathToFileURL(source.root).href, "shallow");
   const shallow = await getGitStatus(join(cloneParent, "shallow"));
   assert.equal(shallow.shallow, true);
@@ -203,7 +219,7 @@ test(
   { skip: process.platform === "win32" },
   async (t) => {
   const root = await initRepo("acp-git-missing-");
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
   const previousPath = process.env.PATH;
   process.env.PATH = "";
   try {
@@ -216,7 +232,7 @@ test(
 
 test("git workspace: log returns structured fields, refs, topological order and paging", async (t) => {
   const { root, base, feature, mainCommit, merge } = await makeMergeRepo();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
   git(root, "remote", "add", "origin", "https://example.com/repo.git");
   git(root, "update-ref", "refs/remotes/origin/main", mainCommit);
   git(root, "branch", "--set-upstream-to=origin/main", "main");
@@ -270,8 +286,8 @@ test("git workspace: log returns structured fields, refs, topological order and 
 test("git workspace: shallow clone grafted decorations stay out of commit refs", async (t) => {
   const source = await initRepo("acp-git-shallow-source-");
   const cloneParent = await mkdtemp(join(tmpdir(), "acp-git-shallow-clone-"));
-  t.after(() => rm(source, { recursive: true, force: true }));
-  t.after(() => rm(cloneParent, { recursive: true, force: true }));
+  t.after(() => cleanupDir(source));
+  t.after(() => cleanupDir(cloneParent));
   await commitFiles(source, { "base.txt": "base\n" }, "base commit");
   await commitFiles(source, { "next.txt": "next\n" }, "next commit");
   const clone = join(cloneParent, "repo");
@@ -304,7 +320,7 @@ test("git workspace: shallow clone grafted decorations stay out of commit refs",
 
 test("git workspace: commit detail and diff scopes cover root, merge, rename, untracked, binary and truncation", async (t) => {
   const { root, base, merge, feature } = await makeMergeRepo();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
   git(root, "remote", "add", "origin", "https://example.com/repo.git");
   git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
   git(root, "branch", "--set-upstream-to=origin/main", "main");
@@ -402,7 +418,7 @@ test("git workspace: commit detail and diff scopes cover root, merge, rename, un
 
   // A conflicted working tree uses combined diff output.
   const conflictRepo = await initRepo("acp-git-conflict-");
-  t.after(() => rm(conflictRepo, { recursive: true, force: true }));
+  t.after(() => cleanupDir(conflictRepo));
   await writeFile(join(conflictRepo, "c.txt"), "base\n");
   git(conflictRepo, "add", "-A");
   git(conflictRepo, "commit", "-q", "-m", "base");
@@ -426,7 +442,7 @@ test("git workspace: commit detail and diff scopes cover root, merge, rename, un
 
 test("git workspace: large commit patches are truncated instead of overflowing", async (t) => {
   const root = await initRepo("acp-git-large-patch-");
-  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => cleanupDir(root));
   await writeFile(join(root, "large.txt"), "line\n".repeat(160 * 1024));
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "large file");
@@ -439,7 +455,6 @@ test("git workspace: large commit patches are truncated instead of overflowing",
 
 test("host git RPC: host process advertises and answers workspace.git* requests", async (t) => {
   const root = await initRepo("acp-host-git-");
-  t.after(() => rm(root, { recursive: true, force: true }));
   const head = await commitFiles(root, { "a.txt": "one\n" }, "initial");
   await writeFile(join(root, "a.txt"), "one\ntwo\n");
 
@@ -460,8 +475,21 @@ test("host git RPC: host process advertises and answers workspace.git* requests"
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, ACP_REMOTE_LOCALE: "zh-CN" },
   });
-  t.after(() => child.kill("SIGKILL"));
   const lines = createInterface({ input: child.stdout });
+  t.after(async () => {
+    try {
+      lines.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      /* ignore */
+    }
+    await waitExit(child);
+    await cleanupDir(root);
+  });
   let nextId = 0;
   const pending = new Map();
   lines.on("line", (line) => {
@@ -508,8 +536,6 @@ test("host git RPC: host process advertises and answers workspace.git* requests"
 test("controller git API: local workspace, offline remote, shared workspace and IPC validation", async (t) => {
   const root = await initRepo("acp-controller-git-");
   const stateDir = await mkdtemp(join(tmpdir(), "acp-controller-git-state-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
   const head = await commitFiles(root, { "README.md": "# Demo\n" }, "initial");
   await writeFile(join(root, "README.md"), "# Demo\nchanged\n");
 
@@ -518,7 +544,12 @@ test("controller git API: local workspace, offline remote, shared workspace and 
     hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
   });
   controller.load();
-  t.after(() => controller.dispose());
+  t.after(async () => {
+    controller.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await cleanupDir(stateDir);
+    await cleanupDir(root);
+  });
 
   const now = new Date().toISOString();
   const baseConversation = {
@@ -676,14 +707,17 @@ test(
     t.after(() => sshd.stop());
     const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic", supportsOnlyA: false });
     const stateDir = await mkdtemp(join(tmpdir(), "acp-remote-git-state-"));
-    t.after(() => rm(stateDir, { recursive: true, force: true }));
     const controller = new Controller({
       statePath: join(stateDir, "state.json"),
       hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
       officialPluginsDir,
     });
     controller.load();
-    t.after(() => controller.dispose());
+    t.after(async () => {
+      controller.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await cleanupDir(stateDir);
+    });
 
     const connected = await controller.connectProfile({ ...sshd.profile, name: "git server" });
     assert.equal(connected.ok, true, connected.error);
