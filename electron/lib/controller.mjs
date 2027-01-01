@@ -2906,12 +2906,19 @@ export class Controller extends EventEmitter {
     return changed;
   }
 
-  emitState() {
-    // Throttle streaming updates so token chunks do not flood IPC.
-    if (this.emitTimer) {
+  emitState({ force = false } = {}) {
+    // Throttle streaming updates so token chunks do not flood IPC. Explicit
+    // turn-boundary updates pass `force` so a fast turn's active snapshot is
+    // delivered before its completion instead of being coalesced away.
+    if (this.emitTimer && !force) {
       this.broadcastQueued = true;
       return;
     }
+    if (this.emitTimer) {
+      clearTimeout(this.emitTimer);
+      this.emitTimer = null;
+    }
+    this.broadcastQueued = false;
     // Deliver queued message updates before the snapshot that already
     // reflects them, so the renderer's per-conversation cache skips a
     // full-window refetch on every new message.
@@ -4374,7 +4381,9 @@ export class Controller extends EventEmitter {
         }
         this.runtime.set(conv.id, entry);
         this.flush();
-        this.emitState();
+        // Flush the active snapshot so a quick continuation cannot finish
+        // inside the same 40ms throttle window and hide the turn transition.
+        this.emitState({ force: true });
         this.broadcastPeerEvent("conversation.changed", {
           conversationId: conv.id,
           lastUserMessageAt: conv.lastUserMessageAt,
@@ -4483,7 +4492,9 @@ export class Controller extends EventEmitter {
       entry.assistantId = assistant.id;
       this.runtime.set(conv.id, entry);
       this.flush();
-      this.emitState();
+      // Deliver the active snapshot before a fast turn can complete; the
+      // renderer's completion notices rely on seeing the running period.
+      this.emitState({ force: true });
       this.broadcastPeerEvent("conversation.changed", {
         conversationId: conv.id,
         lastUserMessageAt: conv.lastUserMessageAt,

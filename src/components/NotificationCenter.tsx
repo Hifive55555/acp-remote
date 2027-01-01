@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, ShieldAlert, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { classifyError, type ErrorInfo } from "../../electron/lib/error-info.mjs";
 import { t, useLocale } from "../lib/i18n";
 import {
@@ -10,6 +10,7 @@ import {
   splitVisibleNotifications,
   type ConversationNotification,
 } from "../lib/conversation-notifications";
+import type { NotificationPlacement } from "../lib/layout";
 import type { Conversation, SharedConversation } from "../lib/types";
 import { PermissionCard } from "./PermissionCard";
 
@@ -18,6 +19,7 @@ type AnyConversation = Conversation | SharedConversation;
 export function NotificationCenter({
   notifications,
   conversations,
+  placement = { right: null, width: null, fullscreenPreview: false },
   onDismiss,
   onClearFinished,
   onOpenConversation,
@@ -25,6 +27,7 @@ export function NotificationCenter({
 }: {
   notifications: ConversationNotification[];
   conversations: readonly AnyConversation[];
+  placement?: NotificationPlacement;
   onDismiss: (id: string) => void;
   onClearFinished: () => void;
   onOpenConversation: (conversationId: string) => void;
@@ -106,9 +109,15 @@ export function NotificationCenter({
 
   if (notifications.length === 0) return null;
 
+  const style: CSSProperties = {};
+  if (placement.right !== null) style.right = placement.right;
+  if (placement.width !== null) style.width = placement.width;
+  const className = `notification-center${placement.right !== null ? " preview-docked" : ""}${placement.fullscreenPreview ? " preview-fullscreen" : ""}`;
+
   return (
     <div
-      className="notification-center"
+      className={className}
+      style={style}
       role="region"
       aria-label={t("Notifications")}
       onMouseEnter={() => setPaused(true)}

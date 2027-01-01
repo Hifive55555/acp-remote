@@ -1,5 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Controller } from "../electron/lib/controller.mjs";
+import { writeMockHarnessPlugin } from "./helpers.mjs";
 import {
   MAX_VISIBLE_NOTIFICATIONS,
   countApprovals,
@@ -320,4 +326,83 @@ test("notifications: prune follows current conversation state", () => {
     pruneNotifications([completed], [conversation({ id: "c1", status: "running" })]),
     [],
   );
+});
+
+test("notifications: fast controller turns deliver an active snapshot before completing", { timeout: 30000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-notify-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-notify-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: fileURLToPath(new URL("../host/host.mjs", import.meta.url)),
+    officialPluginsDir,
+  });
+  controller.load();
+  t.after(() => controller.dispose());
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-notify-ws-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: workspace,
+    title: "fast turns",
+  });
+  assert.equal(created.ok, true, created.error);
+  const conv = controller.findConversation(created.id);
+
+  const tracker = createNotificationTracker();
+  const notifications = [];
+  const statuses = [];
+  let seeded = false;
+  const consume = (snapshot) => {
+    const conversations = [
+      ...(snapshot.conversations || []),
+      ...(snapshot.sharedConversations || []),
+    ];
+    const current = conversations.find((item) => item.id === created.id);
+    if (current) statuses.push(current.status);
+    const incoming = diffConversationNotifications(tracker, conversations, { seed: !seeded });
+    seeded = true;
+    notifications.push(...incoming);
+  };
+  controller.on("state", consume);
+  consume(controller.getRendererSnapshot());
+
+  for (let turn = 1; turn <= 5; turn += 1) {
+    const noticeStart = notifications.length;
+    const statusStart = statuses.length;
+    const sent = await controller.sendPrompt(created.id, `fast turn ${turn}`);
+    assert.equal(sent.ok, true, sent.error);
+    const deadline = Date.now() + 10000;
+    while (
+      Date.now() < deadline &&
+      !notifications
+        .slice(noticeStart)
+        .some((item) => item.kind === "completed" && item.conversationId === created.id)
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const completed = notifications
+      .slice(noticeStart)
+      .filter((item) => item.kind === "completed" && item.conversationId === created.id);
+    assert.equal(completed.length, 1, `turn ${turn} should notify completion`);
+    assert.deepEqual(
+      statuses.slice(statusStart).includes("running"),
+      true,
+      `turn ${turn} should deliver its running snapshot before idle`,
+    );
+    while (conv.status !== "idle") {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
 });

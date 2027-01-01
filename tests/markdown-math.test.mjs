@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import Markdown from "react-markdown";
@@ -76,4 +78,24 @@ test("markdown math: rich markdown detection recognizes LaTeX delimiters", () =>
   assert.equal(hasRichMarkdown("行内 \\(x^2\\)"), true);
   assert.equal(hasRichMarkdown("已有 $x^2$"), true);
   assert.equal(hasRichMarkdown("只有 \\[ 没有闭合"), false);
+});
+
+test("markdown math: long inline formulas stay inside the message bubble", () => {
+  const source = "超长连续文本测试：" + "A".repeat(240) + "，以及公式 $" + "x".repeat(120) + "$ 结束";
+  const html = render(source);
+  assert.match(html, /class="katex"/);
+  assert.doesNotMatch(html, /katex-display/);
+
+  const css = readFileSync(
+    fileURLToPath(new URL("../src/styles.css", import.meta.url)),
+    "utf8",
+  );
+  const inlineRule = /\.markdown\s+\.katex:not\(\.katex-display\s+\.katex\)\s*\{([^}]*)\}/.exec(css);
+  assert.ok(inlineRule, "missing inline .katex constraint rule");
+  assert.match(inlineRule[1], /max-width:\s*100%/);
+  assert.match(inlineRule[1], /overflow-x:\s*auto/);
+  assert.match(inlineRule[1], /overflow-y:\s*hidden/);
+  const displayRule = /\.markdown\s+\.katex-display\s*\{([^}]*)\}/.exec(css);
+  assert.ok(displayRule, "display math keeps its own scroll container");
+  assert.match(displayRule[1], /overflow-x:\s*auto/);
 });

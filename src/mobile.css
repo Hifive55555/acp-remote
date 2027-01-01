@@ -201,6 +201,14 @@
 .app-shell.narrow .notification-list.expanded {
   max-height: calc(100dvh - 130px);
 }
+.app-shell.narrow .notification-center.preview-fullscreen {
+  /* Clear the preview topbar (46px) and tab strip (34px) when fullscreen. */
+  top: calc(46px + 34px + 16px + env(safe-area-inset-top, 0px));
+  max-height: calc(100dvh - 108px);
+}
+.app-shell.narrow .notification-center.preview-fullscreen .notification-list.expanded {
+  max-height: calc(100dvh - 168px);
+}
 
 .app-shell.narrow .peer-pairing-card {
   flex-wrap: wrap;

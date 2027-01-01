@@ -9,7 +9,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { TouchEvent, WheelEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, TouchEvent, WheelEvent } from "react";
 import type {
   ActionResult,
   Conversation,
@@ -58,6 +58,8 @@ import {
 } from "../lib/transcript-scroll";
 import {
   collectTurnPickerItems,
+  isTurnPickerLinkTarget,
+  turnPickerAnchorFromRect,
   type TurnPickerAnchor,
 } from "../lib/turn-picker";
 
@@ -98,35 +100,35 @@ const MessageRow = memo(
     if (message.role === "user") {
       const attachments = message.attachments ?? [];
       const body = messageTextWithoutAttachmentLines(message.text, attachments);
+      const handleContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+        if (isTurnPickerLinkTarget(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const anchorTarget =
+          event.currentTarget.querySelector<HTMLElement>(".msg-body") ??
+          event.currentTarget;
+        const rect = anchorTarget.getBoundingClientRect();
+        onUserMessageContextMenu(
+          message.id,
+          turnPickerAnchorFromRect({
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height,
+          }),
+        );
+      };
       return (
         <div
           className={`msg user${turnPickerActive ? " turn-picker-source" : ""}`}
           data-message-id={message.id}
+          onContextMenu={handleContextMenu}
         >
           <div className="msg-body">
             {body ? (
-              <div
-                className="bubble"
-                onContextMenu={(event) => {
-                  if (
-                    event.target instanceof Element &&
-                    event.target.closest("a[href]")
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  event.stopPropagation();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  onUserMessageContextMenu(message.id, {
-                    left: rect.left,
-                    right: rect.right,
-                    top: rect.top,
-                    bottom: rect.bottom,
-                    width: rect.width,
-                    height: rect.height,
-                  });
-                }}
-              >
+              <div className="bubble">
                 {hasRichMarkdown(body) ? <MarkdownBlock text={body} /> : body}
               </div>
             ) : null}

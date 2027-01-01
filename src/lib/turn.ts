@@ -221,7 +221,9 @@ function assistantText(message: Message): string {
       .filter((block) => block.type === "text" && typeof block.text === "string")
       .map((block) => (block.type === "text" ? block.text.trim() : ""))
       .filter(Boolean);
-    if (parts.length) return parts.join("");
+    // Text blocks separated by tool calls or other blocks are distinct
+    // paragraphs in the transcript; keep them separated when copying.
+    if (parts.length) return parts.join("\n\n");
     if (message.blocks.some((block) => block.type === "image")) return t("[Image]");
     return "";
   }

@@ -228,6 +228,38 @@ test("turn grouping, copy text and usage formatting", () => {
   assert.equal(legacyCancelled[0].durationMs, null);
 });
 
+test("turn copy text separates assistant text blocks around tool calls", () => {
+  const turns = groupTranscriptTurns([
+    { id: "u1", role: "user", text: "运行工具", at: "2026-01-01T00:00:00.000Z" },
+    {
+      id: "a1",
+      role: "assistant",
+      at: "2026-01-01T00:00:01.000Z",
+      blocks: [
+        { type: "text", text: "Hello from mock ACP agent." },
+        { type: "tool", toolCallId: "tool-1", title: "Mock tool", status: "completed" },
+        { type: "text", text: "Done." },
+      ],
+    },
+    { id: "u2", role: "user", text: "保留 Markdown", at: "2026-01-01T00:00:02.000Z" },
+    {
+      id: "a2",
+      role: "assistant",
+      at: "2026-01-01T00:00:03.000Z",
+      blocks: [
+        { type: "text", text: "## 标题\n行内 $x^2$ 与 **粗体**" },
+        { type: "tool", toolCallId: "tool-2", title: "Mock tool", status: "completed" },
+        { type: "text", text: "结尾 \\LaTeX{}" },
+      ],
+    },
+  ]);
+  assert.equal(turnCopyText(turns[0]), "Hello from mock ACP agent.\n\nDone.");
+  assert.equal(
+    turnCopyText(turns[1]),
+    "## 标题\n行内 $x^2$ 与 **粗体**\n\n结尾 \\LaTeX{}",
+  );
+});
+
 test("fork copies attachments into the forked conversation directory", (t) => {
   const root = mkdtempSync(join(tmpdir(), "acp-turn-attachments-"));
   const files = saveMessageAttachments(root, "source-conv", [
