@@ -43,7 +43,15 @@ import {
   type SidebarFocus,
 } from "./lib/layout";
 import { resolveWorkspaceLink } from "./lib/preview";
-import { baseName, filesPathOf, type ConversationGroupMode } from "./lib/format";
+import {
+  baseName,
+  filesPathOf,
+  findVisibleConversation,
+  firstVisibleConversationId,
+  isConversationVisibleInView,
+  nextVisibleConversationId,
+  type ConversationGroupMode,
+} from "./lib/format";
 import { configureDraftPersistence, draftStorageKey, hydrateDrafts, loadDraft, removeDraft, saveDraft } from "./lib/drafts";
 import { clearComposerAttachments, loadComposerAttachments, saveComposerAttachments } from "./lib/composer";
 import { hostWorkspaceDraftKey, sendFirstPrompt, type PendingConversation } from "./lib/new-conversation";
@@ -114,6 +122,16 @@ const NewConversationModal = lazy(() =>
 const RenameConversationModal = lazy(() =>
   import("./components/RenameConversationModal").then((module) => ({
     default: module.RenameConversationModal,
+  })),
+);
+const ConversationTagsModal = lazy(() =>
+  import("./components/ConversationTagsModal").then((module) => ({
+    default: module.ConversationTagsModal,
+  })),
+);
+const ConfirmDialog = lazy(() =>
+  import("./components/ConfirmDialog").then((module) => ({
+    default: module.ConfirmDialog,
   })),
 );
 const PreviewSidebar = lazy(() =>
@@ -295,6 +313,9 @@ function AppContent({
     const stored = localStorage.getItem("acp-remote-conversation-group-mode");
     return stored === "workspace-tag" || stored === "tag-workspace" ? stored : "workspace";
   });
+  const [showArchived, setShowArchived] = useState(
+    () => readPreference("acp-remote-show-archived") === "1",
+  );
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
@@ -332,6 +353,8 @@ function AppContent({
   const previousFullscreenSidebar = useRef<FullscreenSidebar>(null);
   const skipSidebarFocusRef = useRef(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [tagEditorId, setTagEditorId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const changeConversationGroupMode = useCallback((mode: ConversationGroupMode) => {
@@ -698,9 +721,19 @@ function AppContent({
 
   useEffect(() => {
     if (!loaded) return;
-    if (!selectedId && snapshot.conversations.length > 0) {
-      const first = snapshot.conversations[0];
-      setSelectedId(first.id);
+    if (pendingConversation) return;
+    // Restore the persisted selection only when it is visible in the restored
+    // sidebar view; never resurrect an archived conversation in the active view.
+    const visible = findVisibleConversation(
+      snapshot.conversations,
+      snapshot.sharedConversations,
+      selectedId,
+      showArchived,
+    );
+    const nextId = visible?.id ?? null;
+    if (nextId !== selectedId) {
+      setSelectedId(nextId);
+      savePreference("acp-remote-selected", nextId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
@@ -773,14 +806,24 @@ function AppContent({
 
   const selectedMeta = useMemo(
     () =>
-      pendingConversation ? null : snapshot.conversations.find((conv) => conv.id === selectedId) ??
-      snapshot.sharedConversations.find((conv) => conv.id === selectedId) ??
-      snapshot.conversations[0] ??
-      snapshot.sharedConversations[0] ??
-      null,
-    [snapshot.conversations, snapshot.sharedConversations, selectedId, pendingConversation],
+      pendingConversation
+        ? null
+        : findVisibleConversation(
+            snapshot.conversations,
+            snapshot.sharedConversations,
+            selectedId,
+            showArchived,
+          ),
+    [snapshot.conversations, snapshot.sharedConversations, selectedId, pendingConversation, showArchived],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  const tagEditorConversation = useMemo(
+    () =>
+      tagEditorId
+        ? snapshot.conversations.find((conv) => conv.id === tagEditorId) ?? null
+        : null,
+    [snapshot.conversations, tagEditorId],
+  );
   useEffect(() => {
     activeIdRef.current = effectiveSelectedId;
     if (effectiveSelectedId) cacheVisits.current.set(effectiveSelectedId, performance.now());
@@ -1058,8 +1101,8 @@ function AppContent({
     return result.ok;
   }, [api, selectConversation, showToast]);
 
-  const deleteConversation = useCallback(
-    async (id: string) => {
+  const requestDeleteConversation = useCallback(
+    (id: string) => {
       const conv = snapshot.conversations.find((c) => c.id === id);
       if (!conv) {
         if (snapshot.sharedConversations.some((c) => c.id === id)) {
@@ -1070,33 +1113,33 @@ function AppContent({
         }
         return;
       }
-      if (
-        !window.confirm(
-          t("Delete conversation “{title}”? Files in local workspaces will not be deleted.", {
-            title: conv.title,
-          }),
-        )
-      ) {
-        return;
-      }
+      setDeleteTarget({ id: conv.id, title: conv.title });
+    },
+    [snapshot.conversations, snapshot.sharedConversations, showToast],
+  );
+
+  const deleteConversation = useCallback(
+    async (id: string): Promise<boolean> => {
       const result = await api.deleteConversation(id);
       if (!result.ok) {
         showToast(result.error || t("Failed to delete"), true);
-        return;
+        return false;
       }
       removeDraft(id);
       if (selectedId === id) {
-        const next =
-          snapshot.conversations.find((c) => c.id !== id) ??
-          snapshot.sharedConversations.find((c) => c.id !== id) ??
-          null;
-        setSelectedId(next?.id ?? null);
-        if (next) savePreference("acp-remote-selected", next.id);
-        else savePreference("acp-remote-selected", null);
+        const nextId = nextVisibleConversationId(
+          snapshot.conversations,
+          snapshot.sharedConversations,
+          showArchived,
+          id,
+        );
+        setSelectedId(nextId);
+        savePreference("acp-remote-selected", nextId);
       }
       showToast(t("Conversation deleted"));
+      return true;
     },
-    [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showToast],
+    [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showArchived, showToast],
   );
 
   const refreshHarnesses = useCallback(async (profileId?: string) => {
@@ -1155,41 +1198,52 @@ function AppContent({
       const result = await api.setConversationArchived(id, archived);
       if (!result.ok) showToast(result.error || t("Operation failed"), true);
       else {
-        if (archived && selectedId === id) {
-          const next = snapshot.conversations.find((item) => item.id !== id && !item.archivedAt) ?? null;
-          setSelectedId(next?.id ?? null);
-          savePreference("acp-remote-selected", next?.id ?? null);
+        if (selectedId === id) {
+          const nextId = nextVisibleConversationId(
+            snapshot.conversations,
+            snapshot.sharedConversations,
+            showArchived,
+            id,
+          );
+          setSelectedId(nextId);
+          savePreference("acp-remote-selected", nextId);
         }
         showToast(archived ? t("Conversation archived") : t("Conversation restored"));
       }
     },
-    [api, selectedId, snapshot.conversations, showToast],
+    [api, selectedId, snapshot.conversations, snapshot.sharedConversations, showArchived, showToast],
   );
 
   const editConversationTags = useCallback(
-    async (id: string) => {
+    (id: string) => {
       const conv = snapshot.conversations.find((item) => item.id === id);
-      if (!conv) return;
-      const current = (conv.tagIds || [])
-        .map((tagId) => snapshot.tags.find((tag) => tag.id === tagId)?.name)
-        .filter(Boolean)
-        .join(", ");
-      const input = window.prompt(t("Enter comma-separated tags"), current);
-      if (input === null) return;
-      const names = [...new Set(input.split(",").map((name) => name.trim()).filter(Boolean))];
-      const ids: string[] = [];
-      for (const name of names) {
-        const existing = snapshot.tags.find((tag) => tag.name.toLocaleLowerCase() === name.toLocaleLowerCase());
-        if (existing) ids.push(existing.id);
-        else {
-          const created = await api.createConversationTag(name);
-          if (created.ok && created.tag) ids.push(created.tag.id);
-        }
-      }
-      const result = await api.setConversationTags(id, ids);
-      if (!result.ok) showToast(result.error || t("Failed to update tags"), true);
+      if (conv) setTagEditorId(conv.id);
     },
-    [api, snapshot.conversations, snapshot.tags, showToast],
+    [snapshot.conversations],
+  );
+
+  const changeShowArchived = useCallback(
+    (next: boolean) => {
+      setShowArchived(next);
+      savePreference("acp-remote-show-archived", next ? "1" : "0");
+      if (pendingConversationRef.current) return;
+      const selectedVisible = selectedId
+        ? (() => {
+            const local = snapshot.conversations.find((item) => item.id === selectedId);
+            if (local) return isConversationVisibleInView(local, next);
+            return snapshot.sharedConversations.some((item) => item.id === selectedId);
+          })()
+        : false;
+      if (selectedVisible) return;
+      const nextId = firstVisibleConversationId(
+        snapshot.conversations,
+        snapshot.sharedConversations,
+        next,
+      );
+      setSelectedId(nextId);
+      savePreference("acp-remote-selected", nextId);
+    },
+    [selectedId, snapshot.conversations, snapshot.sharedConversations],
   );
 
   const reconnect = useCallback((profileId: string) => {
@@ -1635,9 +1689,9 @@ function AppContent({
           )
         }
         onOpenSettings={openSettings}
-        onDelete={(id) => void deleteConversation(id)}
+        onDelete={requestDeleteConversation}
         onArchive={(id, archived) => void archiveConversation(id, archived)}
-        onEditTags={(id) => void editConversationTags(id)}
+        onEditTags={editConversationTags}
         onRename={requestRename}
         onPin={(id, pinned) => void pinConversation(id, pinned)}
         onReconnect={(profileId) => void reconnect(profileId)}
@@ -1658,6 +1712,8 @@ function AppContent({
         onToggle={toggleLeftSidebar}
         onSearch={openSidebarSearch}
         searchFocusToken={sidebarSearchToken}
+        showArchived={showArchived}
+        onShowArchivedChange={changeShowArchived}
         pluginUpdateCount={pluginUpdateCount}
         shortcutHints={shortcutHints}
       />
@@ -1818,6 +1874,7 @@ function AppContent({
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
+            onToast={showToast}
             pluginUpdateCount={pluginUpdateCount}
             onPluginUpdateCountChange={setPluginUpdateCount}
           />
@@ -1829,6 +1886,36 @@ function AppContent({
             target={renameTarget}
             onClose={() => setRenameTarget(null)}
             onSubmit={renameConversation}
+          />
+        </Suspense>
+      ) : null}
+      {tagEditorConversation ? (
+        <Suspense fallback={null}>
+          <ConversationTagsModal
+            conversation={tagEditorConversation}
+            tags={snapshot.tags}
+            api={api}
+            onClose={() => setTagEditorId(null)}
+            onToast={showToast}
+            onManageTags={() => {
+              setTagEditorId(null);
+              openSettings("conversations");
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {deleteTarget ? (
+        <Suspense fallback={null}>
+          <ConfirmDialog
+            title={t("Delete conversation permanently")}
+            message={t(
+              "Delete conversation “{title}”? Files in local workspaces will not be deleted.",
+              { title: deleteTarget.title },
+            )}
+            confirmLabel={t("Delete")}
+            danger
+            onClose={() => setDeleteTarget(null)}
+            onConfirm={() => deleteConversation(deleteTarget.id)}
           />
         </Suspense>
       ) : null}

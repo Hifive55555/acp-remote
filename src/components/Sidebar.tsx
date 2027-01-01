@@ -33,14 +33,18 @@ import type {
   Connection,
   Conversation,
   ConversationMarker,
+  ConversationTag,
   PeerInfo,
   ServerProfile,
 } from "../lib/types";
 import {
   WORKSPACE_SESSION_PAGE_SIZE,
+  UNTAGGED_TAG_FILTER,
+  filterConversationsByTag,
   filterConversationsByQuery,
   groupSharedConversations,
   groupConversationsForSidebar,
+  tagDisplayName,
   type ConversationGroupMode,
   statusLabel,
   workspaceSessionWatermark,
@@ -60,6 +64,7 @@ import type { SettingsTab } from "./AppSettingsModal";
 import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { ContextMenu } from "./ContextMenu";
+import { Dropdown } from "./Dropdown";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
 
@@ -309,8 +314,9 @@ type ConversationRowProps = {
   unread: boolean;
   pinned: boolean;
   archived: boolean;
-  menu: { x: number; y: number } | null;
+  menu: { x: number; y: number; anchor: HTMLElement } | null;
   shared: boolean;
+  tags: ConversationTag[];
   harnessName: string;
   harnessKind: string;
   marker?: ConversationMarker | null;
@@ -330,6 +336,7 @@ const ConversationRow = memo(
     archived,
     menu,
     shared,
+    tags,
     harnessName,
     harnessKind,
     marker,
@@ -338,6 +345,10 @@ const ConversationRow = memo(
     actions,
   }: ConversationRowProps) {
     useLocale();
+    const tagLabels = tags.map(tagDisplayName);
+    const titleTooltip = tagLabels.length
+      ? `${title}\n${t("Tags: {tags}", { tags: tagLabels.join(", ") })}`
+      : title;
     return (
       <div className={`chat-item ${active ? "active" : ""} ${menu ? "menu-open" : ""}`}>
         <button
@@ -347,6 +358,7 @@ const ConversationRow = memo(
           onClick={() => actions.select(id)}
         >
           <HarnessMarker kind={harnessKind} name={harnessName} style={harnessMarker} marker={marker} />
+          <span className="chat-item-body">
             <span className="chat-item-title">
               {status !== "idle" ? (
                 <span
@@ -363,10 +375,36 @@ const ConversationRow = memo(
                   data-tooltip={t("New reply")}
                 />
               ) : null}
-              <span className="chat-item-title-text" data-tooltip={title}>
+              <span className="chat-item-title-text" data-tooltip={titleTooltip}>
                 {title}
               </span>
             </span>
+            {tags.length > 0 ? (
+              <span className="chat-item-tags">
+                {tags.slice(0, 3).map((tag) => {
+                  const label = tagDisplayName(tag);
+                  return (
+                    <span
+                      key={tag.id}
+                      className="chat-item-tag"
+                      style={{ color: tag.color, borderColor: tag.color }}
+                      data-tooltip={label}
+                    >
+                      {label}
+                    </span>
+                  );
+                })}
+                {tags.length > 3 ? (
+                  <span
+                    className="chat-item-tag-more"
+                    data-tooltip={tags.slice(3).map(tagDisplayName).join(", ")}
+                  >
+                    +{tags.length - 3}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </span>
         </button>
         <div className="chat-item-end">
           {time.relative && (
@@ -413,6 +451,7 @@ const ConversationRow = memo(
             y={menu.y}
             label={t("Conversation actions")}
             onDismiss={actions.closeConversationMenu}
+            returnFocusTo={menu.anchor}
           >
             <button
               type="button"
@@ -479,6 +518,17 @@ const ConversationRow = memo(
     previous.archived === next.archived &&
     previous.menu === next.menu &&
     previous.shared === next.shared &&
+    (previous.tags === next.tags ||
+      (previous.tags.length === next.tags.length &&
+        previous.tags.every((tag, index) => {
+          const other = next.tags[index];
+          return (
+            tag.id === other.id &&
+            tag.name === other.name &&
+            tag.color === other.color &&
+            Boolean(tag.system) === Boolean(other.system)
+          );
+        }))) &&
     previous.harnessName === next.harnessName &&
     previous.harnessKind === next.harnessKind &&
     previous.marker?.icon === next.marker?.icon &&
@@ -520,6 +570,8 @@ export function Sidebar({
   onToggle,
   onSearch,
   searchFocusToken,
+  showArchived,
+  onShowArchivedChange,
   pluginUpdateCount,
   shortcutHints,
 }: {
@@ -560,6 +612,9 @@ export function Sidebar({
   onSearch: () => void;
   /** Incremented by the parent when the collapsed rail's search button is used. */
   searchFocusToken: number;
+  /** Controlled archive view filter shared with the main pane selection logic. */
+  showArchived: boolean;
+  onShowArchivedChange: (showArchived: boolean) => void;
   pluginUpdateCount: number;
   shortcutHints?: {
     newConversation?: string;
@@ -580,6 +635,7 @@ export function Sidebar({
     id: string;
     x: number;
     y: number;
+    anchor: HTMLElement;
   } | null>(null);
   // Refresh relative timestamps in the session list once a minute.
   const [now, setNow] = useState(() => Date.now());
@@ -635,7 +691,7 @@ export function Sidebar({
         const rect = anchor.getBoundingClientRect();
         setOpenMenu(null);
         setRowMenu((current) =>
-          current?.id === id ? null : { id, x: rect.left, y: rect.bottom + 4 },
+          current?.id === id ? null : { id, x: rect.left, y: rect.bottom + 4, anchor },
         );
       },
       closeConversationMenu: () => setRowMenu(null),
@@ -722,9 +778,12 @@ export function Sidebar({
   }, [sessionWatermarks]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [showArchived, setShowArchived] = useState(false);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchToggleRef = useRef<HTMLButtonElement>(null);
+  const searchOpenerRef = useRef<HTMLElement | null>(null);
+  const restoreSearchFocusRef = useRef(false);
   const pendingSearchFocus = useRef(false);
   const lastSearchToken = useRef(searchFocusToken);
   const toggle = useCallback(
@@ -735,6 +794,10 @@ export function Sidebar({
   useEffect(() => {
     if (searchFocusToken === lastSearchToken.current) return;
     lastSearchToken.current = searchFocusToken;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) {
+      searchOpenerRef.current = active;
+    }
     pendingSearchFocus.current = true;
     setSearchOpen(true);
     setSearchFocusRequest((token) => token + 1);
@@ -749,6 +812,11 @@ export function Sidebar({
   }, [collapsed, searchOpen, searchFocusRequest]);
 
   const requestSearchFocus = useCallback(() => {
+    const active = document.activeElement;
+    searchOpenerRef.current =
+      active instanceof HTMLElement && active !== document.body
+        ? active
+        : searchToggleRef.current;
     pendingSearchFocus.current = true;
     setSearchOpen(true);
     setSearchFocusRequest((token) => token + 1);
@@ -756,29 +824,76 @@ export function Sidebar({
 
   const closeSearch = useCallback(() => {
     pendingSearchFocus.current = false;
+    restoreSearchFocusRef.current = true;
     setSearchQuery("");
     setSearchOpen(false);
   }, []);
 
+  useEffect(() => {
+    if (searchOpen || !restoreSearchFocusRef.current) return;
+    restoreSearchFocusRef.current = false;
+    const opener = searchOpenerRef.current;
+    searchOpenerRef.current = null;
+    const usableOpener =
+      opener &&
+      opener.isConnected &&
+      !opener.closest("[inert]") &&
+      opener.getClientRects().length > 0
+        ? opener
+        : null;
+    (usableOpener ?? searchToggleRef.current)?.focus({ preventScroll: true });
+  }, [searchOpen]);
+
   const searching = searchQuery.trim().length > 0;
+  const filtering = searching || tagFilter !== null;
   const visibleScopedConversations = useMemo(
     () => scopedConversations.filter((conv) => showArchived ? Boolean(conv.archivedAt) : !conv.archivedAt),
     [scopedConversations, showArchived],
   );
   const filteredConversations = useMemo(
-    () => filterConversationsByQuery(visibleScopedConversations, searchQuery, tags),
-    [visibleScopedConversations, searchQuery, tags],
+    () =>
+      filterConversationsByTag(
+        filterConversationsByQuery(visibleScopedConversations, searchQuery, tags),
+        tagFilter,
+        tags,
+      ),
+    [visibleScopedConversations, searchQuery, tags, tagFilter],
+  );
+  useEffect(() => {
+    if (!tagFilter || tagFilter === UNTAGGED_TAG_FILTER) return;
+    if (!tags.some((tag) => tag.id === tagFilter)) setTagFilter(null);
+  }, [tags, tagFilter]);
+  const filterableTags = useMemo(
+    () => tags.filter((tag) => !tag.system && tag.id !== "system:archived"),
+    [tags],
+  );
+  const tagFilterOptions = useMemo(
+    () => [
+      { value: "", label: t("All tags") },
+      ...filterableTags.map((tag) => ({ value: tag.id, label: tagDisplayName(tag) })),
+      { value: UNTAGGED_TAG_FILTER, label: t("Untagged") },
+    ],
+    [filterableTags, locale],
   );
   const localGroups = useMemo(
     () => groupConversationsForSidebar(filteredConversations, profiles, tags, conversationGroupMode),
     [filteredConversations, profiles, tags, conversationGroupMode, locale],
   );
   const sharedGroups = useMemo(
-    () => pluginScope ? [] : groupSharedConversations(filterConversationsByQuery(sharedConversations, searchQuery, tags)),
-    [pluginScope, sharedConversations, searchQuery, tags, locale],
+    () =>
+      pluginScope
+        ? []
+        : groupSharedConversations(
+            filterConversationsByTag(
+              filterConversationsByQuery(sharedConversations, searchQuery, tags),
+              tagFilter,
+              tags,
+            ),
+          ),
+    [pluginScope, sharedConversations, searchQuery, tags, tagFilter, locale],
   );
   const groups = [...localGroups, ...sharedGroups];
-  const visiblePending = !searching ? pendingConversation : null;
+  const visiblePending = !filtering ? pendingConversation : null;
   const pendingGroupKey = visiblePending ? pendingWorkspaceGroupKey(visiblePending) : null;
   const standaloneDraft = visiblePending && !groups.some((group) =>
     pendingGroupKey === `${"peerId" in group ? "peer" : "local"}:${group.key}`,
@@ -910,6 +1025,7 @@ export function Sidebar({
             <button
               type="button"
               data-guide="search"
+              ref={searchToggleRef}
               className="icon-btn sidebar-search-btn"
               data-tooltip={withShortcut(t("Search conversations"), shortcutHints?.search)}
               aria-label={t("Search conversations")}
@@ -1094,10 +1210,19 @@ export function Sidebar({
           <button
             type="button"
             className={`sidebar-filter-chip ${showArchived ? "active" : ""}`}
-            onClick={() => setShowArchived((value) => !value)}
+            aria-pressed={showArchived}
+            onClick={() => onShowArchivedChange(!showArchived)}
           >
             <Archive size={12} /> {showArchived ? t("Showing archived") : t("Show archived")}
           </button>
+          <Dropdown
+            className="select sidebar-tag-filter"
+            style={{ flex: "1 1 88px", minWidth: 0 }}
+            value={tagFilter ?? ""}
+            onChange={(value) => setTagFilter(value || null)}
+            ariaLabel={t("Filter by tag")}
+            options={tagFilterOptions}
+          />
         </div>
 
         <div className="chat-list">
@@ -1112,10 +1237,24 @@ export function Sidebar({
             </div>
           )}
           {groups.length === 0 && !visiblePending ? (
-            searching ? (
+            filtering ? (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
                 <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
                 <div>{t("No matching conversations")}</div>
+              </div>
+            ) : showArchived ? (
+              <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
+                <Archive size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+                <div>{t("No archived conversations")}</div>
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => onShowArchivedChange(false)}
+                  >
+                    {t("View active conversations")}
+                  </button>
+                </div>
               </div>
             ) : (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
@@ -1132,14 +1271,14 @@ export function Sidebar({
               const name = shared ? group.workspaceName : group.name;
               const key = shared ? `peer:${group.key}` : `local:${group.key}`;
               const pageKey = shared ? key : group.key;
-              const isCollapsed = !searching && Boolean(groupCollapsed[key]);
+              const isCollapsed = !filtering && Boolean(groupCollapsed[key]);
               const baseline = workspaceSessionWatermark(group.conversations, selectedId);
-              const watermark = searching
+              const watermark = filtering
                 ? group.conversations.length
                 : Math.max(baseline, sessionWatermarks[pageKey] ?? 0);
               const visibleConversations = group.conversations.slice(0, watermark);
               const hiddenCount = group.conversations.length - visibleConversations.length;
-              const canCollapse = !searching && group.conversations.length > baseline;
+              const canCollapse = !filtering && group.conversations.length > baseline;
               const targetOnline = shared ? group.online : group.profileId
                 ? connections.some(
                     (item) => item.profileId === group.profileId && item.status === "online",
@@ -1156,7 +1295,7 @@ export function Sidebar({
                       type="button"
                       className="ws-group-toggle"
                       onClick={() => {
-                        if (!searching && !isCollapsed) {
+                        if (!filtering && !isCollapsed) {
                           setSessionWatermarks((prev) =>
                             resetWorkspaceSessionWatermark(prev, pageKey),
                           );
@@ -1215,6 +1354,9 @@ export function Sidebar({
                             archived={Boolean(conv.archivedAt)}
                             menu={rowMenu?.id === conv.id ? rowMenu : null}
                             shared={shared}
+                            tags={(conv.tagIds || [])
+                              .map((tagId) => tags.find((tag) => tag.id === tagId))
+                              .filter((tag): tag is ConversationTag => Boolean(tag))}
                             harnessName={conv.harnessLabel.split(" · ")[0] || conv.harnessKind.toUpperCase()}
                             harnessKind={conv.harnessKind}
                             marker={conv.marker}

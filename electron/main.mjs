@@ -454,7 +454,7 @@ function registerIpc() {
       : {
           title: t("Choose a plugin package"),
           properties: ["openFile"],
-          filters: [{ name: "Plugin (.tar.gz)", extensions: ["gz"] }],
+          filters: [{ name: t("Plugin (.tar.gz)"), extensions: ["gz"] }],
         });
     if (selection.canceled || !selection.filePaths[0]) return { ok: false, cancelled: true };
     return controller.importLocalPlugin(selection.filePaths[0], {

@@ -1,0 +1,72 @@
+import { useState } from "react";
+import { t, useLocale } from "../lib/i18n";
+import { Modal, Spinner } from "./ui";
+
+/**
+ * App-styled confirmation dialog that never blocks the renderer (unlike
+ * window.confirm) and can be localized or driven by automation.
+ */
+export function ConfirmDialog({
+  title,
+  message,
+  confirmLabel,
+  danger = false,
+  onClose,
+  onConfirm,
+}: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  onClose: () => void;
+  /** Return false to keep the dialog open (for example after a failed action). */
+  onConfirm: () => Promise<boolean | void> | boolean | void;
+}) {
+  useLocale();
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    let result: boolean | void;
+    try {
+      result = await onConfirm();
+    } catch {
+      result = false;
+    } finally {
+      setBusy(false);
+    }
+    if (result !== false) onClose();
+  };
+
+  return (
+    <Modal
+      title={title}
+      onClose={busy ? () => {} : onClose}
+      footer={
+        <>
+          <button
+            type="button"
+            className="btn"
+            onClick={onClose}
+            disabled={busy}
+            data-autofocus
+          >
+            {t("Cancel")}
+          </button>
+          <button
+            type="button"
+            className={`btn ${danger ? "danger" : "primary"}`}
+            onClick={() => void submit()}
+            disabled={busy}
+          >
+            {busy ? <Spinner size={13} /> : null}
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p className="confirm-message">{message}</p>
+    </Modal>
+  );
+}
