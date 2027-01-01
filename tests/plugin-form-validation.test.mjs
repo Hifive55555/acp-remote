@@ -75,11 +75,11 @@ test("visibleWhen fields are normalized and hidden fields skip validation and su
 
   const zh = (key, vars) => translate("zh-CN", key, vars);
   let errors = validatePluginPanelFields(fields, { ...values, onceAt: "" }, zh);
-  assert.deepEqual(errors, { onceAt: "请填写一次性运行时间" });
+  assert.deepEqual(errors, { onceAt: "请填写 一次性运行时间" });
   errors = validatePluginPanelFields(fields, { ...values, scheduleType: "cron", cron: "" }, zh);
   assert.deepEqual(errors, {
-    cron: "请填写Cron 表达式",
-    extra: "请填写额外选项",
+    cron: "请填写 Cron 表达式",
+    extra: "请填写 额外选项",
   });
   assert.deepEqual(
     visiblePluginPanelFields(fields, { ...values, scheduleType: "cron" }).map((field) => field.name),
@@ -101,7 +101,7 @@ test("required select fields use a localized field-specific message and env erro
   const zh = (key, vars) => translate("zh-CN", key, vars);
   const en = (key, vars) => translate("en", key, vars);
   assert.deepEqual(validatePluginPanelFields(fields, { conversationId: "", env: "" }, zh), {
-    conversationId: "请选择目标/模板会话",
+    conversationId: "请选择 目标/模板会话",
   });
   assert.deepEqual(validatePluginPanelFields(fields, { conversationId: "conv-1", env: "" }, en), {});
   assert.equal(
@@ -142,8 +142,34 @@ test("harness and plugin zh-CN translations cover the new UI strings", () => {
   );
   assert.equal(translate("zh-CN", "Open conversations"), "打开会话列表");
   assert.equal(translate("zh-CN", "Saved"), "已保存");
-  assert.equal(translate("zh-CN", "Please fill in {label}", { label: "任务名称" }), "请填写任务名称");
-  assert.equal(translate("zh-CN", "Please select {label}", { label: "目标会话" }), "请选择目标会话");
+  assert.equal(translate("zh-CN", "Please fill in {label}", { label: "任务名称" }), "请填写 任务名称");
+  assert.equal(translate("zh-CN", "Please fill in {label}", { label: "API Key" }), "请填写 API Key");
+  assert.equal(translate("zh-CN", "Please select {label}", { label: "目标会话" }), "请选择 目标会话");
+  assert.equal(
+    translateBackend("zh-CN", "Create a conversation and choose a model"),
+    "新建会话并选择模型",
+  );
+  assert.equal(
+    translateBackend(
+      "zh-CN",
+      "No API key in ACP Remote yet. You can reuse the Host's existing CLI login/config, or save an API key.",
+    ),
+    "ACP Remote 中还没有 API Key。你可以复用 Host 上已有的 CLI 登录/配置，或保存 API Key。",
+  );
+  assert.equal(
+    translateBackend(
+      "zh-CN",
+      "Choose one authentication method. API keys are stored encrypted and injected only when this Harness starts, or reuse the Host CLI login/config.",
+    ),
+    "选择一种认证方式。API Key 会加密保存，并仅在此 Harness 启动时注入；也可以复用 Host 上已有的 CLI 登录/配置。",
+  );
+  assert.equal(
+    translateBackend(
+      "zh-CN",
+      "The previous request cannot be continued automatically. Send a new message or start a new conversation.",
+    ),
+    "上次请求无法自动继续，请直接发送新消息或新建对话。",
+  );
 });
 
 test("every static controller message key has a zh-CN translation", () => {
@@ -188,4 +214,32 @@ test("plugin panel notifies sidebar views after failed settings and panel action
       `${start}: refreshes sidebar/plugin views even when the action fails`,
     );
   }
+});
+
+test("plugin panel actions show their success message after reloading the view", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/components/PluginPanelView.tsx", import.meta.url)),
+    "utf8",
+  );
+  const submitBody = source.slice(
+    source.indexOf("const submitForm = useCallback"),
+    source.indexOf("const runPanelAction = useCallback"),
+  );
+  const actionBody = source.slice(
+    source.indexOf("const runPanelAction = useCallback"),
+    source.indexOf("const runListAction = useCallback"),
+  );
+  for (const [label, body] of [
+    ["submitForm", submitBody],
+    ["runPanelAction", actionBody],
+  ]) {
+    const loadIndex = body.indexOf("await load(actionInput)");
+    const successIndex = body.indexOf("setSuccessMessage(result.message", loadIndex);
+    assert.ok(loadIndex >= 0, `${label}: reloads the panel after a successful action`);
+    assert.ok(successIndex > loadIndex, `${label}: sets result.message after load() clears the notice`);
+  }
+  assert.match(
+    actionBody.slice(actionBody.indexOf("await load(actionInput)")),
+    /if \(result\.message\) setSuccessMessage\(result\.message\)|setSuccessMessage\(result\.message \|\| t\("Saved"\)\)/,
+  );
 });

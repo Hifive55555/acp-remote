@@ -25,6 +25,20 @@ export const ERROR_KINDS = Object.freeze({
       "The Harness is running, but a call to the model service (Provider / API gateway) failed. Common causes are an invalid key, quota, model name, or an upstream outage.",
     hint: "Check the model and Provider settings, or switch models below the composer and retry.",
   },
+  auth: {
+    label: "Authentication error",
+    title: "Authentication is required",
+    summary:
+      "The Harness requires valid credentials before it can start or continue this conversation.",
+    hint: "Open Harness settings to save an API key, sign in, or reuse the Host CLI login/config, then retry.",
+  },
+  "continuation-unavailable": {
+    label: "Cannot continue this request",
+    title: "The current session cannot continue the previous request",
+    summary:
+      "This Harness does not support automatic continuation for interrupted requests, or the continuation path for this interruption is already used up. The conversation history is preserved.",
+    hint: "Send a new message describing what to do next, or start a new conversation. You can also resend your previous request.",
+  },
   connection: {
     label: "Connection error",
     title: "Failed to connect to or mount the server",
@@ -101,6 +115,18 @@ const ZH_CN = {
     "Harness 已正常运行，但调用模型服务（Provider / API 网关）失败。常见原因是密钥、额度、模型名或上游服务异常。",
   "Check the model and Provider settings, or switch models below the composer and retry.":
     "检查模型与 Provider 配置，或在输入框下方切换模型后重试。",
+  "Authentication error": "认证错误",
+  "Authentication is required": "需要认证",
+  "The Harness requires valid credentials before it can start or continue this conversation.":
+    "Harness 需要有效的认证凭据才能启动或继续此会话。",
+  "Open Harness settings to save an API key, sign in, or reuse the Host CLI login/config, then retry.":
+    "请打开 Harness 设置保存 API Key、完成登录，或复用 Host 上已有的 CLI 登录/配置后重试。",
+  "Cannot continue this request": "无法继续上次请求",
+  "The current session cannot continue the previous request": "当前会话无法自动继续上次请求",
+  "This Harness does not support automatic continuation for interrupted requests, or the continuation path for this interruption is already used up. The conversation history is preserved.":
+    "当前 Harness 不支持自动继续被中断的请求，或本次中断的可继续路径已用尽；会话记录仍然保留。",
+  "Send a new message describing what to do next, or start a new conversation. You can also resend your previous request.":
+    "请直接输入新消息说明下一步，或新建对话；也可以重新发送上一条请求。",
   "Connection error": "连接错误",
   "Failed to connect to or mount the server": "与服务器的连接或挂载失败",
   "Something went wrong with the client-to-Host connection, the SSH reverse tunnel, or the workspace mount.":
@@ -178,6 +204,12 @@ const HARNESS_BRIDGE_FAILURE_RE =
 const MODEL_UNSUPPORTED_RE =
   /model[\s\S]{0,60}?(?:not[\s_ -]+(?:found|supported|available|valid|enabled|allowed)|unsupported|unavailable|invalid|does[\s_ -]+not[\s_ -]+exist)|(?:unsupported|unknown|invalid|unavailable)[\s_ -]+model|does[\s_ -]+not[\s_ -]+support[\s\S]{0,40}?model|模型[\s\S]{0,40}?(?:不支持|不被[\s\S]{0,20}?支持|不存在|不可用|无效|未找到|没有找到)|不支持[\s\S]{0,40}?模型/i;
 
+const AUTH_REQUIRED_RE =
+  /\bauthentication (?:is )?(?:required|needed|not configured|not set up)\b|\b(?:not authenticated|unauthenticated)\b|\b(?:login|sign[- ]?in) (?:is )?required\b|\bplease (?:log|sign) in\b|\bplugin harness is missing secrets\b|\bharness is missing secrets\b|\bmissing (?:api key|credentials?|authentication)\b|\b(?:api key|credentials?) (?:is |are )?(?:missing|not configured|required)\b|需要认证|尚未认证|未认证|请先登录|需要登录|未登录|缺少(?:认证|凭据|密钥)|插件 harness 缺少密钥/i;
+
+const CONTINUATION_UNAVAILABLE_RE =
+  /generation continuation is not available for this session|generation continuation is unavailable|当前会话无法继续上次请求|无法继续上次请求|cannot continue the (?:previous|last) request|continuation (?:is )?(?:not available|unavailable)/i;
+
 /** Whether a raw error indicates an incompatible Node.js / Electron runtime. */
 export function isHarnessRuntimeError(input) {
   const message = asErrorParts(input).message;
@@ -188,6 +220,12 @@ export function isHarnessRuntimeError(input) {
 export function isHarnessBridgeError(input) {
   const message = asErrorParts(input).message;
   return Boolean(message && HARNESS_BRIDGE_FAILURE_RE.test(message));
+}
+
+/** Whether a raw error says the Harness cannot continue the last request. */
+export function isContinuationUnavailableError(input, code = null) {
+  const message = asErrorParts(input, code).message;
+  return Boolean(message && CONTINUATION_UNAVAILABLE_RE.test(message));
 }
 
 /**
@@ -334,6 +372,9 @@ export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
     title = extracted.configPath
       ? localize(activeLocale, "Harness configuration file could not be parsed; the process exited")
       : ERROR_KINDS[kind].title;
+  } else if (AUTH_REQUIRED_RE.test(message)) {
+    kind = "auth";
+    title = ERROR_KINDS[kind].title;
   } else if (
     pick(message, /\bauth\b|invalid api key|unauthorized|authentication failed|rate ?limit|quota|insufficient|billing|payment required/i) ||
     pick(message, /model.*(?:not found|not supported|unsupported|unavailable|invalid)/i) ||
@@ -341,6 +382,9 @@ export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
     pick(message, /upstream|bad gateway|provider/i)
   ) {
     kind = "provider";
+  } else if (isContinuationUnavailableError(message, errorCode)) {
+    kind = "continuation-unavailable";
+    title = ERROR_KINDS[kind].title;
   } else if (
     normalizedCode === "EACP_UNSUPPORTED" &&
     !pick(message, /auth|unauthori[sz]ed|api key|invalid key|credential|401|403/i) ||

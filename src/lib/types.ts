@@ -487,6 +487,8 @@ export type Conversation = {
   interrupted?: boolean;
   /** Whether the hidden/visible continuation instruction was already sent in this interruption chain. */
   continuationInstructionSent?: boolean;
+  /** The Harness cannot automatically continue this request; send a new message instead. */
+  continuationUnavailable?: boolean;
   /** Optional plugin-provided sidebar marker override (e.g. provider icon + badge). */
   marker?: ConversationMarker | null;
   usage: Usage | null;

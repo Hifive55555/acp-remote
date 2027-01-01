@@ -382,6 +382,80 @@ test("Harness settings: offline guidance, save/load/reset of per-Host launch ove
   assert.equal(findFormField(afterReset.view, "command").value, "");
 });
 
+test("Harness settings: explicit automatic environment persists and renders as customized", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-setup-env-auto-"));
+  const pluginId = writeDemoPlugin(stateDir, demoDescriptor({ environment: "managed" }));
+  const controller = createController(stateDir);
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const profileId = controller.getSnapshot().activeProfileId;
+  const before = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
+  assert.equal(before.ok, true, before.error);
+  assert.equal(
+    findFormField(before.view, "environment").value,
+    "managed",
+    "without an override the form shows the plugin default environment",
+  );
+  const beforeRows = findSection(before.view, "rows").items;
+  assert.ok(beforeRows.some((row) => row.label === "启动设置" && row.value === "插件默认值"));
+  assert.ok(beforeRows.some((row) => row.label === "运行环境" && row.value === "ACP Remote 托管环境"));
+
+  // Saving the unchanged default must not create a redundant override.
+  const unchanged = await controller.pluginSettingsAction(
+    pluginId,
+    HARNESS_SETTINGS_ID,
+    { type: "submit", id: "save", values: { environment: "managed", command: "", args: "", env: "" } },
+    {},
+  );
+  assert.equal(unchanged.ok, true, unchanged.error);
+  assert.equal(controller.state.harnessSettings[profileId], undefined);
+
+  // Choosing automatic fallback differs from the managed plugin default and
+  // must be persisted instead of being dropped.
+  const savedAuto = await controller.pluginSettingsAction(
+    pluginId,
+    HARNESS_SETTINGS_ID,
+    { type: "submit", id: "save", values: { environment: "auto", command: "", args: "", env: "" } },
+    {},
+  );
+  assert.equal(savedAuto.ok, true, savedAuto.error);
+  assert.deepEqual(controller.state.harnessSettings[profileId][pluginId].demo, {
+    environment: "auto",
+  });
+  const persisted = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.deepEqual(persisted.harnessSettings[profileId][pluginId].demo, {
+    environment: "auto",
+  });
+
+  const after = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
+  assert.equal(after.ok, true, after.error);
+  assert.equal(findFormField(after.view, "environment").value, "auto");
+  const rows = findSection(after.view, "rows").items;
+  assert.ok(rows.some((row) => row.label === "启动设置" && row.value === "已自定义"));
+  assert.match(
+    rows.find((row) => row.label === "运行环境")?.value || "",
+    /^自动（优先使用 ACP Remote 托管环境/,
+  );
+  assert.ok(after.view.actions.some((action) => action.id === "reset"));
+
+  const reset = await controller.pluginSettingsAction(
+    pluginId,
+    HARNESS_SETTINGS_ID,
+    { type: "submit", id: "reset", values: {} },
+    {},
+  );
+  assert.equal(reset.ok, true, reset.error);
+  const afterReset = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
+  assert.equal(findFormField(afterReset.view, "environment").value, "managed");
+  assert.ok(
+    findSection(afterReset.view, "rows").items.some(
+      (row) => row.label === "启动设置" && row.value === "插件默认值",
+    ),
+  );
+});
+
 test("Harness settings: command and env overrides are pushed to the selected Host", {
   skip: process.platform === "win32",
 }, async (t) => {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   classifyError,
   errorBrief,
+  isContinuationUnavailableError,
   isModelUnsupportedError,
 } from "../electron/lib/error-info.mjs";
 
@@ -190,4 +191,62 @@ test("error-info: classifies ACP bridge activation failures with actionable diag
     "zh-CN",
   );
   assert.equal(legacy.kind, "harness-bridge");
+});
+
+test("error-info: classifies Authentication required as a localized auth error", () => {
+  for (const code of [null, "EACP_RPC", "EACP"]) {
+    const zh = classifyError("Authentication required", code, "zh-CN");
+    assert.equal(zh.kind, "auth", `code=${code}`);
+    assert.equal(zh.label, "认证错误");
+    assert.equal(zh.title, "需要认证");
+    assert.match(zh.summary, /认证凭据/);
+    assert.match(zh.hint || "", /API Key/);
+    assert.match(zh.hint || "", /Harness 设置/);
+    assert.match(zh.hint || "", /登录|Host/);
+    assert.equal(zh.detail, "Authentication required");
+    assert.equal(zh.code, code);
+    assert.equal(errorBrief("Authentication required", code, "zh-CN"), "认证错误：需要认证");
+
+    const en = classifyError("authentication needed", code, "en");
+    assert.equal(en.kind, "auth");
+    assert.equal(en.label, "Authentication error");
+    assert.equal(en.title, "Authentication is required");
+    assert.match(en.hint || "", /Harness settings/);
+    assert.match(en.hint || "", /API key/);
+  }
+  assert.equal(classifyError("You are not authenticated", "EACP_RPC", "en").kind, "auth");
+  assert.equal(classifyError("需要认证后才能继续", "EACP_RPC", "zh-CN").kind, "auth");
+  // Invalid API keys remain model-service/provider errors, not missing credentials.
+  assert.equal(classifyError("invalid api key", null, "zh-CN").kind, "provider");
+});
+
+test("error-info: distinguishes continuation-unavailable from Harness unavailable", () => {
+  const zhMessage = "当前会话无法继续上次请求";
+  const zh = classifyError(zhMessage, "EACP_UNSUPPORTED", "zh-CN");
+  assert.equal(zh.kind, "continuation-unavailable");
+  assert.equal(zh.label, "无法继续上次请求");
+  assert.equal(zh.title, "当前会话无法自动继续上次请求");
+  assert.match(zh.summary, /会话记录仍然保留/);
+  assert.match(zh.hint || "", /新消息/);
+  assert.match(zh.hint || "", /新建对话/);
+  assert.equal(zh.code, "EACP_UNSUPPORTED");
+  assert.equal(
+    errorBrief(zhMessage, "EACP_UNSUPPORTED", "zh-CN"),
+    "无法继续上次请求：当前会话无法自动继续上次请求",
+  );
+
+  const enMessage = "Generation continuation is not available for this session";
+  const en = classifyError(enMessage, "EACP_UNSUPPORTED", "en");
+  assert.equal(en.kind, "continuation-unavailable");
+  assert.equal(en.label, "Cannot continue this request");
+  assert.equal(en.title, "The current session cannot continue the previous request");
+  assert.match(en.hint || "", /new message/);
+  assert.match(en.hint || "", /new conversation/);
+
+  assert.equal(isContinuationUnavailableError(zhMessage, "EACP_UNSUPPORTED"), true);
+  assert.equal(isContinuationUnavailableError(enMessage, "EACP_UNSUPPORTED"), true);
+  assert.equal(isContinuationUnavailableError("Command not found", "EACP_UNSUPPORTED"), false);
+  // Generic unsupported/missing-command errors still mean Harness unavailable.
+  assert.equal(classifyError("Command not found", "EACP_UNSUPPORTED", "en").kind, "harness-unavailable");
+  assert.equal(classifyError("选择的 Harness 实例不存在", null, "zh-CN").kind, "harness-unavailable");
 });

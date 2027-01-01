@@ -102,3 +102,108 @@ test("host selection: last chosen Host is remembered for new conversations and H
   assert.equal(reloaded.state.lastHostProfileId, "localhost");
   assert.equal(reloaded.getRendererSnapshot().lastHostProfileId, "localhost");
 });
+
+test("host selection: a failed connection does not overwrite the remembered or active Host", { timeout: 120000 }, async (t) => {
+  const { controller, stateDir, dispose } = await localController(t);
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  await controller.pluginManager.waitReady();
+  assert.equal(controller.state.activeProfileId, "localhost");
+  assert.equal(controller.state.lastHostProfileId, "localhost");
+
+  const failed = await controller.connectProfile({
+    mode: "manual",
+    name: "QA离线节点2",
+    host: "127.0.0.1",
+    port: 1,
+    user: "nobody",
+    identityFile: "",
+  });
+  assert.equal(failed.ok, false, "connecting to a closed port must fail");
+  const failedProfile = controller.state.profiles.find((profile) => profile.name === "QA离线节点2");
+  assert.ok(failedProfile, "the failed Host profile is still saved for later retry");
+  assert.equal(controller.connectionFor(failedProfile.id)?.status, "error");
+  assert.equal(
+    controller.state.lastHostProfileId,
+    "localhost",
+    "a failed connection must not replace the last chosen Host",
+  );
+  assert.equal(
+    controller.state.activeProfileId,
+    "localhost",
+    "a failed connection must not leave the offline Host active",
+  );
+  assert.equal(
+    controller.connectionFor("localhost")?.status,
+    "online",
+    "the existing online Host stays connected",
+  );
+  const storedAfterFailure = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(storedAfterFailure.lastHostProfileId, "localhost");
+  assert.equal(storedAfterFailure.activeProfileId, "localhost");
+
+  // Harness settings and the New Conversation picker agree on the online Host.
+  const context = controller.pluginManager.harnessSettingsContext(MOCK_HARNESS_PLUGIN_ID);
+  assert.ok(context);
+  const settings = await controller.renderHarnessSettings(MOCK_HARNESS_PLUGIN_ID, {});
+  assert.equal(settings.ok, true, settings.error);
+  assert.equal(
+    settings.view.controls.find((control) => control.id === "profileId")?.value,
+    "localhost",
+  );
+  assert.equal(controller.state.lastHostProfileId, "localhost");
+  const snapshot = controller.getRendererSnapshot();
+  const onlineConnections = snapshot.connections.filter((item) => item.status === "online");
+  const newConversationDefault = onlineConnections.some(
+    (item) => item.profileId === snapshot.lastHostProfileId,
+  )
+    ? snapshot.lastHostProfileId
+    : onlineConnections.some((item) => item.profileId === snapshot.activeProfileId)
+      ? snapshot.activeProfileId
+      : onlineConnections[0]?.profileId;
+  assert.equal(newConversationDefault, "localhost");
+  assert.equal(
+    controller.resolveHarnessSettingsTarget(MOCK_HARNESS_PLUGIN_ID, context, {}).profileId,
+    "localhost",
+  );
+
+  // Even state left behind by an older build (remembering the offline Host)
+  // resolves the Harness settings page to the online active Host.
+  controller.state.lastHostProfileId = failedProfile.id;
+  assert.equal(
+    controller.resolveHarnessSettingsTarget(MOCK_HARNESS_PLUGIN_ID, context, {}).profileId,
+    "localhost",
+  );
+  const recovered = await controller.renderHarnessSettings(MOCK_HARNESS_PLUGIN_ID, {});
+  assert.equal(recovered.ok, true, recovered.error);
+  assert.equal(
+    recovered.view.controls.find((control) => control.id === "profileId")?.value,
+    "localhost",
+  );
+  assert.equal(controller.state.lastHostProfileId, "localhost");
+
+  // An explicit offline Host selection is still honored while editing it.
+  const explicit = await controller.renderHarnessSettings(MOCK_HARNESS_PLUGIN_ID, {
+    profileId: failedProfile.id,
+  });
+  assert.equal(explicit.ok, true, explicit.error);
+  assert.equal(
+    explicit.view.controls.find((control) => control.id === "profileId")?.value,
+    failedProfile.id,
+  );
+  assert.ok(
+    explicit.view.sections.some(
+      (section) => section.type === "notice" && /当前离线|offline/i.test(section.text),
+    ),
+  );
+  const fallbackAgain = await controller.renderHarnessSettings(MOCK_HARNESS_PLUGIN_ID, {});
+  assert.equal(
+    fallbackAgain.view.controls.find((control) => control.id === "profileId")?.value,
+    "localhost",
+  );
+  assert.equal(controller.state.lastHostProfileId, "localhost");
+
+  const stored = JSON.parse(readFileSync(join(stateDir, "state.json"), "utf8"));
+  assert.equal(stored.activeProfileId, "localhost");
+  assert.equal(stored.profiles.some((profile) => profile.id === failedProfile.id), true);
+  dispose();
+});

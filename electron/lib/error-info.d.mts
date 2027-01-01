@@ -2,6 +2,8 @@ export type ErrorKind =
   | "harness-config"
   | "acp-internal"
   | "provider"
+  | "auth"
+  | "continuation-unavailable"
   | "connection"
   | "harness-unavailable"
   | "harness-runtime"
@@ -34,6 +36,11 @@ export function isHarnessRuntimeError(
 ): boolean;
 
 export function isModelUnsupportedError(
+  input: string | { message?: string; error?: string; code?: string } | null | undefined,
+  code?: string | null,
+): boolean;
+
+export function isContinuationUnavailableError(
   input: string | { message?: string; error?: string; code?: string } | null | undefined,
   code?: string | null,
 ): boolean;

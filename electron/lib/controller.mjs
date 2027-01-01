@@ -38,7 +38,12 @@ import {
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
-import { classifyError, errorBrief, isHarnessRuntimeError } from "./error-info.mjs";
+import {
+  classifyError,
+  errorBrief,
+  isContinuationUnavailableError,
+  isHarnessRuntimeError,
+} from "./error-info.mjs";
 import { getLocale, t, translate } from "./i18n.mjs";
 import { intlLocale, matchLocale } from "./locale.mjs";
 import {
@@ -938,9 +943,16 @@ function parseHarnessOverrideForm(values, baseHarness) {
   const baseEnv = isPlainObject(baseHarness?.env) ? baseHarness.env : {};
 
   const commandInput = typeof raw.command === "string" ? raw.command.trim() : "";
-  const environment = raw.environment === "system" || raw.environment === "managed" || raw.environment === "auto"
-    ? raw.environment
-    : "auto";
+  const rawEnvironment =
+    raw.environment === "system" || raw.environment === "managed" || raw.environment === "auto"
+      ? raw.environment
+      : null;
+  const baseEnvironment =
+    baseHarness?.environment === "system" ||
+    baseHarness?.environment === "managed" ||
+    baseHarness?.environment === "auto"
+      ? baseHarness.environment
+      : "auto";
   if (commandInput.length > MAX_HARNESS_COMMAND_CHARS) {
     return {
       ok: false,
@@ -1020,7 +1032,10 @@ function parseHarnessOverrideForm(values, baseHarness) {
   }
 
   const override = {};
-  if (environment !== "auto") override.environment = environment;
+  // Persist an explicit override whenever it differs from the plugin default,
+  // including "auto" (official Harnesses default to "managed", so selecting
+  // automatic fallback must be stored instead of being dropped).
+  if (rawEnvironment && rawEnvironment !== baseEnvironment) override.environment = rawEnvironment;
   if (commandInput) override.command = commandInput;
   if (args.length) override.args = args;
   if (Object.keys(env).length) override.env = env;
@@ -3084,6 +3099,7 @@ export class Controller extends EventEmitter {
       });
       conv.nativeSessionId = null;
       conv.continuationInstructionSent = false;
+      conv.continuationUnavailable = false;
     }
     return changed;
   }
@@ -3138,6 +3154,7 @@ export class Controller extends EventEmitter {
     clearConversationError(conv);
     conv.cancelling = false;
     conv.continuationInstructionSent = false;
+    conv.continuationUnavailable = false;
     conv.updatedAt = nowIso();
     const envNote = model.local
       ? ""
@@ -3248,6 +3265,7 @@ export class Controller extends EventEmitter {
       this.connections.delete(profile.id);
     }
 
+    const previousActiveProfileId = this.state.activeProfileId;
     let entry = this.state.profiles.find((p) => p.id === profile.id);
     if (!entry) {
       entry = profile;
@@ -3257,7 +3275,6 @@ export class Controller extends EventEmitter {
       Object.assign(entry, profile);
     }
     this.state.activeProfileId = profile.id;
-    this.rememberHostProfile(profile.id, { flush: false });
     if (!this.state.connectedProfileIds.includes(profile.id)) {
       this.state.connectedProfileIds.push(profile.id);
     }
@@ -3368,6 +3385,7 @@ export class Controller extends EventEmitter {
         return cancelledResult();
       }
       this.syncServerConversations(rt);
+      this.rememberHostProfile(entry.id, { flush: false });
       this.flush();
       this.emitState();
       if (local && this.harnessAutoSetupEnabled) {
@@ -3406,6 +3424,22 @@ export class Controller extends EventEmitter {
       // otherwise every app launch retries it with no backoff. An explicit
       // retry adds it back through connectProfile().
       this.state.connectedProfileIds = this.state.connectedProfileIds.filter((p) => p !== entry.id);
+      // A failed connection must not steal the active/remembered Host from the
+      // last working selection (or leave an offline Host as the default).
+      if (this.state.activeProfileId === profile.id) {
+        const fallbackActive =
+          previousActiveProfileId &&
+          previousActiveProfileId !== profile.id &&
+          this.state.profiles.some((p) => p.id === previousActiveProfileId)
+            ? previousActiveProfileId
+            : this.state.profiles.find(
+                (p) => p.id !== profile.id && this.connections.get(p.id)?.status === "online",
+              )?.id ||
+              this.state.profiles.find((p) => p.id !== profile.id)?.id ||
+              previousActiveProfileId ||
+              profile.id;
+        this.state.activeProfileId = fallbackActive;
+      }
       this.flush();
       this.emitState();
       return { ok: false, error: message };
@@ -4235,6 +4269,7 @@ export class Controller extends EventEmitter {
       archivedAt: null,
       interrupted: false,
       continuationInstructionSent: false,
+      continuationUnavailable: false,
       usage: null,
       currentModeId: null,
       pendingPermission: null,
@@ -4645,6 +4680,20 @@ export class Controller extends EventEmitter {
     if (existing?.starting || conv.status === "starting") {
       return { ok: false, error: t("The current conversation is starting; please wait") };
     }
+    const customText = typeof text === "string" ? text.trim() : "";
+    const continuationExhausted =
+      conv.continuationUnavailable === true ||
+      (conv.error &&
+        (conv.errorInfo?.kind === "continuation-unavailable" ||
+          isContinuationUnavailableError(conv.error, conv.errorCode)));
+    if (!customText && continuationExhausted) {
+      return {
+        ok: false,
+        error: t(
+          "The previous request cannot be continued automatically. Send a new message or start a new conversation.",
+        ),
+      };
+    }
     const rt = this.connectionFor(conv.profileId);
     if (!rt || rt.status !== "online" || !rt.agent) {
       if (rt?.status === "connecting") {
@@ -4657,7 +4706,6 @@ export class Controller extends EventEmitter {
     }
     const blocked = this.conversationBlockedReason(conv);
     if (blocked) return { ok: false, error: blocked };
-    const customText = typeof text === "string" ? text.trim() : "";
     const shouldPrompt = Boolean(customText) || Boolean(conv.interrupted);
     if (!shouldPrompt) return this.startConversationSession(conv);
     return this.startConversationSession(conv, {
@@ -4795,6 +4843,7 @@ export class Controller extends EventEmitter {
         conv.cancelling = false;
         conv.unread = false;
         conv.interrupted = false;
+        conv.continuationUnavailable = false;
         conv.status = "running";
         conv.statusText = t("Running…");
         const entry = this.runtime.get(conv.id) || startClaim;
@@ -4911,6 +4960,7 @@ export class Controller extends EventEmitter {
       conv.unread = false;
       conv.interrupted = false;
       conv.continuationInstructionSent = false;
+      conv.continuationUnavailable = false;
       conv.status = "running";
       conv.statusText = t("Running…");
       const entry = this.runtime.get(conv.id) || startClaim;
@@ -5010,6 +5060,12 @@ export class Controller extends EventEmitter {
       this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
       return;
     }
+    const continuationUnavailableFailure =
+      continuation &&
+      !allowContinuationFallback &&
+      Boolean(promptError) &&
+      (promptErrorCode === "EACP_UNSUPPORTED" ||
+        isContinuationUnavailableError(promptError, promptErrorCode));
     if (continuation && promptErrorCode === "EACP_UNSUPPORTED" && !entry?.assistantId) {
       if (allowContinuationFallback) {
         // No continuation path was possible for this session (for example an
@@ -5113,7 +5169,19 @@ export class Controller extends EventEmitter {
       conv.error = message;
       conv.errorCode = promptErrorCode;
       conv.errorInfo = classifyError(message, promptErrorCode, this.locale);
-      this.pushSystemMessage(conv, t("Remote execution failed: {message}", { message }));
+      const notice = t("Remote execution failed: {message}", { message });
+      if (continuationUnavailableFailure) {
+        conv.continuationUnavailable = true;
+        // Repeated Continue clicks must not keep appending the same failure.
+        if (!conv.messages.some((item) => item?.role === "system" && item?.text === notice)) {
+          this.pushSystemMessage(conv, notice);
+        }
+      } else {
+        conv.continuationUnavailable = false;
+        this.pushSystemMessage(conv, notice);
+      }
+    } else {
+      conv.continuationUnavailable = false;
     }
     if (!promptError && !cancelled && !entry?.deferHistory) {
       // The agent has now seen everything currently in the log. On failure or
@@ -5130,7 +5198,10 @@ export class Controller extends EventEmitter {
         harnessKind: prior?.harnessKind || (turnProfileId === conv.profileId ? conv.harnessKind : null) || null,
       });
     }
-    if (continuation && !promptError && !cancelled) conv.continuationInstructionSent = false;
+    if (continuation && !promptError && !cancelled) {
+      conv.continuationInstructionSent = false;
+      conv.continuationUnavailable = false;
+    }
     if (entry?.pendingCompactionUsage) {
       // A compaction finished but the Harness never reported the new context
       // usage during this turn. Keep the old counters in storage, but stop
@@ -5139,7 +5210,7 @@ export class Controller extends EventEmitter {
       delete entry.pendingCompactionUsage;
     }
     conv.status = promptError ? "error" : "idle";
-    conv.interrupted = Boolean(promptError);
+    conv.interrupted = Boolean(promptError) && !continuationUnavailableFailure;
     if (!promptError && !cancelled) conv.unread = true;
     conv.statusText = null;
     conv.updatedAt = nowIso();
@@ -7788,12 +7859,29 @@ export class Controller extends EventEmitter {
   resolveHarnessSettingsTarget(pluginId, context, input) {
     const inputProfileId =
       isPlainObject(input) && typeof input.profileId === "string" ? input.profileId : null;
-    const profile =
-      this.state.profiles.find((item) => item.id === inputProfileId) ||
-      this.state.profiles.find((item) => item.id === this.state.lastHostProfileId) ||
-      this.state.profiles.find((item) => item.id === this.state.activeProfileId) ||
-      this.state.profiles[0] ||
-      null;
+    const isProfileOnline = (item) => {
+      if (!item) return false;
+      const itemRt = this.connections.get(item.id);
+      return Boolean(itemRt && itemRt.status === "online" && itemRt.agent);
+    };
+    let profile = inputProfileId
+      ? this.state.profiles.find((item) => item.id === inputProfileId) || null
+      : null;
+    if (!profile) {
+      const remembered = this.state.profiles.find(
+        (item) => item.id === this.state.lastHostProfileId,
+      ) || null;
+      const active = this.state.profiles.find(
+        (item) => item.id === this.state.activeProfileId,
+      ) || null;
+      if (remembered) {
+        if (isProfileOnline(remembered)) profile = remembered;
+        else if (active && active.id !== remembered.id && isProfileOnline(active)) profile = active;
+        else profile = this.state.profiles.find(isProfileOnline) || active || remembered;
+      } else {
+        profile = active || this.state.profiles[0] || null;
+      }
+    }
     const profileId = profile?.id || null;
     const rt = profileId ? this.connections.get(profileId) : null;
     const online = Boolean(rt && rt.status === "online" && rt.agent);
@@ -7961,9 +8049,19 @@ export class Controller extends EventEmitter {
       !isAdapter && typeof override?.command === "string" && override.command.trim() !== ""
         ? override.command
         : "";
-    const environment = override?.environment === "system" || override?.environment === "managed"
-      ? override.environment
-      : (harness.environment === "system" || harness.environment === "managed" ? harness.environment : "auto");
+    const overrideEnvironment =
+      override?.environment === "auto" ||
+      override?.environment === "system" ||
+      override?.environment === "managed"
+        ? override.environment
+        : null;
+    const harnessEnvironment =
+      harness.environment === "auto" ||
+      harness.environment === "system" ||
+      harness.environment === "managed"
+        ? harness.environment
+        : "auto";
+    const environment = overrideEnvironment || harnessEnvironment;
     const hostName = profile?.name || (profile ? profileLabel(profile) : t("Unknown"));
     const hostPlatform = target.rt?.info?.platform || null;
     const installSupported = Boolean(
@@ -7995,6 +8093,43 @@ export class Controller extends EventEmitter {
     const authApiKeyMethods = authMethods.filter((method) => method.kind === "api-key");
     const authLoginMethods = authMethods.filter((method) => method.kind === "login");
     const authHostMethods = authMethods.filter((method) => method.kind === "host");
+    const authHasApiKey = authApiKeyMethods.length > 0;
+    const authHasLogin = authLoginMethods.length > 0;
+    const authHasHost = authHostMethods.length > 0;
+    const authRowHint =
+      authHasLogin && authHasApiKey
+        ? authHasHost
+          ? t("Choose a sign-in method or API key below, or reuse the Host CLI login/config.")
+          : t("Choose a sign-in method or API key below.")
+        : authHasLogin
+          ? authHasHost
+            ? t("Choose a sign-in method below, or reuse the Host CLI login/config.")
+            : t("Choose a sign-in method below.")
+          : authHasApiKey
+            ? authHasHost
+              ? t("Save an API key below, or reuse the Host CLI login/config.")
+              : t("Save an API key below.")
+            : t("Reuse the Host CLI login/config.");
+    const authListHint =
+      authHasLogin && authHasApiKey
+        ? t(
+            "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host; API keys are stored encrypted and injected only when this Harness starts.",
+          )
+        : authHasLogin
+          ? authHasHost
+            ? t(
+                "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host, or reuse the Host CLI login/config.",
+              )
+            : t("Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host.")
+          : authHasApiKey
+            ? authHasHost
+              ? t(
+                  "Choose one authentication method. API keys are stored encrypted and injected only when this Harness starts, or reuse the Host CLI login/config.",
+                )
+              : t(
+                  "Save an API key. API keys are stored encrypted and injected only when this Harness starts.",
+                )
+            : t("Reuse the Host's existing CLI login/config.");
     const authApiKeyEnvNames = new Set(authApiKeyMethods.map((method) => method.env));
     const secretConfigured = (secretKey) => {
       try {
@@ -8121,27 +8256,53 @@ export class Controller extends EventEmitter {
       });
     }
     if (authMethods.length) {
-      const hasOtherMethod = authApiKeyMethods.length > 0 || authLoginMethods.length > 0;
-      if (hasOtherMethod && !apiKeySaved && !loginSucceeded && !runningAuthJobs.length && !authHostMethods.length) {
-        notices.push({
-          tone: "warn",
-          text: t(
-            "Authentication is not configured yet. Save an API key or use a sign-in method below before starting a conversation.",
-          ),
-        });
-      } else if (
-        hasOtherMethod &&
-        !apiKeySaved &&
-        !loginSucceeded &&
-        !runningAuthJobs.length &&
-        authHostMethods.length
-      ) {
-        notices.push({
-          tone: "info",
-          text: t(
-            "No API key or completed sign-in in ACP Remote yet. You can reuse the Host's existing CLI login/config, sign in below, or save an API key.",
-          ),
-        });
+      const hasOtherMethod = authHasApiKey || authHasLogin;
+      if (hasOtherMethod && !apiKeySaved && !loginSucceeded && !runningAuthJobs.length) {
+        if (authHasHost) {
+          if (authHasLogin && authHasApiKey) {
+            notices.push({
+              tone: "info",
+              text: t(
+                "No API key or completed sign-in in ACP Remote yet. You can reuse the Host's existing CLI login/config, sign in below, or save an API key.",
+              ),
+            });
+          } else if (authHasLogin) {
+            notices.push({
+              tone: "info",
+              text: t(
+                "No completed sign-in in ACP Remote yet. You can reuse the Host's existing CLI login/config, or sign in below.",
+              ),
+            });
+          } else {
+            notices.push({
+              tone: "info",
+              text: t(
+                "No API key in ACP Remote yet. You can reuse the Host's existing CLI login/config, or save an API key.",
+              ),
+            });
+          }
+        } else if (authHasApiKey && authHasLogin) {
+          notices.push({
+            tone: "warn",
+            text: t(
+              "Authentication is not configured yet. Save an API key or use a sign-in method below before starting a conversation.",
+            ),
+          });
+        } else if (authHasLogin) {
+          notices.push({
+            tone: "warn",
+            text: t(
+              "Authentication is not configured yet. Use a sign-in method below before starting a conversation.",
+            ),
+          });
+        } else {
+          notices.push({
+            tone: "warn",
+            text: t(
+              "Authentication is not configured yet. Save an API key below before starting a conversation.",
+            ),
+          });
+        }
       }
     }
     if (!ready && !install.length) {
@@ -8246,7 +8407,7 @@ export class Controller extends EventEmitter {
       rows.push({
         label: t("Authentication"),
         value: authStatusValue,
-        hint: t("Choose a sign-in method or API key below, or reuse the Host CLI login/config."),
+        hint: authRowHint,
         guide: "auth-status",
       });
       rows.push({
@@ -8255,7 +8416,9 @@ export class Controller extends EventEmitter {
           ? t("Connect the Host first")
           : !ready
             ? t("Finish installing the Harness first")
-            : t("Run Check health, then create a conversation and choose a model"),
+            : health?.status === "healthy"
+              ? t("Create a conversation and choose a model")
+              : t("Run Check health, then create a conversation and choose a model"),
         guide: "auth-next-step",
       });
     }
@@ -8374,9 +8537,7 @@ export class Controller extends EventEmitter {
       sections.push({
         type: "list",
         title: t("Authentication"),
-        hint: t(
-          "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host; API keys are stored encrypted and injected only when this Harness starts.",
-        ),
+        hint: authListHint,
         items: authItems,
       });
       for (const method of authLoginMethods) {
