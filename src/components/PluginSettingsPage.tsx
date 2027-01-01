@@ -197,7 +197,7 @@ export function PluginSettingsPage({
   const [filterCategory, setFilterCategory] = useState<PluginCategoryFilter>("all");
   const [filterTag, setFilterTag] = useState<string | null>(null);
   const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
-  const [retryingInstallId, setRetryingInstallId] = useState<string | null>(null);
+  const [retryingInstallIds, setRetryingInstallIds] = useState<Set<string>>(() => new Set());
   const [installClock, setInstallClock] = useState(() => Date.now());
   const harnessInstallProgress = snapshot.harnessInstallProgress ?? [];
   const pluginOperations = snapshot.pluginOperations ?? [];
@@ -331,8 +331,8 @@ export function PluginSettingsPage({
   }, [JSON.stringify(harnessInstallProgress)]);
 
   const retryHarnessInstall = async (entry: HarnessInstallProgress) => {
-    if (retryingInstallId) return;
-    setRetryingInstallId(entry.pluginId);
+    if (retryingInstallIds.has(entry.pluginId)) return;
+    setRetryingInstallIds((current) => new Set(current).add(entry.pluginId));
     setMarketError(null);
     try {
       const result = await api.retryHarnessInstall(entry.pluginId);
@@ -349,7 +349,11 @@ export function PluginSettingsPage({
     } catch (err) {
       setMarketError(errorMessage(err));
     } finally {
-      setRetryingInstallId(null);
+      setRetryingInstallIds((current) => {
+        const next = new Set(current);
+        next.delete(entry.pluginId);
+        return next;
+      });
     }
   };
 
@@ -369,7 +373,7 @@ export function PluginSettingsPage({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="harness-install-title">{harnessInstallTitle(entry)}</div>
                 <div className="harness-install-meta">
-                  {t("Harness CLI dependencies")} · {entry.hostName || entry.profileId || ""} ·{" "}
+                  {t("Harness CLI dependencies")} ·{" "}
                   {t("Elapsed {seconds}s", { seconds: elapsed })}
                 </div>
                 {packages ? (
@@ -434,10 +438,14 @@ export function PluginSettingsPage({
                   <button
                     type="button"
                     className="btn sm primary"
-                    disabled={retryingInstallId === entry.pluginId}
+                    disabled={retryingInstallIds.has(entry.pluginId)}
                     onClick={() => void retryHarnessInstall(entry)}
                   >
-                    {retryingInstallId === entry.pluginId ? <Spinner size={12} /> : <RefreshCw size={12} />}
+                    {retryingInstallIds.has(entry.pluginId) ? (
+                      <Spinner size={12} />
+                    ) : (
+                      <RefreshCw size={12} aria-hidden="true" />
+                    )}
                     {t("Retry installation")}
                   </button>
                   {!compact && plugins.some((plugin) => plugin.id === entry.pluginId && plugin.status === "active") ? (
@@ -803,6 +811,28 @@ export function PluginSettingsPage({
     setSelectedSettingId(null);
     onSelectPluginId(null);
   };
+  const settingsTabs =
+    selectedSettings.length > 1 && activeSetting ? (
+      <div
+        className="segmented plugin-panel-tabs"
+        style={{ gridTemplateColumns: `repeat(${selectedSettings.length}, minmax(0, 1fr))` }}
+        role="group"
+        aria-label={t("Plugin settings")}
+      >
+        {selectedSettings.map((setting) => (
+          <button
+            type="button"
+            key={setting.id}
+            className={setting.id === activeSetting.id ? "active" : ""}
+            aria-pressed={setting.id === activeSetting.id}
+            title={setting.title}
+            onClick={() => setSelectedSettingId(setting.id)}
+          >
+            {setting.title}
+          </button>
+        ))}
+      </div>
+    ) : null;
 
   if (selectedPluginId) {
     if (!selectedPlugin) {
@@ -825,49 +855,39 @@ export function PluginSettingsPage({
       <div className="plugin-settings-detail">
         {harnessInstallStatus(true)}
         {pluginOperationStatus(true)}
+        {marketError ? (
+          <div className="banner error" role="alert">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{marketError}</div>
+          </div>
+        ) : null}
+        {error ? (
+          <div className="banner error" role="alert">
+            <AlertTriangle size={14} aria-hidden="true" />
+            <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{error}</div>
+          </div>
+        ) : null}
         {activeSetting && selectedPlugin.status === "active" ? (
-          <>
-            {selectedSettings.length > 1 ? (
-              <div
-                className="segmented"
-                style={{
-                  marginBottom: 12,
-                  gridTemplateColumns: `repeat(${selectedSettings.length}, 1fr)`,
-                }}
-                role="group"
-                aria-label={t("Plugin settings")}
-              >
-                {selectedSettings.map((setting) => (
-                  <button
-                    type="button"
-                    key={setting.id}
-                    className={setting.id === activeSetting.id ? "active" : ""}
-                    onClick={() => setSelectedSettingId(setting.id)}
-                  >
-                    {setting.title}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <PluginPanelView
-              key={`${selectedPlugin.id}:${activeSetting.id}:${selectedPlugin.development?.revision ?? 0}`}
-              kind="settings"
-              pluginId={selectedPlugin.id}
-              panelId={activeSetting.id}
-              title={activeSetting.title}
-              api={api}
-              backLabel={t("Back to plugins")}
-              onBack={closePluginSettings}
-              onActionComplete={() => {
-                window.dispatchEvent(new Event("acp-remote:plugin-settings-changed"));
-              }}
-            />
-          </>
+          <PluginPanelView
+            key={`${selectedPlugin.id}:${activeSetting.id}:${selectedPlugin.development?.revision ?? 0}`}
+            kind="settings"
+            pluginId={selectedPlugin.id}
+            panelId={activeSetting.id}
+            title={activeSetting.title}
+            contextLabel={selectedPlugin.name}
+            subnav={settingsTabs}
+            api={api}
+            backLabel={t("Back to plugins")}
+            onBack={closePluginSettings}
+            onActionComplete={() => {
+              window.dispatchEvent(new Event("acp-remote:plugin-settings-changed"));
+            }}
+          />
         ) : (
           <div className="plugin-panel">
             <div className="plugin-panel-head">
               <button type="button" className="btn ghost sm" onClick={closePluginSettings}>
-                <ArrowLeft size={13} />
+                <ArrowLeft size={13} aria-hidden="true" />
                 {t("Back to plugins")}
               </button>
               <div className="plugin-panel-title">{selectedPlugin.name}</div>
@@ -885,6 +905,37 @@ export function PluginSettingsPage({
                   ? t("The plugin has not loaded successfully. Reload it or check the error message.")
                   : t("The plugin is disabled. Enable it to open its settings.")}
             </div>
+            {(!selectedPlugin.enabled && selectedPlugin.valid) ||
+            (selectedPlugin.enabled && selectedPlugin.status !== "active") ? (
+              <div className="plugin-local-actions">
+                {!selectedPlugin.enabled && selectedPlugin.valid ? (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={!!busyId || reloading}
+                    onClick={() =>
+                      void runLocalAction(selectedPlugin.id, () =>
+                        api.setPluginEnabled(selectedPlugin.id, true),
+                      )
+                    }
+                  >
+                    {busyId === selectedPlugin.id ? <Spinner size={12} /> : null}
+                    {t("Enable")}
+                  </button>
+                ) : null}
+                {selectedPlugin.enabled && selectedPlugin.status !== "active" ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={reloading || !!busyId}
+                    onClick={() => void reload()}
+                  >
+                    {reloading ? <Spinner size={12} /> : <RefreshCw size={12} />}
+                    {t("Reload plugins")}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         )}
       </div>
@@ -921,7 +972,9 @@ export function PluginSettingsPage({
               }}
             >
               {label}
-              {count !== null ? <span className="plugin-tab-count">{count}</span> : null}
+              {count !== null && count > 0 ? (
+                <span className="plugin-tab-count">{count}</span>
+              ) : null}
             </button>
           ))}
         </div>
@@ -932,8 +985,9 @@ export function PluginSettingsPage({
           onClick={() => void refreshMarket()}
           aria-label={t("Refresh")}
           data-tooltip={t("Refresh")}
+          aria-busy={marketLoading || undefined}
         >
-          {marketLoading ? <Spinner size={13} /> : <RefreshCw size={14} />}
+          {marketLoading ? <Spinner size={13} /> : <RefreshCw size={14} aria-hidden="true" />}
         </button>
       </div>
 
@@ -947,15 +1001,26 @@ export function PluginSettingsPage({
         </div>
       ) : null}
 
-      {marketMessage ? (
-        <div className="plugin-status-line" role="status">
-          {marketMessage}
+      {error ? (
+        <div className="banner error" role="alert">
+          <AlertTriangle size={14} />
+          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{error}</div>
+        </div>
+      ) : null}
+
+      {marketMessage && !recent ? (
+        <div className="plugin-notice info" role="status">
+          <CheckCircle2 size={13} aria-hidden="true" />
+          <span>{marketMessage}</span>
         </div>
       ) : null}
 
       {marketWarnings.length ? (
-        <div className="banner error" role="alert">
-          {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
+        <div className="banner warn" role="status">
+          <AlertTriangle size={14} />
+          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>
+            {t("Market warnings: {warnings}", { warnings: joinDetails(marketWarnings, locale) })}
+          </div>
         </div>
       ) : null}
 
@@ -1035,8 +1100,19 @@ export function PluginSettingsPage({
 
       {tab === "updates" ? (
         <section className="plugin-tab-panel" data-plugin-panel="updates">
+          {marketLoading && marketPlugins.length === 0 ? (
+            <div className="settings-loading">
+              <Spinner size={16} />
+              {t("Loading the plugin market…")}
+            </div>
+          ) : null}
           {availableUpdates.length > 0 ? (
-            <div className="plugin-tab-actions">{batchUpdateButton}</div>
+            <div className="plugin-updates-toolbar">
+              <div className="field-hint">
+                {t("Install compatible updates from the plugin market. Incompatible updates are skipped.")}
+              </div>
+              <div className="plugin-local-actions">{batchUpdateButton}</div>
+            </div>
           ) : null}
           {!marketLoading && !marketError && updates.size === 0 ? (
             <div className="plugin-empty">{t("No updates available.")}</div>
@@ -1099,18 +1175,28 @@ export function PluginSettingsPage({
               type="button"
               className="btn sm"
               disabled={!!busyId || reloading}
+              aria-busy={busyId === ":folder" || undefined}
               onClick={() => void runLocalAction(":folder", () => api.importLocalPlugin("folder"))}
             >
-              <FolderOpen size={12} />
+              {busyId === ":folder" ? (
+                <Spinner size={12} />
+              ) : (
+                <FolderOpen size={12} aria-hidden="true" />
+              )}
               {t("Open plugin folder")}
             </button>
             <button
               type="button"
               className="btn sm"
               disabled={!!busyId || reloading}
+              aria-busy={busyId === ":archive" || undefined}
               onClick={() => void runLocalAction(":archive", () => api.importLocalPlugin("archive"))}
             >
-              <PackageOpen size={12} />
+              {busyId === ":archive" ? (
+                <Spinner size={12} />
+              ) : (
+                <PackageOpen size={12} aria-hidden="true" />
+              )}
               {t("Install package")}
             </button>
             <button
@@ -1118,8 +1204,9 @@ export function PluginSettingsPage({
               className="btn sm"
               onClick={() => void reload()}
               disabled={reloading || !!busyId}
+              aria-busy={reloading || undefined}
             >
-              {reloading ? <Spinner size={12} /> : <RefreshCw size={12} />}
+              {reloading ? <Spinner size={12} /> : <RefreshCw size={12} aria-hidden="true" />}
               {t("Reload plugins")}
             </button>
           </div>
@@ -1149,8 +1236,21 @@ export function PluginSettingsPage({
             </div>
           ) : null}
           {plugins.length === 0 ? (
-            <div className="plugin-empty">
-              {t("No plugins installed. Browse Discover to get started.")}
+            <div className="plugin-market-empty">
+              <div className="plugin-empty">
+                {t("No plugins installed. Browse Discover to get started.")}
+              </div>
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => {
+                  setTab("market");
+                  setRecentId(null);
+                  setMarketMessage(null);
+                }}
+              >
+                {t("Discover plugins")}
+              </button>
             </div>
           ) : filteredInstalledPlugins.length === 0 ? (
             <div className="plugin-market-empty">
@@ -1354,7 +1454,6 @@ export function PluginSettingsPage({
                             api.setPluginEnabled(plugin.id, !plugin.enabled),
                           )
                         }
-                        aria-pressed={plugin.enabled}
                       >
                         {busyId === plugin.id ? <Spinner size={12} /> : null}
                         {plugin.enabled ? t("Disable") : t("Enable")}
@@ -1389,10 +1488,28 @@ export function PluginSettingsPage({
             </div>
           ) : null}
           {!marketLoading && !marketError && marketPlugins.length === 0 ? (
-            <div className="plugin-empty">{t("No plugins are available in the plugin market yet.")}</div>
+            <div className="plugin-market-empty">
+              <div className="plugin-empty">{t("No plugins are available in the plugin market yet.")}</div>
+              <button type="button" className="btn sm" onClick={() => void refreshMarket()}>
+                {t("Refresh")}
+              </button>
+            </div>
           ) : null}
           {!marketLoading && !marketError && marketPlugins.length > 0 && available.length === 0 ? (
-            <div className="plugin-empty">{t("All market plugins are installed.")}</div>
+            <div className="plugin-market-empty">
+              <div className="plugin-empty">{t("All market plugins are installed.")}</div>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  setTab("installed");
+                  setRecentId(null);
+                  setMarketMessage(null);
+                }}
+              >
+                {t("See installed plugins")}
+              </button>
+            </div>
           ) : null}
           {!marketError &&
           marketPlugins.length > 0 &&
@@ -1504,9 +1621,10 @@ export function PluginSettingsPage({
                         className="btn sm primary"
                         data-guide="install"
                         disabled={!entry.compatible || batchUpdating || busy || marketLoading}
+                        aria-busy={busy || undefined}
                         onClick={() => void runMarketAction(entry)}
                       >
-                        {busy ? <Spinner size={12} /> : <Download size={12} />}
+                        {busy ? <Spinner size={12} /> : <Download size={12} aria-hidden="true" />}
                         {busy ? t("Installing…") : t("Install")}
                       </button>
                     </div>
@@ -1518,12 +1636,6 @@ export function PluginSettingsPage({
         </section>
       ) : null}
 
-      {error ? (
-        <div className="banner error" role="alert">
-          <AlertTriangle size={14} />
-          <div style={{ flex: 1, minWidth: 0, wordBreak: "break-word" }}>{error}</div>
-        </div>
-      ) : null}
     </div>
   );
 }

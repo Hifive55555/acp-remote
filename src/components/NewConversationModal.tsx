@@ -1,5 +1,5 @@
 import { FolderOpen, Puzzle, RefreshCw, Server, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type {
   Connection,
@@ -96,6 +96,7 @@ export function NewConversationModal({
   onOpenHarnessSettings?: (pluginId?: string) => void;
   onOpenPluginMarket?: () => void;
 }) {
+  const idPrefix = useId().replace(/:/g, "");
   const onlineConnections = connections.filter((item) => item.status === "online" && item.profileId);
   const pluginSources: ConversationSource[] = [];
   for (const plugin of plugins || []) {
@@ -231,6 +232,48 @@ export function NewConversationModal({
       : !harnessId
         ? "harness"
         : "workspace";
+  const createBlockedMessage =
+    !createBlockedReason
+      ? ""
+      : createBlockedReason === "host"
+        ? t("No connected Hosts")
+        : createBlockedReason === "harness"
+          ? (connection?.info?.harnesses?.length ?? 0) > 0 &&
+            !connection?.info?.harnesses?.some((harness) => harness.available)
+            ? t("No available Harness on this Host")
+            : local
+              ? t("No Harness instances were found on this computer.")
+              : t("No Harness instances were found on the Server.")
+          : t("No workspace directory selected yet");
+  const footerStatus =
+    sourceId === "host"
+      ? createBlockedMessage
+      : pluginSource?.form && !pluginForm.submitting && !pluginForm.loading
+        ? pluginForm.submitDisabledReason
+        : "";
+  const pathValidationError = t("Workspace path on server B must be absolute (starting with /)");
+  const workspaceLabelText = local
+    ? t("Workspace Directory")
+    : filesSide === "A"
+      ? t("Local Workspace")
+      : t("Workspace path on Server B");
+  const environmentHint = local
+    ? ""
+    : filesSide === "A" && envAllow === "A"
+      ? t(
+          "Only tools on Computer A are available (Server B's native tools are hidden). Files and commands stay on A.",
+        )
+      : filesSide === "A" && envAllow === "B"
+        ? t(
+            "Commands run only on Server B. Server B mounts Computer A's workspace via SSHFS (over a reverse tunnel through the existing SSH connection), so both sides see the same files without syncing. Computer A must run sshd and Server B must have sshfs installed.",
+          )
+        : filesSide === "A"
+          ? t(
+              "Shared environment: Harness can use B's native tools and the acp_remote_a tools to run commands and read/write files on A. B mounts A's workspace via SSHFS, so both sides see the same files without syncing.",
+            )
+          : t(
+              "Workspace files live directly on Server B and commands run on B; nothing is synced back locally, and Computer A's tools are unavailable.",
+            );
 
   const refreshHost = async () => {
     if (!connection?.profileId || refreshing) return;
@@ -249,7 +292,7 @@ export function NewConversationModal({
   const submit = () => {
     if (!connection || !canCreate) return;
     if (!local && filesSide === "B" && remoteWorkspace.trim() && !remoteWorkspace.trim().startsWith("/")) {
-      setError(t("Workspace path on server B must be absolute (starting with /)"));
+      setError(pathValidationError);
       return;
     }
     onPrepare(
@@ -287,76 +330,87 @@ export function NewConversationModal({
   return (
     <Modal
       title={t("New Conversation")}
-      subtitle={
-        sourceId !== "host" && pluginSource
-          ? (pluginSource.form && pluginForm.view?.description) || pluginSource.description
-          : connection
-            ? local
-              ? t(
-                  "Local (localhost): Harness and your workspace run on the same computer, so files and environment are unified",
-                )
-              : t(
-                  "Harness runs on {server}; choose where the workspace files live and which computer Harness may run commands on",
-                  {
-                    server: connection.info?.hostname || connection.label || t("Server"),
-                  },
-                )
-            : t("No connected Hosts")
-      }
-      onClose={busy ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       wide
       footer={
-        sourceId === "host" ? (
-          <>
-            <button className="btn" onClick={onClose} disabled={busy}>
-              {t("Cancel")}
-            </button>
-            <button
-              className="btn primary"
-              data-guide="create"
-              data-blocked-reason={createBlockedReason}
-              onClick={submit}
-              disabled={!canCreate || busy}
+        <div className="new-conversation-foot">
+          {footerStatus ? (
+            <span
+              id={`${idPrefix}-status`}
+              className="new-conversation-foot-status"
+              role="status"
             >
-              <Sparkles size={13} />
-              {t("Open draft")}
-            </button>
-          </>
-        ) : pluginSource?.form ? (
-          <>
-            <button className="btn" onClick={onClose} disabled={busy}>
-              {t("Cancel")}
-            </button>
-            <button
-              className="btn primary"
-              onClick={() => void pluginForm.submit()}
-              disabled={!pluginForm.canSubmit || busy}
-              data-tooltip={pluginForm.submitDisabledReason || undefined}
-            >
-              {pluginForm.submitting ? <Spinner size={13} /> : <Sparkles size={13} />}
-              {pluginForm.submitting ? t("Creating…") : pluginForm.submitLabel}
-            </button>
-          </>
-        ) : (
-          <button className="btn" onClick={onClose} disabled={busy}>
-            {t("Close")}
-          </button>
-        )
+              {footerStatus}
+            </span>
+          ) : null}
+          <div className="new-conversation-foot-actions">
+            {sourceId === "host" ? (
+              <>
+                <button type="button" className="btn" onClick={onClose} disabled={busy}>
+                  {t("Cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  data-guide="create"
+                  data-blocked-reason={createBlockedReason}
+                  data-tooltip={createBlockedMessage || undefined}
+                  aria-describedby={footerStatus ? `${idPrefix}-status` : undefined}
+                  onClick={submit}
+                  disabled={!canCreate || busy}
+                >
+                  <Sparkles size={13} />
+                  {t("Open draft")}
+                </button>
+              </>
+            ) : pluginSource?.form ? (
+              <>
+                <button type="button" className="btn" onClick={onClose} disabled={busy}>
+                  {t("Cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => void pluginForm.submit()}
+                  disabled={!pluginForm.canSubmit || busy}
+                  aria-busy={pluginForm.submitting || undefined}
+                  aria-describedby={footerStatus ? `${idPrefix}-status` : undefined}
+                  data-tooltip={pluginForm.submitDisabledReason || undefined}
+                >
+                  {pluginForm.submitting ? <Spinner size={13} /> : <Sparkles size={13} />}
+                  {pluginForm.submitting ? t("Creating…") : pluginForm.submitLabel}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="btn" onClick={onClose} disabled={busy}>
+                {t("Close")}
+              </button>
+            )}
+          </div>
+        </div>
       }
     >
       {pluginSources.length ? (
-        <div className="field">
-          <div className="field-label">{t("Create via")}</div>
+        <div
+          className="field new-conversation-source-field"
+          role="group"
+          aria-labelledby={`${idPrefix}-source-label`}
+          tabIndex={-1}
+          data-autofocus="true"
+        >
+          <div className="field-label" id={`${idPrefix}-source-label`}>{t("Create via")}</div>
           <div
-            className="segmented"
+            className="segmented new-conversation-source"
             role="group"
             aria-label={t("Create via")}
-            style={{ gridTemplateColumns: `repeat(${1 + pluginSources.length}, 1fr)` }}
           >
             <button
               type="button"
               className={sourceId === "host" ? "active" : ""}
+              aria-pressed={sourceId === "host"}
               disabled={busy}
+              data-tooltip={t("Host Session")}
               onClick={() => {
                 setSourceId("host");
                 setError(null);
@@ -369,7 +423,9 @@ export function NewConversationModal({
                 type="button"
                 key={source.id}
                 className={sourceId === source.id ? "active" : ""}
+                aria-pressed={sourceId === source.id}
                 disabled={busy}
+                data-tooltip={source.title}
                 onClick={() => {
                   setSourceId(source.id);
                   setError(null);
@@ -384,323 +440,401 @@ export function NewConversationModal({
       {sourceId === "host" ? (
         connection ? (
           <>
-      <div className="field">
-        <div data-guide="host" className="field-label">{t("Host (Server running Harness)")}</div>
-        <Dropdown
-          className="select"
-          value={connection.profileId || ""}
-          onChange={selectHost}
-          disabled={creating}
-          ariaLabel={t("Host (Server running Harness)")}
-          options={onlineConnections.map((item) => ({
-            value: item.profileId!,
-            label: hostLabel(item),
-          }))}
-        />
-        <div className="field-hint">
-          {t(
-            "Only connected Hosts are listed. The Conversation is tied to this Host; to use another Server, click the Server icon in the left connection bar or connect it in “Settings → Servers”.",
-          )}
-        </div>
-      </div>
-
-      <div className="field">
-        <div data-guide="harness" className="field-label">{t("Harness Instance")}</div>
-        <div className="harness-pick">
-          {harnesses.map((harness) => (
-            <button
-              key={harness.id}
-              type="button"
-              className={`harness-option ${harnessId === harness.id ? "selected" : ""}`}
-              disabled={!harness.available || creating}
-              onClick={() => selectHarness(harness)}
+            <div
+              className="new-conversation-group"
+              role="group"
+              aria-labelledby={`${idPrefix}-host-label`}
+              data-autofocus={pluginSources.length ? undefined : "true"}
+              tabIndex={pluginSources.length ? undefined : -1}
             >
-              <span className={`harness-bar ${harnessTone(harness.kind)}`} />
-              <span className="harness-info">
-                <span className="harness-name">{harness.name}</span>
-                <span className="harness-desc">
-                  {harness.available
-                    ? harness.version || t("Installed")
-                    : harness.error || t("Not installed")}
-                </span>
-              </span>
-              <span className="harness-side">
-                <span className="radio-dot" />
-              </span>
-            </button>
-          ))}
-          {harnesses.length === 0 ? (
-            <div className="hint-box">
-              <Server size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-              {local
-                ? t("No Harness instances were found on this computer.")
-                : t("No Harness instances were found on the Server.")}
-              <div className="plugin-local-actions" style={{ marginTop: 8 }}>
-                {onOpenPluginMarket ? (
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    data-guide="open-plugin-market"
-                    onClick={onOpenPluginMarket}
-                  >
-                    <Puzzle size={12} />
-                    {t("Install Harness plugin")}
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => void refreshHost()}
-                  disabled={!connection?.profileId || refreshing}
-                  aria-busy={refreshing || undefined}
-                >
-                  {refreshing ? <Spinner size={12} /> : <RefreshCw size={12} />}
-                  {t("Refresh")}
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {local ? (
-        <div className="field">
-          <div className="hint-box">
-            {t(
-              "Local service: workspace files, the Harness process, and Harness commands all run on this computer; no SSH, SSHFS, or bridge is required.",
-            )}
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="field">
-            <div className="field-label">{t("Where workspace files are stored")}</div>
-            <div className="segmented">
-              <button
-                type="button"
-                className={filesSide === "A" ? "active" : ""}
-                disabled={creating || (mountUnsupported && !supportsOnlyA)}
-                data-tooltip={
-                  mountUnsupported && !supportsOnlyA
-                    ? t("{reason}, put the workspace on Server B.", {
-                        reason: t(MOUNT_UNSUPPORTED_REASON),
-                      })
-                    : undefined
-                }
-                onClick={() => {
-                  setFilesSide("A");
-                  if (mountUnsupported) setEnvAllow("A");
-                }}
-              >
-                {t("Computer A")}
-              </button>
-              <button
-                type="button"
-                className={filesSide === "B" ? "active" : ""}
-                disabled={creating}
-                onClick={() => {
-                  setFilesSide("B");
-                  setEnvAllow("B");
-                }}
-              >
-                {t("Server B")}
-              </button>
-            </div>
-          </div>
-
-          <div className="field">
-            <div className="field-label">{t("Which computer Harness may run commands on")}</div>
-            <div className="segmented three">
-              <button
-                type="button"
-                className={envAllow === "A" ? "active" : ""}
-                disabled={creating || filesSide === "B" || !supportsOnlyA}
-                data-tooltip={
-                  !supportsOnlyA
-                    ? t("This Harness cannot hide Server B's native tools")
-                    : undefined
-                }
-                onClick={() => {
-                  setFilesSide("A");
-                  setEnvAllow("A");
-                }}
-              >
-                {t("A only")}
-              </button>
-              <button
-                type="button"
-                className={envAllow === "B" ? "active" : ""}
-                disabled={creating || (mountUnsupported && filesSide === "A")}
-                data-tooltip={
-                  mountUnsupported && filesSide === "A"
-                    ? t(MOUNT_UNSUPPORTED_REASON)
-                    : undefined
-                }
-                onClick={() => setEnvAllow("B")}
-              >
-                {t("B only")}
-              </button>
-              <button
-                type="button"
-                className={envAllow === "AB" ? "active" : ""}
-                disabled={creating || filesSide === "B" || mountUnsupported}
-                data-tooltip={mountUnsupported ? t(MOUNT_UNSUPPORTED_REASON) : undefined}
-                onClick={() => setEnvAllow("AB")}
-              >
-                {t("A and B")}
-              </button>
-            </div>
-            <div className="field-hint">
-              {mountUnsupported ? (
-                <div style={{ color: "var(--warn)", marginBottom: 4 }}>
-                  {t(MOUNT_UNSUPPORTED_HINT)}
+              <div className="field">
+                <div data-guide="host" className="field-label" id={`${idPrefix}-host-label`}>
+                  {t("Host (Server running Harness)")}
                 </div>
-              ) : null}
-              {filesSide === "A" && envAllow === "A"
-                ? t(
-                    "Only tools on Computer A are available (Server B's native tools are hidden). Files and commands stay on A.",
-                  )
-                : filesSide === "A" && envAllow === "B"
-                  ? t(
-                      "Commands run only on Server B. Server B mounts Computer A's workspace via SSHFS (over a reverse tunnel through the existing SSH connection), so both sides see the same files without syncing. Computer A must run sshd and Server B must have sshfs installed.",
-                    )
-                  : filesSide === "A"
-                    ? t(
-                        "Shared environment: Harness can use B's native tools and the acp_remote_a tools to run commands and read/write files on A. B mounts A's workspace via SSHFS, so both sides see the same files without syncing.",
-                      )
-                    : t(
-                        "Workspace files live directly on Server B and commands run on B; nothing is synced back locally, and Computer A's tools are unavailable.",
-                      )}
-              {envAllow === "A" && !supportsOnlyA
-                ? t("(The current Harness does not support the A-only environment)")
-                : ""}
-            </div>
-          </div>
-        </>
-      )}
-
-      <div className="field">
-        <div data-guide="directory" className="field-label">
-          {local
-            ? t("Workspace Directory")
-            : filesSide === "A"
-              ? t("Local Workspace")
-              : t("Workspace path on Server B")}
-        </div>
-        {local || filesSide === "A" ? (
-          <>
-            {workspace ? (
-              <div className="workspace-box filled">
-                <span className="workspace-icon">
-                  <FolderOpen size={15} />
-                </span>
-                <div className="workspace-info">
-                  <div className="workspace-title">{baseName(workspace)}</div>
-                  <div className="workspace-path" data-tooltip={workspace}>
-                    {workspace}
-                  </div>
-                </div>
-                <button className="btn sm" onClick={() => void pick()} disabled={creating}>
-                  {t("Change")}
-                </button>
-              </div>
-            ) : (
-              <div className="workspace-box">
-                <span className="workspace-icon">
-                  <FolderOpen size={15} />
-                </span>
-                <div className="workspace-info">
-                  <div className="workspace-title" style={{ color: "var(--muted-foreground)", fontWeight: 500 }}>
-                    {t("No workspace directory selected yet")}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn sm"
-                  data-guide="choose-directory"
-                  onClick={() => void pick()}
+                <Dropdown
+                  className="select"
+                  value={connection.profileId || ""}
+                  onChange={selectHost}
                   disabled={creating}
+                  ariaLabel={t("Host (Server running Harness)")}
+                  options={onlineConnections.map((item) => ({
+                    value: item.profileId!,
+                    label: hostLabel(item),
+                  }))}
+                />
+              </div>
+
+              <div className="field">
+                <div data-guide="harness" className="field-label" id={`${idPrefix}-harness-label`}>
+                  {t("Harness Instance")}
+                </div>
+                <div
+                  className="harness-pick"
+                  role="group"
+                  aria-labelledby={`${idPrefix}-harness-label`}
                 >
-                  {t("Choose Directory")}
-                </button>
+                  {harnesses.map((harness) => (
+                    <button
+                      key={harness.id}
+                      type="button"
+                      className={`harness-option ${harnessId === harness.id ? "selected" : ""}`}
+                      aria-pressed={harnessId === harness.id}
+                      disabled={!harness.available || creating}
+                      data-tooltip={
+                        harness.available ? undefined : harness.error || t("Not installed")
+                      }
+                      onClick={() => selectHarness(harness)}
+                    >
+                      <span className={`harness-bar ${harnessTone(harness.kind)}`} />
+                      <span className="harness-info">
+                        <span className="harness-name">{harness.name}</span>
+                        <span className="harness-desc">
+                          {harness.available
+                            ? harness.version || t("Installed")
+                            : harness.error || t("Not installed")}
+                        </span>
+                      </span>
+                      <span className="harness-side">
+                        <span className="radio-dot" />
+                      </span>
+                    </button>
+                  ))}
+                  {harnesses.length === 0 ? (
+                    <div className="hint-box new-conversation-empty-harness">
+                      <div>
+                        <Server size={13} style={{ flex: "none", marginTop: 2 }} />
+                        <span>
+                          {local
+                            ? t("No Harness instances were found on this computer.")
+                            : t("No Harness instances were found on the Server.")}
+                        </span>
+                      </div>
+                      <div className="plugin-local-actions">
+                        {onOpenPluginMarket ? (
+                          <button
+                            type="button"
+                            className="btn sm primary"
+                            data-guide="open-plugin-market"
+                            onClick={onOpenPluginMarket}
+                          >
+                            <Puzzle size={12} />
+                            {t("Install Harness plugin")}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => void refreshHost()}
+                          disabled={!connection?.profileId || refreshing}
+                          aria-busy={refreshing || undefined}
+                        >
+                          {refreshing ? <Spinner size={12} /> : <RefreshCw size={12} />}
+                          {refreshing ? t("Refreshing…") : t("Refresh")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            {local ? null : (
+              <div
+                className="new-conversation-group"
+              >
+                <div className="field">
+                  <div className="field-label" id={`${idPrefix}-files-label`}>
+                    {t("Where workspace files are stored")}
+                  </div>
+                  <div
+                    className="segmented"
+                    role="group"
+                    aria-labelledby={`${idPrefix}-files-label`}
+                    aria-describedby={mountUnsupported ? `${idPrefix}-env-hint` : undefined}
+                  >
+                    <button
+                      type="button"
+                      className={filesSide === "A" ? "active" : ""}
+                      aria-pressed={filesSide === "A"}
+                      disabled={creating || (mountUnsupported && !supportsOnlyA)}
+                      data-tooltip={
+                        mountUnsupported && !supportsOnlyA
+                          ? t("{reason}, put the workspace on Server B.", {
+                              reason: t(MOUNT_UNSUPPORTED_REASON),
+                            })
+                          : undefined
+                      }
+                      onClick={() => {
+                        setFilesSide("A");
+                        if (mountUnsupported) setEnvAllow("A");
+                      }}
+                    >
+                      {t("Computer A")}
+                    </button>
+                    <button
+                      type="button"
+                      className={filesSide === "B" ? "active" : ""}
+                      aria-pressed={filesSide === "B"}
+                      disabled={creating}
+                      onClick={() => {
+                        setFilesSide("B");
+                        setEnvAllow("B");
+                      }}
+                    >
+                      {t("Server B")}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <div className="field-label" id={`${idPrefix}-env-label`}>
+                    {t("Which computer Harness may run commands on")}
+                  </div>
+                  <div
+                    className="segmented three"
+                    role="group"
+                    aria-labelledby={`${idPrefix}-env-label`}
+                    aria-describedby={`${idPrefix}-env-hint`}
+                  >
+                    <button
+                      type="button"
+                      className={envAllow === "A" ? "active" : ""}
+                      aria-pressed={envAllow === "A"}
+                      disabled={creating || filesSide === "B" || !supportsOnlyA}
+                      data-tooltip={
+                        !supportsOnlyA
+                          ? t("This Harness cannot hide Server B's native tools")
+                          : undefined
+                      }
+                      onClick={() => {
+                        setFilesSide("A");
+                        setEnvAllow("A");
+                      }}
+                    >
+                      {t("A only")}
+                    </button>
+                    <button
+                      type="button"
+                      className={envAllow === "B" ? "active" : ""}
+                      aria-pressed={envAllow === "B"}
+                      disabled={creating || (mountUnsupported && filesSide === "A")}
+                      data-tooltip={
+                        mountUnsupported && filesSide === "A"
+                          ? t(MOUNT_UNSUPPORTED_REASON)
+                          : undefined
+                      }
+                      onClick={() => setEnvAllow("B")}
+                    >
+                      {t("B only")}
+                    </button>
+                    <button
+                      type="button"
+                      className={envAllow === "AB" ? "active" : ""}
+                      aria-pressed={envAllow === "AB"}
+                      disabled={creating || filesSide === "B" || mountUnsupported}
+                      data-tooltip={mountUnsupported ? t(MOUNT_UNSUPPORTED_REASON) : undefined}
+                      onClick={() => setEnvAllow("AB")}
+                    >
+                      {t("A and B")}
+                    </button>
+                  </div>
+                  <div className="field-hint" id={`${idPrefix}-env-hint`}>
+                    {mountUnsupported ? (
+                      <div
+                        className="new-conversation-warn"
+                        role="status"
+                      >
+                        {t(MOUNT_UNSUPPORTED_HINT)}
+                      </div>
+                    ) : null}
+                    <span>{environmentHint}</span>
+                    {!supportsOnlyA ? (
+                      <div className="new-conversation-reason">
+                        {t("This Harness cannot hide Server B's native tools")}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
               </div>
             )}
-            <div className="field-hint">
-              {local
-                ? t(
-                    "Harness runs directly in this directory; there is only one copy of the files — no copying, mounting, or syncing.",
-                  )
-                : envAllow === "A"
-                  ? t("Files stay on Computer A; no syncing is needed.")
-                  : t(
-                      "Server B mounts this directory at {home}/.acp-remote/workspaces/<conversation id> (SSHFS over a reverse tunnel); files are stored only on your computer. On first use, an SFTP-only public key is appended to ~/.ssh/authorized_keys.",
+
+            <div className="field">
+              {local || filesSide === "A" ? (
+                <div
+                  data-guide="directory"
+                  className="field-label"
+                  id={`${idPrefix}-workspace-label`}
+                >
+                  {workspaceLabelText}
+                </div>
+              ) : (
+                <label
+                  data-guide="directory"
+                  className="field-label"
+                  htmlFor={`${idPrefix}-remote-workspace`}
+                >
+                  {workspaceLabelText}
+                </label>
+              )}
+              {local || filesSide === "A" ? (
+                <>
+                  {workspace ? (
+                    <div
+                      className="workspace-box filled"
+                      role="group"
+                      aria-labelledby={`${idPrefix}-workspace-label`}
+                    >
+                      <span className="workspace-icon">
+                        <FolderOpen size={15} />
+                      </span>
+                      <div className="workspace-info">
+                        <div className="workspace-title">{baseName(workspace)}</div>
+                        <div className="workspace-path" data-tooltip={workspace}>
+                          {workspace}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        aria-label={`${t("Change")} · ${workspaceLabelText}`}
+                        onClick={() => void pick()}
+                        disabled={creating}
+                      >
+                        {t("Change")}
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      className="workspace-box"
+                      role="group"
+                      aria-labelledby={`${idPrefix}-workspace-label`}
+                    >
+                      <span className="workspace-icon">
+                        <FolderOpen size={15} />
+                      </span>
+                      <div className="workspace-info">
+                        <div
+                          className="workspace-title"
+                          style={{ color: "var(--muted-foreground)", fontWeight: 500 }}
+                        >
+                          {t("No workspace directory selected yet")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        data-guide="choose-directory"
+                        onClick={() => void pick()}
+                        disabled={creating}
+                      >
+                        {t("Choose Directory")}
+                      </button>
+                    </div>
+                  )}
+                  {local ? (
+                    <div className="field-hint" id={`${idPrefix}-workspace-hint`}>
+                      {t(
+                        "Harness runs directly in this directory; there is only one copy of the files — no copying, mounting, or syncing.",
+                      )}
+                    </div>
+                  ) : envAllow === "A" ? (
+                    <div className="field-hint" id={`${idPrefix}-workspace-hint`}>
+                      {t("Files stay on Computer A; no syncing is needed.")}
+                    </div>
+                  ) : (
+                    <details className="plugin-details new-conversation-details">
+                      <summary>{t("Details")}</summary>
+                      <div
+                        className="plugin-details-body field-hint"
+                        id={`${idPrefix}-workspace-hint`}
+                      >
+                        {t(
+                          "Server B mounts this directory at {home}/.acp-remote/workspaces/<conversation id> (SSHFS over a reverse tunnel); files are stored only on your computer. On first use, an SFTP-only public key is appended to ~/.ssh/authorized_keys.",
+                          { home: connection.info?.home || "~" },
+                        )}
+                      </div>
+                    </details>
+                  )}
+                </>
+              ) : (
+                <>
+                  <input
+                    id={`${idPrefix}-remote-workspace`}
+                    className="input mono"
+                    value={remoteWorkspace}
+                    onChange={(event) => {
+                      setRemoteWorkspace(event.target.value);
+                      if (error === pathValidationError) setError(null);
+                    }}
+                    aria-invalid={error === pathValidationError || undefined}
+                    aria-describedby={`${idPrefix}-workspace-hint${error ? ` ${idPrefix}-error` : ""}`}
+                    disabled={creating}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <div className="field-hint" id={`${idPrefix}-workspace-hint`}>
+                    {t(
+                      "Files are stored only on Server B (by default in {home}/.acp-remote/workspaces/<conversation id>, or an existing absolute path); no local copy is kept.",
                       { home: connection.info?.home || "~" },
                     )}
+                  </div>
+                </>
+              )}
             </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="new-chat-title">
+                {t("Conversation Title")}{" "}
+                <span
+                  className="new-conversation-optional"
+                >
+                  {t("(Optional)")}
+                </span>
+              </label>
+              <input
+                id="new-chat-title"
+                className="input"
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                placeholder={
+                  (local || filesSide === "A") && workspace
+                    ? baseName(workspace)
+                    : t("Defaults to the workspace directory name")
+                }
+                disabled={creating}
+                autoComplete="off"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) submit();
+                }}
+              />
+            </div>
+
+            {error ? (
+              <div id={`${idPrefix}-error`} className="new-conversation-error">
+                <ErrorBanner
+                  error={error}
+                  onConfigureCredentials={
+                    pluginSource?.pluginId && isHarnessCredentialError(error) && onOpenHarnessSettings
+                      ? () => onOpenHarnessSettings(pluginSource.pluginId)
+                      : undefined
+                  }
+                />
+              </div>
+            ) : null}
           </>
         ) : (
-          <>
-            <input
-              className="input mono"
-              aria-label={t("Workspace path on Server B")}
-              value={remoteWorkspace}
-              onChange={(event) => setRemoteWorkspace(event.target.value)}
-              placeholder={t(
-                "Leave empty to create {home}/.acp-remote/workspaces/… automatically",
-                { home: connection.info?.home || "~" },
-              )}
-              disabled={creating}
-            />
-            <div className="field-hint">
+          <div
+            className="hint-box new-conversation-empty"
+            role="status"
+            tabIndex={-1}
+            data-autofocus="true"
+          >
+            <Server size={14} />
+            <span>
               {t(
-                "Files are stored only on Server B (by default in {home}/.acp-remote/workspaces/<conversation id>, or an existing absolute path); no local copy is kept.",
-                { home: connection.info?.home || "~" },
+                "No Host is connected. Click the Server icon in the left connection bar, or connect a Server in “Settings → Servers”, then start a new Conversation.",
               )}
-            </div>
-          </>
-        )}
-      </div>
-
-      <div className="field">
-        <label className="field-label" htmlFor="new-chat-title">
-          {t("Conversation Title")}{" "}
-          <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
-            {t("(Optional)")}
-          </span>
-        </label>
-        <input
-          id="new-chat-title"
-          className="input"
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          placeholder={
-            (local || filesSide === "A") && workspace
-              ? baseName(workspace)
-              : t("Defaults to the workspace directory name")
-          }
-          disabled={creating}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) submit();
-          }}
-        />
-      </div>
-
-          {error ? (
-            <ErrorBanner
-              error={error}
-              onConfigureCredentials={
-                pluginSource?.pluginId && isHarnessCredentialError(error) && onOpenHarnessSettings
-                  ? () => onOpenHarnessSettings(pluginSource.pluginId)
-                  : undefined
-              }
-            />
-          ) : null}
-          </>
-        ) : (
-          <div className="hint-box">
-            {t(
-              "No Host is connected. Click the Server icon in the left connection bar, or connect a Server in “Settings → Servers”, then start a new Conversation.",
-            )}
+            </span>
           </div>
         )
       ) : pluginSource?.form ? (

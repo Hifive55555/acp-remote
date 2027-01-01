@@ -56,8 +56,9 @@ export function PluginFilterBar({
             className="icon-btn"
             onClick={() => onQueryChange("")}
             aria-label={t("Clear search")}
+            data-tooltip={t("Clear search")}
           >
-            <X size={13} />
+            <X size={13} aria-hidden="true" />
           </button>
         ) : null}
       </div>

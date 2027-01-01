@@ -1,6 +1,5 @@
 import { AlertTriangle, Check, ShieldAlert, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { classifyError, type ErrorInfo } from "../../electron/lib/error-info.mjs";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { t, useLocale } from "../lib/i18n";
 import {
   COMPLETED_NOTIFICATION_TTL_MS,
@@ -12,6 +11,7 @@ import {
 } from "../lib/conversation-notifications";
 import type { NotificationPlacement } from "../lib/layout";
 import type { Conversation, SharedConversation } from "../lib/types";
+import { ErrorBanner } from "./ErrorBanner";
 import { PermissionCard } from "./PermissionCard";
 
 type AnyConversation = Conversation | SharedConversation;
@@ -37,7 +37,8 @@ export function NotificationCenter({
     optionId: string | null,
   ) => Promise<void>;
 }) {
-  const locale = useLocale();
+  useLocale();
+  const listId = useId();
   const [expanded, setExpanded] = useState(false);
   const [paused, setPaused] = useState(false);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -127,13 +128,12 @@ export function NotificationCenter({
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false);
       }}
     >
-      <div className={`notification-list${expanded ? " expanded" : ""}`}>
+      <div id={listId} className={`notification-list${expanded ? " expanded" : ""}`}>
         {shown.map((notification) => (
           <NotificationCard
             key={notification.id}
             notification={notification}
             conversation={byId.get(notification.conversationId)}
-            locale={locale}
             onDismiss={onDismiss}
             onOpenConversation={onOpenConversation}
             onReplyPermission={onReplyPermission}
@@ -147,6 +147,7 @@ export function NotificationCenter({
               type="button"
               className="link-btn notification-overflow-toggle"
               aria-expanded={expanded}
+              aria-controls={listId}
               onClick={() => setExpanded((value) => !value)}
             >
               {expanded
@@ -163,6 +164,7 @@ export function NotificationCenter({
               type="button"
               className="link-btn notification-overflow-toggle"
               aria-expanded={expanded}
+              aria-controls={listId}
               onClick={() => setExpanded(false)}
             >
               {t("Collapse notifications")}
@@ -189,14 +191,12 @@ export function NotificationCenter({
 function NotificationCard({
   notification,
   conversation,
-  locale,
   onDismiss,
   onOpenConversation,
   onReplyPermission,
 }: {
   notification: ConversationNotification;
   conversation?: AnyConversation;
-  locale: ReturnType<typeof useLocale>;
   onDismiss: (id: string) => void;
   onOpenConversation: (conversationId: string) => void;
   onReplyPermission: (
@@ -212,7 +212,7 @@ function NotificationCard({
       onClick={() => onDismiss(notification.id)}
       aria-label={t("Close notification")}
     >
-      <X size={13} />
+      <X size={13} aria-hidden="true" />
     </button>
   );
 
@@ -234,9 +234,13 @@ function NotificationCard({
     return (
       <div className="notification-card approval" role="alert">
         <div className="notification-head">
-          <ShieldAlert size={15} className="notification-icon warn" />
+          <ShieldAlert size={15} className="notification-icon warn" aria-hidden="true" />
           <div className="notification-heading">
-            <div className="notification-kind">{t("Approval needed")}</div>
+            <div className="notification-kind">
+              {disabled
+                ? t("Tool request pending confirmation")
+                : t("Approval needed")}
+            </div>
             <div className="notification-conversation" title={notification.title}>
               {notification.title}
             </div>
@@ -244,6 +248,7 @@ function NotificationCard({
           {closeButton}
         </div>
         <PermissionCard
+          embedded
           permission={notification.permission}
           disabled={disabled}
           note={note}
@@ -265,18 +270,11 @@ function NotificationCard({
   }
 
   if (notification.kind === "error") {
-    const info = notification.error || !notification.interrupted
-      ? (classifyError(
-          notification.error || "",
-          notification.errorCode ?? null,
-          locale,
-        ) as ErrorInfo)
-      : null;
     const interrupted = Boolean(notification.interrupted && !notification.error);
     return (
       <div className="notification-card error" role="alert">
         <div className="notification-head">
-          <AlertTriangle size={15} className="notification-icon error" />
+          <AlertTriangle size={15} className="notification-icon error" aria-hidden="true" />
           <div className="notification-heading">
             <div className="notification-kind">
               {interrupted ? t("Conversation interrupted") : t("Conversation error")}
@@ -287,16 +285,20 @@ function NotificationCard({
           </div>
           {closeButton}
         </div>
-        <div className="notification-message">
-          <div className="notification-error-title">
-            {interrupted
-              ? t("The connection to the server was lost.")
-              : info?.title || notification.error}
+        {interrupted ? (
+          <div className="notification-message">
+            <div className="notification-error-title">
+              {t("The connection to the server was lost.")}
+            </div>
           </div>
-          {!interrupted && info?.detail && info.detail !== info.title ? (
-            <div className="notification-error-detail">{info.detail}</div>
-          ) : null}
-        </div>
+        ) : (
+          <ErrorBanner
+            compact
+            announce={false}
+            error={notification.error || t("Operation failed")}
+            errorCode={notification.errorCode}
+          />
+        )}
         <div className="notification-foot">
           <button
             type="button"
@@ -313,7 +315,7 @@ function NotificationCard({
   return (
     <div className="notification-card completed" role="status">
       <div className="notification-head">
-        <Check size={15} className="notification-icon ok" />
+        <Check size={15} className="notification-icon ok" aria-hidden="true" />
         <div className="notification-heading">
           <div className="notification-kind">{t("Conversation completed")}</div>
           <div className="notification-conversation" title={notification.title}>

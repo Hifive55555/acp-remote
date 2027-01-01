@@ -1,4 +1,4 @@
-import { File as FileIcon, FolderOpen } from "lucide-react";
+import { AlertTriangle, File as FileIcon, FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { baseName } from "../lib/format";
 import { t } from "../lib/i18n";
@@ -63,6 +63,7 @@ function PathField({
           className="btn sm"
           onClick={() => void pick()}
           disabled={disabled || picking}
+          aria-busy={picking || undefined}
         >
           {picking ? <Spinner size={12} /> : null}
           {value ? t("Change") : chooseLabel}
@@ -79,8 +80,9 @@ function PathField({
         ) : null}
       </div>
       {error ? (
-        <div className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
-          {error}
+        <div className="plugin-error" role="alert">
+          <AlertTriangle size={12} aria-hidden="true" />
+          <span>{error}</span>
         </div>
       ) : null}
     </>
@@ -145,8 +147,9 @@ export function PluginFormFieldControl({
           <span>{field.label}</span>
         </label>
         {displayError ? (
-          <div id={errorId} className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
-            {displayError}
+          <div id={errorId} className="plugin-error" role="alert">
+            <AlertTriangle size={12} aria-hidden="true" />
+            <span>{displayError}</span>
           </div>
         ) : null}
         {field.hint ? <div className="field-hint">{field.hint}</div> : null}
@@ -298,8 +301,9 @@ export function PluginFormFieldControl({
         />
       )}
       {displayError ? (
-        <div id={errorId} className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
-          {displayError}
+        <div id={errorId} className="plugin-error" role="alert">
+          <AlertTriangle size={12} aria-hidden="true" />
+          <span>{displayError}</span>
         </div>
       ) : null}
       {field.hint ? <div className="field-hint">{field.hint}</div> : null}

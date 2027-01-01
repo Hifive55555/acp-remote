@@ -311,6 +311,7 @@ const messages: Record<string, string> = {
 
   // AppSettingsModal.tsx
   "First steps": "新手教程",
+  "Downloads": "下载",
   License: "许可证",
   "Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.":
     "仅限个人非商业学习（含自然人的非商业课堂使用与学术研究）；商业或组织使用需另行取得书面许可。详情见 LICENSE。",

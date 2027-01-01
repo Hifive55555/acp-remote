@@ -235,8 +235,8 @@ test("conversation tags: row tag display is a persisted opt-in setting", () => {
   assert.match(sidebar, /showConversationTags\s*\?/);
   const settings = read("src/components/AppSettingsModal.tsx");
   assert.match(settings, /type="checkbox"[\s\S]*?showConversationTags/);
-  assert.match(settings, /Show tags under conversation rows/);
+  assert.match(settings, /Show conversation tags/);
   setLocale("zh-CN");
-  assert.equal(t("Show tags under conversation rows"), "在会话行下方显示标签");
+  assert.equal(t("Show conversation tags"), "显示会话标签");
   assert.equal(t("Context usage unknown"), "上下文占用未知");
 });

@@ -40,6 +40,7 @@ const messages: Record<string, string> = {
   "Not installed": "未安装",
   "No Harness instances were found on this computer.": "本机上没有发现可用的 Harness 实例。",
   "No Harness instances were found on the Server.": "服务器上没有发现可用的 Harness 实例。",
+  "No available Harness on this Host": "此 Host 上没有可用的 Harness",
   "Local service: workspace files, the Harness process, and Harness commands all run on this computer; no SSH, SSHFS, or bridge is required.":
     "本机服务：工作区文件、Harness 进程和 Harness 的命令都在这一台电脑上，不需要 SSH、SSHFS 或桥接。",
   "Where workspace files are stored": "工作区文件放在哪里",

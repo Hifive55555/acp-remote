@@ -139,16 +139,18 @@ export function NetworkSettingsPage({
         </div>
       ) : null}
 
-      <div className="settings-actions">
-        <button
-          type="button"
-          className="btn primary sm"
-          onClick={() => void save()}
-          disabled={busy}
-        >
-          {busy ? <Spinner size={13} /> : <Check size={13} />}
-          {busy ? t("Saving…") : t("Save proxy settings")}
-        </button>
+      <div className="settings-form-actions">
+        <div className="settings-form-actions-control">
+          <button
+            type="button"
+            className="btn primary sm"
+            onClick={() => void save()}
+            disabled={busy}
+          >
+            {busy ? <Spinner size={13} /> : <Check size={13} />}
+            {busy ? t("Saving…") : t("Save proxy settings")}
+          </button>
+        </div>
       </div>
     </>
   );

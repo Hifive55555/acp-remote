@@ -26,25 +26,29 @@ export function ConfirmDialog({
 }) {
   useLocale();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const submit = async () => {
     if (busy) return;
     setBusy(true);
+    setError(null);
     let result: boolean | void;
     try {
       result = await onConfirm();
-    } catch {
-      result = false;
-    } finally {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Operation failed"));
       setBusy(false);
+      return;
     }
+    setBusy(false);
     if (result !== false) onClose();
   };
 
   return (
     <Modal
       title={title}
-      onClose={busy ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       returnFocusTo={returnFocusTo}
       footer={
         <>
@@ -62,6 +66,7 @@ export function ConfirmDialog({
             className={`btn ${danger ? "danger" : "primary"}`}
             onClick={() => void submit()}
             disabled={busy}
+            aria-busy={busy || undefined}
           >
             {busy ? <Spinner size={13} /> : null}
             {confirmLabel}
@@ -69,7 +74,10 @@ export function ConfirmDialog({
         </>
       }
     >
-      <p className="confirm-message">{message}</p>
+      <p className="confirm-message" id="confirm-dialog-message">{message}</p>
+      {error ? (
+        <div className="banner error" role="alert">{error}</div>
+      ) : null}
     </Modal>
   );
 }

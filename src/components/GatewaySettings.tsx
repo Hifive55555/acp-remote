@@ -78,23 +78,25 @@ export function GatewaySettings({ api, snapshot, pair, connect, pending }: {
           {state?.online ? t("Connected") : state?.active ? t("Connecting…") : t("Not connected")}
         </span>
       </div>
-      <label className="field-label" htmlFor="peer-gateway-address">
-        {t("Gateway address")}
-      </label>
-      <input
-        id="peer-gateway-address"
-        className="input"
-        aria-label={t("Gateway address")}
-        inputMode="url"
-        spellCheck={false}
-        autoCapitalize="none"
-        disabled={busy || state?.active}
-        value={address}
-        onChange={(e) => {
-          setAddress(e.target.value);
-          setError("");
-        }}
-      />
+      <div className="field">
+        <label className="field-label" htmlFor="peer-gateway-address">
+          {t("Gateway address")}
+        </label>
+        <input
+          id="peer-gateway-address"
+          className="input"
+          aria-label={t("Gateway address")}
+          inputMode="url"
+          spellCheck={false}
+          autoCapitalize="none"
+          disabled={busy || state?.active}
+          value={address}
+          onChange={(e) => {
+            setAddress(e.target.value);
+            setError("");
+          }}
+        />
+      </div>
       <div className="settings-actions">
         <button
           className={state?.active ? "btn sm" : "btn primary sm"}

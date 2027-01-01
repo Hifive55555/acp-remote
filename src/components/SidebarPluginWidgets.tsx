@@ -87,6 +87,7 @@ function SidebarPluginCard({
     <div
       className={`sidebar-plugin-card ${collapsed ? "collapsed" : "expanded"}`}
       style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
+      aria-busy={loading || undefined}
     >
       <div className="sidebar-plugin-head">
         <button
@@ -326,7 +327,7 @@ export function SidebarPluginWidgets({
 
   return (
     <>
-      <div className="sidebar-plugins" aria-label={t("Plugins")}>
+      <div className="sidebar-plugins" role="region" aria-label={t("Plugins")}>
         {entries.map(({ plugin, sidebar }) => {
           const key = entryKey(plugin.id, sidebar.id);
           const state = views[key];
@@ -474,12 +475,7 @@ export function SidebarPluginWidgets({
             panelId={openPanel.panelId}
             title={openPanel.title}
             api={api}
-            backLabel={t("Close")}
-            onBack={() => {
-              setOpenPanel(null);
-              void refresh();
-              onDataChanged?.();
-            }}
+            chrome="toolbar"
             onActionComplete={() => {
               void refresh();
               onDataChanged?.();

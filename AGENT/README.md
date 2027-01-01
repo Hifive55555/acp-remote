@@ -3,6 +3,7 @@
 | 要改什么 | 先看哪里 |
 | --- | --- |
 | 主进程、界面、Host | [架构与文件分工](architecture.md) |
+| 界面设计、层级、对齐与自查 | [界面设计与自查规范](../docs/ui-design.md) |
 | 历史记录、桥接工具、仅 A 策略 | [会话实现](sessions.md) · [协议](../docs/protocol.md) |
 | 插件与适配器 | [插件 API](../docs/plugins.md) · [SmartRouter](../docs/smartrouter.md) |
 | 平台与文案 | [Windows 支持计划](../docs/windows-support-plan.md) · [国际化](../docs/i18n.md) |

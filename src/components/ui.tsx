@@ -80,6 +80,7 @@ export function Modal({
   footer,
   wide,
   settings,
+  closeDisabled = false,
   returnFocusTo,
 }: {
   title: string;
@@ -89,6 +90,8 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
   settings?: boolean;
+  /** Block every close path (X, overlay, Escape) while a modal action is busy. */
+  closeDisabled?: boolean;
   /**
    * Element that should regain focus when the modal closes. Use this when the
    * original opener may be unmounted before the modal mounts (for example a
@@ -99,6 +102,8 @@ export function Modal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const closeDisabledRef = useRef(closeDisabled);
+  closeDisabledRef.current = closeDisabled;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -144,7 +149,7 @@ export function Modal({
         // A portaled dropdown inside the dialog owns Escape first.
         if (document.querySelector(".dropdown-menu")) return;
         event.preventDefault();
-        onCloseRef.current();
+        if (!closeDisabledRef.current) onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -188,7 +193,7 @@ export function Modal({
     <div
       className={`modal-overlay${android ? " android" : ""}`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !closeDisabled) onClose();
       }}
     >
       <div
@@ -204,7 +209,13 @@ export function Modal({
             <h2 className="modal-title">{title}</h2>
             {subtitle ? <div className="modal-sub">{subtitle}</div> : null}
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label={t("Close")}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            disabled={closeDisabled}
+            aria-label={t("Close")}
+          >
             <X size={16} />
           </button>
         </div>

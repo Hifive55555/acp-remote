@@ -139,10 +139,17 @@
 }
 .app-shell.narrow .harness-card {
   padding: 10px;
-  border-radius: 10px;
+  border-radius: 6px;
 }
 .app-shell.narrow .harness-side {
   display: none;
+}
+.app-shell.narrow .profile-item-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.app-shell.narrow .empty-host-head {
+  align-items: flex-start;
 }
 
 /* Composer: a quieter, larger touch target; the long keyboard-shortcut hint
@@ -385,14 +392,20 @@
   width: min(400px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: 10px;
   background: var(--card);
   color: var(--foreground);
-  padding: 20px;
+  padding: 18px;
+  box-shadow: var(--shadow-lg);
   overflow-wrap: anywhere;
 }
-.pair-prompt::backdrop { background: rgb(0 0 0 / 45%); }
-.pair-prompt h2 { font-size: 18px; margin: 0 0 14px; }
+.pair-prompt::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
+.pair-prompt h2 {
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  margin: 0 0 12px;
+}
 .pair-prompt .field, .pair-prompt .pairing-code { margin-top: 16px; }
 .pair-prompt .input { font-size: 20px; letter-spacing: .25em; min-height: 46px; }
 .pair-prompt .pairing-code { display: block; text-align: center; font-size: 28px; }

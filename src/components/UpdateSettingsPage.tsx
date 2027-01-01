@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   Check,
   Download,
-  ExternalLink,
   Info,
   RefreshCw,
   RotateCcw,
@@ -13,7 +12,7 @@ import { intlLocaleFor, t } from "../lib/i18n";
 import type { ActionResult, UpdateState } from "../lib/types";
 import { BrandMark, Spinner } from "./ui";
 
-const DOWNLOADS_URL = "https://api.hi55555.cn/dl/acp-remote/";
+export const DOWNLOADS_URL = "https://api.hi55555.cn/dl/acp-remote/";
 
 function platformLabel(platform: string): string {
   switch ((platform || "").toLowerCase()) {
@@ -366,16 +365,6 @@ export function UpdateSettingsPage({ api }: { api: AcpRemoteBridge }) {
           ) : null}
       </div>
 
-      <div className="settings-actions">
-        <button
-          type="button"
-          className="btn ghost sm"
-          onClick={() => void api.openExternal(DOWNLOADS_URL)}
-        >
-          <ExternalLink size={13} />
-          {t("Open downloads page")}
-        </button>
-      </div>
     </>
   );
 }

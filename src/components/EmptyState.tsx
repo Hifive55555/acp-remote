@@ -37,10 +37,13 @@ export function EmptyState({
     (item) => item.status === "online" && item.profileId,
   );
   const connecting = connections.some((item) => item.status === "connecting");
+  const errorConnections = connections.filter(
+    (item) => item.status === "error" && item.error,
+  );
 
   if (onlineConnections.length === 0) {
     return (
-      <div className="empty-main">
+      <div className="empty-main" aria-busy={connecting || undefined}>
         <div className="hero">
           <div className="hero-mark">
             {connecting ? <Spinner size={22} /> : <BrandMark size={24} />}
@@ -70,90 +73,116 @@ export function EmptyState({
             </span>
           </div>
 
-          {connections
-            .filter((item) => item.status === "error" && item.error)
-            .map((item) => (
-              <div className="banner error" key={item.profileId || item.label || "error"} style={{ marginBottom: 8 }}>
-                <AlertTriangle size={14} />
-                <div>
-                  <div style={{ fontWeight: 600 }}>
-                    {t("{server} connection failed", {
-                      server: connectionDisplayName(
-                        item,
-                        profiles.find((profile) => profile.id === item.profileId),
-                        t("Server"),
-                      ),
-                    })}
+          <div className="empty-column">
+            {errorConnections.length ? (
+              <div className="empty-errors">
+                {errorConnections.map((item) => (
+                  <div
+                    className="banner error"
+                    role="alert"
+                    key={item.profileId || item.label || "error"}
+                  >
+                    <AlertTriangle size={14} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>
+                        {t("{server} connection failed", {
+                          server: connectionDisplayName(
+                            item,
+                            profiles.find((profile) => profile.id === item.profileId),
+                            t("Server"),
+                          ),
+                        })}
+                      </div>
+                      <div style={{ wordBreak: "break-word" }}>{item.error}</div>
+                    </div>
                   </div>
-                  <div style={{ wordBreak: "break-word" }}>{item.error}</div>
+                ))}
+              </div>
+            ) : null}
+
+            {profiles.length > 0 ? (
+              <div className="empty-profile-group">
+                <div className="field-label">
+                  {t("Saved servers")}
+                </div>
+                <div className="profile-list">
+                  {profiles.map((profile) => {
+                    const conn =
+                      connections.find((item) => item.profileId === profile.id) ||
+                      (connection.profileId === profile.id ? connection : null);
+                    const status = conn?.status || "offline";
+                    const profileConnecting = status === "connecting";
+                    const profileOnline = status === "online";
+                    const statusText = profileConnecting
+                      ? t("Connecting…")
+                      : profileOnline
+                        ? t("Connected")
+                        : status === "error" && conn?.error
+                          ? t("Connection failed: {error}", { error: conn.error })
+                          : t("Not connected");
+                    return (
+                      <div
+                        key={profile.id}
+                        className={`profile-item ${profile.id === snapshot.activeProfileId ? "active" : ""}`}
+                        data-status={status}
+                      >
+                        <span className="workspace-icon">
+                          <Server size={14} />
+                        </span>
+                        <div className="profile-item-info">
+                          <div className="profile-item-name">{profileDisplayName(profile)}</div>
+                          <div className="profile-item-sub">
+                            {profile.mode === "local"
+                              ? t("Runs locally (localhost; workspace and environment are shared)")
+                              : profile.mode === "manual"
+                                ? `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`
+                                : `ssh ${profile.alias}`}
+                          </div>
+                          <div
+                            className="field-hint empty-profile-status"
+                            data-status={status}
+                          >
+                            {statusText}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className={
+                            profileConnecting || profileOnline ? "btn sm" : "btn primary sm"
+                          }
+                          onClick={() => onQuickConnect(profile.id)}
+                          disabled={busy || profileConnecting || profileOnline}
+                          aria-busy={profileConnecting || undefined}
+                        >
+                          {profileConnecting ? <Spinner size={12} /> : null}
+                          {profileConnecting
+                            ? t("Connecting")
+                            : profileOnline
+                              ? t("Connected")
+                              : status === "error"
+                                ? t("Retry")
+                                : t("Connect")}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-            ))}
+            ) : null}
 
-          {profiles.length > 0 ? (
-            <div style={{ width: "100%", maxWidth: 460, display: "flex", flexDirection: "column", gap: 8 }}>
-              <div className="field-label" style={{ textAlign: "left" }}>
-                {t("Saved servers")}
-              </div>
-              {profiles.map((profile) => {
-                const conn =
-                  connections.find((item) => item.profileId === profile.id) ||
-                  (connection.profileId === profile.id ? connection : null);
-                const status = conn?.status || "offline";
-                const profileConnecting = status === "connecting";
-                const profileOnline = status === "online";
-                return (
-                  <div
-                    key={profile.id}
-                    className={`profile-item ${profile.id === snapshot.activeProfileId ? "active" : ""}`}
-                  >
-                    <span className="workspace-icon">
-                      <Server size={14} />
-                    </span>
-                    <div className="profile-item-info">
-                      <div className="profile-item-name">{profileDisplayName(profile)}</div>
-                      <div className="profile-item-sub">
-                        {profile.mode === "local"
-                          ? t("Runs locally (localhost; workspace and environment are shared)")
-                          : profile.mode === "manual"
-                            ? `${profile.user ? `${profile.user}@` : ""}${profile.host}${profile.port ? `:${profile.port}` : ""}`
-                            : `ssh ${profile.alias}`}
-                        {profileConnecting
-                          ? ` · ${t("Connecting…")}`
-                          : profileOnline
-                            ? ` · ${t("Connected")}`
-                            : status === "error" && conn?.error
-                              ? ` · ${t("Connection failed: {error}", { error: conn.error })}`
-                              : ` · ${t("Not connected")}`}
-                      </div>
-                    </div>
-                    <button
-                      className="btn primary sm"
-                      onClick={() => onQuickConnect(profile.id)}
-                      disabled={busy || profileConnecting || profileOnline}
-                    >
-                      {profileConnecting ? <Spinner size={12} /> : null}
-                      {profileConnecting
-                        ? t("Connecting")
-                        : profileOnline
-                          ? t("Connected")
-                          : status === "error"
-                            ? t("Retry")
-                            : t("Connect")}
-                    </button>
-                  </div>
-                );
-              })}
+            <div className="empty-server-actions">
+              <button
+                type="button"
+                className={profiles.length ? "btn" : "btn primary"}
+                onClick={onOpenServer}
+                disabled={busy}
+              >
+                <Server size={14} />
+                {profiles.length ? t("Manage servers") : t("Configure server")}
+              </button>
             </div>
-          ) : null}
-
-          <div style={{ marginTop: 18 }}>
-            <button className="btn primary" onClick={onOpenServer} disabled={busy}>
-              <Server size={14} />
-              {profiles.length ? t("Manage servers") : t("Configure server")}
-            </button>
           </div>
-          <div className="hero-tip">
+          <div className="hero-tip empty-tip">
             {t("Connections use the local OpenSSH. You can pick an alias from ~/.ssh/config, or enter the address, port, username, and private key manually.")}
           </div>
         </div>
@@ -177,71 +206,83 @@ export function EmptyState({
           )}
         </p>
 
-        {onlineConnections.map((conn) => {
-          const profileId = conn.profileId!;
-          const profile = profiles.find((item) => item.id === profileId);
-          const harnesses = conn.info?.harnesses || [];
-          return (
-            <div
-              key={profileId}
-              style={{ width: "100%", maxWidth: 720, textAlign: "left", marginBottom: 14 }}
-            >
-              <div className="field-label" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span>
-                  {connectionDisplayName(conn, profile, t("Server"))}
-                  {conn.info?.hostname ? ` · ${conn.info.hostname}` : ""}
-                </span>
-                <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>
-                  {t("{available}/{total} Harness available", {
-                    available: harnesses.filter((h) => h.available).length,
-                    total: harnesses.length,
-                  })}
-                </span>
-                <button
-                  className="btn sm"
-                  style={{ marginLeft: "auto" }}
-                  onClick={() => onRefresh(profileId)}
-                  disabled={busy}
-                >
-                  <RefreshCw size={12} />
-                  {t("Refresh")}
-                </button>
-              </div>
-              {harnesses.length === 0 ? (
-                <div className="banner warn">
-                  <AlertTriangle size={14} />
-                  <div style={{ flex: 1 }}>
-                    {t("No Harness instances were found on this Host. Install Harness plugins (DSH / Codex / Claude / Antigravity) in Settings → Plugins → Plugin market, make sure the corresponding command is installed and runnable on the Host (for example dsh, codex-acp), then click Refresh.")}
-                    {onOpenPluginMarket ? (
-                      <div style={{ marginTop: 8 }}>
+        <div className="empty-hosts">
+          {onlineConnections.map((conn) => {
+            const profileId = conn.profileId!;
+            const profile = profiles.find((item) => item.id === profileId);
+            const harnesses = conn.info?.harnesses || [];
+            const hostHeading = `${connectionDisplayName(conn, profile, t("Server"))}${conn.info?.hostname ? ` · ${conn.info.hostname}` : ""}`;
+            return (
+              <div key={profileId} className="empty-host">
+                <div className="field-label empty-host-head">
+                  <span className="empty-host-name">
+                    {hostHeading}
+                  </span>
+                  <span className="empty-host-meta">
+                    {t("{available}/{total} Harness available", {
+                      available: harnesses.filter((h) => h.available).length,
+                      total: harnesses.length,
+                    })}
+                  </span>
+                  {harnesses.length > 0 ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      aria-label={t("Refresh {title}", { title: hostHeading })}
+                      onClick={() => onRefresh(profileId)}
+                      disabled={busy}
+                    >
+                      <RefreshCw size={12} />
+                      {t("Refresh")}
+                    </button>
+                  ) : null}
+                </div>
+                {harnesses.length === 0 ? (
+                  <div className="banner warn">
+                    <AlertTriangle size={14} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      {t("No Harness instances were found on this Host. Install Harness plugins (DSH / Codex / Claude / Antigravity) in Settings → Plugins → Plugin market, make sure the corresponding command is installed and runnable on the Host (for example dsh, codex-acp), then click Refresh.")}
+                      <div className="plugin-local-actions">
+                        {onOpenPluginMarket ? (
+                          <button
+                            type="button"
+                            className="btn sm primary"
+                            onClick={onOpenPluginMarket}
+                          >
+                            <Puzzle size={12} />
+                            {t("Open plugin market")}
+                          </button>
+                        ) : null}
                         <button
                           type="button"
-                          className="btn sm primary"
-                          onClick={onOpenPluginMarket}
+                          className="btn sm"
+                          aria-label={t("Refresh {title}", { title: hostHeading })}
+                          onClick={() => onRefresh(profileId)}
+                          disabled={busy}
                         >
-                          <Puzzle size={12} />
-                          {t("Open plugin market")}
+                          <RefreshCw size={12} />
+                          {t("Refresh")}
                         </button>
                       </div>
-                    ) : null}
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div className="harness-grid">
-                  {harnesses.map((harness) => (
-                    <HarnessCard
-                      key={harness.id}
-                      harness={harness}
-                      onPick={() => onPickHarness(profileId, harness.id)}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+                ) : (
+                  <div className="harness-grid">
+                    {harnesses.map((harness) => (
+                      <HarnessCard
+                        key={harness.id}
+                        harness={harness}
+                        onPick={() => onPickHarness(profileId, harness.id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
 
-        <div className="hero-tip" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div className="hero-tip empty-tip">
           <FolderOpen size={12} />
           {t("For each conversation, you can choose whether workspace files stay on Computer A or on the selected Host, and which machine is allowed to run commands.")}
         </div>
@@ -253,13 +294,14 @@ export function EmptyState({
 function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: () => void }) {
   return (
     <button
+      type="button"
       className="harness-card"
       disabled={!harness.available}
       onClick={onPick}
       data-tooltip={
         harness.available
           ? t("Start a new conversation with {name}", { name: harness.name })
-          : harness.error || t("Unavailable")
+          : harness.error || t("Not installed")
       }
     >
       <span className={`harness-bar ${harnessTone(harness.kind)}`} />
@@ -268,19 +310,12 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
           {harness.name}
         </span>
         <span className="harness-desc">
-          {harness.available ? harness.version || t("Installed") : harness.error || t("Unavailable")}
+          {harness.available ? harness.version || t("Installed") : harness.error || t("Not installed")}
         </span>
       </span>
-      <span className="harness-side">
-        {harness.available ? (
-          <>
-            <span className="mini-dot idle" />
-            {harness.kind.toUpperCase()}
-          </>
-        ) : (
-          t("Not installed")
-        )}
-      </span>
+      {harness.available ? (
+        <span className="harness-side">{harness.kind.toUpperCase()}</span>
+      ) : null}
     </button>
   );
 }

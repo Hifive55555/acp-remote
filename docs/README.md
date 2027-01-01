@@ -12,6 +12,7 @@
 
 ## 使用助手
 
+- [界面设计与自查规范](ui-design.md)
 - [选择工作区、执行环境与 SSHFS 授权](workspaces.md)
 - [发送附件、预览文件、审批工具和恢复会话](sessions.md)
 - [Git 图（Beta13 实验，只读）](git-graph.md)

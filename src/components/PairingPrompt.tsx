@@ -76,6 +76,7 @@ function Prompt({ request, api, notify, dismiss }: Omit<Props, "requests"> & {
 
   return (
     <dialog ref={dialog} className="pair-prompt" aria-labelledby="pair-title"
+      aria-modal="true" aria-busy={busy || undefined}
       onClose={event => { if (!event.currentTarget.open) dismiss(); }}>
       <h2 id="pair-title">{incoming ? t("Pairing requests") : t("Confirm pairing")}</h2>
       <strong dir="auto">{request.peerName}</strong>
@@ -89,17 +90,23 @@ function Prompt({ request, api, notify, dismiss }: Omit<Props, "requests"> & {
           <p>{t("Enter this code on the device that requested pairing.")}</p>
         </> : <p>{t("Only allow this request if you started pairing on the other device.")}</p>
       ) : (
-        <label className="field">{t("Enter the 6-digit pairing code displayed on the other computer's screen")}
+        <label className="field">
+          <span className="field-label">
+            {t("Enter the 6-digit pairing code displayed on the other computer's screen")}
+          </span>
           <input className="input mono" inputMode="numeric" autoComplete="one-time-code"
-            aria-label={t("Pairing code")} disabled={busy} value={code}
+            maxLength={6} disabled={busy} value={code}
             onChange={e => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
         </label>
       )}
       {error && <div className="banner error" role="alert">{error}</div>}
       <div className="pair-actions">
-        <button className="btn" onClick={dismiss}>{t("Later")}</button>
-        <button className="btn" disabled={busy} onClick={() => void act(true)}>{incoming && !approved ? t("Reject") : t("Cancel")}</button>
-        {!approved && <button className="btn primary" disabled={!seconds || busy || (!incoming && code.length !== 6)}
+        <button type="button" className="btn" onClick={dismiss} disabled={busy}>{t("Later")}</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => void act(true)}>
+          {incoming && !approved ? t("Reject") : t("Cancel this pairing")}
+        </button>
+        {!approved && <button type="button" className="btn primary" disabled={!seconds || busy || (!incoming && code.length !== 6)}
+          aria-busy={busy || undefined}
           onClick={() => void act()}>{busy && <Spinner />}{incoming ? t("Allow") : t("Confirm pairing")}</button>}
       </div>
     </dialog>

@@ -1,5 +1,17 @@
 import { AndroidPlugins } from "./AndroidPlugins";
-import { Globe, Info, Keyboard, Languages, Laptop, Palette, Puzzle, Server, Sparkles, MessageSquare } from "lucide-react";
+import {
+  ExternalLink,
+  Globe,
+  Info,
+  Keyboard,
+  Languages,
+  Laptop,
+  MessageSquare,
+  Palette,
+  Puzzle,
+  Server,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { setLanguagePreference, t, useLanguagePreference } from "../lib/i18n";
@@ -20,7 +32,7 @@ import { NetworkSettingsPage } from "./NetworkSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { ShortcutsSettingsPage } from "./ShortcutsSettingsPage";
-import { UpdateSettingsPage } from "./UpdateSettingsPage";
+import { DOWNLOADS_URL, UpdateSettingsPage } from "./UpdateSettingsPage";
 import { startTutorial } from "../features/tutorial/store";
 import type { ConversationGroupMode } from "../lib/format";
 
@@ -152,8 +164,8 @@ export function AppSettingsModal({
       onClose={onClose}
       settings
       footer={!android &&
-        <button className="btn" data-guide="close-settings" onClick={onClose}>
-          {t("Done")}
+        <button type="button" className="btn" data-guide="close-settings" onClick={onClose}>
+          {t("Close")}
         </button>
       }
     >
@@ -251,7 +263,7 @@ export function AppSettingsModal({
         <div className="settings-pane">
           <div className="settings-pane-body" key={tab}>
             {tab === "conversations" ? (
-              <div className="settings-rows">
+              <div className="settings-rows no-dividers">
                 <div className="setting-row">
                   <div className="setting-row-copy">
                     <div className="setting-row-label">{t("Conversation organization")}</div>
@@ -274,7 +286,7 @@ export function AppSettingsModal({
                   <div className="setting-row-copy">
                     <div className="setting-row-label">{t("Show conversation tags")}</div>
                   </div>
-                  <div className="setting-row-control setting-row-control-end">
+                  <div className="setting-row-control">
                     <input
                       type="checkbox"
                       className="settings-checkbox"
@@ -286,7 +298,7 @@ export function AppSettingsModal({
                 </div>
               </div>
             ) : tab === "appearance" ? (
-              <div className="settings-rows">
+              <div className="settings-rows no-dividers">
                 <div className="setting-row">
                   <div className="setting-row-copy">
                     <div className="setting-row-label">{t("Theme")}</div>
@@ -456,23 +468,40 @@ export function AppSettingsModal({
             {tab === "about" ? (
               <>
                 <UpdateSettingsPage api={api} />
-                {!android && (
+                <div className="settings-rows no-dividers about-links">
+                  {!android && (
+                    <div className="setting-row">
+                      <div className="setting-row-copy">
+                        <div className="setting-row-label">{t("First steps")}</div>
+                      </div>
+                      <div className="setting-row-control">
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          onClick={() => { onClose(); startTutorial(); }}
+                        >
+                          <Sparkles size={13} />
+                          {t("Guides")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="setting-row">
                     <div className="setting-row-copy">
-                      <div className="setting-row-label">{t("First steps")}</div>
+                      <div className="setting-row-label">{t("Downloads")}</div>
                     </div>
-                    <div className="setting-row-control setting-row-control-end">
+                    <div className="setting-row-control">
                       <button
                         type="button"
                         className="btn ghost sm"
-                        onClick={() => { onClose(); startTutorial(); }}
+                        onClick={() => void api.openExternal(DOWNLOADS_URL)}
                       >
-                        <Sparkles size={13} />
-                        {t("Guides")}
+                        <ExternalLink size={13} />
+                        {t("Open downloads page")}
                       </button>
                     </div>
                   </div>
-                )}
+                </div>
                 <div className="settings-license">
                   ACP Remote by Hifive (
                   <a

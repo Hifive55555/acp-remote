@@ -327,7 +327,7 @@ export function PeerSettingsPage({
               </div>
             </div>
           ) : null}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
+          <div className="settings-field-grid">
             <div className="field">
               <label className="field-label" htmlFor="peer-name">
                 {t("This computer's display name")}
@@ -356,7 +356,7 @@ export function PeerSettingsPage({
               />
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
+          <div className="settings-actions">
             <button
               className="btn primary sm"
               onClick={() => void saveSettings()}
@@ -481,7 +481,7 @@ export function PeerSettingsPage({
       {/* 手动连接 ----------------------------------------------------------- */}
       <section className="settings-section">
         <h3 className="settings-section-title">{t("Manual pairing")}</h3>
-        <div className="manual-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 90px auto", gap: 8 }}>
+        <div className="manual-pair">
           <input
             className="input mono"
             autoCapitalize="none"

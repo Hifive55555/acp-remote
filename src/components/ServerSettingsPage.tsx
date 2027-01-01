@@ -164,7 +164,7 @@ export function ServerSettingsPage({
               autoFocus
             />
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 10 }}>
+          <div className="settings-field-grid">
             <div className="field">
               <label className="field-label" htmlFor="server-user">
                 {t("Username")}
@@ -224,7 +224,7 @@ export function ServerSettingsPage({
 
       {error ? <ErrorBanner error={error} /> : null}
 
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+      <div className="settings-actions">
         <button className="btn primary" onClick={() => void connectNew()} disabled={!canSubmit}>
           {submitting ? <Spinner size={13} /> : <Server size={13} />}
           {t("Save and connect")}

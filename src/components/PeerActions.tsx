@@ -32,6 +32,7 @@ export function PeerFields({ api, input, status, onDone, onBusy }: {
   async function submit() {
     if (busy || !form) return;
     setBusy(true);
+    setError("");
     onBusy?.(true);
     try {
       const result = await api.sharedContribution({ ...input, revision: form.revision, values });
@@ -45,22 +46,41 @@ export function PeerFields({ api, input, status, onDone, onBusy }: {
       onBusy?.(false);
     }
   }
-  if (error) return <div role="alert" className="banner error">{error}
-    <button className="btn sm" onClick={() => retry(n => n + 1)}>{t("Refresh")}</button>
-  </div>;
-  if (!form) return <Spinner />;
+  if (!form) {
+    if (error) {
+      return (
+        <div role="alert" className="banner error">
+          <span style={{ flex: 1, minWidth: 0 }}>{error}</span>
+          <button type="button" className="btn sm" onClick={() => retry(n => n + 1)}>
+            {t("Refresh")}
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="settings-loading" role="status">
+        <Spinner />
+        <span>{t("Loading…")}</span>
+      </div>
+    );
+  }
+  const missingRequired = form.fields.some(f => f.required && !values[f.name]?.trim());
   return <>
     {form.description && <div className="field-hint">{form.description}</div>}
-    {!status && form.fields.map(f => <label key={f.name} className="field">{f.label}
+    {error && <div role="alert" className="banner error">{error}</div>}
+    {!status && form.fields.map(f => <label key={f.name} className="field">
+      <span className="field-label">{f.label}</span>
       {f.options
-        ? <select className="input" disabled={busy} value={values[f.name]}
-            onChange={e => setValues({ ...values, [f.name]: e.target.value })}>
+        ? <select className="input" disabled={busy} value={values[f.name]} aria-required={f.required || undefined}
+            onChange={e => { setValues({ ...values, [f.name]: e.target.value }); setError(""); }}>
             {f.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
-        : <input className="input" disabled={busy} maxLength={512} value={values[f.name]}
-            onChange={e => setValues({ ...values, [f.name]: e.target.value })} />}
+        : <input className="input" disabled={busy} maxLength={512} value={values[f.name]} aria-required={f.required || undefined}
+            onChange={e => { setValues({ ...values, [f.name]: e.target.value }); setError(""); }} />}
     </label>)}
-    {!status && <button className="btn primary" disabled={busy || form.fields.some(f => f.required && !values[f.name]?.trim())}
+    {!status && <button type="button" className="btn primary" disabled={busy || missingRequired}
+      data-tooltip={missingRequired ? t("Fill in the required fields") : undefined}
+      aria-busy={busy || undefined}
       onClick={() => void submit()}>{busy && <Spinner />}{input.workspaceId ? t("Create and open") : t("Confirm")}</button>}
   </>;
 }
@@ -73,7 +93,7 @@ export function PeerActions({ api, actions, peerId, conversationId, messageId }:
   const [busy, setBusy] = useState(false);
   if (!actions.length) return null;
   return <div style={{ display: "flex", gap: 4, flexWrap: "wrap", padding: "4px 12px" }}>
-    {actions.map(a => <button key={a.key} className="btn sm" onClick={() => select(a.key)}>{a.title}</button>)}
+    {actions.map(a => <button type="button" key={a.key} className="btn sm" aria-haspopup="dialog" onClick={() => select(a.key)}>{a.title}</button>)}
     {action && <Modal title={action.title} onClose={() => { if (!busy) select(""); }}>
       <PeerFields key={key} api={api} input={{ peerId, key, conversationId: conversationId.slice(("peer:" + peerId + ":").length), messageId }}
         status={action.placement === "status"} onBusy={setBusy} onDone={() => select("")} />
