@@ -46,6 +46,7 @@ import {
   workspaceSessionWatermark,
 } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
+import { connectionDisplayName, profileDisplayName } from "../lib/profiles";
 import { sidebarConversationTime } from "../lib/session-info";
 import type { HarnessMarkerStyle } from "../lib/appearance";
 import { HarnessMarker } from "./HarnessMarker";
@@ -269,20 +270,27 @@ function connectionButtonView(
   const info = connection.info;
   const harnesses = info?.harnesses || [];
   const available = harnesses.filter((h) => h.available).length;
+  const local = Boolean(connection.local) || profile?.mode === "local";
+  const localName = connectionDisplayName(connection, profile, t("Local (localhost)"));
+  const secondaryLabel = local ? "" : connection.label;
   const name = online
-    ? connection.local
-      ? connection.label || t("Local (localhost)")
+    ? local
+      ? localName
       : info?.hostname || connection.label || t("Server")
     : connecting
-      ? connection.label || profile?.name || t("Connecting to server…")
-      : profile?.name || connection.label || t("No server connected");
+      ? local
+        ? localName
+        : connection.label || profileDisplayName(profile) || t("Connecting to server…")
+      : local
+        ? localName
+        : profileDisplayName(profile) || connection.label || t("No server connected");
   const harnessesAvailable = t("Harnesses available: {available}/{total}", {
     available,
     total: harnesses.length,
   });
   const statusText = online
     ? `${harnessesAvailable}${
-        connection.label && connection.label !== name ? ` · ${connection.label}` : ""
+        secondaryLabel && secondaryLabel !== name ? ` · ${secondaryLabel}` : ""
       }${info?.node ? ` · node ${info.node}` : ""}`
     : connecting
       ? connection.local

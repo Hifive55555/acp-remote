@@ -103,6 +103,13 @@ export function fontFamilyLabel(value: unknown): string {
 }
 
 export function normalizeFontSize(value: unknown): number {
+  if (
+    value === null ||
+    value === undefined ||
+    (typeof value === "string" && value.trim() === "")
+  ) {
+    return DEFAULT_FONT_SIZE;
+  }
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return DEFAULT_FONT_SIZE;
   return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(parsed)));

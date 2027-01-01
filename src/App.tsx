@@ -9,6 +9,7 @@ import { AlertTriangle, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "./lib/bridge";
 import { getLocale, t, useLocale } from "./lib/i18n";
+import { connectionDisplayName, profileDisplayName } from "./lib/profiles";
 import type {
   ActionResult,
   AppSnapshot,
@@ -48,6 +49,7 @@ import { configureDraftPersistence, draftStorageKey, hydrateDrafts, loadDraft, r
 import { clearComposerAttachments, loadComposerAttachments, saveComposerAttachments } from "./lib/composer";
 import { hostWorkspaceDraftKey, sendFirstPrompt, type PendingConversation } from "./lib/new-conversation";
 import {
+  DEFAULT_FONT_SIZE,
   FONT_FAMILY_STORAGE_KEY,
   FONT_SIZE_STORAGE_KEY,
   HARNESS_MARKER_STORAGE_KEY,
@@ -252,7 +254,7 @@ function AppContent({
     normalizeFontFamily(readPreference(FONT_FAMILY_STORAGE_KEY)),
   );
   const [fontSize, setFontSize] = useState(() =>
-    normalizeFontSize(readPreference(FONT_SIZE_STORAGE_KEY) ?? (android ? 14 : null)),
+    normalizeFontSize(readPreference(FONT_SIZE_STORAGE_KEY) ?? DEFAULT_FONT_SIZE),
   );
   const [harnessMarker, setHarnessMarker] = useState(() =>
     normalizeHarnessMarker(readPreference(HARNESS_MARKER_STORAGE_KEY)),
@@ -948,7 +950,7 @@ function AppContent({
       if (result.ok) {
         showToast(
           t("Connected to {server}", {
-            server: existing?.name || profile.name || profile.alias || profile.host || t("Server"),
+            server: profileDisplayName(existing ?? profile, t("Server")),
           }),
         );
       } else {
@@ -1209,7 +1211,7 @@ function AppContent({
     else {
       showToast(
         t("Disconnected from {server}", {
-          server: profile?.name || conn?.label || t("Server"),
+          server: connectionDisplayName(conn, profile, t("Server")),
         }),
       );
     }

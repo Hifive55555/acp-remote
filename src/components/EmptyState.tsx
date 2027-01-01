@@ -11,6 +11,7 @@ import {
 import type { AppSnapshot, HarnessInstance } from "../lib/types";
 import { harnessTone } from "../lib/format";
 import { t } from "../lib/i18n";
+import { connectionDisplayName, profileDisplayName } from "../lib/profiles";
 import { BrandMark, Spinner } from "./ui";
 
 export function EmptyState({
@@ -73,7 +74,13 @@ export function EmptyState({
                 <AlertTriangle size={14} />
                 <div>
                   <div style={{ fontWeight: 600 }}>
-                    {t("{server} connection failed", { server: item.label || t("Server") })}
+                    {t("{server} connection failed", {
+                      server: connectionDisplayName(
+                        item,
+                        profiles.find((profile) => profile.id === item.profileId),
+                        t("Server"),
+                      ),
+                    })}
                   </div>
                   <div style={{ wordBreak: "break-word" }}>{item.error}</div>
                 </div>
@@ -101,7 +108,7 @@ export function EmptyState({
                       <Server size={14} />
                     </span>
                     <div className="profile-item-info">
-                      <div className="profile-item-name">{profile.name || profile.alias || profile.host}</div>
+                      <div className="profile-item-name">{profileDisplayName(profile)}</div>
                       <div className="profile-item-sub">
                         {profile.mode === "local"
                           ? t("Runs locally (localhost; workspace and environment are shared)")
@@ -178,7 +185,7 @@ export function EmptyState({
             >
               <div className="field-label" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span>
-                  {profile?.name || conn.label || t("Server")}
+                  {connectionDisplayName(conn, profile, t("Server"))}
                   {conn.info?.hostname ? ` · ${conn.info.hostname}` : ""}
                 </span>
                 <span style={{ fontWeight: 400, color: "var(--muted-foreground)" }}>

@@ -17,6 +17,7 @@ import {
   usePluginConversationForm,
 } from "./PluginConversationForm";
 import { t } from "../lib/i18n";
+import { connectionDisplayName } from "../lib/profiles";
 
 const MOUNT_UNSUPPORTED_REASON =
   "This environment cannot share Computer A's workspace with the Server (the Windows client or the Server lacks mount support)";
@@ -248,7 +249,7 @@ export function NewConversationModal({
 
   const hostLabel = (item: Connection) => {
     const base = item.local
-      ? t("Local (localhost)")
+      ? connectionDisplayName(item, null, t("Local (localhost)"))
       : item.label || item.profileId || t("Server");
     const host = item.info?.hostname && !item.local && !base.includes(item.info.hostname) ? ` · ${item.info.hostname}` : "";
     return `${base}${host}`;

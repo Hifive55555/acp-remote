@@ -24,6 +24,7 @@ import type { AcpRemoteBridge } from "../lib/bridge";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { loadDraft, saveDraft } from "../lib/drafts";
 import { t } from "../lib/i18n";
+import { connectionDisplayName } from "../lib/profiles";
 import { BlockList, blocksEqual } from "./Blocks";
 import { Fragment } from "react";
 import { PeerActions } from "./PeerActions";
@@ -1092,7 +1093,7 @@ export function ConversationView({
                         options={onlineTargets.map((item) => ({
                           value: item.profileId!,
                           label: item.local
-                            ? item.label || t("Local (localhost)")
+                            ? connectionDisplayName(item, null, t("Local (localhost)"))
                             : `${item.info?.hostname || item.label || item.profileId}${
                                 item.label && item.info?.hostname && item.label !== item.info.hostname
                                   ? ` · ${item.label}`

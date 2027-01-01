@@ -41,6 +41,11 @@ test("appearance: system font families can be selected and are safely quoted", (
 
 test("appearance: font size is clamped and converted into a uniform scale", () => {
   assert.equal(normalizeFontSize(DEFAULT_FONT_SIZE), 14);
+  assert.equal(normalizeFontSize(null), DEFAULT_FONT_SIZE);
+  assert.equal(normalizeFontSize(undefined), DEFAULT_FONT_SIZE);
+  assert.equal(normalizeFontSize(""), DEFAULT_FONT_SIZE);
+  assert.equal(normalizeFontSize("   "), DEFAULT_FONT_SIZE);
+  assert.equal(fontSizeScale(null), 1);
   assert.equal(normalizeFontSize("16"), 16);
   assert.equal(normalizeFontSize(99), 18);
   assert.equal(normalizeFontSize(1), 12);
