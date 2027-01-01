@@ -17,6 +17,7 @@ export function ConversationTagsModal({
   onClose,
   onToast,
   onManageTags,
+  returnFocusTo,
 }: {
   conversation: Conversation | null;
   tags: ConversationTag[];
@@ -24,6 +25,7 @@ export function ConversationTagsModal({
   onClose: () => void;
   onToast: (text: string, error?: boolean) => void;
   onManageTags?: () => void;
+  returnFocusTo?: HTMLElement | null;
 }) {
   useLocale();
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -124,6 +126,7 @@ export function ConversationTagsModal({
     <Modal
       title={t("Edit tags")}
       onClose={saving ? () => {} : onClose}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <button

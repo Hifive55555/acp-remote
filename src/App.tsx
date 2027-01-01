@@ -356,8 +356,11 @@ function AppContent({
   const previousFullscreenSidebar = useRef<FullscreenSidebar>(null);
   const skipSidebarFocusRef = useRef(false);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null);
+  const [renameReturnFocus, setRenameReturnFocus] = useState<HTMLElement | null>(null);
   const [tagEditorId, setTagEditorId] = useState<string | null>(null);
+  const [tagEditorReturnFocus, setTagEditorReturnFocus] = useState<HTMLElement | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleteReturnFocus, setDeleteReturnFocus] = useState<HTMLElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const changeConversationGroupMode = useCallback((mode: ConversationGroupMode) => {
@@ -1105,7 +1108,7 @@ function AppContent({
   }, [api, selectConversation, showToast]);
 
   const requestDeleteConversation = useCallback(
-    (id: string) => {
+    (id: string, returnFocusTo?: HTMLElement | null) => {
       const conv = snapshot.conversations.find((c) => c.id === id);
       if (!conv) {
         if (snapshot.sharedConversations.some((c) => c.id === id)) {
@@ -1116,6 +1119,7 @@ function AppContent({
         }
         return;
       }
+      setDeleteReturnFocus(returnFocusTo ?? null);
       setDeleteTarget({ id: conv.id, title: conv.title });
     },
     [snapshot.conversations, snapshot.sharedConversations, showToast],
@@ -1151,7 +1155,7 @@ function AppContent({
     else showToast(result.error || t("Refresh failed"), true);
   }, [api, withBusy, showToast]);
 
-  const requestRename = useCallback((id: string) => {
+  const requestRename = useCallback((id: string, returnFocusTo?: HTMLElement | null) => {
     const conv = snapshot.conversations.find((c) => c.id === id);
     if (!conv) {
       showToast(
@@ -1160,6 +1164,7 @@ function AppContent({
       );
       return;
     }
+    setRenameReturnFocus(returnFocusTo ?? null);
     setRenameTarget({ id: conv.id, title: conv.title });
   }, [snapshot.conversations, showToast]);
 
@@ -1218,9 +1223,12 @@ function AppContent({
   );
 
   const editConversationTags = useCallback(
-    (id: string) => {
+    (id: string, returnFocusTo?: HTMLElement | null) => {
       const conv = snapshot.conversations.find((item) => item.id === id);
-      if (conv) setTagEditorId(conv.id);
+      if (conv) {
+        setTagEditorReturnFocus(returnFocusTo ?? null);
+        setTagEditorId(conv.id);
+      }
     },
     [snapshot.conversations],
   );
@@ -1892,7 +1900,11 @@ function AppContent({
         <Suspense fallback={null}>
           <RenameConversationModal
             target={renameTarget}
-            onClose={() => setRenameTarget(null)}
+            returnFocusTo={renameReturnFocus}
+            onClose={() => {
+              setRenameTarget(null);
+              setRenameReturnFocus(null);
+            }}
             onSubmit={renameConversation}
           />
         </Suspense>
@@ -1903,10 +1915,15 @@ function AppContent({
             conversation={tagEditorConversation}
             tags={snapshot.tags}
             api={api}
-            onClose={() => setTagEditorId(null)}
+            returnFocusTo={tagEditorReturnFocus}
+            onClose={() => {
+              setTagEditorId(null);
+              setTagEditorReturnFocus(null);
+            }}
             onToast={showToast}
             onManageTags={() => {
               setTagEditorId(null);
+              setTagEditorReturnFocus(null);
               openSettings("conversations");
             }}
           />
@@ -1922,7 +1939,11 @@ function AppContent({
             )}
             confirmLabel={t("Delete")}
             danger
-            onClose={() => setDeleteTarget(null)}
+            returnFocusTo={deleteReturnFocus}
+            onClose={() => {
+              setDeleteTarget(null);
+              setDeleteReturnFocus(null);
+            }}
             onConfirm={() => deleteConversation(deleteTarget.id)}
           />
         </Suspense>

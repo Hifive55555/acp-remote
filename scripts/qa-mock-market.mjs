@@ -16,16 +16,20 @@ import { writeMockHarnessPlugin } from "../tests/helpers.mjs";
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
 const args = process.argv.slice(2);
-function option(name, fallback) {
+function option(name, fallback, { resolvePath = false } = {}) {
   const index = args.indexOf(name);
   if (index < 0) return fallback;
   const value = args[index + 1];
   args.splice(index, 2);
   if (!value) throw new Error(`${name} 缺少参数`);
-  return resolve(value);
+  return resolvePath ? resolve(value) : value;
 }
-const base = option("--base", resolve(repoRoot, "..", "acp-remote-extensions", "public"));
-const output = option("--output", join(tmpdir(), "acp-remote-qa-market", "public"));
+const base = option("--base", resolve(repoRoot, "..", "acp-remote-extensions", "public"), {
+  resolvePath: true,
+});
+const output = option("--output", join(tmpdir(), "acp-remote-qa-market", "public"), {
+  resolvePath: true,
+});
 const scenario = option("--scenario", "basic");
 
 const work = mkdtempSync(join(tmpdir(), "acp-qa-mock-plugin-"));

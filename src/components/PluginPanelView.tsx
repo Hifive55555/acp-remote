@@ -284,6 +284,10 @@ export function PluginPanelView({
         if (!result.ok) {
           setSuccessMessage(null);
           announcePluginAction(pluginId, panelId, section.id, result);
+          // The action may have persisted settings or credentials before
+          // failing (for example a failed sign-in after saving them). Refresh
+          // sidebar/plugin views without clearing this form's error.
+          onActionComplete?.();
           return result.error || t("Failed to save");
         }
         if (result.conversationId && onConversationOpen) {
@@ -350,6 +354,10 @@ export function PluginPanelView({
         }
         if (!result.ok) {
           announcePluginAction(pluginId, panelId, actionId, result);
+          // Failed actions can still change stored config or credentials;
+          // notify listeners so sidebar views refresh immediately while this
+          // panel keeps showing the action's error.
+          onActionComplete?.();
           // Health probes update client state (degraded/unavailable) even when
           // they fail. Reload the panel so the status rows reflect the new
           // snapshot immediately instead of staying on "not checked yet".

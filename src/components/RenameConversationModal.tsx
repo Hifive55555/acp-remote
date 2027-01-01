@@ -8,10 +8,12 @@ export function RenameConversationModal({
   target,
   onClose,
   onSubmit,
+  returnFocusTo,
 }: {
   target: RenameTarget | null;
   onClose: () => void;
   onSubmit: (id: string, title: string) => Promise<boolean>;
+  returnFocusTo?: HTMLElement | null;
 }) {
   const [title, setTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -37,6 +39,7 @@ export function RenameConversationModal({
     <Modal
       title={t("Rename conversation")}
       onClose={submitting ? () => {} : onClose}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <button className="btn" onClick={onClose} disabled={submitting}>
