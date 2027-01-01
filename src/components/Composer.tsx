@@ -1,5 +1,6 @@
-import { Cpu, Loader2, Mic, Paperclip, Play, RefreshCw, Send, Square, X } from "lucide-react";
+import { Cpu, Loader2, Mic, Paperclip, Play, Send, Square, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
+import { isModelUnsupportedError } from "../../electron/lib/error-info.mjs";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import {
   addAttachments,
@@ -38,7 +39,10 @@ type ComposerConversation = Pick<Conversation,
   "id" | "status" | "harnessKind" | "harnessLabel" | "hostName" | "configOptions" | "agentInfo" |
   "availableCommands" | "hostSessionActive" | "capabilityVersion" | "promptCapabilities" |
   "cancelling" | "interrupted" | "pluginId"
->;
+> & {
+  error?: string | null;
+  errorCode?: string | null;
+};
 
 function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
   if (previous === next) return true;
@@ -248,21 +252,46 @@ export const Composer = memo(function Composer({
     }
   };
 
-  const refreshOptions = async () => {
+  const refreshOptions = async ({ silent = false }: { silent?: boolean } = {}) => {
     if (pending || shared || refreshingRef.current || busy || running || sending || blocked) return;
     refreshingRef.current = true;
     setRefreshing(true);
-    setError("");
+    if (!silent) setError("");
     try {
       const result = await api.refreshConversationOptions(conversationId);
       if (!result.ok) throw new Error(result.error || t("Could not refresh model list"));
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("Could not refresh model list"));
+      if (!silent) {
+        setError(e instanceof Error ? e.message : t("Could not refresh model list"));
+      }
     } finally {
       refreshingRef.current = false;
       setRefreshing(false);
     }
   };
+
+  // A model-unsupported prompt error usually means the Harness/gateway model
+  // catalog changed. Refresh it automatically once per distinct error instead
+  // of probing on every model-menu open.
+  const autoRefreshErrorRef = useRef<string | null>(
+    conversation.error && isModelUnsupportedError(conversation.error, conversation.errorCode)
+      ? `${conversation.errorCode || ""}\u0000${conversation.error}`
+      : null,
+  );
+  useEffect(() => {
+    const error = conversation.error;
+    if (!error) {
+      autoRefreshErrorRef.current = null;
+      return;
+    }
+    if (!isModelUnsupportedError(error, conversation.errorCode)) return;
+    const key = `${conversation.errorCode || ""}\u0000${error}`;
+    if (autoRefreshErrorRef.current === key) return;
+    autoRefreshErrorRef.current = key;
+    void refreshOptions({ silent: true });
+    // refreshOptions is intentionally read from the current render closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.error, conversation.errorCode]);
 
   const cancelSpeech = () => {
     const range = speechRangeRef.current;
@@ -561,9 +590,17 @@ export const Composer = memo(function Composer({
                       ariaLabel={option.name}
                       searchLabel={model ? t("Search models…") : undefined}
                       emptyLabel={model ? t("No matching models") : undefined}
-                      onBeforeOpen={
-                        model && !pending && !shared && !busy && !running && !sending && !blocked
-                          ? () => refreshOptions()
+                      searchAction={
+                        model && !pending && !shared
+                          ? {
+                              label: t("Refresh model list"),
+                              tooltip: refreshing
+                                ? t("Refreshing model list…")
+                                : t("Refresh model list"),
+                              busy: refreshing,
+                              disabled: busy || running || sending || blocked || refreshing,
+                              onClick: () => void refreshOptions(),
+                            }
                           : undefined
                       }
                       options={
@@ -573,18 +610,6 @@ export const Composer = memo(function Composer({
                       }
                       onChange={(value) => onSetOption(option.id, value)}
                     />
-                    {model && !pending && !shared ? (
-                      <button
-                        type="button"
-                        className="icon-btn composer-refresh-models"
-                        aria-label={t("Refresh model list")}
-                        data-tooltip={refreshing ? t("Refreshing model list…") : t("Refresh model list")}
-                        disabled={busy || running || sending || blocked || refreshing}
-                        onClick={() => void refreshOptions()}
-                      >
-                        {refreshing ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
-                      </button>
-                    ) : null}
                   </span>
                 );
               })}
@@ -659,6 +684,8 @@ export const Composer = memo(function Composer({
   previous.conversation.agentInfo?.name === next.conversation.agentInfo?.name &&
   previous.conversation.agentInfo?.version === next.conversation.agentInfo?.version &&
   previous.conversation.hostName === next.conversation.hostName &&
+  previous.conversation.error === next.conversation.error &&
+  previous.conversation.errorCode === next.conversation.errorCode &&
   ("shared" in previous.conversation) === ("shared" in next.conversation) &&
   JSON.stringify(previous.conversation.promptCapabilities) === JSON.stringify(next.conversation.promptCapabilities) &&
   JSON.stringify(previous.conversation.availableCommands) === JSON.stringify(next.conversation.availableCommands) &&

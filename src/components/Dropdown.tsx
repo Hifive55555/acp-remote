@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Loader2, Search } from "lucide-react";
+import { Check, ChevronDown, Loader2, RefreshCw, Search } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -36,7 +36,7 @@ export function Dropdown({
   style,
   searchLabel,
   emptyLabel,
-  onBeforeOpen,
+  searchAction,
   invalid = false,
   describedBy,
 }: {
@@ -53,15 +53,20 @@ export function Dropdown({
   /** Label and placeholder for an optional search field. */
   searchLabel?: string;
   emptyLabel?: string;
-  /** Wait for a fresh option catalog before opening the menu. */
-  onBeforeOpen?: () => Promise<void> | void;
+  /** Optional action button shown at the end of the search row. */
+  searchAction?: {
+    label: string;
+    tooltip?: string;
+    busy?: boolean;
+    disabled?: boolean;
+    onClick: () => void;
+  };
   /** Mark the trigger invalid for assistive technology. */
   invalid?: boolean;
   /** id of the error/hint element describing the trigger. */
   describedBy?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [preparing, setPreparing] = useState(false);
   const [query, setQuery] = useState("");
   const [position, setPosition] = useState<CSSProperties>({});
   const listId = useId();
@@ -151,28 +156,19 @@ export function Dropdown({
     triggerRef.current?.focus();
   };
 
-  const openMenu = async () => {
-    if (disabled || preparing || open) return;
+  const openMenu = () => {
+    if (disabled || open) return;
     setQuery("");
-    if (onBeforeOpen) {
-      setPreparing(true);
-      try {
-        await onBeforeOpen();
-      } catch {
-        // The caller owns refresh errors; still open with the current options.
-      }
-      setPreparing(false);
-    }
     setOpen(true);
   };
 
   const toggleMenu = () => {
-    if (disabled || preparing) return;
+    if (disabled) return;
     if (open) {
       setOpen(false);
       return;
     }
-    void openMenu();
+    openMenu();
   };
 
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -231,7 +227,7 @@ export function Dropdown({
         id={id}
         type="button"
         className={`dropdown-trigger ${className ?? ""} ${open ? "open" : ""}`}
-        disabled={disabled || preparing}
+        disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -243,16 +239,12 @@ export function Dropdown({
         onKeyDown={(event) => {
           if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !open) {
             event.preventDefault();
-            void openMenu();
+            openMenu();
           }
         }}
       >
         <span className="dropdown-value">{currentLabel}</span>
-        {preparing ? (
-          <Loader2 size={13} className="dropdown-chevron spin" />
-        ) : (
-          <ChevronDown size={13} className="dropdown-chevron" />
-        )}
+        <ChevronDown size={13} className="dropdown-chevron" />
       </button>
       {open
         ? createPortal(
@@ -272,6 +264,26 @@ export function Dropdown({
                     placeholder={searchLabel}
                     aria-label={searchLabel}
                   />
+                  {searchAction ? (
+                    <button
+                      type="button"
+                      className="icon-btn dropdown-search-action"
+                      aria-label={searchAction.label}
+                      data-tooltip={searchAction.tooltip ?? searchAction.label}
+                      disabled={searchAction.disabled || searchAction.busy}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        searchAction.onClick();
+                      }}
+                    >
+                      {searchAction.busy ? (
+                        <Loader2 size={13} className="spin" />
+                      ) : (
+                        <RefreshCw size={13} />
+                      )}
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
               <div

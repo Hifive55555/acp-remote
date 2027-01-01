@@ -205,3 +205,20 @@ test("context menu: modals opened from the conversation menu restore focus to it
     /<ConfirmDialog[\s\S]*?returnFocusTo=\{deleteReturnFocus\}/,
   );
 });
+
+test("conversation tags: editor uses a chip input instead of a global tag list", () => {
+  const read = (path) =>
+    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const modal = read("src/components/ConversationTagsModal.tsx");
+  assert.match(modal, /className="tag-chip-list"/);
+  assert.match(modal, /className="tag-chip"/);
+  assert.match(modal, /event\.key === "Enter"[\s\S]*?addTag\(\)/);
+  assert.match(modal, /className="tag-chip-remove"[\s\S]*?removeTag\(tag\.id\)/);
+  assert.match(modal, /api\.setConversationTags\(conversation\.id, nextIds\)/);
+  assert.doesNotMatch(modal, /type="checkbox"/);
+  assert.doesNotMatch(modal, /tag-option-list/);
+  assert.doesNotMatch(modal, /Manage tags/);
+  const settings = read("src/components/AppSettingsModal.tsx");
+  assert.doesNotMatch(settings, /ConversationTagsSettings/);
+  assert.doesNotMatch(read("src/App.tsx"), /onManageTags/);
+});

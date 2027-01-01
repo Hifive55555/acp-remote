@@ -852,6 +852,75 @@ test("session-title plugin renames default conversations but never user-renamed 
   assert.equal(controller.findConversation(created.id).title, "我的标题");
 });
 
+test("plugin user message events identify only the first user turn", { timeout: 120000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-first-turn-home-"));
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  });
+  const { writeMockHarnessPlugin } = await import("./helpers.mjs");
+  const officialPluginsDir = writeMockHarnessPlugin({ scenario: "basic" });
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-first-turn-controller-"));
+  writePlugin(
+    join(stateDir, "plugins"),
+    "first-turn",
+    {
+      id: "test.first-turn",
+      name: "Test First Turn",
+      version: "0.1.0",
+      apiVersion: 1,
+    },
+    `
+      export default function activate(ctx) {
+        ctx.on("message.completed", async (event) => {
+          if (!event?.message || event.message.role !== "user") return;
+          const turns = (await ctx.storage.get("turns")) || [];
+          turns.push({ text: event.message.text, firstUserTurn: event.firstUserTurn });
+          await ctx.storage.set("turns", turns);
+        });
+      }
+    `,
+  );
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath: join(repoRoot, "host/host.mjs"),
+    pluginHostScriptPath: hostScriptPath,
+    officialPluginsDir,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+  assert.equal((await controller.setPluginEnabled("test.first-turn", true)).ok, true);
+  assert.equal((await controller.connectProfile({ mode: "local" })).ok, true);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-first-turn-ws-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    localWorkspace: workspace,
+  });
+  assert.equal(created.ok, true, created.error);
+  const first = await controller.sendPrompt(created.id, "first message");
+  assert.equal(first.ok, true, first.error);
+  await waitFor(() => controller.findConversation(created.id).status === "idle");
+  const second = await controller.sendPrompt(created.id, "second message");
+  assert.equal(second.ok, true, second.error);
+  await waitFor(() => controller.findConversation(created.id).status === "idle");
+  const turns = await waitFor(async () => {
+    const stored = await controller.pluginManager.getStorage("test.first-turn", "turns");
+    return Array.isArray(stored) && stored.length === 2 ? stored : null;
+  });
+  assert.deepEqual(turns, [
+    { text: "first message", firstUserTurn: true },
+    { text: "second message", firstUserTurn: false },
+  ]);
+});
+
 test("plugin conversation sync can mark placeholder titles as default for auto-titling", { timeout: 120000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-sync-title-home-"));
   const previousHome = process.env.HOME;

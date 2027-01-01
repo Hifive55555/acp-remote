@@ -1890,7 +1890,6 @@ function AppContent({
             snapshot={snapshot}
             api={api}
             onConnectServer={connectProfile}
-            onToast={showToast}
             pluginUpdateCount={pluginUpdateCount}
             onPluginUpdateCountChange={setPluginUpdateCount}
           />
@@ -1921,11 +1920,6 @@ function AppContent({
               setTagEditorReturnFocus(null);
             }}
             onToast={showToast}
-            onManageTags={() => {
-              setTagEditorId(null);
-              setTagEditorReturnFocus(null);
-              openSettings("conversations");
-            }}
           />
         </Suspense>
       ) : null}

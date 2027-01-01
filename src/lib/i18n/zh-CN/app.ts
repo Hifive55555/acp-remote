@@ -98,6 +98,11 @@ const messages: Record<string, string> = {
   "Tags are shown on conversation rows and can be used to filter or group the sidebar.":
     "标签会显示在会话行中，并可用于筛选或分组侧栏。",
   "No tags yet. Create one below.": "还没有标签，可在下方创建。",
+  "No tags yet. Type a tag and press Enter to add one.":
+    "还没有标签，输入标签后按回车添加。",
+  "Type a tag and press Enter": "输入标签后按回车",
+  "Add tag": "添加标签",
+  "Remove tag “{name}”": "移除标签「{name}」",
   "Create tag": "创建标签",
   "Create a tag": "创建标签",
   "Tag name": "标签名称",

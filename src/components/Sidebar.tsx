@@ -870,14 +870,19 @@ export function Sidebar({
       ),
     [visibleScopedConversations, searchQuery, tags, tagFilter],
   );
+  const filterableTags = useMemo(() => {
+    const used = new Set<string>();
+    for (const conv of [...conversations, ...sharedConversations]) {
+      for (const id of conv.tagIds || []) used.add(id);
+    }
+    return tags.filter(
+      (tag) => !tag.system && tag.id !== "system:archived" && used.has(tag.id),
+    );
+  }, [conversations, sharedConversations, tags]);
   useEffect(() => {
     if (!tagFilter || tagFilter === UNTAGGED_TAG_FILTER) return;
-    if (!tags.some((tag) => tag.id === tagFilter)) setTagFilter(null);
-  }, [tags, tagFilter]);
-  const filterableTags = useMemo(
-    () => tags.filter((tag) => !tag.system && tag.id !== "system:archived"),
-    [tags],
-  );
+    if (!filterableTags.some((tag) => tag.id === tagFilter)) setTagFilter(null);
+  }, [filterableTags, tagFilter]);
   const tagFilterOptions = useMemo(
     () => [
       { value: "", label: t("All tags") },

@@ -1,14 +1,16 @@
+import { Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import { TAG_COLOR_PALETTE, tagDisplayName } from "../lib/format";
+import { tagDisplayName } from "../lib/format";
 import { t, useLocale } from "../lib/i18n";
 import type { Conversation, ConversationTag } from "../lib/types";
 import { Modal, Spinner } from "./ui";
 
 /**
- * In-app tag editor for one conversation. Lists all user/plugin tags, lets the
- * user toggle assignments and create new tags, and persists the result through
- * the bridge instead of the unsupported window.prompt.
+ * In-app tag editor for one conversation. Tags are added as chips by typing a
+ * name and pressing Enter; each chip can be removed with its × button. Every
+ * change is persisted immediately, and only this conversation's tags are
+ * edited (there is no global tag-management list).
  */
 export function ConversationTagsModal({
   conversation,
@@ -16,7 +18,6 @@ export function ConversationTagsModal({
   api,
   onClose,
   onToast,
-  onManageTags,
   returnFocusTo,
 }: {
   conversation: Conversation | null;
@@ -24,28 +25,23 @@ export function ConversationTagsModal({
   api: AcpRemoteBridge;
   onClose: () => void;
   onToast: (text: string, error?: boolean) => void;
-  onManageTags?: () => void;
   returnFocusTo?: HTMLElement | null;
 }) {
   useLocale();
-  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const conversationId = conversation?.id ?? null;
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => conversation?.tagIds || []);
   const [extraTags, setExtraTags] = useState<ConversationTag[]>([]);
   const [newTagName, setNewTagName] = useState("");
-  const [newTagColor, setNewTagColor] = useState(TAG_COLOR_PALETTE[0]);
-  const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
-  const conversationId = conversation?.id ?? null;
 
   useEffect(() => {
     if (!conversationId) return;
-    setSelected(new Set(conversation?.tagIds || []));
+    setSelectedIds(conversation?.tagIds || []);
     setExtraTags([]);
     setNewTagName("");
-    setNewTagColor(TAG_COLOR_PALETTE[0]);
-    setCreating(false);
     setSaving(false);
     // Reset only when a different conversation is opened; snapshot updates
-    // while the modal is open must not discard the user's checkbox changes.
+    // while the modal is open must not discard the user's current edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId]);
 
@@ -58,68 +54,68 @@ export function ConversationTagsModal({
     return [...byId.values()];
   }, [tags, extraTags]);
 
-  const selectableTags = useMemo(
-    () => displayTags.filter((tag) => !tag.system),
-    [displayTags],
-  );
-  const preservedTagIds = useMemo(() => {
-    const systemTagIds = new Set(
-      displayTags.filter((tag) => tag.system).map((tag) => tag.id),
-    );
-    systemTagIds.add("system:archived");
-    return (conversation?.tagIds || []).filter((id) => systemTagIds.has(id));
-  }, [conversation?.tagIds, displayTags]);
+  const selectedTags = useMemo(() => {
+    const ids = new Set(selectedIds);
+    return displayTags.filter((tag) => ids.has(tag.id) && !tag.system);
+  }, [displayTags, selectedIds]);
 
   if (!conversation) return null;
 
-  const toggleTag = (tagId: string) => {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(tagId)) next.delete(tagId);
-      else next.add(tagId);
-      return next;
-    });
-  };
-
-  const createTag = async () => {
-    const name = newTagName.trim();
-    if (!name || creating) return;
-    setCreating(true);
-    const result = await api.createConversationTag(name, newTagColor);
-    setCreating(false);
-    if (!result.ok || !result.tag) {
-      onToast(result.error || t("Failed to create tag"), true);
+  const addTag = async () => {
+    const name = newTagName.trim().replace(/\s+/g, " ");
+    if (!name || saving) return;
+    const existing = displayTags.find(
+      (tag) =>
+        !tag.system &&
+        tagDisplayName(tag).toLocaleLowerCase() === name.toLocaleLowerCase(),
+    );
+    if (existing && selectedIds.includes(existing.id)) {
+      setNewTagName("");
       return;
     }
-    const tag = result.tag;
-    setExtraTags((current) =>
-      current.some((item) => item.id === tag.id) ? current : [...current, tag],
-    );
-    setSelected((current) => new Set(current).add(tag.id));
-    setNewTagName("");
-    setNewTagColor(
-      TAG_COLOR_PALETTE[
-        (TAG_COLOR_PALETTE.indexOf(newTagColor) + 1) % TAG_COLOR_PALETTE.length
-      ],
-    );
-    onToast(t("Tag created"));
-  };
-
-  const save = async () => {
-    if (saving) return;
     setSaving(true);
-    const selectedUserIds = selectableTags
-      .filter((tag) => selected.has(tag.id))
-      .map((tag) => tag.id);
-    const tagIds = [...new Set([...preservedTagIds, ...selectedUserIds])];
-    const result = await api.setConversationTags(conversation.id, tagIds);
-    setSaving(false);
-    if (!result.ok) {
-      onToast(result.error || t("Failed to update tags"), true);
-      return;
+    try {
+      let tag = existing;
+      if (!tag) {
+        const created = await api.createConversationTag(name);
+        if (!created.ok || !created.tag) {
+          onToast(created.error || t("Failed to create tag"), true);
+          return;
+        }
+        tag = created.tag;
+        setExtraTags((current) =>
+          current.some((item) => item.id === tag!.id) ? current : [...current, tag!],
+        );
+      }
+      const nextIds = selectedIds.includes(tag.id)
+        ? selectedIds
+        : [...selectedIds, tag.id];
+      const result = await api.setConversationTags(conversation.id, nextIds);
+      if (!result.ok) {
+        onToast(result.error || t("Failed to update tags"), true);
+        return;
+      }
+      setSelectedIds(nextIds);
+      setNewTagName("");
+    } finally {
+      setSaving(false);
     }
-    onToast(t("Tags updated"));
-    onClose();
+  };
+
+  const removeTag = async (tagId: string) => {
+    if (saving) return;
+    const nextIds = selectedIds.filter((id) => id !== tagId);
+    setSaving(true);
+    try {
+      const result = await api.setConversationTags(conversation.id, nextIds);
+      if (!result.ok) {
+        onToast(result.error || t("Failed to update tags"), true);
+        return;
+      }
+      setSelectedIds(nextIds);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -128,106 +124,75 @@ export function ConversationTagsModal({
       onClose={saving ? () => {} : onClose}
       returnFocusTo={returnFocusTo}
       footer={
-        <>
-          <button
-            type="button"
-            className="btn"
-            onClick={onClose}
-            disabled={saving}
-          >
-            {t("Cancel")}
-          </button>
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => void save()}
-            disabled={saving}
-          >
-            {saving ? <Spinner size={13} /> : null}
-            {t("Save")}
-          </button>
-        </>
+        <button
+          type="button"
+          className="btn primary"
+          onClick={onClose}
+          disabled={saving}
+        >
+          {t("Done")}
+        </button>
       }
     >
       <div className="field">
         <div className="field-label">{t("Conversation tags")}</div>
-        {selectableTags.length > 0 ? (
-          <div className="tag-option-list">
-            {selectableTags.map((tag) => {
+        {selectedTags.length > 0 ? (
+          <div className="tag-chip-list">
+            {selectedTags.map((tag) => {
               const label = tagDisplayName(tag);
               return (
-                <label key={tag.id} className="tag-option">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(tag.id)}
-                    onChange={() => toggleTag(tag.id)}
-                  />
-                  <span
-                    className="tag-color-dot"
-                    style={{ background: tag.color }}
-                    aria-hidden="true"
-                  />
-                  <span className="tag-option-name">{label}</span>
-                </label>
+                <span
+                  key={tag.id}
+                  className="tag-chip"
+                  style={{ color: tag.color, borderColor: tag.color }}
+                >
+                  <span className="tag-chip-label">{label}</span>
+                  <button
+                    type="button"
+                    className="tag-chip-remove"
+                    aria-label={t("Remove tag “{name}”", { name: label })}
+                    disabled={saving}
+                    onClick={() => void removeTag(tag.id)}
+                  >
+                    <X size={12} />
+                  </button>
+                </span>
               );
             })}
           </div>
         ) : (
-          <div className="field-hint">{t("No tags yet. Create one below.")}</div>
+          <div className="field-hint">
+            {t("No tags yet. Type a tag and press Enter to add one.")}
+          </div>
         )}
-      </div>
-      <div className="field">
-        <label className="field-label" htmlFor="conversation-new-tag-name">
-          {t("Create a tag")}
-        </label>
-        <div className="input-row">
+        <div className="tag-input-row">
           <input
             id="conversation-new-tag-name"
             className="input"
             value={newTagName}
             onChange={(event) => setNewTagName(event.target.value)}
             maxLength={64}
-            placeholder={t("Tag name")}
-            disabled={creating}
+            placeholder={t("Type a tag and press Enter")}
+            aria-label={t("Add tag")}
+            disabled={saving}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
-                void createTag();
+                void addTag();
               }
             }}
-          />
-          <input
-            type="color"
-            className="tag-color-input"
-            value={newTagColor}
-            aria-label={t("Tag color")}
-            onChange={(event) => setNewTagColor(event.target.value)}
-            disabled={creating}
           />
           <button
             type="button"
             className="btn"
-            onClick={() => void createTag()}
-            disabled={!newTagName.trim() || creating}
+            onClick={() => void addTag()}
+            disabled={!newTagName.trim() || saving}
           >
-            {creating ? <Spinner size={13} /> : null}
-            {t("Create tag")}
+            {saving ? <Spinner size={13} /> : <Plus size={13} />}
+            {t("Add tag")}
           </button>
         </div>
-        <div className="field-hint">{t("New tags are selected for this conversation.")}</div>
       </div>
-      {onManageTags ? (
-        <div>
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={onManageTags}
-            disabled={saving}
-          >
-            {t("Manage tags…")}
-          </button>
-        </div>
-      ) : null}
     </Modal>
   );
 }

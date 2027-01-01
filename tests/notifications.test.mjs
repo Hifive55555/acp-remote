@@ -142,6 +142,28 @@ test("notifications: a completed turn fires once and errors are not also complet
   assert.equal(changed[0].error, "quota exceeded");
 });
 
+test("notifications: starting without a running turn (session reconnect) does not notify completion", () => {
+  const tracker = createNotificationTracker();
+  flush(tracker, [conversation({ status: "idle" })], { seed: true });
+
+  // Refreshing the model list or reconnecting the session moves the
+  // conversation through "starting" and back to "idle" without a prompt.
+  assert.deepEqual(
+    flush(tracker, [conversation({ status: "starting", updatedAt: "t1" })]),
+    [],
+  );
+  assert.deepEqual(
+    flush(tracker, [conversation({ status: "idle", updatedAt: "t2" })]),
+    [],
+  );
+
+  // A real turn still notifies once its running state has been observed.
+  flush(tracker, [conversation({ status: "starting", updatedAt: "t3" })]);
+  flush(tracker, [conversation({ status: "running", updatedAt: "t4" })]);
+  const completed = flush(tracker, [conversation({ status: "idle", updatedAt: "t5" })]);
+  assert.deepEqual(completed.map((item) => item.kind), ["completed"]);
+});
+
 test("notifications: cancelled and disconnected turns are handled distinctly", () => {
   const tracker = createNotificationTracker();
   flush(tracker, [conversation({ status: "running" })], { seed: true });

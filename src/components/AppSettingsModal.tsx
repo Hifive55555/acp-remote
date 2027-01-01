@@ -21,7 +21,6 @@ import { PluginSettingsPage } from "./PluginSettingsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
 import { ShortcutsSettingsPage } from "./ShortcutsSettingsPage";
 import { UpdateSettingsPage } from "./UpdateSettingsPage";
-import { ConversationTagsSettings } from "./ConversationTagsSettings";
 import { startTutorial } from "../features/tutorial/store";
 import type { ConversationGroupMode } from "../lib/format";
 
@@ -73,7 +72,6 @@ export function AppSettingsModal({
   snapshot,
   api,
   onConnectServer,
-  onToast,
   pluginId,
   onPluginIdChange,
   pluginUpdateCount,
@@ -103,7 +101,6 @@ export function AppSettingsModal({
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   onConnectServer: (profile: ServerProfile) => Promise<ActionResult>;
-  onToast: (text: string, error?: boolean) => void;
   pluginId: string | null;
   onPluginIdChange: (pluginId: string | null) => void;
   pluginUpdateCount: number;
@@ -271,11 +268,6 @@ export function AppSettingsModal({
                     {t("This controls how conversations are grouped in the sidebar. Tags are also shown on each conversation row.")}
                   </div>
                 </div>
-                <ConversationTagsSettings
-                  tags={snapshot.tags}
-                  api={api}
-                  onToast={onToast}
-                />
               </>
             ) : tab === "appearance" ? (
               <>

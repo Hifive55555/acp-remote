@@ -4653,6 +4653,7 @@ export class Controller extends EventEmitter {
       const storedAttachments = attachments.length
         ? saveMessageAttachments(this.attachmentsDir, conv.id, attachments)
         : [];
+      const firstUserTurn = !conv.messages.some((message) => message?.role === "user");
       const userMessage = {
         id: randomUUID(),
         role: "user",
@@ -4712,6 +4713,7 @@ export class Controller extends EventEmitter {
       this.emitPluginEvent("message.completed", {
         conversationId: conv.id,
         turnId,
+        firstUserTurn,
         conversation: this.pluginConversationSnapshot(conv),
         message: {
           id: userMessage.id,

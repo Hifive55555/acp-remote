@@ -12,6 +12,10 @@ import {
   validateDraftWorkspaceListPayload,
   validatePromptPayload,
 } from "../electron/lib/ipc-input.mjs";
+import {
+  createNotificationTracker,
+  diffConversationNotifications,
+} from "../src/lib/conversation-notifications.ts";
 
 async function waitFor(fn, { timeoutMs = 30000, intervalMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -492,6 +496,21 @@ test("composer: refreshConversationOptions reloads the Harness catalog without l
   };
 
   addChoice = true;
+  const tracker = createNotificationTracker();
+  const notices = [];
+  let seeded = false;
+  const consume = (snapshot) => {
+    const conversations = [
+      ...(snapshot.conversations || []),
+      ...(snapshot.sharedConversations || []),
+    ];
+    notices.push(
+      ...diffConversationNotifications(tracker, conversations, { seed: !seeded }),
+    );
+    seeded = true;
+  };
+  controller.on("state", consume);
+  consume(controller.getRendererSnapshot());
   const refreshed = await controller.refreshConversationOptions(created.id);
   assert.ok(refreshed.ok, refreshed.error);
   const after = controller.findConversation(created.id);
@@ -502,6 +521,11 @@ test("composer: refreshConversationOptions reloads the Harness catalog without l
   assert.ok(calls.some(([method]) => method === "session.close"));
   assert.ok(calls.some(([method, params]) =>
     method === "session.create" && params.resumeNativeId === nativeSessionId));
+  assert.deepEqual(
+    notices.filter((notice) => notice.kind === "completed" && notice.conversationId === created.id),
+    [],
+    "reconnecting for a model-list refresh must not report turn completion",
+  );
 
   const live = controller.runtime.get(created.id).hostSessionId;
   calls.length = 0;
