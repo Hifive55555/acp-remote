@@ -16,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -26,6 +26,24 @@ const repoRoot = resolve(scriptDir, "..");
 const stateDir = process.env.ACP_REMOTE_QA_DIR || join(tmpdir(), "acp-remote-qa-sessions");
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+const RETRYABLE_REMOVE_CODES = new Set(["ENOTEMPTY", "EBUSY", "EPERM", "EACCES", "EMFILE", "ENFILE"]);
+
+async function removeSandboxDirectory(target) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    try {
+      await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      return true;
+    } catch (error) {
+      lastError = error;
+      if (error?.code === "ENOENT") return true;
+      if (!RETRYABLE_REMOVE_CODES.has(error?.code)) break;
+      await sleep(100 * attempt);
+    }
+  }
+  console.error(`无法删除沙箱目录 ${target}：${lastError?.message || lastError}`);
+  return false;
+}
 
 function sanitizeName(name) {
   if (typeof name !== "string" || !/^[A-Za-z0-9._-]{1,48}$/.test(name)) {
@@ -231,6 +249,17 @@ export async function stopSession(name = process.env.ACP_QA_SESSION || "default"
     } catch {
       /* ignore */
     }
+    const appDeadline = Date.now() + Math.min(timeoutMs, 3000);
+    while (Date.now() < appDeadline && isAlive(state.appPid)) await sleep(100);
+    if (isAlive(state.appPid)) {
+      try {
+        process.kill(state.appPid, "SIGKILL");
+      } catch {
+        /* ignore */
+      }
+      const killDeadline = Date.now() + 1000;
+      while (Date.now() < killDeadline && isAlive(state.appPid)) await sleep(50);
+    }
   }
   rmSync(stateFile, { force: true });
   let removedSandbox = false;
@@ -242,8 +271,7 @@ export async function stopSession(name = process.env.ACP_QA_SESSION || "default"
     sandboxBase.startsWith("acp-remote-") &&
     sandboxBase.includes("-sandbox-")
   ) {
-    rmSync(resolve(state.sandboxRoot), { recursive: true, force: true });
-    removedSandbox = true;
+    removedSandbox = await removeSandboxDirectory(resolve(state.sandboxRoot));
   }
   return { stopped: true, removedSandbox, sandboxRoot: state.keep ? state.sandboxRoot : undefined };
 }
@@ -376,6 +404,99 @@ function sandboxEnvironment(state) {
   };
 }
 
+// Browser-side helpers below are serialized with Function.prototype.toString()
+// into CDP evaluations, so they must remain self-contained (no outer closures).
+export function findTextElement(doc, win, wanted, exact) {
+  const selector = "button, a, [role=button], label, input, [data-guide], li, div, span";
+  const elements = [...doc.querySelectorAll(selector)];
+  const scored = [];
+  for (let index = 0; index < elements.length; index += 1) {
+    const el = elements[index];
+    const inner = (el.innerText || "").trim();
+    const value = inner || (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+    if (!(exact ? value === wanted : value.includes(wanted))) continue;
+    const rect = el.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) continue;
+    const style = win.getComputedStyle(el);
+    if (style && (style.visibility === "hidden" || style.display === "none")) continue;
+    const tag = (el.tagName || el.localName || "").toLowerCase();
+    const role = (el.getAttribute("role") || "").toLowerCase();
+    const interactive =
+      tag === "button" ||
+      tag === "a" ||
+      tag === "input" ||
+      tag === "select" ||
+      tag === "textarea" ||
+      tag === "label" ||
+      tag === "summary" ||
+      role === "button" ||
+      role === "link" ||
+      el.getAttribute("data-guide") !== null;
+    let depth = 0;
+    for (let node = el.parentElement; node; node = node.parentElement) depth += 1;
+    scored.push({
+      el,
+      textLength: value.length,
+      interactive: interactive ? 1 : 0,
+      depth,
+      area: rect.width * rect.height,
+      index,
+    });
+  }
+  scored.sort((a, b) =>
+    a.textLength - b.textLength ||
+    b.interactive - a.interactive ||
+    b.depth - a.depth ||
+    a.area - b.area ||
+    a.index - b.index
+  );
+  return scored.length ? scored[0].el : null;
+}
+
+export function elementCenter(el, win, doc) {
+  const viewportSize = () => ({
+    width: win.innerWidth || (doc.documentElement && doc.documentElement.clientWidth) || 0,
+    height: win.innerHeight || (doc.documentElement && doc.documentElement.clientHeight) || 0,
+  });
+  const visiblePoint = () => {
+    const rect = el.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const { width, height } = viewportSize();
+    if (x < 0 || y < 0 || x > width || y > height) return null;
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const style = win.getComputedStyle(node);
+      const overflowX = style ? style.overflowX : "visible";
+      const overflowY = style ? style.overflowY : "visible";
+      const clipsX = Boolean(overflowX) && overflowX !== "visible";
+      const clipsY = Boolean(overflowY) && overflowY !== "visible";
+      if (!clipsX && !clipsY) continue;
+      const nodeRect = node.getBoundingClientRect();
+      if (clipsX && (x < nodeRect.left || x > nodeRect.right)) return null;
+      if (clipsY && (y < nodeRect.top || y > nodeRect.bottom)) return null;
+    }
+    return { x, y };
+  };
+  const initial = visiblePoint();
+  if (initial) return initial;
+  const savedScrollLeft = [];
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const style = win.getComputedStyle(node);
+    if (style && (style.overflowX === "hidden" || style.overflowX === "clip")) {
+      savedScrollLeft.push({ node, left: node.scrollLeft });
+    }
+  }
+  if (typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  for (const entry of savedScrollLeft) {
+    if (entry.node.scrollLeft !== entry.left) entry.node.scrollLeft = entry.left;
+  }
+  const after = visiblePoint();
+  return after || { error: "元素不可见或在视口外" };
+}
+
 export function createClient(state) {
   let cdpPromise = null;
   const getCdp = () => {
@@ -400,10 +521,10 @@ export function createClient(state) {
     const rect = await cdp.evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return { error: "找不到元素：" + ${JSON.stringify(selector)} };
-      el.scrollIntoView({ block: "center", inline: "center" });
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return { error: "元素不可见：" + ${JSON.stringify(selector)} };
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const center = ${elementCenter.toString()};
+      const result = center(el, window, document);
+      if (result.error) return { error: result.error + "：" + ${JSON.stringify(selector)} };
+      return result;
     })()`);
     if (!rect || rect.error) throw new Error(rect?.error || "找不到元素");
     return rect;
@@ -420,20 +541,13 @@ export function createClient(state) {
     const rect = await cdp.evaluate(`(() => {
       const wanted = ${JSON.stringify(text)};
       const exact = ${exact ? "true" : "false"};
-      const candidates = [...document.querySelectorAll("button, a, [role=button], label, input, [data-guide], li, div, span")]
-        .filter((el) => {
-          const value = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-          return exact ? value === wanted : value.includes(wanted);
-        })
-        .filter((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
-        });
-      const el = candidates.sort((a, b) => (a.innerText || "").length - (b.innerText || "").length)[0];
+      const find = ${findTextElement.toString()};
+      const el = find(document, window, wanted, exact);
       if (!el) return { error: "找不到文本：" + wanted };
-      el.scrollIntoView({ block: "center", inline: "center" });
-      const r = el.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const center = ${elementCenter.toString()};
+      const result = center(el, window, document);
+      if (result.error) return { error: result.error + "：" + wanted };
+      return result;
     })()`);
     if (!rect || rect.error) throw new Error(rect?.error || "找不到文本元素");
     return rect;

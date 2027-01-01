@@ -6,7 +6,7 @@
 
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -18,6 +18,8 @@ const repoRoot = resolve(scriptDir, "..");
 const packageVersion = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
 const defaultArtifact = join(repoRoot, "release", `acp-remote-${packageVersion}-linux-x86_64.AppImage`);
 const defaultMarket = resolve(repoRoot, "..", "acp-remote-extensions", "public");
+const RETRYABLE_REMOVE_CODES = new Set(["ENOTEMPTY", "EBUSY", "EPERM", "EACCES", "EMFILE", "ENFILE"]);
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
 function parseArgs(argv) {
   const options = {
@@ -207,14 +209,52 @@ console.log(`SANDBOX_READY ${JSON.stringify({
   market: options.market,
   locale: environment.ACP_REMOTE_LOCALE,
 })}`);
-let shuttingDown = false;
+async function removeSandboxRoot() {
+  if (options.keep) return true;
+  let lastError = null;
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    try {
+      await rm(sandboxRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      return true;
+    } catch (error) {
+      lastError = error;
+      if (error?.code === "ENOENT") return true;
+      if (!RETRYABLE_REMOVE_CODES.has(error?.code)) break;
+      await sleep(100 * attempt);
+    }
+  }
+  console.error(`Unable to remove sandbox directory ${sandboxRoot}: ${lastError?.message || lastError}`);
+  return false;
+}
+
+let cleanupPromise = null;
+let forceKillTimer = null;
+let forwardedSignal = null;
 
 async function cleanup(exitCode = 0) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  await new Promise((resolveClose) => server.close(() => resolveClose()));
-  if (!options.keep) await rm(sandboxRoot, { recursive: true, force: true });
-  process.exitCode = exitCode;
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    try {
+      if (forceKillTimer) {
+        clearTimeout(forceKillTimer);
+        forceKillTimer = null;
+      }
+      await new Promise((resolveClose) => {
+        try {
+          server.close(() => resolveClose());
+          if (typeof server.closeIdleConnections === "function") server.closeIdleConnections();
+        } catch {
+          resolveClose();
+        }
+      });
+      await removeSandboxRoot();
+    } catch (error) {
+      console.error(`Sandbox cleanup failed: ${error?.message || error}`);
+    } finally {
+      process.exitCode = exitCode;
+    }
+  })();
+  return cleanupPromise;
 }
 
 child.once("error", async (error) => {
@@ -223,12 +263,31 @@ child.once("error", async (error) => {
 });
 child.once("exit", async (code, signal) => {
   if (signal) console.log(`ACP Remote exited with ${signal}`);
-  await cleanup(typeof code === "number" ? code : 1);
+  await cleanup(typeof code === "number" ? code : forwardedSignal ? 0 : 1);
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.once(signal, () => {
-    if (!child.killed) child.kill(signal);
-    if (!options.keep) rmSync(sandboxRoot, { recursive: true, force: true });
-    void cleanup(0);
+  process.on(signal, () => {
+    forwardedSignal = signal;
+    // Forward only: the child exit handler waits for Electron/Chromium to stop
+    // writing and then cleans up the sandbox tree once, without racing rmSync.
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill(signal);
+      } catch {
+        /* child already gone; the exit handler will clean up */
+      }
+      if (!forceKillTimer) {
+        forceKillTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              /* ignore */
+            }
+          }
+        }, 5000);
+        forceKillTimer.unref?.();
+      }
+    }
   });
 }
