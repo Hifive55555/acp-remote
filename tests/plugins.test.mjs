@@ -20,6 +20,7 @@ import {
   validatePluginActionPayload,
   validatePluginViewPayload,
 } from "../electron/lib/ipc-input.mjs";
+import { cleanupDir, waitForChildExit } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
@@ -393,9 +394,11 @@ test("invalid theme contributions fail activation with a clear error", async () 
 test("development folders reload in the host, preserve identity, and detach without writing to source", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "acp-dev-"));
   const manager = new PluginManager({ stateDir: join(root, "state"), hostScriptPath });
-  t.after(() => {
+  t.after(async () => {
+    const hostExit = waitForChildExit(manager.child);
     manager.dispose();
-    rmSync(root, { recursive: true, force: true });
+    await hostExit;
+    await cleanupDir(root);
   });
   manager.load();
   await manager.waitReady();
@@ -1171,9 +1174,11 @@ test("removing an installed plugin deletes its files but keeps plugin data", asy
     appVersion: "0.1.0-beta.1",
     marketUrl: server.url,
   });
-  t.after(() => {
+  t.after(async () => {
+    const hostExit = waitForChildExit(manager.child);
     manager.dispose();
-    rmSync(stateDir, { recursive: true, force: true });
+    await hostExit;
+    await cleanupDir(stateDir);
   });
   manager.load();
   await manager.waitReady();

@@ -15,7 +15,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +22,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Controller } from "../electron/lib/controller.mjs";
 import { HARNESS_SETTINGS_ID } from "../electron/lib/plugin-protocol.mjs";
+import { cleanupDir, waitForChildExit } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -192,7 +192,7 @@ test(
     const hosts = [];
     t.after(async () => {
       for (const host of hosts) await host.stop();
-      rmSync(home, { recursive: true, force: true });
+      await cleanupDir(home);
     });
 
     const host = startHost({ home, pathDir: binDir });
@@ -289,7 +289,7 @@ test(
     const hosts = [];
     t.after(async () => {
       for (const host of hosts) await host.stop();
-      rmSync(home, { recursive: true, force: true });
+      await cleanupDir(home);
     });
 
     const host = startHost({ home, pathDir: binDir });
@@ -360,7 +360,7 @@ test(
     const hosts = [];
     t.after(async () => {
       for (const host of hosts) await host.stop();
-      rmSync(home, { recursive: true, force: true });
+      await cleanupDir(home);
     });
 
     const adapterSource = [
@@ -495,10 +495,12 @@ test("Harness health: incompatible runtime blocks health probes and updates the 
   });
   controller.load();
   await controller.pluginManager.waitReady();
-  t.after(() => {
+  t.after(async () => {
+    const pluginHost = controller.pluginManager.child;
     controller.dispose();
-    rmSync(home, { recursive: true, force: true });
-    rmSync(stateDir, { recursive: true, force: true });
+    await waitForChildExit(pluginHost);
+    await cleanupDir(home);
+    await cleanupDir(stateDir);
   });
 
   const profileId = controller.getSnapshot().activeProfileId;

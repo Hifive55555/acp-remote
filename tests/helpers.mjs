@@ -509,17 +509,32 @@ export function freePort() {
 }
 
 /** An available UDP port (TCP freePort() may land in a Windows-reserved UDP range). */
-export function freeUdpPort() {
-  return new Promise((resolve, reject) => {
-    import("node:dgram").then(({ createSocket }) => {
+export async function freeUdpPort() {
+  const { createSocket } = await import("node:dgram");
+  const tryBind = (port) =>
+    new Promise((resolve) => {
       const socket = createSocket({ type: "udp4", reuseAddr: true });
-      socket.once("error", reject);
-      socket.bind(0, "0.0.0.0", () => {
-        const { port } = socket.address();
-        socket.close(() => resolve(port));
+      const failed = () => resolve(null);
+      socket.once("error", failed);
+      socket.bind(port, "0.0.0.0", () => {
+        const actual = socket.address().port;
+        socket.close(() => resolve(actual));
       });
     });
-  });
+  // Pick a random port (and verify the responder fallback port +2 is free too)
+  // so concurrently running peer test files do not land on adjacent ephemeral
+  // ports and discover each other's responders.
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const candidate = 30000 + Math.floor(Math.random() * 29998);
+    const first = await tryBind(candidate);
+    if (first !== candidate) continue;
+    const second = await tryBind(candidate + 2);
+    if (second !== candidate + 2) continue;
+    return candidate;
+  }
+  const fallback = await tryBind(0);
+  if (fallback === null) throw new Error("No free UDP port available");
+  return fallback;
 }
 
 export async function startSshd({ home } = {}) {
