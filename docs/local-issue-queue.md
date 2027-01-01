@@ -160,4 +160,25 @@ node scripts/issue-queue.mjs export --format github
 
 ## Beta13 实验记录
 
-本节记录 Beta13 发布前实际使用本地队列进行并行 QA 与修复委派的结果；正式数据在验收完成后补充到本节和发布说明中。
+Beta13 发布前实际把本地队列作为唯一问题来源跑通了「并行验收 → 去重分派 → 多对多修复 → 新构建复验 → 关闭」闭环，全程未创建 GitHub Issue，无阻塞项：
+
+| 阶段 | 智能体身份 | 结果 |
+| --- | --- | --- |
+| 并行用户视角 QA | `agent:qa-onboarding`、`agent:qa-chat`、`agent:qa-sidebar-git`、`agent:qa-settings`、`agent:qa-plugins`、`agent:qa-native` | 6 个方向各自用独立沙箱会话验收；共创建 **24 个本地 Issue**（`local-0001`..`local-0024`）：0 blocker、2 major、19 minor、3 polish；55 条证据、6 条补充评论、154 条审计事件（24 created / 24 assigned / 100 status / 6 comment），24 个 Issue 的指纹均唯一 |
+| 分派修复 | 按模块/根因分派给 8 个修复智能体：`agent:fixer-tooling`(3)、`agent:fixer-ui`(3)、`agent:fixer-tutorial`(3)、`agent:fixer-auth`(7)、`agent:fixer-chat`(2)、`agent:fixer-sidebar`(2)、`agent:fixer-plugins`(2)、`agent:fixer-ext-plugins`(2) | 一个修复智能体可处理多个 Issue（7 个 Issue 的认证/设置组），部分 Issue 也跨到扩展仓库（Quota Commons / SmartRouter）；修复在独立 worktree/分支完成并合并，期间不触碰用户当前工作区 |
+| 独立复验 | 5 个新的复验智能体：`agent:verify-settings`、`agent:verify-auth`、`agent:verify-onboarding-chat`、`agent:verify-plugins`、`agent:verify-tooling-sidebar` | 使用重新构建的 Beta13 产物在全新沙箱重跑原始复现步骤；首轮 22/24 通过，2 项未过（`local-0005` 教程库 Esc 焦点未恢复、`local-0020` 无 `installInfo` 的旧市场插件仍显示本地来源）被退回修复、二次构建后 2/2 通过；最终 **24/24 verified + closed** |
+
+实验中验证的关键收益：
+
+- **身份可区分**：每个智能体的上报、修复、复验操作都由 `agent:<代号>` 记录在 Issue `reporter`、`assignees`、`comment`、`history` 和全局 `events.jsonl` 中，不依赖或混用用户 GitHub 账号；任务结束可从队列直接按 reporter/assignee 统计工作量。
+- **离线与并发**：6 个 QA 智能体并行写入同一队列（文件锁 + 原子替换 + 备份），未出现 ID 冲突、丢失更新或损坏；事后把 `issues.json` 主文件破坏做故障注入也验证了 `.bak` 恢复。
+- **工作流可审计**：`fixed` 必须经过 `verified` 才允许 `close`（除非显式 `--force`），非法跳转（如 `in_progress -> verified`）被拒绝；复验失败可明确退回 `in_progress` 并保留评论证据，不会把“已修但未过复验”误记为关闭。
+- **多对多与证据链**：开发/复验按模块分组而非一 Issue 一智能体；Issue 的 `evidence`、`body`、复验 note 与提交/测试结果关联，导出 `markdown`/`json` 报告可作为发布门禁归档。
+
+本轮队列数据保存在本地工作区 `beta13-qa/issue-queue/`（未纳入仓库），导出的验收报告为 `beta13-qa/issue-queue-report.md`。按本轮经验，后续固化为 CI 的步骤是：
+
+1. 构建候选产物后并行启动按旅程划分的 QA job，每个 job 使用固定 `agent:qa-*` actor 写本地队列（或共享缓存目录）；
+2. 门禁脚本检查 `open`/`in_progress` 数量、blocker 是否为 0，并按 `area`/根因生成修复委派清单；
+3. 修复 job 在任务 worktree 中执行，提交后把 Issue 置 `fixed` 并附测试/提交信息；
+4. 重建产物后启动独立复验 job 重跑复现步骤，失败自动回到 `in_progress` 阻塞发布，全部 `closed` 才允许打 tag/发布；
+5. `export --format github` 可在需要公开协作时把选定 Issue 镜像到 GitHub，本地队列继续作为自动化状态源。
