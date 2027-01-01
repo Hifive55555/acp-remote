@@ -455,7 +455,7 @@ test("host git RPC: host process advertises and answers workspace.git* requests"
   assert.equal(rpcCommit.subject, "initial");
   const rpcDiff = await host.request("workspace.gitDiff", { root, scope: "working", path: "a.txt" });
   assert.match(rpcDiff.text, /\+two/);
-  const rpcLocations = await request("workspace.gitLocations", { root });
+  const rpcLocations = await host.request("workspace.gitLocations", { root });
   assert.equal(rpcLocations.truncated, false);
   assert.equal(rpcLocations.locations.length, 1);
   assert.equal(rpcLocations.locations[0].id, ".");
