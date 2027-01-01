@@ -219,7 +219,7 @@ export const Composer = memo(function Composer({
   const hasInput = Boolean(draft.trim() || files.length);
   const canSend = !locked && !busy && !fileIssue && hasInput;
   const queued = queuedPrompts ?? [];
-  const showContinue = canContinue && files.length === 0;
+  const showContinue = canContinue && !hasInput;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
     api, conversation, textarea: textareaRef, draft, onDraftChange, pending,
@@ -624,7 +624,8 @@ export const Composer = memo(function Composer({
               if (suggestions.intercept(event)) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                void submit();
+                if (showContinue) void resume();
+                else void submit();
               }
             }}
           />

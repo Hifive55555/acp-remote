@@ -236,3 +236,17 @@ test("composer: model refresh lives in the search row and only auto-runs on mode
   assert.match(dropdown, /className="icon-btn dropdown-search-action"/);
   assert.doesNotMatch(dropdown, /onBeforeOpen/);
 });
+
+test("composer: continue button is only shown for an empty draft", () => {
+  const composer = readFileSync(
+    new URL("../src/components/Composer.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(composer, /const hasInput = Boolean\(draft\.trim\(\) \|\| files\.length\);/);
+  assert.match(composer, /const showContinue = canContinue && !hasInput;/);
+  assert.doesNotMatch(composer, /const showContinue = canContinue && files\.length === 0;/);
+  assert.match(
+    composer,
+    /if \(event\.key === "Enter" && !event\.shiftKey\) \{[\s\S]*?if \(showContinue\) void resume\(\);[\s\S]*?else void submit\(\);/,
+  );
+});
