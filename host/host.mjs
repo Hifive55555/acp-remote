@@ -196,6 +196,8 @@ const ZH_CN = {
   "System Node.js runtime is not available for this Harness": "此 Harness 没有可用的系统 Node.js 运行时",
   "The system Node.js / Electron runtime is not compatible with this Harness CLI. ACP Remote's managed Node.js runtime is required; open Harness settings and run Check health or Recheck.":
     "系统 Node.js / Electron 运行时与该 Harness CLI 不兼容。需要使用 ACP Remote 托管 Node.js 运行时；请打开 Harness 设置并运行“检查健康状态”或“重新检测”。",
+  "The Harness ACP bridge failed to activate: {detail}. Update or reinstall the Harness plugin, then try again.":
+    "Harness ACP 桥接入口未能激活：{detail}。请更新或重新安装 Harness 插件后重试。",
   "Harness unavailable: {reason}": "Harness 不可用：{reason}",
   "Failed to run npm ({command}): {error}": "无法运行 npm（{command}）: {error}",
   "npm install timed out after {seconds} seconds": "npm install 在 {seconds} 秒后超时",
@@ -240,6 +242,7 @@ const ZH_CN = {
   "Your answer is needed": "需要你的回答",
   "Harness is not running": "harness 未运行",
   "{method} timed out": "{method} 超时",
+  "{method} timed out: {detail}": "{method} 超时：{detail}",
   "This session is already running a turn": "当前会话正在执行一个回合",
   "Generation continuation is not available for this session": "当前会话无法继续上次请求",
   "session/prompt timed out (cancellation requested; the harness has not acknowledged)":
@@ -996,6 +999,59 @@ function harnessUnsupportedRuntimeReason(text) {
   return t(
     "The system Node.js / Electron runtime is not compatible with this Harness CLI. ACP Remote's managed Node.js runtime is required; open Harness settings and run Check health or Recheck.",
   );
+}
+
+/**
+ * Recognize a DSH-style ACP bridge activation failure in adapter stderr.
+ * DSH keeps running when an optional plugin entry fails to import or activate,
+ * so initialize can otherwise wait for its full timeout with no diagnosis.
+ */
+function harnessBridgeFailure(text) {
+  const raw = String(text || "");
+  if (!raw || !/\bacp-remote-bridge\b/.test(raw)) return null;
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const failureLine = lines.find((line) => /\bfailed to (?:import|activate)\b/i.test(line));
+  if (
+    !failureLine &&
+    !/(?:\bdid not activate\b|\bstartup failed\b|\bfailed to (?:import|activate)\b)/i.test(raw)
+  ) {
+    return null;
+  }
+  const codeMatch = raw.match(/\bERR_[A-Z0-9_]+\b/);
+  let detail = failureLine || lines.find((line) => /\bacp-remote-bridge\b/.test(line)) || "";
+  if (failureLine && !/\bacp-remote-bridge\b/i.test(detail)) {
+    detail = `acp-remote-bridge: ${detail}`;
+  }
+  detail = detail
+    .replace(/^acp-remote-bridge\s*\([^)]*\):\s*/i, "acp-remote-bridge: ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (codeMatch && !detail.includes(codeMatch[0])) {
+    detail = detail ? `${detail} (${codeMatch[0]})` : codeMatch[0];
+  }
+  if (!detail) detail = "acp-remote-bridge failed to activate";
+  if (detail.length > 600) detail = `${detail.slice(0, 597)}...`;
+  return { code: codeMatch?.[0] || null, detail };
+}
+
+const HARNESS_STDERR_ERROR_RE =
+  /\b(?:error|exception|fatal|failed to|failed|cannot find|ERR_[A-Z0-9_]+)\b/i;
+
+/** Pick one concise error-like stderr line to explain a request timeout. */
+function harnessStderrDiagnostic(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^at\s/.test(line));
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (!HARNESS_STDERR_ERROR_RE.test(lines[index])) continue;
+    const line = lines[index];
+    return line.length > 400 ? line.slice(-400) : line;
+  }
+  return null;
 }
 
 function versionOf(binary, versionArgs) {
@@ -3484,6 +3540,7 @@ class AcpSession {
     this.questions = new Map();
     this.decoder = null;
     this.stderrTail = "";
+    this.fatalError = null;
     this.detached = false;
     this.closing = null;
     this.registered = false;
@@ -3507,6 +3564,7 @@ class AcpSession {
       windowsHide: true,
     });
     this.alive = true;
+    this.fatalError = null;
 
     this.proc.on("error", (error) => {
       log("harness spawn error", error.message);
@@ -3521,24 +3579,28 @@ class AcpSession {
       log("harness exited", code, signal);
       this.alive = false;
       const stderrTail = this.stderrTail || "";
-      const unsupportedRuntime = harnessUnsupportedRuntimeReason(stderrTail);
-      if (unsupportedRuntime) {
+      const bridgeError = this.fatalError || this.bridgeFailureError();
+      const unsupportedRuntime = bridgeError ? null : harnessUnsupportedRuntimeReason(stderrTail);
+      if (bridgeError) {
+        log("harness exited after bridge activation failure", stderrTail.trim().slice(-400));
+      } else if (unsupportedRuntime) {
         log("harness exited with an incompatible Node.js/Electron runtime", stderrTail.trim().slice(-400));
       }
       this.failAll(
-        acpError(
-          "EACP_DISCONNECTED",
-          unsupportedRuntime
-            ? t("Harness process exited (code={code}, signal={signal}): {reason}", {
-                code: code ?? "null",
-                signal: signal ?? "null",
-                reason: unsupportedRuntime,
-              })
-            : t("Harness process exited (code={code}, signal={signal})", {
-                code: code ?? "null",
-                signal: signal ?? "null",
-              }) + (stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ""),
-        ),
+        bridgeError ||
+          acpError(
+            "EACP_DISCONNECTED",
+            unsupportedRuntime
+              ? t("Harness process exited (code={code}, signal={signal}): {reason}", {
+                  code: code ?? "null",
+                  signal: signal ?? "null",
+                  reason: unsupportedRuntime,
+                })
+              : t("Harness process exited (code={code}, signal={signal})", {
+                  code: code ?? "null",
+                  signal: signal ?? "null",
+                }) + (stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ""),
+          ),
       );
       this.clearPermissions();
       this.currentTurnId = null;
@@ -3557,7 +3619,9 @@ class AcpSession {
     this.proc.stderr.on("data", (chunk) => {
       // Keep only a small tail for diagnostics; never forward harness output
       // to the client unless a session dies unexpectedly.
-      this.stderrTail = (this.stderrTail + chunk).slice(-2000);
+      this.stderrTail = (this.stderrTail + chunk).slice(-8000);
+      const bridgeError = this.bridgeFailureError();
+      if (bridgeError && this.pending.size > 0) this.failAll(bridgeError);
     });
 
     // ACP agents speak newline-delimited JSON. Read with a hard frame-size
@@ -3591,6 +3655,21 @@ class AcpSession {
     }
     this.pending.clear();
     this.clearPermissions();
+  }
+
+  /** Build and cache an actionable error for a bridge activation failure. */
+  bridgeFailureError() {
+    if (this.fatalError) return this.fatalError;
+    const failure = harnessBridgeFailure(this.stderrTail);
+    if (!failure) return null;
+    this.fatalError = acpError(
+      "EACP_BRIDGE",
+      t(
+        "The Harness ACP bridge failed to activate: {detail}. Update or reinstall the Harness plugin, then try again.",
+        { detail: failure.detail },
+      ),
+    );
+    return this.fatalError;
   }
 
   /**
@@ -3886,10 +3965,27 @@ class AcpSession {
         reject(acpError("EACP_DISCONNECTED", t("Harness is not running")));
         return;
       }
+      if (this.fatalError) {
+        reject(this.fatalError);
+        return;
+      }
       const id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(acpError("EACP_TIMEOUT", t("{method} timed out", { method })));
+        const bridgeError = this.bridgeFailureError();
+        if (bridgeError) {
+          reject(bridgeError);
+          return;
+        }
+        const diagnostic = harnessStderrDiagnostic(this.stderrTail);
+        reject(
+          acpError(
+            "EACP_TIMEOUT",
+            diagnostic
+              ? t("{method} timed out: {detail}", { method, detail: diagnostic })
+              : t("{method} timed out", { method }),
+          ),
+        );
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -3917,6 +4013,10 @@ class AcpSession {
     return new Promise((resolve, reject) => {
       if (!this.alive || this.closing) {
         reject(acpError("EACP_DISCONNECTED", t("Harness is not running")));
+        return;
+      }
+      if (this.fatalError) {
+        reject(this.fatalError);
         return;
       }
       if (this.currentTurnId) {
