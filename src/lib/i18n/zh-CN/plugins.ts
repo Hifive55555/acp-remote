@@ -28,6 +28,7 @@ const messages: Record<string, string> = {
   "Line {line} must use KEY=value or start with #": "第 {line} 行必须使用 KEY=value，或以 # 开头",
   "Insert template": "插入模板",
   "Configure Harness credentials": "配置 Harness 凭据",
+  "Open Harness settings": "打开 Harness 设置",
   "Failed to reload plugins": "重新加载失败",
   "Failed to load the plugin market": "获取插件市场失败",
   "Updated to v{version}": "已更新到 v{version}",

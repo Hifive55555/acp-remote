@@ -1063,6 +1063,11 @@ export function ConversationView({
                   ? () => onOpenHarnessSettings(conversation.pluginId)
                   : undefined
               }
+              onOpenHarnessSettings={
+                onOpenHarnessSettings
+                  ? () => onOpenHarnessSettings(conversation.pluginId)
+                  : undefined
+              }
             />
           ) : null}
 

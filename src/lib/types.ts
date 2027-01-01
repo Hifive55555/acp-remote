@@ -19,6 +19,15 @@ export type HarnessInstance = {
   available: boolean;
   version: string | null;
   error?: string | null;
+  minNodeVersion?: string | null;
+  runtime?: {
+    source?: string | null;
+    version?: string | null;
+    available?: boolean;
+    compatible?: boolean;
+    requiredVersion?: string | null;
+    error?: string | null;
+  } | null;
   supportsOnlyA?: boolean;
   /** False for plugin-managed sessions that only its plugin may create. */
   creatable?: boolean;
@@ -40,6 +49,8 @@ export type HostInfo = {
     npm?: string | null;
     version?: string | null;
     managedDir?: string | null;
+    minimumVersion?: string | null;
+    error?: string | null;
   } | null;
   managedProfiles?: { id: string; directory?: string }[];
   home: string;

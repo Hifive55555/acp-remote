@@ -29,10 +29,15 @@ import {
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
-import { classifyError } from "./error-info.mjs";
+import { classifyError, errorBrief, isHarnessRuntimeError } from "./error-info.mjs";
 import { getLocale, t } from "./i18n.mjs";
 import { matchLocale } from "./locale.mjs";
-import { PluginManager } from "./plugins.mjs";
+import {
+  PluginManager,
+  compareSemver,
+  harnessMinNodeVersion,
+  parseSemver,
+} from "./plugins.mjs";
 import { NetworkService } from "./node-network/service.mjs";
 import {
   DEFAULT_NETWORK_PROXY,
@@ -578,6 +583,98 @@ function errorCodeOf(error) {
   return typeof error?.code === "string" && error.code ? error.code : null;
 }
 
+function nodeRuntimeVersionSatisfies(version, minimum) {
+  if (typeof version !== "string" || typeof minimum !== "string") return false;
+  const actual = parseSemver(version.trim());
+  const required = parseSemver(minimum.trim());
+  if (!actual || !required) return false;
+  // A stable minimum requirement excludes prerelease runtimes (for example
+  // Node v27.0.0-alpha does not satisfy >=24.22.3).
+  if (actual.pre && !required.pre) return false;
+  return compareSemver(actual, required) >= 0;
+}
+
+/**
+ * Replace raw native runtime errors with a localized, actionable summary.
+ * The original native details stay on the Host log instead of the UI banner.
+ */
+function userFacingHarnessError(error, locale = "en") {
+  const message = errorMessage(error);
+  if (!isHarnessRuntimeError(message)) return message;
+  const info = classifyError(message, errorCodeOf(error), locale);
+  if (info.kind !== "harness-runtime") return message;
+  return `${info.title}${info.hint ? ` ${info.hint}` : ""}`;
+}
+
+function harnessRuntimeProblem(runtime, requiredVersion, environment, hostHarness = null) {
+  if (!runtime) {
+    return hostHarness?.runtime?.compatible === false
+      ? hostHarness.runtime.error ||
+          t(
+            "The Harness runtime is not compatible with this Harness CLI. Open Harness settings and install or recheck the Harness so ACP Remote can use its managed Node.js runtime.",
+          )
+      : null;
+  }
+  const version =
+    typeof runtime?.version === "string" && runtime.version.trim() ? runtime.version.trim() : null;
+  const required =
+    typeof requiredVersion === "string" && requiredVersion.trim()
+      ? requiredVersion.trim().replace(/^v/, "")
+      : null;
+  if (required && version && !nodeRuntimeVersionSatisfies(version, required)) {
+    return t(
+      "Node.js runtime {version} does not satisfy the required Node.js {required} for this Harness. Open Harness settings and install or recheck the Harness so ACP Remote can use its managed Node.js runtime.",
+      { version, required },
+    );
+  }
+  if (hostHarness?.runtime?.compatible === false) {
+    return (
+      hostHarness.runtime.error ||
+      t(
+        "The Harness runtime is not compatible with this Harness CLI. Open Harness settings and install or recheck the Harness so ACP Remote can use its managed Node.js runtime.",
+      )
+    );
+  }
+  const available = runtime?.available !== false && Boolean(runtime);
+  if (!available && (environment === "managed" || required)) {
+    return t(
+      "The ACP Remote managed Node.js runtime is not available on this Host. Open Harness settings and install or recheck the Harness component so ACP Remote can download it.",
+    );
+  }
+  return null;
+}
+
+function harnessHealthStatusLabel(status) {
+  switch (status) {
+    case "healthy":
+      return t("Healthy");
+    case "degraded":
+      return t("Degraded");
+    case "unavailable":
+      return t("Unavailable");
+    case "checking":
+      return t("Checking");
+    case "unknown":
+    default:
+      return t("Not checked yet");
+  }
+}
+
+function formatHarnessHealthValue(health) {
+  if (!health) return t("Not checked yet");
+  const parts = [harnessHealthStatusLabel(health.status)];
+  if (health.checkedAt) parts.push(new Date(health.checkedAt).toLocaleString());
+  if (health.error) {
+    const info = classifyError(health.error, null, getLocale());
+    parts.push(
+      info.kind === "unknown" || info.kind === "harness-runtime"
+        ? health.error
+        : errorBrief(health.error, null, getLocale()),
+    );
+  }
+  return parts.join(" · ");
+}
+
 // ---------------------------------------------------------------------------
 // Harness launch settings (per Host, per plugin Harness)
 // ---------------------------------------------------------------------------
@@ -881,7 +978,7 @@ function managedHarnessToolsDir(pluginId, harnessId) {
 
 /** Store a conversation error together with its code so the UI can classify it. */
 function setConversationError(conv, error, locale = "en") {
-  conv.error = errorMessage(error);
+  conv.error = userFacingHarnessError(error, locale);
   conv.errorCode = errorCodeOf(error);
   conv.errorInfo = classifyError(conv.error, conv.errorCode, locale);
 }
@@ -3136,7 +3233,12 @@ export class Controller extends EventEmitter {
     }
     try {
       const result = await target.agent.request("harness.list", {}, 20000);
-      target.info = { ...target.info, harnesses: result.harnesses, warnings: result.warnings || [] };
+      target.info = {
+        ...target.info,
+        harnesses: result.harnesses,
+        warnings: result.warnings || [],
+        ...(result.nodeRuntime ? { nodeRuntime: result.nodeRuntime } : {}),
+      };
       this.syncServerConversations(target);
       this.broadcastPeerCatalog();
       this.emitState();
@@ -3184,6 +3286,7 @@ export class Controller extends EventEmitter {
           pluginId: item.pluginId,
           pluginVersion: item.pluginVersion,
           harness: applyHarnessOverride(item.harness, override),
+          ...(item.minNodeVersion ? { minNodeVersion: item.minNodeVersion } : {}),
           files: item.files,
         };
       });
@@ -3195,7 +3298,12 @@ export class Controller extends EventEmitter {
       if (this.connections.get(profileId) !== rt || rt.status !== "online" || rt.agent !== agent) {
         return { ok: false, error: t("Connection changed") };
       }
-      rt.info = { ...rt.info, harnesses: listed.harnesses || [], warnings: listed.warnings || [] };
+      rt.info = {
+        ...rt.info,
+        harnesses: listed.harnesses || [],
+        warnings: listed.warnings || [],
+        ...(listed.nodeRuntime ? { nodeRuntime: listed.nodeRuntime } : {}),
+      };
       rt.harnessSyncError = errors.length ? errors.join("; ") : null;
       this.syncServerConversations(rt);
       this.broadcastPeerCatalog();
@@ -3559,6 +3667,32 @@ export class Controller extends EventEmitter {
     }
     let temporarySessionId = null;
     try {
+      const contextHarness = harness?.setup
+        ? harness
+        : this.pluginManager
+            .harnessSettingsContext(harness?.pluginId)
+            ?.harnesses?.find((item) => item.id === harness?.id) || harness;
+      const requiredNodeVersion =
+        harnessMinNodeVersion(contextHarness) || hostHarness?.minNodeVersion || null;
+      const environment = hostHarness?.environment || harness?.environment || "auto";
+      const runtimeProblem = harnessRuntimeProblem(
+        rt.info?.nodeRuntime,
+        requiredNodeVersion,
+        environment,
+        hostHarness,
+      );
+      if (runtimeProblem) {
+        const result = {
+          ...checking,
+          status: "degraded",
+          checkedAt: nowIso(),
+          cli: checking.cli,
+          acp: { initialized: false, models: 0, providers: [], error: runtimeProblem },
+          error: runtimeProblem,
+        };
+        this.setHarnessHealth(profileId, harness, result);
+        return { ok: false, error: runtimeProblem, health: result };
+      }
       const profiles = this.harnessProfilesFor(profileId, harness);
       const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness)) || profiles[0] || null;
       const profileBinding = active || {
@@ -3596,7 +3730,7 @@ export class Controller extends EventEmitter {
       this.setHarnessHealth(profileId, harness, health);
       return { ok: true, health };
     } catch (error) {
-      const message = errorMessage(error);
+      const message = userFacingHarnessError(error, this.locale);
       const result = {
         ...checking,
         status: "degraded",
@@ -3623,6 +3757,26 @@ export class Controller extends EventEmitter {
     const harness = rt.info?.harnesses?.find((item) => item.id === harnessId);
     if (!harness?.available || harness.creatable === false) {
       return { ok: false, error: t("The specified harness instance is unavailable") };
+    }
+    const contextHarness = harness?.pluginId
+      ? this.pluginManager
+          .harnessSettingsContext(harness.pluginId)
+          ?.harnesses?.find((item) => item.id === harness.id)
+      : null;
+    const requiredNodeVersion =
+      harnessMinNodeVersion(contextHarness) || harness.minNodeVersion || null;
+    const runtimeProblem = harnessRuntimeProblem(
+      rt.info?.nodeRuntime,
+      requiredNodeVersion,
+      harness.environment || contextHarness?.environment || "auto",
+      harness,
+    );
+    if (runtimeProblem) {
+      return {
+        ok: false,
+        error: runtimeProblem,
+        errorInfo: classifyError(runtimeProblem, null, this.locale),
+      };
     }
     if ((this.draftOptionProbes ?? 0) >= 4) {
       return { ok: false, error: t("Too many Harness option requests. Try again in a moment.") };
@@ -3683,7 +3837,12 @@ export class Controller extends EventEmitter {
         agentInfo: session.agentInfo || null,
       };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      const message = userFacingHarnessError(error, this.locale);
+      return {
+        ok: false,
+        error: message,
+        errorInfo: classifyError(message, errorCodeOf(error), this.locale),
+      };
     } finally {
       if (session?.sessionId) {
         await agent.request("session.close", { sessionId: session.sessionId }, 10000).catch(() => {});
@@ -4646,7 +4805,7 @@ export class Controller extends EventEmitter {
       this.pushSystemMessage(conv, t("Generation stopped for this turn."));
     }
     if (promptError) {
-      let message = promptError;
+      let message = userFacingHarnessError(promptError, this.locale);
       if (/^internal error$/i.test(message.trim())) {
         message =
           t(
@@ -6869,9 +7028,20 @@ export class Controller extends EventEmitter {
     const installSupported = Boolean(
       online && target.rt?.info?.capabilities?.harnessInstall === true,
     );
+    const requiredNodeVersion =
+      harnessMinNodeVersion(harness) || hostHarness?.minNodeVersion || null;
+    const runtimeProblem = online
+      ? harnessRuntimeProblem(
+          target.rt?.info?.nodeRuntime,
+          requiredNodeVersion,
+          environment,
+          hostHarness,
+        )
+      : null;
     const ready =
       Boolean(hostHarness?.available) &&
-      !(isAdapter && hasInstallPackages && !hostHarness?.version);
+      !(isAdapter && hasInstallPackages && !hostHarness?.version) &&
+      !runtimeProblem;
     const commandLine = isAdapter
       ? harness.adapter.entry
       : [harness.command, ...(harness.args || [])].filter(Boolean).join(" ");
@@ -6937,7 +7107,7 @@ export class Controller extends EventEmitter {
     } else if (!ready) {
       notices.push({
         tone: "warn",
-        text: customCommand
+        text: runtimeProblem || (customCommand
           ? t(
               "Custom command {command} was not found on {host}. Fix it under Launch settings, or reset to the plugin defaults.",
               { command: customCommand, host: hostName },
@@ -6950,7 +7120,7 @@ export class Controller extends EventEmitter {
             : t(
                 "{harness} command {command} was not found on {host}. ACP Remote will install the required component when the plugin provides an installer.",
                 { command: harness.command || hostHarness.command || "", host: hostName, harness: harness.name },
-              ),
+              )),
       });
     }
     if (online && target.rt?.harnessSyncError) {
@@ -7000,20 +7170,26 @@ export class Controller extends EventEmitter {
         value: hostHarness?.command || t("Not synced on this Host"),
       });
       const runtime = target.rt?.info?.nodeRuntime;
+      const runtimeSource =
+        runtime?.source === "managed" ? t("ACP Remote managed runtime") : t("System runtime");
       rows.push({
         label: t("Node.js runtime"),
-        value: runtime?.available
-          ? `${runtime.source === "managed" ? t("ACP Remote managed runtime") : t("System runtime")}${runtime.version ? ` · ${runtime.version}` : ""}`
+        value:
+          runtime?.available || (runtimeProblem && runtime?.version)
+            ? `${runtimeSource}${runtime.version ? ` · ${runtime.version}` : ""}`
           : t("Will be downloaded automatically when needed"),
+        ...(runtimeProblem ? { hint: runtimeProblem } : {}),
       });
       rows.push({ label: t("Version"), value: hostHarness?.version || "—" });
       rows.push({
         label: t("Status"),
         value: !hostHarness
           ? t("Not synced on this Host")
-          : hostHarness.available
-            ? t("Ready")
-            : hostHarness.error || t("Not available"),
+          : runtimeProblem
+            ? runtimeProblem
+            : hostHarness.available
+              ? t("Ready")
+              : hostHarness.error || t("Not available"),
       });
     }
     rows.push({
@@ -7047,9 +7223,7 @@ export class Controller extends EventEmitter {
     }
     rows.push({
       label: t("Health"),
-      value: health
-        ? `${health.status}${health.checkedAt ? ` · ${new Date(health.checkedAt).toLocaleString()}` : ""}${health.error ? ` · ${health.error}` : ""}`
-        : t("Not checked yet"),
+      value: formatHarnessHealthValue(health),
       guide: "health-status",
     });
     if (!managedProfiles.length) {
@@ -7454,7 +7628,7 @@ export class Controller extends EventEmitter {
               ...harnessInstallRequest(
                 { ...component, command: component.command || installCommand },
                 target.rt?.info?.platform,
-                target.override?.environment || "auto",
+                target.override?.environment || harness.environment || undefined,
               ),
             },
           660000,
@@ -7538,6 +7712,7 @@ export class Controller extends EventEmitter {
       const plan = planHarnessAutoInstall(context, rt.info?.harnesses || [], pluginId);
       for (const item of plan) {
         const override = this.harnessSettingsEntry(profileId, pluginId, item.harnessId);
+        const contextHarness = context.harnesses.find((entry) => entry.id === item.harnessId);
         if (override?.command) continue;
         try {
           const installed = await rt.agent.request(
@@ -7545,7 +7720,11 @@ export class Controller extends EventEmitter {
             {
               pluginId,
               harnessId: item.harnessId,
-              ...harnessInstallRequest(item, rt.info?.platform, "auto"),
+              ...harnessInstallRequest(
+                item,
+                rt.info?.platform,
+                override?.environment || contextHarness?.environment || undefined,
+              ),
             },
             660000,
           );

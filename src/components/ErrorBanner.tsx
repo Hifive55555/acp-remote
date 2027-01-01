@@ -23,12 +23,14 @@ export function ErrorBanner({
   info,
   compact,
   onConfigureCredentials,
+  onOpenHarnessSettings,
 }: {
   error?: string | null;
   errorCode?: string | null;
   info?: ErrorInfo | null;
   compact?: boolean;
   onConfigureCredentials?: () => void;
+  onOpenHarnessSettings?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const locale = useLocale();
@@ -60,6 +62,13 @@ export function ErrorBanner({
         <div style={{ marginTop: 10 }}>
           <button type="button" className="btn sm" onClick={onConfigureCredentials}>
             {t("Configure Harness credentials")}
+          </button>
+        </div>
+      ) : null}
+      {resolved.kind === "harness-runtime" && onOpenHarnessSettings ? (
+        <div style={{ marginTop: 10 }}>
+          <button type="button" className="btn sm" onClick={onOpenHarnessSettings}>
+            {t("Open Harness settings")}
           </button>
         </div>
       ) : null}

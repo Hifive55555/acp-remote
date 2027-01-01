@@ -243,6 +243,16 @@ export default {
   "Created automatically after selecting a model": "选择模型后自动创建",
   "Health": "健康状态",
   "Not checked yet": "尚未检查",
+  "Healthy": "健康",
+  "Degraded": "降级",
+  "Unavailable": "不可用",
+  "Checking": "检查中",
+  "Node.js runtime {version} does not satisfy the required Node.js {required} for this Harness. Open Harness settings and install or recheck the Harness so ACP Remote can use its managed Node.js runtime.":
+    "Node.js 运行时 {version} 不满足此 Harness 所需的 Node.js {required}。请打开 Harness 设置并安装或重新检测该 Harness，以便 ACP Remote 使用托管 Node.js 运行时。",
+  "The ACP Remote managed Node.js runtime is not available on this Host. Open Harness settings and install or recheck the Harness component so ACP Remote can download it.":
+    "此 Host 上无法使用 ACP Remote 托管 Node.js 运行时。请打开 Harness 设置并安装或重新检测 Harness 组件，以便 ACP Remote 下载它。",
+  "The Harness runtime is not compatible with this Harness CLI. Open Harness settings and install or recheck the Harness so ACP Remote can use its managed Node.js runtime.":
+    "当前 Harness 运行时与该 Harness CLI 不兼容。请打开 Harness 设置并安装或重新检测该 Harness，以便 ACP Remote 使用托管 Node.js 运行时。",
   "Created after choosing a model in the first conversation": "在第一次会话中选择模型后创建",
   "The first model/provider choice creates an isolated Profile for this Host and Harness.": "第一次选择模型或供应商后，会为此 Host 和 Harness 创建隔离的 Profile。",
   "Check health": "检查健康状态",

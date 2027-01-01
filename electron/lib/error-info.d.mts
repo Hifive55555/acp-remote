@@ -4,6 +4,7 @@ export type ErrorKind =
   | "provider"
   | "connection"
   | "harness-unavailable"
+  | "harness-runtime"
   | "permission"
   | "input"
   | "host"
@@ -27,6 +28,10 @@ export function classifyError(
   code?: string | null,
   locale?: string | null,
 ): ErrorInfo;
+
+export function isHarnessRuntimeError(
+  input: string | { message?: string; error?: string; code?: string } | null | undefined,
+): boolean;
 
 export function errorBrief(
   input: string | { message?: string; error?: string; code?: string } | null | undefined,

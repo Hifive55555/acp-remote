@@ -305,6 +305,13 @@ export function PluginPanelView({
         }
         if (!result.ok) {
           announcePluginAction(pluginId, panelId, actionId, result);
+          // Health probes update client state (degraded/unavailable) even when
+          // they fail. Reload the panel so the status rows reflect the new
+          // snapshot immediately instead of staying on "not checked yet".
+          if (actionId === "health") {
+            await load(actionInput);
+            if (inputKey(inputRef.current) !== actionKey) return;
+          }
           setError(result.error || t("Plugin action failed"));
           return;
         }

@@ -39,6 +39,13 @@ export const ERROR_KINDS = Object.freeze({
       "The target Host does not have this Harness installed, its command cannot be found, or the Harness does not support the selected execution mode.",
     hint: "Install or repair the Harness on that Host, refresh the Harness list, or start a new conversation with a different Harness.",
   },
+  "harness-runtime": {
+    label: "Harness runtime error",
+    title: "The Harness CLI is not compatible with the current Node.js runtime",
+    summary:
+      "The system Node.js or Electron runtime cannot load this Harness CLI's native modules. ACP Remote uses its managed Node.js runtime when available, but the Harness was launched with an incompatible runtime.",
+    hint: "Open Harness settings, run Check health or Recheck, and install or repair the Harness component so ACP Remote can use its managed Node.js runtime. If the problem persists, make sure the system Node.js version satisfies the plugin requirement.",
+  },
   permission: {
     label: "Permission error",
     title: "Permission denied",
@@ -99,6 +106,13 @@ const ZH_CN = {
     "目标 Host 上没有安装该 Harness、命令找不到，或该 Harness 不支持当前选择的运行方式。",
   "Install or repair the Harness on that Host, refresh the Harness list, or start a new conversation with a different Harness.":
     "在对应 Host 上安装或修复 Harness 后刷新 Harness 列表，或新建对话选择其他 Harness。",
+  "Harness runtime error": "Harness 运行时错误",
+  "The Harness CLI is not compatible with the current Node.js runtime":
+    "Harness CLI 与当前 Node.js 运行时版本不兼容",
+  "The system Node.js or Electron runtime cannot load this Harness CLI's native modules. ACP Remote uses its managed Node.js runtime when available, but the Harness was launched with an incompatible runtime.":
+    "系统 Node.js 或 Electron 运行时无法加载该 Harness CLI 的原生模块。ACP Remote 会在可用时使用托管 Node.js 运行时，但当前 Harness 是使用不兼容的运行时启动的。",
+  "Open Harness settings, run Check health or Recheck, and install or repair the Harness component so ACP Remote can use its managed Node.js runtime. If the problem persists, make sure the system Node.js version satisfies the plugin requirement.":
+    "请打开 Harness 设置，运行“检查健康状态”或“重新检测”，并安装或修复 Harness 组件，以便 ACP Remote 使用其托管 Node.js 运行时。如果问题仍然存在，请确认系统 Node.js 版本满足插件要求。",
   "Permission error": "权限错误",
   "Permission denied": "权限不足或被拒绝",
   "The server, Host, or Harness denied permission for this operation.":
@@ -139,6 +153,15 @@ const ZH_CN = {
 
 function normalizeLocale(locale) {
   return matchLocale(locale) || DEFAULT_LOCALE;
+}
+
+const HARNESS_RUNTIME_FAILURE_RE =
+  /node-addon-require-builtin|unsupported\/no-(?:getter|context)|x64 sysv getter|vptr_image|unsupported electron runtime fingerprint|harness runtime error|harness 运行时错误|not compatible with the current node\.js runtime|not compatible with this harness cli|harness cli.*not compatible|harness cli.*不兼容|node\.js.*not compatible|node\.js 运行时.*(?:不兼容|不满足)|运行时.*不兼容|node\.js runtime .*does not satisfy|node\.js runtime.*not available for this harness/i;
+
+/** Whether a raw error indicates an incompatible Node.js / Electron runtime. */
+export function isHarnessRuntimeError(input) {
+  const message = asErrorParts(input).message;
+  return Boolean(message && HARNESS_RUNTIME_FAILURE_RE.test(message));
 }
 
 /** Translate a message, falling back to the English source key. */
@@ -254,7 +277,10 @@ export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
     pick(message, /invalid (?:config|configuration)/i) ||
     pick(message, /(?:config|configuration).*(?:invalid|error|failed)/i);
 
-  if (isConfigError) {
+  if (isHarnessRuntimeError(message)) {
+    kind = "harness-runtime";
+    title = ERROR_KINDS[kind].title;
+  } else if (isConfigError) {
     kind = "harness-config";
     const extracted = extractConfigFacts(message, activeLocale);
     facts = extracted.facts;
