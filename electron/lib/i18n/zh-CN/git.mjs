@@ -2,6 +2,7 @@
 export default {
   "Git is not installed or not found in PATH": "未安装 Git 或 PATH 中找不到 git",
   "Unable to run Git: {detail}": "无法运行 Git：{detail}",
+  "No permission to read the file or directory": "没有权限读取该文件或目录",
   "This folder is not a Git repository": "当前文件夹不是 Git 仓库",
   "Bare Git repositories are not supported": "暂不支持裸 Git 仓库",
   "Git command failed: {detail}": "Git 命令失败：{detail}",
