@@ -367,4 +367,11 @@ export default {
     "自动安装 Harness 插件失败：{error}",
   "Automatic Harness dependency installation failed: {label}":
     "自动安装 Harness 依赖失败：{label}",
+  "Archived": "已归档",
+  "A running conversation cannot be archived": "运行中的会话无法归档",
+  "Tag name must be a string": "标签名称必须是字符串",
+  "Tag name cannot be empty": "标签名称不能为空",
+  "A tag with this name already exists": "已存在同名标签",
+  "Tag not found": "标签不存在",
+  "This tag is managed by the system": "该标签由系统管理",
 };

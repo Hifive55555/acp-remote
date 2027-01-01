@@ -15,6 +15,7 @@ export default {
   "Trust and watch folder": "信任目录并自动重载",
   "Choose a plugin folder": "选择包含 plugin.json 的插件目录",
   "Choose a plugin package": "选择插件包",
+  "Plugin (.tar.gz)": "插件包 (.tar.gz)",
   // Harness adapter path / string array / env / secrets validation
   "{label} must be a non-empty string": "{label} 必须是非空字符串",
   "{label} cannot exceed {max} characters (currently {current})":

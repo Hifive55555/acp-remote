@@ -16,6 +16,8 @@ const messages: Record<string, string> = {
   "Reject once": "拒绝一次",
   "Reject always": "始终拒绝",
   "Untitled workspace": "未命名工作区",
+  "Untagged": "未标记",
+  "Archived": "已归档",
   "Local": "本机",
   "Server": "服务器",
   "Shared workspace": "共享工作区",

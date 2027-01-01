@@ -144,7 +144,7 @@ function ensureSystemTags(tags) {
   if (!list.some((tag) => tag.id === "system:archived")) {
     list.push(normalizeTagDefinition({
       id: "system:archived",
-      name: t("已归档", "Archived"),
+      name: t("Archived"),
       color: "#7d8796",
       system: true,
     }, list.length));

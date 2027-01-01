@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   DEFAULT_LOCALE,
   intlLocale,
@@ -9,6 +10,8 @@ import {
 } from "../electron/lib/locale.mjs";
 import { translate as translateBackend } from "../electron/lib/i18n.mjs";
 import { LANGUAGE_STORAGE_KEY, setLocale, t, translate } from "../src/lib/i18n.ts";
+import { zhCN } from "../src/lib/i18n/zh-CN/index.ts";
+import zhCNBackend from "../electron/lib/i18n/zh-CN/index.mjs";
 
 test("locale: system language mapping prefers a supported base language", () => {
   assert.equal(DEFAULT_LOCALE, "en");
@@ -65,6 +68,69 @@ test("backend i18n: English source keys translate through the main-process catal
     translateBackend("en", "Host is not connected", { extra: "ignored" }),
     "Host is not connected",
   );
+});
+
+test("sidebar, archive, tag, and plugin-package strings are localized in zh-CN", () => {
+  setLocale("zh-CN");
+  const expected = {
+    "Show archived": "显示已归档",
+    "Showing archived": "正在显示已归档",
+    "Edit tags": "编辑标签",
+    "Archive conversation": "归档会话",
+    "Restore conversation": "恢复会话",
+    "Delete conversation permanently": "永久删除对话",
+    "Conversation archived": "已归档会话",
+    "Conversation restored": "已恢复会话",
+    "Untagged": "未标记",
+    "Archived": "已归档",
+    "Enter comma-separated tags": "输入以逗号分隔的标签",
+    "Failed to update tags": "更新标签失败",
+    "No archived conversations": "没有已归档的会话",
+    "Filter by tag": "按标签筛选",
+    "Conversation tags": "会话标签",
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(t(key), value, key);
+  }
+  assert.equal(translate("zh-CN", "Edit tags"), "编辑标签");
+  setLocale("en");
+  assert.equal(t("Edit tags"), "Edit tags");
+
+  assert.equal(translateBackend("zh-CN", "Plugin (.tar.gz)"), "插件包 (.tar.gz)");
+  assert.equal(translateBackend("zh-CN", "Archived"), "已归档");
+  assert.equal(translateBackend("zh-CN", "A running conversation cannot be archived"), "运行中的会话无法归档");
+  assert.equal(translateBackend("zh-CN", "Tag name cannot be empty"), "标签名称不能为空");
+  assert.equal(translateBackend("zh-CN", "A tag with this name already exists"), "已存在同名标签");
+  assert.equal(translateBackend("zh-CN", "Tag not found"), "标签不存在");
+  assert.equal(translateBackend("zh-CN", "This tag is managed by the system"), "该标签由系统管理");
+  assert.equal(translateBackend("zh-CN", "tag ID"), "标签 ID");
+});
+
+test("sidebar, archive, and tag UI literal translation keys stay in the zh-CN catalogues", () => {
+  const rendererFiles = [
+    "src/App.tsx",
+    "src/components/Sidebar.tsx",
+    "src/components/AppSettingsModal.tsx",
+    "src/components/ConversationTagsModal.tsx",
+    "src/components/ConversationTagsSettings.tsx",
+    "src/components/ConfirmDialog.tsx",
+    "src/lib/format.ts",
+  ];
+  const missing = [];
+  const keyPattern = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
+  for (const file of rendererFiles) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    for (const match of source.matchAll(keyPattern)) {
+      const key = JSON.parse(`"${match[1]}"`);
+      if (!(key in zhCN)) missing.push(`${file}: ${key}`);
+    }
+  }
+  const mainSource = readFileSync(new URL("../electron/main.mjs", import.meta.url), "utf8");
+  for (const match of mainSource.matchAll(keyPattern)) {
+    const key = JSON.parse(`"${match[1]}"`);
+    if (!(key in zhCNBackend)) missing.push(`electron/main.mjs: ${key}`);
+  }
+  assert.deepEqual(missing, []);
 });
 
 test("renderer language preferences: follow the system, override it, and restore after restart", async () => {

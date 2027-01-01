@@ -269,6 +269,32 @@ export function groupConversationsByWorkspace(
   return sortWorkspaceGroups(groups);
 }
 
+/** Pseudo tag id used by the sidebar tag filter for conversations without tags. */
+export const UNTAGGED_TAG_FILTER = "__untagged__";
+
+/** Palette shared by tag creation UIs; matches the controller's default colors. */
+export const TAG_COLOR_PALETTE = [
+  "#7c8cf8",
+  "#3ba7ff",
+  "#28b889",
+  "#f0a43c",
+  "#e56b8a",
+  "#a479d8",
+  "#7d8796",
+];
+
+export type ConversationTagLike = {
+  id: string;
+  name: string;
+  color?: string;
+  system?: boolean;
+};
+
+/** The archived system tag is owned by the core; localize its display name. */
+export function tagDisplayName(tag: { id: string; name: string; system?: boolean }): string {
+  return tag.id === "system:archived" ? t("Archived") : tag.name;
+}
+
 /**
  * Filter the sidebar's conversation list by a user-entered query. Matching is
  * case-insensitive and every whitespace-separated term must appear in the
@@ -294,12 +320,39 @@ export function filterConversationsByQuery<T extends Conversation & { shared?: S
       conv.hostName,
       conv.harnessLabel,
       conv.harnessKind,
-      ...(conv.tagIds || []).map((id) => tags.find((tag) => tag.id === id)?.name || id),
+      ...(conv.tagIds || []).map((id) => {
+        const tag = tags.find((item) => item.id === id);
+        return tag ? tagDisplayName(tag) : id;
+      }),
     ]
       .join("\n")
       .toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
+}
+
+/**
+ * Filter conversations by a selected tag id, or by UNTAGGED_TAG_FILTER for
+ * conversations that carry no user/plugin tags (the archived system tag does
+ * not count as a user tag).
+ */
+export function filterConversationsByTag<T extends Pick<Conversation, "tagIds">>(
+  conversations: T[],
+  tagId: string | null,
+  tags: ConversationTagLike[] = [],
+): T[] {
+  if (!tagId) return conversations;
+  if (tagId === UNTAGGED_TAG_FILTER) {
+    const userTagIds = new Set(
+      tags
+        .filter((tag) => !tag.system && tag.id !== "system:archived")
+        .map((tag) => tag.id),
+    );
+    return conversations.filter(
+      (conv) => !(conv.tagIds || []).some((id) => userTagIds.has(id)),
+    );
+  }
+  return conversations.filter((conv) => (conv.tagIds || []).includes(tagId));
 }
 
 export type ConversationGroupMode = "workspace" | "workspace-tag" | "tag-workspace";
@@ -316,7 +369,9 @@ export function groupConversationsForSidebar(
   mode: ConversationGroupMode = "workspace",
 ): WorkspaceConversationGroup[] {
   if (mode === "workspace") return groupConversationsByWorkspace(conversations, profiles);
-  const byId = new Map(tags.map((tag) => [tag.id, tag]));
+  const byId = new Map(
+    tags.map((tag) => [tag.id, { ...tag, name: tagDisplayName(tag) }]),
+  );
   const groups = new Map<string, WorkspaceConversationGroup>();
   for (const conv of conversations) {
     const local = Boolean(conv.local);
@@ -352,6 +407,71 @@ export function groupConversationsForSidebar(
     }
   }
   return sortWorkspaceGroups(groups);
+}
+
+/** Whether a local conversation is visible in the active or archived sidebar view. */
+export function isConversationVisibleInView(
+  conv: { archivedAt?: string | null },
+  showArchived: boolean,
+): boolean {
+  return showArchived ? Boolean(conv.archivedAt) : !conv.archivedAt;
+}
+
+/**
+ * Resolve the conversation to show in the main pane for the current sidebar
+ * view. Archived conversations are never used as a fallback while the active
+ * view is open, so the sidebar and main pane stay in agreement after archiving
+ * the last active conversation or reloading the window.
+ */
+export function findVisibleConversation<T extends { id: string; archivedAt?: string | null }>(
+  conversations: T[],
+  sharedConversations: T[],
+  selectedId: string | null,
+  showArchived: boolean,
+): T | null {
+  if (selectedId) {
+    const local = conversations.find((conv) => conv.id === selectedId);
+    if (local && isConversationVisibleInView(local, showArchived)) return local;
+    const shared = sharedConversations.find((conv) => conv.id === selectedId);
+    if (shared) return shared;
+  }
+  if (showArchived) return sharedConversations[0] ?? null;
+  return (
+    conversations.find((conv) => !conv.archivedAt) ??
+    sharedConversations[0] ??
+    null
+  );
+}
+
+/** Pick the first conversation shown in a sidebar view (after a view toggle). */
+export function firstVisibleConversationId(
+  conversations: Array<{ id: string; archivedAt?: string | null }>,
+  sharedConversations: Array<{ id: string }>,
+  showArchived: boolean,
+): string | null {
+  const local = conversations.find((conv) =>
+    isConversationVisibleInView(conv, showArchived),
+  );
+  return local?.id ?? sharedConversations[0]?.id ?? null;
+}
+
+/**
+ * Pick the next visible conversation after archiving, restoring, or deleting
+ * a conversation in the current view.
+ */
+export function nextVisibleConversationId(
+  conversations: Array<{ id: string; archivedAt?: string | null }>,
+  sharedConversations: Array<{ id: string }>,
+  showArchived: boolean,
+  excludeId: string | null = null,
+): string | null {
+  const local = conversations.find(
+    (conv) =>
+      conv.id !== excludeId && isConversationVisibleInView(conv, showArchived),
+  );
+  if (local) return local.id;
+  const shared = sharedConversations.find((conv) => conv.id !== excludeId);
+  return shared?.id ?? null;
 }
 
 /**

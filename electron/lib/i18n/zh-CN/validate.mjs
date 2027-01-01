@@ -16,6 +16,7 @@ export default {
   "Attachments total at most 2 MiB": "附件合计最多 2 MiB",
   "computer address": "电脑地址",
   "computer ID": "电脑 ID",
+  "tag ID": "标签 ID",
   "computer name": "电脑名称",
   "config option ID": "配置项 ID",
   "connection bar component ID": "连接栏组件 ID",

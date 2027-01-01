@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Archive,
   Check,
   ChevronDown,
   FolderOpen,
@@ -889,6 +890,12 @@ export function ConversationView({
             <span className="pill shared-pill">
               <Laptop size={11} />
               {shared.peerName}
+            </span>
+          ) : null}
+          {conversation.archivedAt ? (
+            <span className="pill archived-pill">
+              <Archive size={11} aria-hidden="true" />
+              {t("Archived")}
             </span>
           ) : null}
           <StatusPill conversation={conversation} connected={connected} blocked={blocked} />
