@@ -48,7 +48,7 @@
 
 ## 错误展示
 
-客户端会把 ACP/Host 返回的错误归类后展示，而不是只显示一段原始文本：错误卡片会标明类别（如「Harness 配置错误」「ACP 内部错误」「模型服务错误」「连接错误」「Harness 不可用」），用一句话说明发生在哪一层、给出修正建议和关键事实（例如配置文件路径、不支持的值与行号），原始错误和错误码折叠在「原始错误」里供排查。对话创建、发送、Host 连接和服务器设置弹窗使用同一套错误卡片；Toast 只展示归类后的简短摘要。
+客户端会把 ACP/Host 返回的错误归类后展示，而不是只显示一段原始文本：错误卡片会标明类别（如「Harness 配置错误」「ACP 内部错误」「模型服务错误」「认证错误」「连接错误」「Harness 不可用」），用一句话说明发生在哪一层、给出修正建议和关键事实（例如配置文件路径、不支持的值与行号），原始错误和错误码折叠在「原始错误」里供排查。对话创建、发送、Host 连接和服务器设置弹窗使用同一套错误卡片；Toast 只展示归类后的简短摘要。Host 转发 Harness 的 JSON-RPC 错误时会保留 `error.message` 并合并 `error.data` 中可读的细节；缺少登录、未认证、API Key/凭据缺失，以及 Codex 访问令牌无法刷新、刷新令牌被撤销或过期等认证失效会归类为「认证错误」，并提示到 Harness 设置中保存 API Key、重新登录或复用 Host 登录/配置后重试。
 
 ## 界面
 
@@ -77,7 +77,7 @@
 客户端不直接访问模型网关，也不硬编码模型名。它显示的模型和推理强度选项来自 ACP `session/new`（以及运行中的 `config_option_update`）返回的 `configOptions`，也就是每个 Harness 自己报告的选项。模型列表、推理强度和其它配置项作为同一份 `configOptions` 一起探测与刷新；推理强度兼容 `category: "thought_level"` 以及 `thinking_level`、`reasoning_effort`、`effort`、`推理强度` 等常见 id/名称，新会话默认值、Profile 选择与刷新恢复都使用同一套识别规则。
 
 - DSH 的选项来自 DSH 的 provider/model 配置（服务器 B 上 `deepseek-flash` / `deepseek-v4-pro`）。
-- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。Beta13 起隔离的 Codex Profile 会自动复制 Host 的 `~/.codex/config.toml` 与 `auth.json`（DSH 同理复制凭据与自定义 provider patch），因此自托管 provider 配置与已有登录无需手工复制；也可以在 Harness 设置页的认证区域登录或保存 API Key。
+- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。Beta13 起隔离的 Codex Profile 会从 Host 的 `~/.codex/config.toml` 播种自托管 provider 配置（DSH 同理从 Host 播种自定义 provider patch `profiles/acp/cordis.patch.yml`），因此自托管配置无需手工复制。Codex `auth.json` 与 DSH `.credentials.yaml` 不再随每个路由 Profile 各自复制，而是存放在 Host 共享凭据作用域 `~/.acp-remote/credentials/<digest>/` 的 canonical 文件，并由同一作用域的所有隔离 Profile 链接使用（符号链接优先，无法创建时回退独立副本；不使用硬链接，因为 Codex 的原子凭据替换会拒绝硬链接 auth 文件）。同一 Host、插件和 Harness 的不同模型路由 Profile 默认共享同一个 `credentialRef`，所以新建会话、切换模型或新建路由 Profile 不需要重新登录；也可在 Profile 元数据中显式指定不同的 `credentialRef` 以隔离凭据。在 Harness 设置页的认证区域登录或保存 API Key（provision）成功后，凭据会写回 canonical 并同步到该作用域的所有 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）会清空 canonical 并移除同作用域所有 Profile 的凭据。显式 `CODEX_HOME`/`DSH_HOME` 仍保持权威，不参与共享凭据管理；DSH 显式 `DEEPSEEK_API_KEY` 优先于凭据文件。
 
 模型是否能真正调用由服务器 B 上的 Harness 配置（base URL、密钥、模型名）决定；客户端只负责把 Harness 报告的选项呈现出来并通过 `session/set_config_option` 切换。
 
@@ -88,6 +88,10 @@
 每个会话的配置选择会随会话元数据写入 `state.json`。重新连接或重启后，客户端会按 Harness 当前支持的选项重新应用原会话的配置。成功切换模型或思考强度后，同一 Host 上使用同一 Harness 的新会话会沿用“模型 + 思考强度”这组选择（包括 Harness 按模型返回的不同强度档位与回退默认值）；当前 Harness 已不支持的值会使用它的默认值。插件自身创建的会话仍由插件决定初始配置。
 
 编辑会话标签时（Beta13），在「编辑标签」中输入标签名称后按回车即可添加，点击标签上的 × 即可从该会话移除；不提供全局标签列表或标签管理页。自动标题插件也只会在第一轮用户消息生成一次自动标签，后续轮次不再改写已有标签。侧栏会话行下方默认不显示标签；可在「设置 → 会话」勾选「在会话行下方显示标签」开启。关闭时仍可按标签筛选和分组，分组标题与筛选仍正常显示标签。
+
+侧栏搜索框同时承担标签筛选（Beta13）：点击搜索框右侧的标签按钮，或在搜索框中输入 `#`／`tag:` 后继续输入标签名，即可在建议列表中搜索并添加标签；支持 ↑/↓ 选择、Enter 或点击添加。已选标签以芯片形式显示在搜索框内，点击 × 移除；可以同时添加多个标签（会话需同时具有所有已选标签），也支持筛选「未标记」。搜索框内仍可同时输入普通关键词（标题、工作区、Harness 等），关键词与所有已选标签同时生效；输入 `#标签名 ` 或 `tag:标签名 ` 且唯一匹配时也会自动转为标签芯片。
+
+侧栏搜索框也承担归档筛选（Beta13）：默认只显示未归档会话。在搜索框中输入 `is:archived`（也支持 `is:archive`／`is:closed`／`is:close`／`is:已归档`），或点击搜索框右侧的归档按钮并选择「已归档」，即可查看归档会话；搜索框内会显示可移除的「已归档」芯片。输入 `is:open`（或 `is:unarchived`／`is:active`／`is:未归档`）、移除归档芯片、点击清空或关闭搜索会回到默认的未归档视图。`is:` 建议列表同样支持输入过滤、↑/↓ 选择和 Enter 添加；归档筛选可与关键词、标签筛选叠加。关闭搜索或点击清空会清除关键词、标签和归档筛选。
 
 ## 工具审批与提问卡片（ACP）
 

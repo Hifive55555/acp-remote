@@ -734,6 +734,16 @@ function registerIpc() {
     await shellBridge.openExternal(target);
     return { ok: true };
   });
+  handle("app:writeClipboard", async (text) => {
+    if (typeof text !== "string") {
+      throw new Error(t("Invalid argument: {label}", { label: "clipboard text" }));
+    }
+    if (text.length > 4096) {
+      throw new Error(t("Argument too long: {label}", { label: "clipboard text" }));
+    }
+    clipboard.writeText(text);
+    return { ok: true };
+  });
 }
 
 /**

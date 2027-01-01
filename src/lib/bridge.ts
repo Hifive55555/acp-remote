@@ -75,6 +75,8 @@ export type AcpRemoteBridge = {
   pickDirectory(): Promise<string | null>;
   pickFile(): Promise<string | null>;
   openExternal(url: string): Promise<ActionResult>;
+  /** Write text (for example a verification code) to the system clipboard. */
+  writeClipboard(text: string): Promise<ActionResult>;
   getUpdateState(): Promise<UpdateState>;
   checkForUpdates(): Promise<ActionResult>;
   downloadUpdate(): Promise<ActionResult>;
@@ -1110,6 +1112,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     pickDirectory: async () => "/home/user/Projects/acp-remote",
     pickFile: async () => "/home/user/Projects/acp-remote/README.md",
     openExternal: async () => ({ ok: true }),
+    writeClipboard: async () => ({ ok: true }),
     getUpdateState: async () => ({ ...updateState }),
     checkForUpdates: async () => {
       if (updateState.status === "downloading") return { ok: false, error: t("An update is downloading. Please wait.") };

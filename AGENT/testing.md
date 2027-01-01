@@ -15,8 +15,10 @@ pnpm test
 - `tests/peer.test.mjs`：局域网对等协同端到端（回环 TCP/UDP，两个真实 `Controller` + 本地 Host + mock Harness）——单侧监听形态下的发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对；双方都监听时配对后两个方向自动连接并自动同步、镜像与本地历史一致；以及两方向独立性（只读只影响单方向、审批按方向生效、按方向断开/重连、手动暂停被尊重、任一侧取消配对双向清理）。`tests/peer-unit.test.mjs` 覆盖对等协议的加解密/签名/配对 proof、发现帧/目标选择/回环应答，以及 `PeerStore` 的监听即共享、`listen` 校验与旧 `role` 记录迁移。详见 [docs/peer-collaboration.md](../docs/peer-collaboration.md) §10。
 - `tests/harness-plugins.test.mjs`：插件贡献 Harness 端到端——插件运行时与 API 校验、适配器路径/大小/SHA-256 校验、跨插件 `id`/`kind` 冲突与全局上限、本机与回环 sshd 远端 `harness.sync` 部署/使用/停用清理、同一 HOME 下多连接隔离、注册表和适配器损坏后自动恢复、onlyA 策略与 `$HOME` 展开、插件密钥映射为会话环境变量。
 - `tests/harness-setup.test.mjs`：Harness 安装引导与启动设置——`setup` 元数据校验（含 `minVersion`）、核心注入的「Harness 设置」页、Host 离线/缺失/就绪状态、命令/附加参数/环境变量按 Host 覆盖与 `state.json` 持久化、同步失败回滚，以及通过假 npm 的 `harness.install` 一键安装与托管 PATH 发现。
-- `tests/harness-auth-settings.test.mjs`：Harness 设置页引导式认证——`setup.auth` 元数据校验、API Key 表单保存/移除与 env 注入、登录任务输出/URL 动作/验证码回填/取消、Host `harnessAuth` 能力门控与失败状态。
-- `tests/harness-profile-seed.test.mjs`、`tests/host-auth.test.mjs`：Host 隔离 Profile 的 Codex/DSH 配置播种，以及 Host `harness.auth`/`authInput`/`authCancel` 流式输出、ANSI 清理、密钥脱敏、stdin、取消、失败与 Profile 环境。
+- `tests/harness-auth-settings.test.mjs`：Harness 设置页引导式认证——`setup.auth` 元数据校验（含 `loopback`/`needsInput` 与浏览器/设备码登录方式）、API Key 表单保存/移除与 env 注入、登录任务输出/URL 动作/设备码解析与一键复制/验证码回填/取消、浏览器回环登录与远程 Host 临时 SSH 本地回调端口转发（本地回调端口不可用时提示回退设备码）、`needsInput` 控制的手动输入表单，以及 Host `harnessAuth` 能力门控与失败状态；真实浏览器授权与设备码回退的 Live Smoke 提示见下方。
+- `tests/harness-profile-seed.test.mjs`、`tests/host-auth.test.mjs`：Host 隔离 Profile 的 Codex/DSH 非凭据配置播种，以及 Host `harness.auth`/`authInput`/`authCancel` 流式输出、ANSI 清理、密钥脱敏、stdin、取消、失败与 Profile 环境。
+- `tests/host-credential-scope.test.mjs`：Host 共享凭据作用域——`~/.acp-remote/credentials/<digest>/`（0700）与 Codex `auth.json` / DSH `.credentials.yaml` canonical（0600）的创建和权限；每个隔离 Profile 的凭据路径链接到 canonical（符号链接优先，无法创建时回退独立 copy；不使用硬链接），canonical 更新后原子替换并重链同作用域所有 Profile；按 mtime 从已有 canonical、Host 用户 `~/.codex`/`~/.dsh` 与旧 Profile 普通凭据文件首次播种和迁移（同 mtime 保留已有 canonical、内容相同不重写）；已初始化作用域登出清空后不从旧 Host 文件复活；登录/API Key provision 成功后同步到 canonical 并链接同作用域 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）清空 canonical 并移除同作用域所有 Profile 凭据；显式 `CODEX_HOME`/`DSH_HOME` 不参与共享凭据管理；DSH 显式 `DEEPSEEK_API_KEY` 优先于凭据文件。
+- `tests/codex-credential-scope.test.mjs`：Codex 凭据作用域专用流程——登录/provision 写入的 `auth.json` 同步回 canonical、新建模型路由 Profile 复用最新登录而不从过期 Host 文件播种、会话内 `/logout` 与令牌失效自动 logout 清理同作用域、旧 Profile 迁移，以及「Harness 登录 + 新会话/切换模型后发送消息」的模拟闭环（登录后新建会话或切换模型创建的新路由 Profile 可正常发送消息，登出后发送返回认证错误与可读修正提示）。
 - `tests/host-selection-memory.test.mjs`：新建会话与 Harness 设置页共享并持久化上次选择的 Host。
 - `tests/config-options.test.mjs`、`tests/model-capabilities.test.mjs`：共享 ACP 配置项识别（模型/思考强度）、模型级输入模态元数据归一化、有效附件能力计算、推理强度随模型切换同步、附件按模型校验（Controller + Host）以及刷新目录时按元数据变化重连。
 - `tests/harness-auto-setup.test.mjs`：本机自动引导与插件升级自动更新适配器——市场 `detection` 归一化、命令扫描、自动安装对应插件与缺失 ACP 适配器、Harness 版本检查（`minVersion`/带版本包要求）、插件升级时刷新过期或未固定版本的 ACP 适配器、重复运行不重复安装。
@@ -49,6 +51,13 @@ node scripts/peer-demo.mjs
 node --test tests/harness-market.test.mjs
 ```
 
+Harness 登录与凭据作用域 Live Smoke（可选，不进默认 CI）：
+
+- 默认测试用 mock Harness / 本机 Host 覆盖「Harness 登录 + 新会话/切换模型后发送消息」的模拟闭环：先通过 `harness.auth` 完成一次引导式登录或 API Key provision，再新建会话或切换模型创建同一凭据作用域下的新路由 Profile，确认其凭据链接到同一个 canonical 并能发送消息；随后触发登出，确认 canonical 与同作用域 Profile 凭据被清理，后续发送返回认证错误与可读提示。
+- 登录 UI 与回环隧道的自动化测试覆盖浏览器回环登录（本机自动回调与远程 Host 临时 SSH 本地回调端口转发）、回调端口不可用时回退设备码的提示、设备码验证码解析与复制动作；真实浏览器授权步骤仍需人工确认，可选 Live Smoke 建议对 Codex 分别验证本机浏览器登录、远程回调端口转发、回退设备码登录并复制验证码，以及授权完成后的凭据同步与登出清理。
+- 真实 Harness Live Smoke 需要真实厂商 CLI、账号凭据和网络，建议在发布前以人工执行或通过 Secrets 注入凭据的独立工作流运行：对 Codex、DSH 分别完成真实登录（或 API Key provision）→ 新建会话 → 切换模型/新建路由 Profile → 发送消息 → 登出（含 Codex 会话内 `/logout`）→ 确认同作用域 Profile 凭据被清理且后续请求提示认证错误。凭据只从受控 Secret/环境注入，不写入仓库、CI 缓存或日志。
+- Live Smoke 是可选的人工/秘密注入发布门禁建议，不加入默认 PR CI；默认 CI 不依赖厂商账号或真实模型调用，保持稳定与可重复。
+
 ## 发布前用户视角验收
 
 推送 Beta13 及之后版本前，先用当前提交构建打包产物，再在隔离沙箱中从用户视角验收，而不是只依赖无界面单元测试。完整的验收矩阵、Issue 上报规范、多智能体多对多修复委派与 CI 固化路线见 [docs/qa-process.md](../docs/qa-process.md)。
@@ -57,6 +66,7 @@ node --test tests/harness-market.test.mjs
 - 命令接口：`text`、`state`、`eval`、`click`、`click-text`、`fill`、`type`、`key`、`dialogs`、`respond`、`clipboard-read/write`、`window`、`shell` 等；原生选择器/确认弹窗通过待处理队列由命令应答，不需要截图点击。
 - 并行验收：按用户旅程拆分子智能体，每个智能体使用独立会话名称与 `--actor agent:<代号>`；Beta13 起发现的问题默认用 `scripts/issue-queue.mjs create` 写入本地内置 Issue 队列（见 [docs/local-issue-queue.md](../docs/local-issue-queue.md)），需要对外协作时再镜像到 GitHub（标题带 `[Beta13][agent:<代号>]`）。
 - 修复与发布门禁：负责人按模块/根因把一组 Issue 委派给新的修复子智能体（多对多），修复后重新构建并复验；全部审批无误后才推送标签、发布 Release、同步下载站并更新社区插件市场。
+- 凭据相关改动除默认 CI 外，发布前建议按上面的 Live Smoke 对 Codex/DSH 真实登录、切换模型/新建 Profile 后发送消息及登出清理做一次人工或 Secrets 注入验收（可选，不进默认 CI）。
 
 ## 发布版本
 

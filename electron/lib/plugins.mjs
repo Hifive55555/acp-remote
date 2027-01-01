@@ -672,6 +672,28 @@ export function normalizeHarnessSetup(raw) {
           };
         }
         const method = { id: item.id, kind: item.kind, label };
+        for (const field of ["loopback", "needsInput"]) {
+          const value = item[field];
+          if (value === undefined || value === null) continue;
+          if (item.kind !== "login") {
+            return {
+              ok: false,
+              error: t(
+                "setup.auth.methods[{index}].{field} is only supported for login methods",
+                { index, field },
+              ),
+            };
+          }
+          if (typeof value !== "boolean") {
+            return {
+              ok: false,
+              error: t("setup.auth.methods[{index}].{field} must be a boolean", {
+                index,
+                field,
+              }),
+            };
+          }
+        }
         if (item.description !== undefined && item.description !== null) {
           if (typeof item.description !== "string") {
             return {
@@ -945,6 +967,8 @@ export function normalizeHarnessSetup(raw) {
             }
             if (args.length) method.args = args;
           }
+          if (item.loopback === true) method.loopback = true;
+          if (item.needsInput === false) method.needsInput = false;
         }
         methods.push(method);
       }

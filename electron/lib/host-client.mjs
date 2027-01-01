@@ -113,6 +113,7 @@ export function normalizeHostCapabilities(info) {
       mount: raw.mount === true,
       harnessInstall: raw.harnessInstall === true,
       harnessAuth: raw.harnessAuth === true,
+      harnessCredentials: raw.harnessCredentials === true,
       sessionContinue: raw.sessionContinue === true,
       workspaceGit: raw.workspaceGit === true,
       workspaceGitRefs: raw.workspaceGitRefs === true,

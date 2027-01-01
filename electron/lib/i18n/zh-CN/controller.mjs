@@ -162,6 +162,18 @@ export default {
   "Save an API key. API keys are stored encrypted and injected only when this Harness starts.":
     "保存 API Key。API Key 会加密保存，并仅在此 Harness 启动时注入。",
   "Sign-in output": "登录输出",
+  "Copy code": "复制验证码",
+  "One-time code": "一次性验证码",
+  "Preparing local browser callback port…": "正在准备浏览器登录回调端口…",
+  "Local browser callback port {port} is already in use. Switch to device-code sign-in instead.":
+    "本地浏览器回调端口 {port} 已被占用，请改用设备码登录。",
+  "Could not establish the local browser callback tunnel: {error}. Switch to device-code sign-in instead.":
+    "无法建立本地浏览器登录回调隧道：{error}，请改用设备码登录。",
+  "Unknown error": "未知错误",
+  "setup.auth.methods[{index}].{field} must be a boolean":
+    "setup.auth.methods[{index}].{field} 必须是布尔值",
+  "setup.auth.methods[{index}].{field} is only supported for login methods":
+    "setup.auth.methods[{index}].{field} 仅支持 login 方法",
   "Complete sign-in": "完成登录",
   "Open the sign-in page from the output or the button above. If the CLI asks you to paste a code or confirmation here, send it below.":
     "请根据输出内容或上方按钮打开登录页面。如果 CLI 要求在此粘贴验证码或确认文本，请在下方发送。",

@@ -162,6 +162,7 @@ test(
     userData: mkdtempSync(join(tmpdir(), "acp-remote-int-userdata-")),
     locked: false,
     opened: [],
+    clipboardWrites: [],
     onHeaders: null,
     windowOptions: null,
     applicationMenu: undefined,
@@ -199,8 +200,8 @@ test(
       openExternal: async (url) => { state.opened.push(url); },
     };
     export const clipboard = {
-      readText() { return ""; },
-      writeText() {},
+      readText() { return state.clipboardWrites.at(-1) || ""; },
+      writeText(text) { state.clipboardWrites.push(text); },
     };
     export const safeStorage = {
       isEncryptionAvailable() { return false; },
@@ -417,6 +418,42 @@ test(
   const badUrl = await invoke("app:openExternal", "javascript:alert(1)");
   assert.equal(badUrl.ok, false);
   assert.equal(state.opened.length, 0, "non-http URLs never reach shell.openExternal");
+
+  // Clipboard writes are validated before reaching Electron's clipboard.
+  assert.ok(
+    invokeChannels.includes("app:writeClipboard"),
+    "preload exposes the clipboard write IPC",
+  );
+  assert.ok(
+    preload.includes('writeClipboard: (text) => ipcRenderer.invoke("app:writeClipboard", text)'),
+    "preload forwards clipboard text to app:writeClipboard",
+  );
+  assert.deepEqual(await invoke("app:writeClipboard", "ABCD-1234"), { ok: true });
+  assert.deepEqual(state.clipboardWrites, ["ABCD-1234"], "the requested text reaches clipboard.writeText");
+  const badClipboardType = await invoke("app:writeClipboard", { text: "ABCD-1234" });
+  assert.equal(badClipboardType.ok, false);
+  assert.ok(badClipboardType.error);
+  assert.ok(badClipboardType.errorInfo, "clipboard validation errors are classified");
+  const badClipboardLength = await invoke("app:writeClipboard", "x".repeat(4097));
+  assert.equal(badClipboardLength.ok, false);
+  assert.ok(badClipboardLength.error);
+  assert.deepEqual(
+    state.clipboardWrites,
+    ["ABCD-1234"],
+    "invalid clipboard arguments never reach clipboard.writeText",
+  );
+  const bridgeSource = readFileSync(
+    fileURLToPath(new URL("../src/lib/bridge.ts", import.meta.url)),
+    "utf8",
+  );
+  assert.ok(
+    bridgeSource.includes("writeClipboard(text: string): Promise<ActionResult>"),
+    "the bridge interface exposes writeClipboard",
+  );
+  assert.ok(
+    bridgeSource.includes("writeClipboard: async () => ({ ok: true })"),
+    "the demo bridge implements writeClipboard",
+  );
 
   // The plugin form file field uses the same renderer bridge as the directory
   // field but asks the main process for one local file.

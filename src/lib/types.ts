@@ -68,6 +68,7 @@ export type HostInfo = {
     mount?: boolean;
     harnessInstall?: boolean;
     harnessAuth?: boolean;
+    harnessCredentials?: boolean;
     sessionContinue?: boolean;
     workspaceGit?: boolean;
     workspaceGitRefs?: boolean;
@@ -465,6 +466,8 @@ export type Conversation = {
   /** Client-owned provider/model profile used when the native session started. */
   harnessProfileId?: string | null;
   harnessProfileRevision?: string | null;
+  /** Stable credential scope shared by route Profiles of the same Harness. */
+  harnessCredentialRef?: string | null;
   harnessProvider?: string | null;
   harnessModel?: string | null;
   /** Undefined on conversations created before the files/env split (treated as A + AB). */
@@ -1060,6 +1063,8 @@ export type PluginPanelSection =
           id: string;
           label?: string;
           values?: Record<string, string>;
+          /** Copy this text to the system clipboard instead of calling the plugin. */
+          copyText?: string;
           /**
            * Open the system directory picker before invoking the action and
            * store the selected path under this value key. Cancelling the
@@ -1083,6 +1088,8 @@ export type PluginPanelView = {
     openPanel?: string;
     /** Open an external http(s) URL in the system browser instead of calling the plugin. */
     openUrl?: string;
+    /** Copy this text to the system clipboard instead of calling the plugin. */
+    copyText?: string;
     /** Open this plugin's settings page instead of calling the plugin. */
     openSettings?: boolean;
     /** Render the action disabled (for example when a prerequisite is missing). */

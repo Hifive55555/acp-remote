@@ -93,6 +93,19 @@ export function defaultProfileId({ hostId, pluginId, harnessId }) {
   return profileIdForRoute({ hostId, pluginId, harnessId, route: "__default__" });
 }
 
+/**
+ * Stable credential scope shared by every model-route Profile of the same
+ * Host, plugin and Harness. Explicit Profile credentialRef values override it.
+ */
+export function defaultCredentialRef({ hostId, pluginId, harnessId } = {}) {
+  const scope = profileScopeKey({ hostId, pluginId, harnessId });
+  const digest = createHash("sha256")
+    .update(`credentialRef\n${scope}`)
+    .digest("hex")
+    .slice(0, 20);
+  return `credential-${digest}`;
+}
+
 export function normalizeHarnessProfile(raw, { now = new Date().toISOString() } = {}) {
   if (!isPlainObject(raw)) return null;
   const hostId = cleanText(raw.hostId, 512);
@@ -113,7 +126,9 @@ export function normalizeHarnessProfile(raw, { now = new Date().toISOString() } 
     model: cleanText(raw.model, 1024) || route,
     label: cleanText(raw.label, 512) || route,
     runtimeId: cleanText(raw.runtimeId, 256),
-    credentialRef: cleanText(raw.credentialRef, 512),
+    credentialRef:
+      cleanText(raw.credentialRef, 200) ||
+      defaultCredentialRef({ hostId, pluginId, harnessId }),
     selections: cloneSelections(raw.selections),
     createdAt: cleanText(raw.createdAt, 64) || now,
     updatedAt: cleanText(raw.updatedAt, 64) || now,

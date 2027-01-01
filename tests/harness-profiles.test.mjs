@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   activeProfileForScope,
+  defaultCredentialRef,
   defaultProfileId,
   modelRouteFromConfigOptions,
   profileFromConfigOptions,
@@ -86,3 +87,86 @@ test("malformed profile state is dropped without affecting valid entries", () =>
   assert.equal(clean.broken, undefined);
 });
 
+test("default credential references are shared across routes and scoped by Host/plugin/Harness", () => {
+  const defaultRef = defaultCredentialRef(scope);
+  assert.match(defaultRef, /^credential-[0-9a-f]{20}$/);
+  assert.equal(defaultCredentialRef(scope), defaultRef, "default reference is stable");
+
+  const first = profileFromConfigOptions({
+    ...scope,
+    configOptions: [{ id: "model", currentValue: "provider-a:model-a", choices: [] }],
+    now: "2026-12-31T00:00:00.000Z",
+  });
+  const second = profileFromConfigOptions({
+    ...scope,
+    configOptions: [{ id: "model", currentValue: "provider-a:model-b", choices: [] }],
+    now: "2026-12-31T00:00:00.000Z",
+  });
+  assert.notEqual(first.id, second.id, "model routes remain distinct Profiles");
+  assert.equal(first.credentialRef, defaultRef);
+  assert.equal(second.credentialRef, defaultRef, "routes share one credential scope");
+
+  assert.notEqual(defaultCredentialRef({ ...scope, hostId: "host-b" }), defaultRef);
+  assert.notEqual(defaultCredentialRef({ ...scope, pluginId: "other.plugin" }), defaultRef);
+  assert.notEqual(defaultCredentialRef({ ...scope, harnessId: "other-harness" }), defaultRef);
+});
+
+test("explicit credential references are preserved and affect the Profile revision", () => {
+  const configOptions = [{ id: "model", currentValue: "provider-a:model-a", choices: [] }];
+  const now = "2026-12-31T00:00:00.000Z";
+  const defaultProfile = profileFromConfigOptions({ ...scope, configOptions, now });
+  const explicit = profileFromConfigOptions({
+    ...scope,
+    configOptions,
+    credentialRef: "openai-main",
+    now,
+  });
+  const otherExplicit = profileFromConfigOptions({
+    ...scope,
+    configOptions,
+    credentialRef: "deepseek-team",
+    now,
+  });
+  assert.equal(explicit.id, defaultProfile.id, "credentialRef does not change the route Profile ID");
+  assert.equal(explicit.credentialRef, "openai-main");
+  assert.equal(explicit.revision, profileRevision(explicit));
+  assert.notEqual(explicit.revision, defaultProfile.revision);
+  assert.notEqual(explicit.revision, otherExplicit.revision);
+
+  const invalid = profileFromConfigOptions({
+    ...scope,
+    configOptions,
+    credentialRef: "bad\nreference",
+    now,
+  });
+  assert.equal(invalid.credentialRef, defaultCredentialRef(scope));
+});
+
+test("legacy profiles without a credential reference migrate to the default", () => {
+  const legacy = {
+    schemaVersion: 1,
+    id: defaultProfileId(scope),
+    hostId: scope.hostId,
+    pluginId: scope.pluginId,
+    harnessId: scope.harnessId,
+    name: "legacy route",
+    route: "provider-a:model-a",
+    provider: "provider-a",
+    model: "model-a",
+    label: "Legacy",
+    runtimeId: null,
+    credentialRef: null,
+    selections: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  legacy.revision = profileRevision(legacy);
+  const scopeKey = profileScopeKey(scope);
+  const migratedStore = sanitizeHarnessProfiles({
+    [scopeKey]: { activeProfileId: legacy.id, profiles: [legacy] },
+  });
+  const migrated = migratedStore[scopeKey].profiles[0];
+  assert.equal(migrated.credentialRef, defaultCredentialRef(scope));
+  assert.equal(migrated.revision, profileRevision(migrated));
+  assert.notEqual(migrated.revision, legacy.revision, "revision changes when the default ref is added");
+});

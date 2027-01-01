@@ -34,6 +34,7 @@ import {
   probeServer,
   profileLabel,
   publicProfile,
+  startSshLocalForward,
 } from "./ssh.mjs";
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
@@ -96,6 +97,7 @@ import {
 } from "./plugin-protocol.mjs";
 import {
   activeProfileForScope,
+  defaultCredentialRef,
   defaultProfileId,
   profileFromConfigOptions,
   profileScopeKey,
@@ -228,17 +230,163 @@ function allSecretEntriesForHarness(harness) {
   return entries;
 }
 
-/** First http(s) URL in sign-in output, for the "Open sign-in page" action. */
-function extractAuthUrl(text) {
-  const match = String(text || "").match(/https?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/i);
-  if (!match) return null;
-  const raw = match[0].replace(/[)\],.;]+$/, "");
+function stripTerminalAnsi(text) {
+  return String(text || "").replace(
+    /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g,
+    "",
+  );
+}
+
+function isLoopbackHostname(hostname) {
+  const value = String(hostname || "").toLowerCase();
+  return value === "localhost" || value === "127.0.0.1" || value === "::1" || value === "[::1]";
+}
+
+function rawHttpUrlsInText(text) {
+  const urls = [];
+  const pattern = /https?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/gi;
+  for (const match of String(text || "").matchAll(pattern)) {
+    const raw = match[0].replace(/[)\],.;]+$/, "");
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "http:" || url.protocol === "https:") urls.push(raw);
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+  return urls;
+}
+
+function parseCallbackPortValue(value) {
+  const text = String(value ?? "").trim();
+  if (!/^\d+$/.test(text)) return null;
+  const port = Number(text);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function explicitLoopbackPortFromRawUrl(raw) {
+  const value = String(raw || "").trim().replace(/[)\],.;]+$/, "");
+  let url;
   try {
-    const url = new URL(raw);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+    url = new URL(value);
   } catch {
     return null;
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!isLoopbackHostname(url.hostname)) return null;
+  if (url.port) {
+    const port = parseCallbackPortValue(url.port);
+    if (port != null) return port;
+  }
+  // `new URL()` drops the default port for http(s) URLs (80/443); keep the
+  // explicit authority port when it is present in the raw text.
+  const authority = value.match(/^https?:\/\/([^/?#]+)/i)?.[1] || "";
+  const explicit = authority.match(/:(\d+)$/)?.[1];
+  return explicit ? parseCallbackPortValue(explicit) : null;
+}
+
+/**
+ * First non-loopback http(s) URL in sign-in output, for the "Open sign-in
+ * page" action. Browser sign-in prints the local callback server URL before
+ * the actual authorization URL, so prefer a non-loopback host and only fall
+ * back to a loopback URL when no other URL exists.
+ */
+export function extractAuthUrl(text) {
+  const cleaned = stripTerminalAnsi(text);
+  const urls = rawHttpUrlsInText(cleaned)
+    .map((raw) => {
+      try {
+        return new URL(raw);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  if (!urls.length) return null;
+  const preferred = urls.find((url) => !isLoopbackHostname(url.hostname)) || urls[0];
+  return preferred.href;
+}
+
+/**
+ * Parse the local loopback OAuth callback port from sign-in output. Supports
+ * the `Starting local login server on http://localhost:<port>` line, the
+ * authorization URL's `redirect_uri` query parameter, and any other explicit
+ * loopback http(s) URL port.
+ */
+export function extractLoopbackCallbackPort(text) {
+  const cleaned = stripTerminalAnsi(text);
+  for (const match of cleaned.matchAll(/Starting local login server on[^\n]*/gi)) {
+    for (const raw of rawHttpUrlsInText(match[0])) {
+      const port = explicitLoopbackPortFromRawUrl(raw);
+      if (port != null) return port;
+    }
+  }
+  for (const match of cleaned.matchAll(/\bredirect_uri\s*=\s*([^\s&"'<>]+)/gi)) {
+    let raw = match[1].replace(/[)\],.;]+$/, "");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!/%[0-9a-f]{2}/i.test(raw)) break;
+      try {
+        const decoded = decodeURIComponent(raw);
+        if (decoded === raw) break;
+        raw = decoded;
+      } catch {
+        break;
+      }
+    }
+    const port = explicitLoopbackPortFromRawUrl(raw);
+    if (port != null) return port;
+  }
+  for (const raw of rawHttpUrlsInText(cleaned)) {
+    const port = explicitLoopbackPortFromRawUrl(raw);
+    if (port != null) return port;
+  }
+  return null;
+}
+
+const AUTH_CODE_LINE_RE = /^[A-Z0-9]{4}(?:-[A-Z0-9]{3,})+$/;
+const AUTH_CODE_TOKEN_RE =
+  /(?<![A-Za-z0-9/._-])([A-Z0-9]{4}(?:-[A-Z0-9]{3,})+)(?![A-Za-z0-9/._-])/;
+const AUTH_CODE_KEYWORD_RE = /\b(?:one[-\s]?time|device|user|verification)\s+code\b/i;
+
+/**
+ * Parse a one-time device/user verification code from sign-in output. Prefers
+ * a code on the line after a "one-time/device/user/verification code" label,
+ * then falls back to a standalone hyphenated uppercase code line.
+ */
+export function extractAuthCode(text) {
+  const cleaned = stripTerminalAnsi(text).replace(/\r\n?/g, "\n");
+  const lines = cleaned.split("\n");
+  const lineLooksLikeUrl = (line) => /https?:\/\//i.test(line) || /:\/\//.test(line);
+  const codeOnLine = (line, { allowToken = false } = {}) => {
+    const trimmed = String(line || "").trim();
+    if (!trimmed || lineLooksLikeUrl(trimmed)) return null;
+    const normalized = trimmed
+      .replace(/^[([{"'`]+/, "")
+      .replace(/[)\],.;:"'`]+$/, "");
+    if (AUTH_CODE_LINE_RE.test(normalized)) return normalized;
+    if (!allowToken) return null;
+    const match = normalized.match(AUTH_CODE_TOKEN_RE);
+    return match ? match[1] : null;
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!AUTH_CODE_KEYWORD_RE.test(lines[index])) continue;
+    let next = index + 1;
+    while (next < lines.length && !lines[next].trim()) next += 1;
+    if (next < lines.length) {
+      const code = codeOnLine(lines[next], { allowToken: true });
+      if (code) return code;
+    }
+    const inline = codeOnLine(
+      lines[index].replace(AUTH_CODE_KEYWORD_RE, ""),
+      { allowToken: true },
+    );
+    if (inline) return inline;
+  }
+  for (const line of lines) {
+    const code = codeOnLine(line);
+    if (code) return code;
+  }
+  return null;
 }
 
 function authJobStatusLabel(status) {
@@ -1492,6 +1640,9 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
     sessionEnv && typeof sessionEnv === "object" && !Array.isArray(sessionEnv) && Object.keys(sessionEnv).length
       ? { env: sessionEnv }
       : {};
+  const credentialRef =
+    typeof conv?.harnessCredentialRef === "string" ? conv.harnessCredentialRef.trim() : "";
+  const credentialParams = credentialRef ? { credentialRef } : {};
   if (conv.local) {
     // Localhost: the harness runs on the same machine as the workspace, so it
     // uses its native tools directly (no bridge, no SSHFS mount).
@@ -1502,6 +1653,7 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
       clientBridge: false,
       ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
       ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
+      ...credentialParams,
       ...envParams,
       ...extra,
     };
@@ -1515,6 +1667,7 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
     clientBridge: files === "A" && env !== "B",
     ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
     ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
+    ...credentialParams,
     ...envParams,
     ...extra,
   };
@@ -2277,8 +2430,67 @@ export class Controller extends EventEmitter {
         }
       }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
-      for (const key of ["harnessProfileId", "harnessProfileRevision", "harnessProvider", "harnessModel"]) {
+      for (const key of [
+        "harnessProfileId",
+        "harnessProfileRevision",
+        "harnessProvider",
+        "harnessModel",
+        "harnessCredentialRef",
+      ]) {
         if (typeof conv[key] !== "string" || !conv[key] || /[\0\r\n]/.test(conv[key])) delete conv[key];
+      }
+      if (conv.harnessCredentialRef !== undefined) {
+        const trimmed = conv.harnessCredentialRef.trim();
+        if (!trimmed || trimmed.length > 512) delete conv.harnessCredentialRef;
+        else conv.harnessCredentialRef = trimmed;
+      }
+      if (!conv.harnessCredentialRef && conv.profileId && conv.harnessId) {
+        const pluginId =
+          typeof conv.pluginId === "string" && conv.pluginId ? conv.pluginId : null;
+        const identity = {
+          hostId: conv.profileId,
+          pluginId: pluginId || "core",
+          harnessId: conv.harnessId,
+        };
+        const buckets = Object.values(this.state.harnessProfiles);
+        let matched = null;
+        if (conv.harnessProfileId) {
+          for (const bucket of buckets) {
+            matched = bucket.profiles.find(
+              (item) =>
+                item.id === conv.harnessProfileId &&
+                item.hostId === conv.profileId &&
+                item.harnessId === conv.harnessId &&
+                (!pluginId || item.pluginId === pluginId),
+            );
+            if (matched) break;
+          }
+        }
+        let active = null;
+        if (!conv.harnessProfileId) {
+          active = activeProfileForScope(
+            this.state.harnessProfiles,
+            profileScopeKey(identity),
+          );
+          if (!active && !pluginId) {
+            const candidates = buckets.filter((bucket) =>
+              bucket.profiles.some(
+                (item) => item.hostId === conv.profileId && item.harnessId === conv.harnessId,
+              ),
+            );
+            if (candidates.length === 1) {
+              const bucket = candidates[0];
+              active =
+                bucket.profiles.find((item) => item.id === bucket.activeProfileId) ||
+                bucket.profiles[0] ||
+                null;
+            }
+          }
+        }
+        conv.harnessCredentialRef =
+          matched?.credentialRef ||
+          active?.credentialRef ||
+          defaultCredentialRef(identity);
       }
       const marker = normalizeConversationMarker(conv.marker);
       if (marker) conv.marker = marker;
@@ -3132,6 +3344,12 @@ export class Controller extends EventEmitter {
     conv.harnessId = target.harness.id;
     conv.harnessKind = target.harness.kind;
     conv.harnessLabel = harnessLabelOf(target.harness);
+    delete conv.harnessProfileId;
+    delete conv.harnessProfileRevision;
+    delete conv.harnessProvider;
+    delete conv.harnessModel;
+    delete conv.harnessCredentialRef;
+    this.ensureConversationProfileBinding(conv, target.harness);
     // Restore the target server's own native session record (if any).
     const targetEntry = nativeSessionEntry(conv, conv.profileId);
     const targetKindMatches =
@@ -3802,12 +4020,16 @@ export class Controller extends EventEmitter {
     return { ok: true, id: conv.id };
   }
 
-  harnessProfileScope(profileId, harness) {
-    return profileScopeKey({
+  harnessProfileIdentity(profileId, harness, fallbackHarnessId = "") {
+    return {
       hostId: profileId,
       pluginId: harness?.pluginId || "core",
-      harnessId: harness?.id || harness?.kind || "",
-    });
+      harnessId: harness?.id || harness?.kind || fallbackHarnessId || "",
+    };
+  }
+
+  harnessProfileScope(profileId, harness, fallbackHarnessId = "") {
+    return profileScopeKey(this.harnessProfileIdentity(profileId, harness, fallbackHarnessId));
   }
 
   harnessProfileDefaults(profileId, harness) {
@@ -3817,39 +4039,50 @@ export class Controller extends EventEmitter {
 
   /** The Profile a new session on this Host/Harness would be bound to. */
   harnessProfileBinding(profileId, harness) {
-    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
+    const identity = this.harnessProfileIdentity(profileId, harness);
+    const active = activeProfileForScope(
+      this.state.harnessProfiles,
+      profileScopeKey(identity),
+    );
     return {
-      id: active?.id || defaultProfileId({
-        hostId: profileId,
-        pluginId: harness?.pluginId || "core",
-        harnessId: harness?.id || harness?.kind || "",
-      }),
+      id: active?.id || defaultProfileId(identity),
       revision: active?.revision || null,
+      credentialRef: active?.credentialRef || defaultCredentialRef(identity),
     };
   }
 
   ensureConversationProfileBinding(conv, harness) {
-    if (conv.harnessProfileId) return;
-    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(conv.profileId, harness));
-    conv.harnessProfileId = active?.id || defaultProfileId({
-      hostId: conv.profileId,
-      pluginId: harness?.pluginId || "core",
-      harnessId: harness?.id || harness?.kind || conv.harnessId,
-    });
-    if (active) {
-      conv.harnessProfileRevision = active.revision;
-      conv.harnessProvider = active.provider;
-      conv.harnessModel = active.model;
+    const identity = this.harnessProfileIdentity(conv.profileId, harness, conv.harnessId);
+    const scope = profileScopeKey(identity);
+    const active = activeProfileForScope(this.state.harnessProfiles, scope);
+    if (!conv.harnessProfileId) {
+      conv.harnessProfileId = active?.id || defaultProfileId(identity);
+      if (active) {
+        conv.harnessProfileRevision = active.revision;
+        conv.harnessProvider = active.provider;
+        conv.harnessModel = active.model;
+      }
+    }
+    const currentCredentialRef =
+      typeof conv.harnessCredentialRef === "string" ? conv.harnessCredentialRef.trim() : "";
+    if (!currentCredentialRef) {
+      const bound = profilesForScope(this.state.harnessProfiles, scope).find(
+        (item) => item.id === conv.harnessProfileId,
+      );
+      conv.harnessCredentialRef = bound?.credentialRef || defaultCredentialRef(identity);
+    } else if (currentCredentialRef !== conv.harnessCredentialRef) {
+      conv.harnessCredentialRef = currentCredentialRef;
     }
   }
 
   rememberHarnessProfile(profileId, harness, configOptions) {
+    const identity = this.harnessProfileIdentity(profileId, harness);
+    const binding = this.harnessProfileBinding(profileId, harness);
     const profile = profileFromConfigOptions({
-      hostId: profileId,
-      pluginId: harness?.pluginId || "core",
-      harnessId: harness?.id || harness?.kind || "",
+      ...identity,
       configOptions,
       runtimeId: harness?.version ? `${harness.environmentSource || "unknown"}:${harness.version}` : null,
+      credentialRef: binding.credentialRef,
       now: nowIso(),
     });
     if (!profile) return null;
@@ -3946,12 +4179,7 @@ export class Controller extends EventEmitter {
         this.setHarnessHealth(profileId, harness, result);
         return { ok: false, error: runtimeProblem, health: result };
       }
-      const profiles = this.harnessProfilesFor(profileId, harness);
-      const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness)) || profiles[0] || null;
-      const profileBinding = active || {
-        id: defaultProfileId({ hostId: profileId, pluginId: harness?.pluginId || "core", harnessId: harness?.id || "" }),
-        revision: null,
-      };
+      const profileBinding = this.harnessProfileBinding(profileId, harness);
       const env = await this.harnessEnvForConversation(rt, harness.id);
       const cwd = join(rt.info?.home || homedir(), ".acp-remote", "health", randomUUID());
       const result = await rt.agent.request("session.create", {
@@ -3962,6 +4190,7 @@ export class Controller extends EventEmitter {
         env,
         profileId: profileBinding.id,
         ...(profileBinding.revision ? { profileRevision: profileBinding.revision } : {}),
+        credentialRef: profileBinding.credentialRef,
       }, 120000);
       temporarySessionId = result?.sessionId || null;
       const options = Array.isArray(result?.configOptions) ? result.configOptions : [];
@@ -4061,6 +4290,7 @@ export class Controller extends EventEmitter {
             envAllow,
             harnessProfileId: profileBinding.id,
             harnessProfileRevision: profileBinding.revision,
+            harnessCredentialRef: profileBinding.credentialRef,
           },
           { cwd, clientBridge: false },
           sessionEnv,
@@ -4311,6 +4541,9 @@ export class Controller extends EventEmitter {
         conv.harnessProfileId = result.profile.id;
         conv.harnessProfileRevision = result.profile.revision || conv.harnessProfileRevision || null;
       }
+      if (typeof result.profile?.credentialRef === "string" && result.profile.credentialRef) {
+        conv.harnessCredentialRef = result.profile.credentialRef;
+      }
       conv.nativeSessionId = result.nativeSessionId || null;
       setNativeSessionEntry(conv, conv.profileId, {
         nativeSessionId: conv.nativeSessionId,
@@ -4456,6 +4689,9 @@ export class Controller extends EventEmitter {
         conv.harnessProfileId = result.profile.id;
         conv.harnessProfileRevision = result.profile.revision || conv.harnessProfileRevision || null;
       }
+      if (typeof result.profile?.credentialRef === "string" && result.profile.credentialRef) {
+        conv.harnessCredentialRef = result.profile.credentialRef;
+      }
       if (!resumed && conv.nativeSessionId) {
         this.pushSystemMessage(
           conv,
@@ -4558,9 +4794,24 @@ export class Controller extends EventEmitter {
     }
     // Existing conversations stay on their bound Profile; fall back to the
     // Profile a resumed session would bind to so legacy state also matches.
-    const profileBinding = conv.harnessProfileId
-      ? { id: conv.harnessProfileId, revision: conv.harnessProfileRevision || null }
-      : this.harnessProfileBinding(conv.profileId, harness);
+    let profileBinding;
+    if (conv.harnessProfileId) {
+      const identity = this.harnessProfileIdentity(conv.profileId, harness, conv.harnessId);
+      const bound = profilesForScope(
+        this.state.harnessProfiles,
+        profileScopeKey(identity),
+      ).find((item) => item.id === conv.harnessProfileId);
+      profileBinding = {
+        id: conv.harnessProfileId,
+        revision: conv.harnessProfileRevision || null,
+        credentialRef:
+          conv.harnessCredentialRef ||
+          bound?.credentialRef ||
+          defaultCredentialRef(identity),
+      };
+    } else {
+      profileBinding = this.harnessProfileBinding(conv.profileId, harness);
+    }
     this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
     let session;
     try {
@@ -4574,6 +4825,7 @@ export class Controller extends EventEmitter {
             envAllow: conv.envAllow,
             harnessProfileId: profileBinding.id,
             harnessProfileRevision: profileBinding.revision,
+            harnessCredentialRef: profileBinding.credentialRef,
           },
           { cwd, clientBridge: false },
           sessionEnv,
@@ -6880,6 +7132,7 @@ export class Controller extends EventEmitter {
       harnessKind: conv.harnessKind || null,
       harnessProfileId: conv.harnessProfileId || null,
       harnessProfileRevision: conv.harnessProfileRevision || null,
+      harnessCredentialRef: conv.harnessCredentialRef || null,
       harnessProvider: conv.harnessProvider || null,
       harnessModel: conv.harnessModel || null,
       nativeSessionId: conv.nativeSessionId || null,
@@ -7176,6 +7429,13 @@ export class Controller extends EventEmitter {
         }),
       };
     }
+    // Legacy conversations may predate Profile credential references; the
+    // temporary title/model session must use the conversation's bound scope.
+    const convHarness =
+      (rt.info?.harnesses || []).find((item) => item && item.id === convHarnessId) || harness;
+    const hadProfileBinding = Boolean(conv.harnessProfileId && conv.harnessCredentialRef);
+    this.ensureConversationProfileBinding(conv, convHarness);
+    if (!hadProfileBinding) this.flush();
     const agent = rt.agent;
     const harnessId = harness.id;
     let sessionEnv = {};
@@ -7913,7 +8173,10 @@ export class Controller extends EventEmitter {
       .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
     while (this.harnessAuthJobs.size > AUTH_JOB_HISTORY_LIMIT && finished.length) {
       const oldest = finished.shift();
-      if (oldest) this.harnessAuthJobs.delete(oldest.id);
+      if (oldest) {
+        void this.closeHarnessAuthTunnel(oldest);
+        this.harnessAuthJobs.delete(oldest.id);
+      }
     }
   }
 
@@ -7942,9 +8205,146 @@ export class Controller extends EventEmitter {
       job.status = "failed";
       job.error = reason || t("Host disconnected before sign-in completed");
       job.finishedAt = nowIso();
+      void this.closeHarnessAuthTunnel(job);
       changed = true;
     }
     if (changed) this.emitState();
+  }
+
+  /**
+   * Invalidate any in-flight tunnel setup and close the dedicated ssh local
+   * forward for a sign-in job. Safe to call repeatedly and when no tunnel
+   * exists; returns a promise that resolves once the child has exited.
+   */
+  closeHarnessAuthTunnel(job) {
+    if (!job) return Promise.resolve();
+    job.tunnelToken = (Number(job.tunnelToken) || 0) + 1;
+    const tunnel = job.tunnel;
+    job.tunnel = null;
+    const handle = tunnel?.handle;
+    if (!handle || typeof handle.close !== "function") return Promise.resolve();
+    try {
+      return Promise.resolve(handle.close()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  discardHarnessAuthJob(loginId) {
+    const job = this.harnessAuthJobs.get(loginId);
+    if (job) void this.closeHarnessAuthTunnel(job);
+    this.harnessAuthJobs.delete(loginId);
+  }
+
+  maybeStartHarnessAuthTunnel(job) {
+    if (!job || !job.loopback || job.status !== "running" || job.tunnel) return;
+    const rt = this.connectionFor(job.profileId);
+    const profile =
+      rt?.profile || this.state.profiles.find((item) => item.id === job.profileId) || null;
+    const isLocalHost = isLocalProfile(profile);
+    const port = extractLoopbackCallbackPort(job.output);
+    if (port == null) {
+      if (isLocalHost && !job.tunnel && extractAuthUrl(job.output)) {
+        job.tunnel = {
+          status: "ready",
+          mode: "local",
+          port: null,
+          localPort: null,
+          handle: null,
+        };
+      }
+      return;
+    }
+    if (job.callbackPort === port) return;
+    job.callbackPort = port;
+    if (isLocalHost) {
+      job.tunnel = {
+        status: "ready",
+        mode: "local",
+        port,
+        localPort: port,
+        handle: null,
+      };
+      return;
+    }
+    const token = (Number(job.tunnelToken) || 0) + 1;
+    job.tunnelToken = token;
+    job.tunnel = {
+      status: "starting",
+      mode: "remote",
+      port,
+      localPort: port,
+      handle: null,
+    };
+    void this.startHarnessAuthTunnel(job, port, token);
+  }
+
+  async startHarnessAuthTunnel(job, port, token) {
+    const rt = this.connectionFor(job.profileId);
+    const profile =
+      rt?.profile || this.state.profiles.find((item) => item.id === job.profileId) || null;
+    const tunnelValid = () =>
+      this.harnessAuthJobs.get(job.id) === job &&
+      job.status === "running" &&
+      job.tunnelToken === token &&
+      job.tunnel?.status === "starting";
+    let handle = null;
+    try {
+      if (!profile) throw new Error(t("Host is not connected"));
+      const binary = rt?.agent?.connection?.sshBinary;
+      handle = await startSshLocalForward(profile, {
+        localPort: port,
+        remoteHost: "127.0.0.1",
+        remotePort: port,
+        ...(binary ? { binary } : {}),
+      });
+      if (!tunnelValid()) {
+        try {
+          await handle.close();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      job.tunnel = {
+        status: "ready",
+        mode: "remote",
+        port,
+        localPort: handle.localPort ?? port,
+        handle,
+      };
+    } catch (error) {
+      if (!tunnelValid()) {
+        if (handle) {
+          try {
+            await handle.close();
+          } catch {
+            /* ignore */
+          }
+        }
+        return;
+      }
+      let message;
+      if (error?.code === "ELOCALPORT") {
+        message = t(
+          "Local browser callback port {port} is already in use. Switch to device-code sign-in instead.",
+          { port },
+        );
+      } else {
+        const reason = errorMessage(error).trim().slice(0, 300) || t("Unknown error");
+        message = t(
+          "Could not establish the local browser callback tunnel: {error}. Switch to device-code sign-in instead.",
+          { error: reason },
+        );
+      }
+      job.tunnel = {
+        status: "failed",
+        mode: "remote",
+        port,
+        localPort: port,
+        error: message,
+      };
+    }
   }
 
   updateHarnessAuthProgress(profileId, params) {
@@ -7963,6 +8363,7 @@ export class Controller extends EventEmitter {
       if (typeof params.chunk === "string" && params.chunk) {
         job.output = `${job.output}${params.chunk}`.slice(-AUTH_JOB_OUTPUT_LIMIT);
       }
+      this.maybeStartHarnessAuthTunnel(job);
       return;
     }
     if (phase === "succeeded" || phase === "failed" || phase === "cancelled") {
@@ -7978,6 +8379,7 @@ export class Controller extends EventEmitter {
           : null;
       job.exitCode = Number.isInteger(params.exitCode) ? params.exitCode : null;
       job.finishedAt = nowIso();
+      void this.closeHarnessAuthTunnel(job);
     }
   }
 
@@ -8012,6 +8414,7 @@ export class Controller extends EventEmitter {
         env: launchEnv,
         profileId: binding.id,
         ...(binding.revision ? { profileRevision: binding.revision } : {}),
+        credentialRef: binding.credentialRef,
         ...(stdin ? { stdin } : {}),
         wait: true,
         timeoutMs,
@@ -8444,13 +8847,31 @@ export class Controller extends EventEmitter {
     for (const method of authLoginMethods) {
       const job = authLoginJobs.get(method.id);
       const authUrl = job ? extractAuthUrl(job.output) : null;
-      if (!authUrl) continue;
-      if (actions.some((action) => action.openUrl === authUrl)) continue;
-      actions.push({
-        id: `auth-open:${method.id}`,
-        label: t("Open sign-in page"),
-        openUrl: authUrl,
-      });
+      if (authUrl) {
+        const canOpen =
+          !method.loopback ||
+          isLocalProfile(profile) ||
+          job.tunnel?.status === "ready";
+        if (canOpen && !actions.some((action) => action.openUrl === authUrl)) {
+          actions.push({
+            id: `auth-open:${method.id}`,
+            label: t("Open sign-in page"),
+            openUrl: authUrl,
+            ...(method.loopback ? { primary: true } : {}),
+          });
+        }
+      }
+      const authCode = job && job.status === "running" ? extractAuthCode(job.output) : null;
+      if (authCode) {
+        const copyActionId = `auth-copy-code:${method.id}`;
+        if (!actions.some((action) => action.id === copyActionId)) {
+          actions.push({
+            id: copyActionId,
+            label: t("Copy code"),
+            copyText: authCode,
+          });
+        }
+      }
     }
     if (setup.docs) {
       actions.push({
@@ -8543,11 +8964,49 @@ export class Controller extends EventEmitter {
       for (const method of authLoginMethods) {
         const job = authLoginJobs.get(method.id);
         if (!job) continue;
+        const remoteLoopback = method.loopback === true && !isLocalProfile(profile);
         if (job.error) {
           sections.push({
             type: "notice",
             tone: "error",
             text: `${method.label}: ${job.error}`,
+          });
+        }
+        if (remoteLoopback && job.tunnel?.status === "failed") {
+          const tunnelError =
+            job.tunnel.error ||
+            t(
+              "Could not establish the local browser callback tunnel: {error}. Switch to device-code sign-in instead.",
+              { error: t("Unknown error") },
+            );
+          sections.push({
+            type: "notice",
+            tone: "error",
+            text: `${method.label}: ${tunnelError}`,
+          });
+        }
+        if (remoteLoopback && job.status === "running") {
+          const callbackPortKnown =
+            job.callbackPort != null || extractLoopbackCallbackPort(job.output) != null;
+          if (
+            job.tunnel?.status === "starting" ||
+            (callbackPortKnown &&
+              job.tunnel?.status !== "ready" &&
+              job.tunnel?.status !== "failed")
+          ) {
+            sections.push({
+              type: "notice",
+              tone: "info",
+              text: t("Preparing local browser callback port…"),
+            });
+          }
+        }
+        const authCode = job.status === "running" ? extractAuthCode(job.output) : null;
+        if (authCode) {
+          sections.push({
+            type: "notice",
+            tone: "info",
+            text: `${t("One-time code")}: ${authCode}`,
           });
         }
         if (job.output) {
@@ -8558,7 +9017,7 @@ export class Controller extends EventEmitter {
             text: `${t("Sign-in output")} · ${method.label}\n${outputText.trimEnd()}`,
           });
         }
-        if (job.status === "running") {
+        if (job.status === "running" && method.needsInput !== false) {
           sections.push({
             type: "form",
             id: `auth-input:${job.id}`,
@@ -8937,6 +9396,11 @@ export class Controller extends EventEmitter {
           output: "",
           error: null,
           exitCode: null,
+          loopback: method.loopback === true,
+          needsInput: method.needsInput !== false,
+          tunnel: null,
+          tunnelToken: 0,
+          callbackPort: null,
           startedAt: nowIso(),
           finishedAt: null,
         };
@@ -8949,7 +9413,7 @@ export class Controller extends EventEmitter {
             ...(await this.harnessEnvForConversation(target.rt, harness.id)),
           };
         } catch (error) {
-          this.harnessAuthJobs.delete(loginId);
+          this.discardHarnessAuthJob(loginId);
           return { ok: false, error: errorMessage(error) };
         }
         const binding = this.harnessProfileBinding(profileId, harness);
@@ -8966,15 +9430,16 @@ export class Controller extends EventEmitter {
               env: launchEnv,
               profileId: binding.id,
               ...(binding.revision ? { profileRevision: binding.revision } : {}),
+              credentialRef: binding.credentialRef,
             },
             AUTH_JOB_START_TIMEOUT_MS,
           );
           if (!result || result.ok !== true || result.loginId !== loginId) {
-            this.harnessAuthJobs.delete(loginId);
+            this.discardHarnessAuthJob(loginId);
             return { ok: false, error: t("Failed to start sign-in") };
           }
         } catch (error) {
-          this.harnessAuthJobs.delete(loginId);
+          this.discardHarnessAuthJob(loginId);
           return {
             ok: false,
             error: t("Failed to start sign-in: {error}", { error: errorMessage(error) }),
@@ -9012,6 +9477,7 @@ export class Controller extends EventEmitter {
           job.status = "cancelled";
           job.finishedAt = nowIso();
         }
+        await this.closeHarnessAuthTunnel(job);
         return { ok: true, message: t("Sign-in cancelled") };
       }
       if (actionId.startsWith("auth-input:")) {
@@ -9073,10 +9539,13 @@ export class Controller extends EventEmitter {
         return { ok: false, error: t("Profile name is invalid") };
       }
       const credentialRef = typeof values.credentialRef === "string" ? values.credentialRef.trim() : "";
-      const result = updateHarnessProfile(this.state.harnessProfiles, scope, profileIdValue, {
+      const patch = {
         name,
-        credentialRef: credentialRef || null,
-      });
+        ...(Object.prototype.hasOwnProperty.call(values, "credentialRef")
+          ? { credentialRef: credentialRef || null }
+          : {}),
+      };
+      const result = updateHarnessProfile(this.state.harnessProfiles, scope, profileIdValue, patch);
       if (!result.changed) return { ok: false, error: t("Profile does not exist") };
       this.state.harnessProfiles = result.store;
       this.flush();
@@ -9773,6 +10242,10 @@ export class Controller extends EventEmitter {
   dispose() {
     this.disposed = true;
     clearTimeout(this.retryTimer);
+    for (const job of this.harnessAuthJobs.values()) {
+      void this.closeHarnessAuthTunnel(job);
+    }
+    this.harnessAuthJobs.clear();
     for (const snapshot of this.gitTurnSnapshots.values()) {
       if (snapshot.source === "local") void discardGitTurnSnapshot(snapshot.token);
     }

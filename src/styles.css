@@ -417,58 +417,6 @@ body:has(.app-frame.has-window-titlebar) {
   background: var(--accent);
   color: var(--foreground);
 }
-.sidebar-view-select {
-  max-width: 112px;
-  height: 26px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--background);
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-.sidebar-view-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  padding: 0 12px 7px;
-}
-.sidebar-filter-chip {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted-foreground);
-  padding: 3px 7px;
-  font-size: 10px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-.sidebar-tag-filter.select {
-  height: 24px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  background: transparent;
-  color: var(--muted-foreground);
-  width: 100%;
-}
-.sidebar-tag-filter.select .dropdown-chevron {
-  width: 11px;
-  height: 11px;
-}
-.sidebar-tag-filter.select:hover,
-.sidebar-tag-filter.select.open {
-  color: var(--foreground);
-  border-color: var(--border-strong);
-}
-.sidebar-filter-chip.active,
-.sidebar-filter-chip:hover {
-  background: color-mix(in oklab, var(--accent) 12%, transparent);
-  color: var(--foreground);
-}
 .sidebar-collapse-btn {
   width: 26px;
   height: 26px;
@@ -1002,44 +950,192 @@ body:has(.app-frame.has-window-titlebar) {
 .sidebar-search {
   position: relative;
   flex: none;
-  display: flex;
-  align-items: center;
   margin: 0 12px 8px;
 }
-.sidebar-search > svg {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--muted-foreground);
-  pointer-events: none;
-}
-.sidebar-search-input {
-  width: 100%;
-  height: 30px;
-  padding: 0 30px;
+.sidebar-search-box {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 3px 4px 3px 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--background);
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.sidebar-search-box:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+.sidebar-search-icon {
+  flex: none;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.sidebar-search-entry {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.sidebar-search-input {
+  flex: 1 1 72px;
+  min-width: 72px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
   color: var(--foreground);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   outline: none;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
-}
-.sidebar-search-input:focus {
-  border-color: var(--ring);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 22%, transparent);
 }
 .sidebar-search-input::-webkit-search-cancel-button {
   display: none;
 }
 .sidebar-search .icon-btn {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.sidebar-search-tag-btn[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: var(--accent);
+  color: var(--foreground);
+}
+.sidebar-search-status-btn.active {
+  border-color: var(--border-strong);
+  background: var(--accent);
+  color: var(--foreground);
+}
+.sidebar-search-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 3px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--accent) 55%, transparent);
+  color: var(--foreground);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  line-height: 1;
+}
+.sidebar-search-tag-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.sidebar-search-status-chip {
+  padding-left: 6px;
+}
+.sidebar-search-status-chip > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.sidebar-search-tag-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-search-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  flex: none;
+}
+.sidebar-search-tag-remove:hover {
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
+.sidebar-tag-suggestions {
   position: absolute;
-  right: 3px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 24px;
-  height: 24px;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-md);
+  animation: pop 0.12s ease;
+}
+.sidebar-tag-suggestions-head {
+  padding: 4px 7px 3px;
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.sidebar-tag-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-tag-option:hover,
+.sidebar-tag-option.active {
+  background: var(--accent);
+}
+.sidebar-tag-option-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.sidebar-tag-option-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--muted-foreground);
+}
+.sidebar-tag-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-tag-option-hint {
+  flex: none;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: calc(10px * var(--ui-font-scale, 1));
+}
+.sidebar-tag-suggestions-empty {
+  padding: 8px 7px;
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
 }
 
 .chat-list {

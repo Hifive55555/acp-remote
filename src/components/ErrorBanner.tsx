@@ -15,6 +15,7 @@ export function isHarnessCredentialError(
     /\b(?:not authenticated|unauthenticated)\b/i.test(error) ||
     /\b(?:login|sign[- ]?in) required\b/i.test(error) ||
     /(?:[A-Z][A-Z0-9_]+_API_KEY|api key|credentials?).*(?:not configured|missing|required)/i.test(error) ||
+    /access token could not be refreshed|refresh token (?:was|has been|is) (?:revoked|expired|already used)|(?:log|sign) out and (?:sign|log) in again|you have been logged out|invalidated oauth token|token_revoked|刷新令牌.*(?:撤销|过期)|访问令牌.*无法刷新/i.test(error) ||
     /(?:需要认证|尚未认证|未认证|请先登录|缺少(?:认证|凭据|密钥))/i.test(error)
   );
 }

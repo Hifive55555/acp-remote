@@ -13,7 +13,10 @@ import {
   normalizeHarnessSetup,
 } from "../electron/lib/plugins.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
-import { defaultProfileId } from "../electron/lib/harness-profiles.mjs";
+import {
+  defaultCredentialRef,
+  defaultProfileId,
+} from "../electron/lib/harness-profiles.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -192,6 +195,77 @@ test("setup.auth metadata validation accepts methods and rejects invalid entries
     }).ok,
     false,
   );
+  // Defaults stay implicit so existing normalized metadata is unchanged.
+  assert.equal("loopback" in normalized.value.auth.methods[1], false);
+  assert.equal("needsInput" in normalized.value.auth.methods[1], false);
+  const extended = normalizeHarnessSetup({
+    auth: {
+      methods: [
+        {
+          id: "browser",
+          kind: "login",
+          label: "Browser",
+          command: "codex",
+          args: ["login"],
+          loopback: true,
+          needsInput: false,
+        },
+        {
+          id: "defaults",
+          kind: "login",
+          label: "Defaults",
+          command: "codex",
+          loopback: false,
+          needsInput: true,
+        },
+      ],
+    },
+  });
+  assert.equal(extended.ok, true, extended.error);
+  assert.deepEqual(extended.value.auth.methods[0], {
+    id: "browser",
+    kind: "login",
+    label: "Browser",
+    command: "codex",
+    args: ["login"],
+    loopback: true,
+    needsInput: false,
+  });
+  assert.deepEqual(extended.value.auth.methods[1], {
+    id: "defaults",
+    kind: "login",
+    label: "Defaults",
+    command: "codex",
+  });
+  for (const field of ["loopback", "needsInput"]) {
+    for (const bad of ["yes", 1, {}, []]) {
+      assert.equal(
+        normalizeHarnessSetup({
+          auth: {
+            methods: [{ id: "login", kind: "login", label: "Login", command: "codex", [field]: bad }],
+          },
+        }).ok,
+        false,
+        `${field} rejects ${JSON.stringify(bad)}`,
+      );
+    }
+    assert.equal(
+      normalizeHarnessSetup({
+        auth: {
+          methods: [{ id: "key", kind: "api-key", label: "Key", env: "A_KEY", secretKey: "a", [field]: true }],
+        },
+      }).ok,
+      false,
+      `${field} is rejected on api-key methods`,
+    );
+    assert.equal(
+      normalizeHarnessSetup({
+        auth: { methods: [{ id: "host", kind: "host", label: "Host", [field]: true }] },
+      }).ok,
+      false,
+      `${field} is rejected on host methods`,
+    );
+  }
 });
 
 test("Harness settings auth: API key forms, login output/actions and Host capability gating", async (t) => {
@@ -209,6 +283,16 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
 
   const profileId = controller.getSnapshot().activeProfileId;
   const profile = controller.state.profiles.find((item) => item.id === profileId);
+  const expectedProfileId = defaultProfileId({
+    hostId: profileId,
+    pluginId: PLUGIN_ID,
+    harnessId: "authdemo",
+  });
+  const expectedCredentialRef = defaultCredentialRef({
+    hostId: profileId,
+    pluginId: PLUGIN_ID,
+    harnessId: "authdemo",
+  });
   const hostRequests = [];
   const fakeAgent = {
     async request(method, params) {
@@ -305,6 +389,10 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
     {},
   );
   assert.equal(healthCheck.ok, true, healthCheck.error);
+  const healthCreate = hostRequests.find((item) => item.method === "session.create");
+  assert.ok(healthCreate, "health check starts a temporary session");
+  assert.equal(healthCreate.params.profileId, expectedProfileId);
+  assert.equal(healthCreate.params.credentialRef, expectedCredentialRef);
   const healthView = await controller.renderHarnessSettings(PLUGIN_ID, {});
   const healthRows = findSections(healthView.view, "rows").flatMap((section) => section.items);
   assert.match(healthRows.find((item) => item.label === "健康状态")?.value || "", /健康/);
@@ -328,8 +416,9 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
   assert.equal(provisionRequest.params.methodId, "api-key");
   assert.equal(
     provisionRequest.params.profileId,
-    defaultProfileId({ hostId: profileId, pluginId: PLUGIN_ID, harnessId: "authdemo" }),
+    expectedProfileId,
   );
+  assert.equal(provisionRequest.params.credentialRef, expectedCredentialRef);
   assert.equal(controller.pluginManager.getSecret(PLUGIN_ID, "authDemoApiKey"), "sk-test-123");
   assert.deepEqual(await controller.harnessEnvForConversation(rt, "authdemo"), {
     AUTH_DEMO_API_KEY: "sk-test-123",
@@ -353,6 +442,8 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
   ).at(-1);
   assert.deepEqual(deprovisionRequest.params.args, ["logout"]);
   assert.equal(deprovisionRequest.params.stdin, undefined);
+  assert.equal(deprovisionRequest.params.profileId, expectedProfileId);
+  assert.equal(deprovisionRequest.params.credentialRef, expectedCredentialRef);
   assert.equal(await controller.pluginManager.getSecret(PLUGIN_ID, "authDemoApiKey"), null);
 
   // Old Hosts without harnessAuth are rejected clearly.
@@ -377,9 +468,10 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
   assert.equal(loginRequest.params.methodId, "login");
   assert.equal(
     loginRequest.params.profileId,
-    defaultProfileId({ hostId: profileId, pluginId: PLUGIN_ID, harnessId: "authdemo" }),
+    expectedProfileId,
     "sign-in targets the same managed Profile binding as real sessions",
   );
+  assert.equal(loginRequest.params.credentialRef, expectedCredentialRef);
   assert.ok(loginRequest.params.loginId);
   const loginId = loginRequest.params.loginId;
 
@@ -487,6 +579,53 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
       (section) => section.type === "notice" && section.tone === "error" && /Host disconnected/.test(section.text),
     ),
   );
+
+  // An explicit credentialRef on the active Profile overrides the default
+  // credential scope for health checks and subsequent auth requests.
+  const explicitProfile = controller.rememberHarnessProfile(profileId, hostHarness, [{
+    id: "model",
+    name: "Model",
+    type: "select",
+    category: "model",
+    currentValue: "auth-model",
+    choices: [{ value: "auth-model", name: "Auth Model" }],
+  }]);
+  assert.ok(explicitProfile?.id);
+  const savedProfile = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    {
+      id: "profile-save",
+      values: {
+        profileId: explicitProfile.id,
+        profileName: "Team profile",
+        credentialRef: "team-shared",
+      },
+    },
+    {},
+  );
+  assert.equal(savedProfile.ok, true, savedProfile.error);
+  hostRequests.length = 0;
+  const explicitHealth = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    { id: "health", values: {} },
+    {},
+  );
+  assert.equal(explicitHealth.ok, true, explicitHealth.error);
+  const explicitHealthCreate = hostRequests.find((item) => item.method === "session.create");
+  assert.equal(explicitHealthCreate?.params.profileId, explicitProfile.id);
+  assert.equal(explicitHealthCreate?.params.credentialRef, "team-shared");
+  const explicitLogin = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    { id: "auth-login:login", values: {} },
+    {},
+  );
+  assert.equal(explicitLogin.ok, true, explicitLogin.error);
+  const explicitLoginRequest = hostRequests.find(
+    (item) => item.method === "harness.auth" && item.params.wait !== true,
+  );
+  assert.ok(explicitLoginRequest);
+  assert.equal(explicitLoginRequest.params.profileId, explicitProfile.id);
+  assert.equal(explicitLoginRequest.params.credentialRef, "team-shared");
 });
 
 test("Harness settings auth guidance omits sign-in wording when only API key and Host config exist", async (t) => {

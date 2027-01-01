@@ -207,6 +207,9 @@ const MODEL_UNSUPPORTED_RE =
 const AUTH_REQUIRED_RE =
   /\bauthentication (?:is )?(?:required|needed|not configured|not set up)\b|\b(?:not authenticated|unauthenticated)\b|\b(?:login|sign[- ]?in) (?:is )?required\b|\bplease (?:log|sign) in\b|\bplugin harness is missing secrets\b|\bharness is missing secrets\b|\bmissing (?:api key|credentials?|authentication)\b|\b(?:api key|credentials?) (?:is |are )?(?:missing|not configured|required)\b|需要认证|尚未认证|未认证|请先登录|需要登录|未登录|缺少(?:认证|凭据|密钥)|插件 harness 缺少密钥/i;
 
+const TOKEN_REFRESH_AUTH_FAILURE_RE =
+  /\baccess token could not be refreshed\b|\brefresh token (?:was|has been|is) (?:revoked|expired|already used)\b|\b(?:log|sign) out and (?:sign|log) in again\b|\byou have been logged out\b|\binvalidated oauth token\b|\btoken_revoked\b|刷新令牌.*(?:撤销|过期)|访问令牌.*无法刷新/i;
+
 const CONTINUATION_UNAVAILABLE_RE =
   /generation continuation is not available for this session|generation continuation is unavailable|当前会话无法继续上次请求|无法继续上次请求|cannot continue the (?:previous|last) request|continuation (?:is )?(?:not available|unavailable)/i;
 
@@ -372,7 +375,7 @@ export function classifyError(input, code = null, locale = DEFAULT_LOCALE) {
     title = extracted.configPath
       ? localize(activeLocale, "Harness configuration file could not be parsed; the process exited")
       : ERROR_KINDS[kind].title;
-  } else if (AUTH_REQUIRED_RE.test(message)) {
+  } else if (AUTH_REQUIRED_RE.test(message) || TOKEN_REFRESH_AUTH_FAILURE_RE.test(message)) {
     kind = "auth";
     title = ERROR_KINDS[kind].title;
   } else if (
