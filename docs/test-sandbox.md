@@ -45,6 +45,8 @@ node scripts/sandbox-ctl.mjs start \
 
 `scripts/sandbox-ctl.mjs` 是沙箱的控制端：它在后台启动沙箱、等待隔离窗口和自动化桥就绪，并把会话状态保存在 `/tmp/acp-remote-qa-sessions/<session>.json`。它支持 `eval`、`state`、`text`、`click`、`click-text`、`fill`、`type`、`key`、`wait-for`、`dialogs`、`respond`、`clipboard-read/write`、`window`、`shell`、`screenshot`、`logs`、`stop` 等命令，可直接通过 `pnpm qa -- --session ...` 或 `node scripts/sandbox-ctl.mjs ...` 调用。
 
+`click-text` 会优先选择可点击控件（按钮、链接等），并在文本等长时选择最内层/面积最小的匹配元素，同时保留按可见文本点击普通节点的能力。`click`/`click-text` 对已可见的元素不再调用 `scrollIntoView`；需要滚动时只使用 `block: "nearest", inline: "nearest"`，并恢复 `overflow-x: hidden/clip` 容器的横向滚动位置，避免隐藏抽屉使界面偏移。停止沙箱时 `test-sandbox.mjs` 只把 SIGINT/SIGTERM/SIGHUP 转发给子进程，等子进程退出后再统一重试清理临时目录，避免与退出中的 Electron 写入竞争。
+
 `electron/lib/automation.mjs` 在沙箱中接管原生对话框与外壳动作：目录/文件选择、确认对话框和错误弹窗会进入待处理队列，由 `respond` 命令或脚本应答；外链和文件管理器调用被记录为事件，不会真的弹出系统窗口。这样 AI/脚本可以完整测试原生交互路径，无需截图后点击坐标。
 
 自动化桥还支持 `node scripts/sandbox-ctl.mjs` 导出的 `startSession`、`connectSession` 与 `stopSession`，便于在独立 Node 脚本中复用同一客户端 API。完整用户视角验收矩阵、Issue 上报格式、多智能体修复委派和 CI 固化路线见 [发布前用户视角验收流程](qa-process.md)。
