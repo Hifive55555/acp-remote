@@ -198,6 +198,10 @@ test(
     export const shell = {
       openExternal: async (url) => { state.opened.push(url); },
     };
+    export const clipboard = {
+      readText() { return ""; },
+      writeText() {},
+    };
     export const safeStorage = {
       isEncryptionAvailable() { return false; },
     };
@@ -349,6 +353,7 @@ test(
   localeHandler(localeEvent);
   assert.ok(Array.isArray(localeEvent.returnValue));
   assert.ok(localeEvent.returnValue.includes("en-US"), "the mock system locale reaches the renderer");
+  assert.equal(localeEvent.returnValue[0], "zh-CN", "the launch locale override is preserved");
   const listenChannels = [...preload.matchAll(/ipcRenderer\.on\("([^"]+)"/g)].map((m) => m[1]);
   const mainSource = readFileSync(
     fileURLToPath(new URL("../electron/main.mjs", import.meta.url)),
@@ -366,6 +371,17 @@ test(
     assert.ok(handler, `handler ${channel} exists`);
     return handler({}, ...args);
   };
+
+  assert.equal((await invoke("app:setLocale", "en")).ok, true);
+  const afterSwitch = { returnValue: null };
+  localeHandler(afterSwitch);
+  assert.deepEqual(
+    afterSwitch.returnValue,
+    localeEvent.returnValue,
+    "switching the UI language does not replace the system language list",
+  );
+  assert.equal(process.env.ACP_REMOTE_LOCALE, "zh-CN");
+  assert.equal((await invoke("app:setLocale", "zh-CN")).ok, true);
 
   // app:state returns the renderer snapshot (no message bodies, counts only).
   const snapshot = await invoke("app:state");
