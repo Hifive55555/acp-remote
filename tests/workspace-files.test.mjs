@@ -57,6 +57,46 @@ test("workspace files: lists directories first and lazily lists subdirectories",
   });
 });
 
+test("workspace files: hides .git entries from file tree listings but keeps other dotfiles", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "acp-workspace-files-git-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, ".git", "objects"), { recursive: true });
+  await writeFile(join(root, ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+  await writeFile(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+  await writeFile(join(root, ".gitignore"), "dist\n");
+  await writeFile(join(root, ".gitattributes"), "* text=auto\n");
+  await mkdir(join(root, ".github"), { recursive: true });
+  await writeFile(join(root, ".github", "workflow.yml"), "name: ci\n");
+  await mkdir(join(root, "src", ".git"), { recursive: true });
+  await writeFile(join(root, "src", ".git", "HEAD"), "ref: refs/heads/nested\n");
+  await writeFile(join(root, "src", "main.ts"), "export const answer = 42;\n");
+
+  const listing = await listWorkspaceDirectory(root, "");
+  assert.deepEqual(
+    listing.entries.map((entry) => entry.name),
+    [".github", "src", ".gitattributes", ".gitignore"],
+  );
+  assert.equal(listing.entries.some((entry) => entry.name === ".git"), false);
+
+  const nested = await listWorkspaceDirectory(root, "src");
+  assert.deepEqual(nested.entries.map((entry) => entry.name), ["main.ts"]);
+
+  const hostListing = await listHostWorkspace({ root, path: "" });
+  assert.equal(hostListing.entries.some((entry) => entry.name === ".git"), false);
+  assert.ok(hostListing.entries.some((entry) => entry.name === ".gitignore" && entry.type === "file"));
+  assert.ok(hostListing.entries.some((entry) => entry.name === ".github" && entry.type === "directory"));
+  const hostNested = await listHostWorkspace({ root, path: "src" });
+  assert.deepEqual(hostNested.entries.map((entry) => entry.name), ["main.ts"]);
+
+  // Hiding is limited to tree listings: reading by explicit path still works.
+  const config = await readWorkspaceEntry(root, ".git/config");
+  assert.equal(config.kind, "text");
+  assert.match(config.text, /repositoryformatversion/);
+  const hostConfig = await readHostWorkspace({ root, path: ".git/config" });
+  assert.equal(hostConfig.kind, "text");
+  assert.match(hostConfig.text, /repositoryformatversion/);
+});
+
 test("workspace files: previews text, PDF bytes and binary metadata", async (t) => {
   const root = await makeWorkspace();
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -125,6 +125,9 @@ export async function listWorkspaceDirectory(root, relativePath = "") {
     const base = toPosixRelative(resolvedRoot, target);
     const entries = [];
     for (const dirent of dirents) {
+      // Hide Git metadata from the workspace file tree only; other dotfiles
+      // stay visible and explicit path reads remain supported.
+      if (dirent.name === ".git") continue;
       let type = dirent.isDirectory() ? "directory" : "file";
       if (dirent.isSymbolicLink()) {
         try {

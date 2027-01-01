@@ -375,6 +375,10 @@ function parseRefs(raw) {
       refs.push({ name: item.slice("refs/remotes/".length), type: "remote" });
     } else if (item.startsWith("refs/heads/")) {
       refs.push({ name: item.slice("refs/heads/".length), type: "branch" });
+    } else if (item === "grafted") {
+      // Pseudo-decoration emitted for shallow-clone boundary commits; it is
+      // not a ref and must not be surfaced as an unknown/"other" badge.
+      continue;
     } else {
       const name = item.replace(/^tag:\s*/, "").replace(/^refs\/[^/]+\//, "");
       refs.push({ name, type: "other" });

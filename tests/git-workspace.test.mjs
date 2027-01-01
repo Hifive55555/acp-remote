@@ -267,6 +267,41 @@ test("git workspace: log returns structured fields, refs, topological order and 
   assert.equal(noBody.commits.length, 1);
 });
 
+test("git workspace: shallow clone grafted decorations stay out of commit refs", async (t) => {
+  const source = await initRepo("acp-git-shallow-source-");
+  const cloneParent = await mkdtemp(join(tmpdir(), "acp-git-shallow-clone-"));
+  t.after(() => rm(source, { recursive: true, force: true }));
+  t.after(() => rm(cloneParent, { recursive: true, force: true }));
+  await commitFiles(source, { "base.txt": "base\n" }, "base commit");
+  await commitFiles(source, { "next.txt": "next\n" }, "next commit");
+  const clone = join(cloneParent, "repo");
+  execFileSync(
+    "git",
+    ["clone", "-q", "--depth", "1", pathToFileURL(source).href, clone],
+    { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } },
+  );
+  // A real branch named "grafted" must survive even though Git also emits
+  // the bare pseudo-decoration "grafted" for the shallow boundary commit.
+  git(clone, "branch", "grafted");
+  git(clone, "branch", "feature/grafted.v1");
+
+  const { commits } = await getGitLog(clone, { limit: 10 });
+  assert.equal(commits.length, 1);
+  const refs = commits[0].refs;
+  assert.equal(refs.some((ref) => ref.type === "other"), false);
+  assert.equal(refs.some((ref) => ref.name === "grafted" && ref.type === "other"), false);
+  assert.ok(refs.some((ref) => ref.name === "main" && ref.type === "branch" && ref.current));
+  assert.ok(refs.some((ref) => ref.name === "grafted" && ref.type === "branch"));
+  assert.ok(refs.some((ref) => ref.name === "feature/grafted.v1" && ref.type === "branch"));
+  assert.ok(refs.some((ref) => ref.name === "origin/main" && ref.type === "remote"));
+  assert.ok(refs.some((ref) => ref.name === "origin/HEAD" && ref.type === "remote"));
+
+  const detail = await getGitCommit(clone, commits[0].hash);
+  assert.equal(detail.refs.some((ref) => ref.type === "other"), false);
+  assert.ok(detail.refs.some((ref) => ref.name === "main" && ref.type === "branch" && ref.current));
+  assert.ok(detail.refs.some((ref) => ref.name === "grafted" && ref.type === "branch"));
+});
+
 test("git workspace: commit detail and diff scopes cover root, merge, rename, untracked, binary and truncation", async (t) => {
   const { root, base, merge, feature } = await makeMergeRepo();
   t.after(() => rm(root, { recursive: true, force: true }));
