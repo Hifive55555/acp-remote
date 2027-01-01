@@ -414,10 +414,13 @@ function AppContent({
       messageCacheRef.current = next;
       setMessageCache(next);
     }
-    // Ignore background bodies after invalidating their page once. Selection
-    // reloads only the newest window, including after a missed delta.
+    // Keep already-loaded pages current even while they are in the background.
+    // Dropping a running conversation's page here made switching back show a
+    // spinner and refetch while deltas were still arriving, which read as
+    // flicker between conversations. Structural resets/mismatches still drop
+    // the page so selection reloads its newest window.
     if (!prev.loaded[conversationId]) return;
-    if (activeIdRef.current !== conversationId || "invalidate" in event) return invalidate();
+    if ("invalidate" in event) return invalidate();
     const currentMessages = prev.messages[conversationId] ?? [];
     const replaced = "messages" in event;
     let nextMessages: Message[];
@@ -823,6 +826,10 @@ function AppContent({
     [snapshot.conversations, snapshot.sharedConversations, selectedId, pendingConversation, showArchived],
   );
   const effectiveSelectedId = selectedMeta?.id ?? null;
+  // Keep the active id synchronous with selection so an in-flight history
+  // fetch retry already knows which conversation the user just switched to,
+  // rather than waiting for passive effects after the next paint.
+  activeIdRef.current = effectiveSelectedId;
   const tagEditorConversation = useMemo(
     () =>
       tagEditorId
@@ -831,7 +838,6 @@ function AppContent({
     [snapshot.conversations, tagEditorId],
   );
   useEffect(() => {
-    activeIdRef.current = effectiveSelectedId;
     if (effectiveSelectedId) cacheVisits.current.set(effectiveSelectedId, performance.now());
     const prev = messageCacheRef.current;
     const next = trimCache(prev, effectiveSelectedId, cacheVisits.current);
@@ -885,9 +891,9 @@ function AppContent({
   }, [effectiveSelectedId]);
 
   useEffect(() => {
-    if (!effectiveSelectedId) return;
-    if (!messageCache.loaded[effectiveSelectedId]) void fetchMessages(effectiveSelectedId);
-  }, [effectiveSelectedId, messageCache.loaded, fetchMessages]);
+    if (!effectiveSelectedId || selectedMessagesLoaded) return;
+    void fetchMessages(effectiveSelectedId);
+  }, [effectiveSelectedId, selectedMessagesLoaded, fetchMessages]);
 
   // The snapshot carries only message counts. If the selected conversation's
   // history changed without an event we received (peer resync, reload), pull

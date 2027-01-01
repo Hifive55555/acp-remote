@@ -19,7 +19,7 @@
 - 启动仅加载元数据，旧格式迁移除外。`electron/lib/history-index.mjs` 维护可丢弃的 `.jsonl.idx` 文件，记录 UTF-8 字节偏移和长度。分页时校验批次及文件版本，再按偏移读取正文。旧文件首次分页、索引丢失或损坏时分块扫描日志重建。前端每页默认 50 条。
 - 重复记录过多，或日志超过 8 MiB 且本次加载后累计重复快照字节达到 2 MiB 和日志大小的四分之一时触发压缩。读盘失败中止压缩，丢弃损坏行之前先保留 `.damaged` 副本。
 - 主进程历史缓存以 12 份和 64 MiB 日志字节为预算，保留当前操作、运行中、待审批和写入失败的会话。渲染端保留选中会话和最多 5 个非活跃会话，非活跃页按估算文本大小设 64 MiB 预算。
-- 文本和思考片段按 40 ms 合并。连续追加发送带版本和偏移的增量事件，渲染端遇到版本不匹配时重新取页。结构变化和回合结束发送完整消息，后台会话有变更时使旧页失效。
+- 文本和思考片段按 40 ms 合并。连续追加发送带版本和偏移的增量事件，渲染端遇到版本不匹配时重新取页。结构变化和回合结束发送完整消息；已加载的后台会话页也会增量更新，避免运行中的会话流式输出时切走再切回出现重新取页的闪烁，只有结构重置或版本不匹配时才丢弃旧页。
 - 在项目根目录运行 `node --env-file=tests/test.env --test tests/history-performance.test.mjs tests/history-storage.test.mjs` 验证分页、压缩、故障恢复、缓存和消息事件。
 - 工具调用展示字段做长度上限：`rawInput` 4000 字符、`summary`/`rawOutput` 20000 字符、标题 500 字符，超限会附加“内容过长已截断”提示。这仅影响界面与日志，不改变 Harness 原生会话/模型上下文。
 - 上下文压缩通知通过 `session/update` 的 `_meta["acp-remote.compaction"]` 区分（`status`、`trigger`、`items`、`tokens`、`summary`、`error`、`id`）；Host（`sanitizeUpdateForClient`）与控制器（`normalizeCompactionData`）都校验字段并截断摘要/错误文本。控制器收到后不追加普通文本块，而是在助手消息里生成/更新 `{type:"compaction", ...}` 块并随消息日志持久化；前端 `Blocks.tsx` 的 `CompactionCard` 将其渲染为可展开摘要的压缩提示卡片，`normalizeImportedMessages` 也会保留导入历史中的 `compaction` 块。DSH 增强桥（`official.harness-dsh` 0.5.0）在 `compaction/summary` 记录摘要，在成功的 `compaction/end`（或匹配 `CommandResult.sourceEventSeq` 的 `/compact` 命令结果）发出该更新并保留 `content.text` 给旧客户端，同时不再额外发送一条 `Compacted ...` 普通命令文本；`session/load` 重放历史时也会补发成功压缩通知。测试见 `tests/local.test.mjs`、`tests/host-prompt.test.mjs` 与 `tests/dsh-bridge.test.mjs`。
