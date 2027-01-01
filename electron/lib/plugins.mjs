@@ -36,6 +36,8 @@ import {
   MAX_HARNESS_ENV_ENTRIES,
   MAX_HARNESS_NAME_CHARS,
   MAX_HARNESS_PATH_CHARS,
+  MAX_HARNESS_SETUP_AUTH_ARGS,
+  MAX_HARNESS_SETUP_AUTH_METHODS,
   MAX_HARNESS_SETUP_COMMAND_CHARS,
   MAX_HARNESS_SETUP_DESCRIPTION_CHARS,
   MAX_HARNESS_SETUP_DOCS_CHARS,
@@ -43,6 +45,7 @@ import {
   MAX_HARNESS_SETUP_INSTALL_PACKAGES,
   MAX_HARNESS_SETUP_LABEL_CHARS,
   MAX_HARNESS_SETUP_PACKAGE_CHARS,
+  MAX_HARNESS_SETUP_PLACEHOLDER_CHARS,
   MAX_HARNESS_VERSION_CHARS,
   MAX_PLUGIN_HARNESSES,
   MAX_PLUGIN_HARNESS_FILES,
@@ -574,7 +577,360 @@ export function normalizeHarnessSetup(raw) {
     if (install.length) setup.install = install;
   }
 
-  if (!setup.docs && !setup.envHint && !setup.envTemplate && !setup.install) return { ok: true, value: undefined };
+  if (raw.auth !== undefined && raw.auth !== null) {
+    if (!isPlainObject(raw.auth)) {
+      return { ok: false, error: t("setup.auth must be an object") };
+    }
+    const rawMethods = raw.auth.methods;
+    if (rawMethods !== undefined && rawMethods !== null) {
+      if (!Array.isArray(rawMethods)) {
+        return { ok: false, error: t("setup.auth.methods must be an array") };
+      }
+      if (rawMethods.length > MAX_HARNESS_SETUP_AUTH_METHODS) {
+        return {
+          ok: false,
+          error: t("setup.auth.methods may contain at most {max} items (currently {current})", {
+            max: MAX_HARNESS_SETUP_AUTH_METHODS,
+            current: rawMethods.length,
+          }),
+        };
+      }
+      const ids = new Set();
+      const envNames = new Set();
+      const methods = [];
+      for (let index = 0; index < rawMethods.length; index += 1) {
+        const item = rawMethods[index];
+        if (!isPlainObject(item)) {
+          return {
+            ok: false,
+            error: t("setup.auth.methods[{index}] must be an object", { index }),
+          };
+        }
+        if (typeof item.id !== "string" || !HARNESS_SETUP_COMPONENT_ID_RE.test(item.id)) {
+          return {
+            ok: false,
+            error: t("setup.auth.methods[{index}].id is invalid: {id} (must match {pattern})", {
+              index,
+              id: JSON.stringify(item.id),
+              pattern: HARNESS_SETUP_COMPONENT_ID_RE,
+            }),
+          };
+        }
+        if (ids.has(item.id)) {
+          return {
+            ok: false,
+            error: t("Duplicate setup.auth method id: {id}", { id: item.id }),
+          };
+        }
+        ids.add(item.id);
+        if (!["api-key", "login", "host"].includes(item.kind)) {
+          return {
+            ok: false,
+            error: t("setup.auth.methods[{index}].kind must be one of: api-key, login, host", {
+              index,
+            }),
+          };
+        }
+        if (typeof item.label !== "string" || !item.label.trim()) {
+          return {
+            ok: false,
+            error: t("setup.auth.methods[{index}].label must be a non-empty string", { index }),
+          };
+        }
+        const label = item.label.trim();
+        if (label.length > MAX_HARNESS_SETUP_LABEL_CHARS) {
+          return {
+            ok: false,
+            error: t("setup.auth.methods[{index}].label cannot exceed {max} characters", {
+              index,
+              max: MAX_HARNESS_SETUP_LABEL_CHARS,
+            }),
+          };
+        }
+        const method = { id: item.id, kind: item.kind, label };
+        if (item.description !== undefined && item.description !== null) {
+          if (typeof item.description !== "string") {
+            return {
+              ok: false,
+              error: t("setup.auth.methods[{index}].description must be a string", { index }),
+            };
+          }
+          const description = item.description.trim();
+          if (description.length > MAX_HARNESS_SETUP_DESCRIPTION_CHARS) {
+            return {
+              ok: false,
+              error: t(
+                "setup.auth.methods[{index}].description cannot exceed {max} characters",
+                { index, max: MAX_HARNESS_SETUP_DESCRIPTION_CHARS },
+              ),
+            };
+          }
+          if (description) method.description = description;
+        }
+        if (item.docs !== undefined && item.docs !== null) {
+          if (typeof item.docs !== "string") {
+            return {
+              ok: false,
+              error: t("setup.auth.methods[{index}].docs must be a string", { index }),
+            };
+          }
+          const docs = item.docs.trim();
+          if (docs) {
+            if (docs.length > MAX_HARNESS_SETUP_DOCS_CHARS) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].docs cannot exceed {max} characters", {
+                  index,
+                  max: MAX_HARNESS_SETUP_DOCS_CHARS,
+                }),
+              };
+            }
+            if (!isHttpUrl(docs)) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].docs must be an http(s) URL", { index }),
+              };
+            }
+            method.docs = docs;
+          }
+        }
+        if (item.recommended !== undefined && item.recommended !== null) {
+          if (typeof item.recommended !== "boolean") {
+            return {
+              ok: false,
+              error: t("setup.auth.methods[{index}].recommended must be a boolean", { index }),
+            };
+          }
+          if (item.recommended) method.recommended = true;
+        }
+        if (item.kind === "api-key") {
+          if (typeof item.env !== "string" || !HARNESS_ENV_NAME_RE.test(item.env)) {
+            return {
+              ok: false,
+              error: t(
+                "setup.auth.methods[{index}].env is invalid: {env} (must match {pattern})",
+                { index, env: JSON.stringify(item.env), pattern: HARNESS_ENV_NAME_RE },
+              ),
+            };
+          }
+          if (envNames.has(item.env)) {
+            return {
+              ok: false,
+              error: t("Duplicate setup.auth api-key env: {env}", { env: item.env }),
+            };
+          }
+          envNames.add(item.env);
+          if (typeof item.secretKey !== "string" || !HARNESS_SECRET_KEY_RE.test(item.secretKey)) {
+            return {
+              ok: false,
+              error: t(
+                "setup.auth.methods[{index}].secretKey is invalid: {secretKey} (only letters, digits, . _ : - are allowed, up to 120 characters)",
+                { index, secretKey: JSON.stringify(item.secretKey) },
+              ),
+            };
+          }
+          method.env = item.env;
+          method.secretKey = item.secretKey;
+          if (item.placeholder !== undefined && item.placeholder !== null) {
+            if (typeof item.placeholder !== "string") {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].placeholder must be a string", { index }),
+              };
+            }
+            const placeholder = item.placeholder.trim();
+            if (placeholder.length > MAX_HARNESS_SETUP_PLACEHOLDER_CHARS) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].placeholder cannot exceed {max} characters", {
+                  index,
+                  max: MAX_HARNESS_SETUP_PLACEHOLDER_CHARS,
+                }),
+              };
+            }
+            if (placeholder) method.placeholder = placeholder;
+          }
+          for (const field of ["provision", "deprovision"]) {
+            const value = item[field];
+            if (value === undefined || value === null) continue;
+            if (!isPlainObject(value)) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].{field} must be an object", { index, field }),
+              };
+            }
+            if (typeof value.command !== "string" || !value.command.trim()) {
+              return {
+                ok: false,
+                error: t(
+                  "setup.auth.methods[{index}].{field}.command must be a non-empty string",
+                  { index, field },
+                ),
+              };
+            }
+            const provisionCommand = value.command.trim();
+            if (provisionCommand.length > MAX_HARNESS_SETUP_COMMAND_CHARS) {
+              return {
+                ok: false,
+                error: t(
+                  "setup.auth.methods[{index}].{field}.command cannot exceed {max} characters",
+                  { index, field, max: MAX_HARNESS_SETUP_COMMAND_CHARS },
+                ),
+              };
+            }
+            if (/[\0\r\n]/.test(provisionCommand)) {
+              return {
+                ok: false,
+                error: t(
+                  "setup.auth.methods[{index}].{field}.command must not contain NUL, CR, or LF characters",
+                  { index, field },
+                ),
+              };
+            }
+            const normalizedProvision = { command: provisionCommand };
+            if (value.args !== undefined && value.args !== null) {
+              if (!Array.isArray(value.args)) {
+                return {
+                  ok: false,
+                  error: t("setup.auth.methods[{index}].{field}.args must be an array of strings", {
+                    index,
+                    field,
+                  }),
+                };
+              }
+              if (value.args.length > MAX_HARNESS_SETUP_AUTH_ARGS) {
+                return {
+                  ok: false,
+                  error: t(
+                    "setup.auth.methods[{index}].{field}.args may contain at most {max} items",
+                    { index, field, max: MAX_HARNESS_SETUP_AUTH_ARGS },
+                  ),
+                };
+              }
+              const provisionArgs = [];
+              for (let argIndex = 0; argIndex < value.args.length; argIndex += 1) {
+                const arg = value.args[argIndex];
+                if (typeof arg !== "string" || arg.length > MAX_HARNESS_ARG_CHARS) {
+                  return {
+                    ok: false,
+                    error: t(
+                      "setup.auth.methods[{index}].{field}.args[{argIndex}] must be a string of at most {max} characters",
+                      { index, field, argIndex, max: MAX_HARNESS_ARG_CHARS },
+                    ),
+                  };
+                }
+                if (/[\0\r\n]/.test(arg)) {
+                  return {
+                    ok: false,
+                    error: t(
+                      "setup.auth.methods[{index}].{field}.args[{argIndex}] must not contain NUL, CR, or LF characters",
+                      { index, field, argIndex },
+                    ),
+                  };
+                }
+                provisionArgs.push(arg);
+              }
+              if (provisionArgs.length) normalizedProvision.args = provisionArgs;
+            }
+            if (field === "provision" && value.stdin !== undefined && value.stdin !== null) {
+              if (value.stdin !== "secret") {
+                return {
+                  ok: false,
+                  error: t('setup.auth.methods[{index}].provision.stdin must be "secret"', {
+                    index,
+                  }),
+                };
+              }
+              normalizedProvision.stdin = "secret";
+            }
+            if (field === "deprovision" && value.stdin !== undefined && value.stdin !== null) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].deprovision.stdin is not supported", {
+                  index,
+                }),
+              };
+            }
+            method[field] = normalizedProvision;
+          }
+        } else if (item.kind === "login") {
+          if (typeof item.command !== "string" || !item.command.trim()) {
+            return {
+              ok: false,
+              error: t("setup.auth.methods[{index}].command must be a non-empty string", { index }),
+            };
+          }
+          const command = item.command.trim();
+          if (command.length > MAX_HARNESS_SETUP_COMMAND_CHARS) {
+            return {
+              ok: false,
+              error: t("setup.auth.methods[{index}].command cannot exceed {max} characters", {
+                index,
+                max: MAX_HARNESS_SETUP_COMMAND_CHARS,
+              }),
+            };
+          }
+          if (/[\0\r\n]/.test(command)) {
+            return {
+              ok: false,
+              error: t(
+                "setup.auth.methods[{index}].command must not contain NUL, CR, or LF characters",
+                { index },
+              ),
+            };
+          }
+          method.command = command;
+          if (item.args !== undefined && item.args !== null) {
+            if (!Array.isArray(item.args)) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].args must be an array of strings", { index }),
+              };
+            }
+            if (item.args.length > MAX_HARNESS_SETUP_AUTH_ARGS) {
+              return {
+                ok: false,
+                error: t("setup.auth.methods[{index}].args may contain at most {max} items", {
+                  index,
+                  max: MAX_HARNESS_SETUP_AUTH_ARGS,
+                }),
+              };
+            }
+            const args = [];
+            for (let argIndex = 0; argIndex < item.args.length; argIndex += 1) {
+              const value = item.args[argIndex];
+              if (typeof value !== "string" || value.length > MAX_HARNESS_ARG_CHARS) {
+                return {
+                  ok: false,
+                  error: t(
+                    "setup.auth.methods[{index}].args[{argIndex}] must be a string of at most {max} characters",
+                    { index, argIndex, max: MAX_HARNESS_ARG_CHARS },
+                  ),
+                };
+              }
+              if (/[\0\r\n]/.test(value)) {
+                return {
+                  ok: false,
+                  error: t(
+                    "setup.auth.methods[{index}].args[{argIndex}] must not contain NUL, CR, or LF characters",
+                    { index, argIndex },
+                  ),
+                };
+              }
+              args.push(value);
+            }
+            if (args.length) method.args = args;
+          }
+        }
+        methods.push(method);
+      }
+      if (methods.length) setup.auth = { methods };
+    }
+  }
+
+  if (!setup.docs && !setup.envHint && !setup.envTemplate && !setup.install && !setup.auth) {
+    return { ok: true, value: undefined };
+  }
   return { ok: true, value: setup };
 }
 
@@ -1660,6 +2016,7 @@ export class PluginManager {
               id: harness.id,
               kind: harness.kind,
               name: harness.name,
+              pluginId: plugin.id,
               description: harness.description || "",
               ...(harness.adapter ? { adapter: { entry: harness.adapter.entry } } : {}),
               command: harness.command,

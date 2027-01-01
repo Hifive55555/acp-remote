@@ -1964,6 +1964,7 @@ function AppContent({
             open={newConvOpen}
             connections={snapshot.connections}
             activeProfileId={snapshot.activeProfileId}
+            lastHostProfileId={snapshot.lastHostProfileId ?? null}
             preselectProfileId={preselectProfile}
             preselectHarnessId={preselectHarness}
             preselectWorkspace={preselectWorkspace}

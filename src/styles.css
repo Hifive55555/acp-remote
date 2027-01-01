@@ -5348,6 +5348,12 @@ summary:focus-visible {
   margin-top: 2px;
 }
 
+.plugin-notice span {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .plugin-notice.error {
   border-color: color-mix(in oklab, var(--destructive) 40%, var(--border));
   background: color-mix(in oklab, var(--destructive) 7%, var(--card));

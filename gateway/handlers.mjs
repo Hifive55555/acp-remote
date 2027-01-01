@@ -120,6 +120,9 @@ export function createBridgeHandlers({ controller, stateDir, updateState }) {
     "host:refresh": handle((profileId) =>
       controller.refreshHarnesses(validateOptionalId(profileId, t("server ID"))),
     ),
+    "host:rememberProfile": handle((profileId) =>
+      controller.setLastHostProfile(validateId(profileId, t("server ID"))),
+    ),
     "conversation:create": handle((opts) => controller.createConversation(validateCreateConversation(opts))),
     "conversation:configureNew": handle((input) => {
       const { options, selections, change } = validateConfigureNewConversationPayload(input);

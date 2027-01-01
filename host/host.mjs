@@ -17,6 +17,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -173,6 +174,30 @@ const ZH_CN = {
   "harness.install command is invalid or too long": "harness.install 的安装命令无效或过长",
   "harness.install requires packages or an installer command": "harness.install 必须提供包或安装命令",
   "harness.install minNodeVersion is invalid": "harness.install 的 minNodeVersion 无效",
+  "harness.auth params must be an object": "harness.auth 的 params 必须是对象",
+  "harness.auth pluginId is invalid": "harness.auth 的 pluginId 无效",
+  "harness.auth harnessId is invalid": "harness.auth 的 harnessId 无效",
+  "harness.auth methodId is invalid": "harness.auth 的 methodId 无效",
+  "harness.auth profileId is invalid": "harness.auth 的 profileId 无效",
+  "harness.auth loginId is invalid": "harness.auth 的 loginId 无效",
+  "Sign-in command is invalid or too long": "登录命令无效或过长",
+  "Sign-in command arguments must be an array of strings": "登录命令参数必须是字符串数组",
+  "Each sign-in argument must be a string of at most {max} characters":
+    "每个登录命令参数必须是长度不超过 {max} 个字符的字符串",
+  "Each sign-in argument must not contain NUL, CR, or LF characters":
+    "每个登录命令参数都不能包含 NUL、CR 或 LF 字符",
+  "Sign-in command not found on the Host: {command}": "Host 上找不到登录命令：{command}",
+  "Too many sign-in jobs are already running; wait for one to finish or cancel it":
+    "正在运行的登录任务过多，请等待一个完成或取消它",
+  "Failed to start sign-in command: {error}": "无法启动登录命令：{error}",
+  "Sign-in timed out": "登录超时",
+  "Sign-in command was terminated": "登录命令已终止",
+  "Sign-in command exited with code {code}": "登录命令退出，退出码为 {code}",
+  "Sign-in job is not running": "登录任务未在运行",
+  "Enter the verification code or confirmation text": "请输入验证码或确认文本",
+  "Sign-in input is invalid": "登录输入无效",
+  "Sign-in stdin is invalid": "登录标准输入无效",
+  "Sign-in timeout is invalid": "登录超时时间无效",
   "harnesses[{index}].minNodeVersion is invalid": "harnesses[{index}].minNodeVersion 无效",
   "harness {id} minNodeVersion is invalid": "harness {id} 的 minNodeVersion 无效",
   "npm is not available on this Host; install Node.js/npm first":
@@ -324,7 +349,7 @@ function t(key, vars) {
 }
 
 export const HOST_PROTOCOL = 2;
-export const HOST_VERSION = "0.7.0";
+export const HOST_VERSION = "0.8.0";
 
 // Protocol/behavior limits. Keep in sync with docs/protocol.md.
 const MAX_FRAME_BYTES = positiveIntFromEnv(process.env.ACP_REMOTE_MAX_FRAME_BYTES, 16 * 1024 * 1024);
@@ -347,6 +372,12 @@ const MAX_INSTALL_COMMAND_CHARS = 16_000;
 const NPM_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_NPM_OUTPUT_CHARS = 1024 * 1024;
 const MAX_NPM_ERROR_CHARS = 2000;
+const MAX_AUTH_JOBS = 4;
+const AUTH_JOB_TIMEOUT_MS = positiveIntFromEnv(process.env.ACP_REMOTE_AUTH_TIMEOUT_MS, 15 * 60 * 1000);
+const MAX_AUTH_OUTPUT_CHARS = 16_000;
+const MAX_AUTH_CHUNK_CHARS = 8000;
+const MAX_AUTH_INPUT_CHARS = 4000;
+const AUTH_METHOD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 const NPM_PACKAGE_VERSION_RE = /^[A-Za-z0-9^~<>=*][A-Za-z0-9._+~^<>=*-]*$/;
 const HARNESS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -386,6 +417,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     clientBridge: true,
     promptAttachments: true,
     harnessInstall: true,
+    harnessAuth: true,
     sessionContinue: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
@@ -2003,7 +2035,78 @@ function listManagedHarnessProfiles() {
   }
 }
 
-function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision) {
+/** Copy a Host file into a managed Profile without replacing an existing one. */
+function seedProfileFile(source, target) {
+  try {
+    if (!existsSync(source) || existsSync(target)) return false;
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    copyFileSync(source, target);
+    chmodSync(target, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** DSH scaffold writes only comments and `[]` to an untouched profile patch. */
+function isEmptyDshProfilePatch(content) {
+  if (typeof content !== "string") return false;
+  const meaningful = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .join("\n")
+    .trim();
+  return meaningful === "" || meaningful === "[]";
+}
+
+/**
+ * The Codex and DSH CLIs keep their login/session files in CODEX_HOME/DSH_HOME.
+ * Beta12 moved those roots into isolated Profile directories, but an empty
+ * directory loses the user's existing login and self-hosted provider config
+ * (for example Codex `config.toml` + `auth.json`). Seed a new or untouched
+ * Profile from the Host user's existing configuration, while keeping an
+ * explicit Profile override and existing Profile files authoritative.
+ */
+export function seedHarnessProfileEnvironment(sessionHarness, dir) {
+  if (sessionHarness.kind === "codex") {
+    const source = join(homedir(), ".codex");
+    for (const name of ["config.toml", "auth.json"]) {
+      seedProfileFile(join(source, name), join(dir, name));
+    }
+    return;
+  }
+  if (sessionHarness.kind === "dsh") {
+    const source = join(homedir(), ".dsh");
+    const targetPatch = join(dir, "profiles", "acp", "cordis.patch.yml");
+    const sourcePatch = join(source, "profiles", "acp", "cordis.patch.yml");
+    let seedPatch = !existsSync(targetPatch);
+    if (!seedPatch) {
+      try {
+        seedPatch = isEmptyDshProfilePatch(readFileSync(targetPatch, "utf8"));
+      } catch {
+        seedPatch = false;
+      }
+    }
+    if (seedPatch && existsSync(sourcePatch)) {
+      try {
+        mkdirSync(dirname(targetPatch), { recursive: true, mode: 0o700 });
+        copyFileSync(sourcePatch, targetPatch);
+        chmodSync(targetPatch, 0o600);
+      } catch {
+        /* best effort: the Harness can still create its own defaults */
+      }
+    }
+    // A DSH credentials file outranks process env. When the desktop injects an
+    // explicit DEEPSEEK_API_KEY (saved in the Harness credential form), keep
+    // the Profile free of a Host credentials file so the chosen key wins.
+    if (!sessionHarness.env?.DEEPSEEK_API_KEY?.trim()) {
+      seedProfileFile(join(source, ".credentials.yaml"), join(dir, ".credentials.yaml"));
+    }
+  }
+}
+
+export function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision) {
   const dir = managedHarnessProfileDir(profileId);
   if (!dir) return null;
   const env = { ...(sessionHarness.env || {}) };
@@ -2011,13 +2114,389 @@ function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevisi
   if (profileRevision) env.ACP_REMOTE_PROFILE_REVISION = String(profileRevision);
   // These are the supported per-process configuration roots for the two
   // official CLIs. An explicit plugin setting remains authoritative.
-  if (sessionHarness.kind === "codex" && !env.CODEX_HOME) env.CODEX_HOME = dir;
+  if (sessionHarness.kind === "codex" && !env.CODEX_HOME) {
+    seedHarnessProfileEnvironment(sessionHarness, dir);
+    env.CODEX_HOME = dir;
+  }
   if (sessionHarness.kind === "dsh" && !env.DSH_HOME) {
     mkdirSync(join(dir, "profiles", "acp"), { recursive: true, mode: 0o700 });
+    seedHarnessProfileEnvironment(sessionHarness, dir);
     env.DSH_HOME = dir;
   }
   sessionHarness.env = env;
   return dir;
+}
+
+// ---------------------------------------------------------------------------
+// Guided Harness sign-in jobs (`harness.auth`).
+//
+// The desktop starts a short-lived login command (for example
+// `codex login --device-auth`) on the Host, streams its output to the settings
+// page, and can forward a pasted verification code or cancel the job. The
+// command runs with the same environment/profile binding as a real session so
+// credentials land in the isolated Profile directory the Harness uses.
+// ---------------------------------------------------------------------------
+
+/** Map of loginId -> running sign-in job. Never persisted. */
+const authJobs = new Map();
+
+/** Strip terminal escape/control sequences and normalize line endings. */
+export function stripTerminalControl(text) {
+  return String(text ?? "")
+    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[@-_]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+}
+
+function collectAuthJobSecrets(env) {
+  const values = new Set();
+  for (const [key, value] of Object.entries(env || {})) {
+    if (typeof value !== "string" || value.length < 6) continue;
+    if (hostEnvFileKeys.has(key.toLowerCase()) || /(?:key|token|secret|passw|credential|auth|cookie)/i.test(key)) {
+      values.add(value);
+    }
+  }
+  return [...values].sort((a, b) => b.length - a.length);
+}
+
+function redactAuthJobText(text, secrets) {
+  let out = text;
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join("[redacted]");
+  }
+  return out;
+}
+
+function validateAuthLoginId(value) {
+  if (typeof value !== "string" || !value || value.length > 80 || /[\x00-\x1f\x7f]/.test(value)) {
+    throw acpError("EINVAL", t("harness.auth loginId is invalid"));
+  }
+  return value;
+}
+
+function validateHarnessAuthParams(params) {
+  if (!isPlainObject(params)) throw acpError("EINVAL", t("harness.auth params must be an object"));
+  const { pluginId, harnessId, methodId } = params;
+  if (typeof pluginId !== "string" || !PLUGIN_ID_RE.test(pluginId)) {
+    throw acpError("EINVAL", t("harness.auth pluginId is invalid"));
+  }
+  if (typeof harnessId !== "string" || !HARNESS_ID_RE.test(harnessId)) {
+    throw acpError("EINVAL", t("harness.auth harnessId is invalid"));
+  }
+  if (typeof methodId !== "string" || !AUTH_METHOD_ID_RE.test(methodId)) {
+    throw acpError("EINVAL", t("harness.auth methodId is invalid"));
+  }
+  const command = typeof params.command === "string" ? params.command.trim() : "";
+  if (!command || command.length > 1000 || /[\0\r\n]/.test(command)) {
+    throw acpError("EINVAL", t("Sign-in command is invalid or too long"));
+  }
+  if (params.args !== undefined && !Array.isArray(params.args)) {
+    throw acpError("EINVAL", t("Sign-in command arguments must be an array of strings"));
+  }
+  const args = [];
+  for (const item of params.args || []) {
+    if (typeof item !== "string") {
+      throw acpError("EINVAL", t("Sign-in command arguments must be an array of strings"));
+    }
+    if (item.length > 1000) {
+      throw acpError("EINVAL", t("Each sign-in argument must be a string of at most {max} characters", { max: 1000 }));
+    }
+    if (/[\0\r\n]/.test(item)) {
+      throw acpError("EINVAL", t("Each sign-in argument must not contain NUL, CR, or LF characters"));
+    }
+    args.push(item);
+  }
+  if (args.length > 64) {
+    throw acpError("EINVAL", t("Sign-in command arguments must be an array of strings"));
+  }
+  let profileId = null;
+  if (params.profileId !== undefined && params.profileId !== null) {
+    if (
+      typeof params.profileId !== "string" ||
+      !params.profileId.trim() ||
+      params.profileId.length > 200 ||
+      /[\0\r\n]/.test(params.profileId)
+    ) {
+      throw acpError("EINVAL", t("harness.auth profileId is invalid"));
+    }
+    profileId = params.profileId;
+  }
+  const profileRevision =
+    typeof params.profileRevision === "string" &&
+    params.profileRevision.length <= 200 &&
+    !/[\0\r\n]/.test(params.profileRevision)
+      ? params.profileRevision
+      : null;
+  const env = normalizeHarnessEnv(params.env);
+  let stdin = null;
+  if (params.stdin !== undefined && params.stdin !== null) {
+    if (typeof params.stdin !== "string" || !params.stdin || params.stdin.length > 20000 || params.stdin.includes("\0")) {
+      throw acpError("EINVAL", t("Sign-in stdin is invalid"));
+    }
+    stdin = params.stdin;
+  }
+  let timeoutMs = AUTH_JOB_TIMEOUT_MS;
+  if (params.timeoutMs !== undefined && params.timeoutMs !== null) {
+    const value = Number(params.timeoutMs);
+    if (!Number.isFinite(value) || value < 1000 || value > AUTH_JOB_TIMEOUT_MS) {
+      throw acpError("EINVAL", t("Sign-in timeout is invalid"));
+    }
+    timeoutMs = Math.floor(value);
+  }
+  return {
+    pluginId,
+    harnessId,
+    methodId,
+    command,
+    args,
+    env,
+    profileId,
+    profileRevision,
+    stdin,
+    wait: params.wait === true,
+    timeoutMs,
+  };
+}
+
+function resolveAuthJobCommand(command, args, env, harness, cwd) {
+  const expanded = expandHomePath(command);
+  const pathKey = findPathEnvKey(env, process.platform);
+  let resolved = resolveCommandOnPath(expanded, {
+    envPath: env[pathKey] || "",
+    env,
+    isFile: isExecutableCommandFile,
+    cwd,
+  });
+  if (!resolved && typeof harness?.managedBinDir === "string" && harness.managedBinDir) {
+    const name = basename(expanded).replace(/\.(?:cmd|bat|exe|sh)$/i, "");
+    resolved = resolveCommandOnPath(join(harness.managedBinDir, name), {
+      envPath: "",
+      isFile: isExecutableCommandFile,
+      cwd,
+    });
+  }
+  if (!resolved) {
+    throw acpError("EINVAL", t("Sign-in command not found on the Host: {command}", { command: expanded }));
+  }
+  return buildSpawnSpec(resolved, args);
+}
+
+function emitAuthJobEvent(job, event, { force = false } = {}) {
+  if (job.suppressEvents) return;
+  if (job.finished && !force) return;
+  if (!job.ready) {
+    job.pendingEvents.push(event);
+    return;
+  }
+  try {
+    send({
+      method: "harness.authProgress",
+      params: {
+        loginId: job.id,
+        pluginId: job.pluginId,
+        harnessId: job.harnessId,
+        methodId: job.methodId,
+        ...event,
+      },
+    });
+  } catch {
+    /* progress notifications are best-effort */
+  }
+}
+
+function activateAuthJob(job) {
+  job.ready = true;
+  const pending = job.pendingEvents.splice(0);
+  for (const event of pending) emitAuthJobEvent(job, event, { force: true });
+}
+
+function finishAuthJob(job, { phase, error = null, exitCode = null, signal = null }) {
+  if (job.finished) return;
+  job.finished = true;
+  job.phase = phase;
+  if (job.timer) clearTimeout(job.timer);
+  job.timer = null;
+  emitAuthJobEvent(
+    job,
+    {
+      phase,
+      ...(error ? { error: redactAuthJobText(String(error), job.secrets) } : {}),
+      exitCode: exitCode ?? null,
+      signal: signal ?? null,
+    },
+    { force: true },
+  );
+  authJobs.delete(job.id);
+  job.resolveDone?.({
+    phase,
+    error: error ? redactAuthJobText(String(error), job.secrets) : null,
+    exitCode: exitCode ?? null,
+    signal: signal ?? null,
+    output: job.output,
+  });
+}
+
+function startHarnessAuthJob(params, requestedLoginId = null) {
+  const {
+    pluginId,
+    harnessId,
+    methodId,
+    command,
+    args,
+    env: extraEnv,
+    profileId,
+    profileRevision,
+    stdin,
+    wait,
+    timeoutMs,
+  } = validateHarnessAuthParams(params);
+  let active = 0;
+  for (const job of authJobs.values()) {
+    if (!job.finished) active += 1;
+  }
+  if (active >= MAX_AUTH_JOBS) {
+    throw acpError(
+      "EBUSY",
+      t("Too many sign-in jobs are already running; wait for one to finish or cancel it"),
+    );
+  }
+  if (requestedLoginId && authJobs.has(requestedLoginId)) {
+    throw acpError("EBUSY", t("Sign-in job is not running"));
+  }
+  const harness = discoverHarnesses().harnesses.find((item) => item.id === harnessId);
+  if (!harness) {
+    throw acpError("ENOENT", t("The specified harness instance is unavailable"));
+  }
+  const sessionHarness = { ...harness };
+  const mergedEnv = { ...(harness.env || {}), ...(extraEnv || {}) };
+  if (Object.keys(mergedEnv).length) sessionHarness.env = mergedEnv;
+  else delete sessionHarness.env;
+  const profileDir = applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision);
+  const env = withNodeEnvProxy({ ...process.env, ...(sessionHarness.env || {}) });
+  applyHarnessEnvironmentPath(env, sessionHarness);
+  const cwd = profileDir || homedir();
+  const spec = resolveAuthJobCommand(command, args, env, sessionHarness, cwd);
+  const detached = process.platform !== "win32";
+  let child;
+  try {
+    child = spawn(spec.file, spec.args, {
+      cwd,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: Boolean(spec.windowsVerbatimArguments),
+      detached,
+    });
+  } catch (error) {
+    throw acpError("EINVAL", t("Failed to start sign-in command: {error}", { error: error?.message || String(error) }));
+  }
+  const job = {
+    id: requestedLoginId || randomUUID(),
+    pluginId,
+    harnessId,
+    methodId,
+    profileId,
+    harnessName: harness.name,
+    child,
+    detached,
+    phase: "running",
+    output: "",
+    pendingEvents: [],
+    secrets: [
+      ...new Set([
+        ...collectAuthJobSecrets(env),
+        ...(stdin ? [stdin] : []),
+      ]),
+    ].sort((a, b) => b.length - a.length),
+    ready: false,
+    suppressEvents: wait,
+    done: null,
+    resolveDone: null,
+    finished: false,
+    cancelled: false,
+    timedOut: false,
+    timer: null,
+    startedAt: Date.now(),
+  };
+  job.done = new Promise((resolveDone) => {
+    job.resolveDone = resolveDone;
+  });
+  authJobs.set(job.id, job);
+  const handleOutput = (chunk) => {
+    if (job.finished) return;
+    const cleaned = redactAuthJobText(stripTerminalControl(chunk), job.secrets);
+    if (!cleaned) return;
+    job.output = (job.output + cleaned).slice(-MAX_AUTH_OUTPUT_CHARS);
+    for (let offset = 0; offset < cleaned.length; offset += MAX_AUTH_CHUNK_CHARS) {
+      emitAuthJobEvent(job, {
+        phase: "running",
+        chunk: cleaned.slice(offset, offset + MAX_AUTH_CHUNK_CHARS),
+      });
+    }
+  };
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", handleOutput);
+  child.stderr?.on("data", handleOutput);
+  child.stdin?.on("error", () => {
+    /* surfaced through exit/error */
+  });
+  if (stdin) {
+    try {
+      child.stdin.write(stdin.endsWith("\n") ? stdin : `${stdin}\n`);
+      child.stdin.end();
+    } catch {
+      /* surfaced through exit/error */
+    }
+  }
+  child.on("error", (error) => {
+    if (job.finished) return;
+    finishAuthJob(job, {
+      phase: "failed",
+      error: t("Failed to start sign-in command: {error}", { error: error?.message || String(error) }),
+    });
+  });
+  child.on("exit", (code, signal) => {
+    if (job.finished) return;
+    if (job.cancelled) {
+      finishAuthJob(job, { phase: "cancelled", exitCode: code, signal });
+      return;
+    }
+    if (job.timedOut) {
+      finishAuthJob(job, { phase: "failed", error: t("Sign-in timed out"), exitCode: code, signal });
+      return;
+    }
+    if (code === 0) {
+      finishAuthJob(job, { phase: "succeeded", exitCode: code, signal });
+      return;
+    }
+    const detail = code === null || code === undefined
+      ? t("Sign-in command was terminated")
+      : t("Sign-in command exited with code {code}", { code });
+    finishAuthJob(job, { phase: "failed", error: detail, exitCode: code, signal });
+  });
+  job.timer = setTimeout(() => {
+    if (job.finished) return;
+    job.timedOut = true;
+    void terminateProcessTree(job.child, { detached: job.detached }).catch(() => {});
+  }, timeoutMs);
+  job.timer.unref?.();
+  return job;
+}
+
+async function stopAllAuthJobs() {
+  const jobs = [...authJobs.values()];
+  authJobs.clear();
+  await Promise.allSettled(
+    jobs.map(async (job) => {
+      if (job.timer) clearTimeout(job.timer);
+      job.cancelled = true;
+      await terminateProcessTree(job.child, { graceMs: 300, detached: job.detached });
+    }),
+  );
 }
 
 // ACP Remote owns a small Node.js runtime cache so Harness installation does
@@ -4954,6 +5433,60 @@ async function handleRequest(msg) {
         send({ id, result });
         return;
       }
+      case "harness.auth": {
+        const requestedLoginId =
+          params?.loginId === undefined || params?.loginId === null
+            ? null
+            : validateAuthLoginId(params.loginId);
+        const job = startHarnessAuthJob(params, requestedLoginId);
+        if (params?.wait === true) {
+          const outcome = await job.done;
+          send({
+            id,
+            result: {
+              ok: outcome.phase === "succeeded",
+              loginId: job.id,
+              phase: outcome.phase,
+              ...(outcome.error ? { error: outcome.error } : {}),
+              exitCode: outcome.exitCode ?? null,
+              output: outcome.output || "",
+            },
+          });
+          return;
+        }
+        send({ id, result: { ok: true, loginId: job.id } });
+        activateAuthJob(job);
+        return;
+      }
+      case "harness.authInput": {
+        const loginId = validateAuthLoginId(params?.loginId);
+        const job = authJobs.get(loginId);
+        if (!job || job.finished) throw acpError("ENOENT", t("Sign-in job is not running"));
+        const input = typeof params?.input === "string" ? params.input.trim() : "";
+        if (!input) throw acpError("EINVAL", t("Enter the verification code or confirmation text"));
+        if (input.length > MAX_AUTH_INPUT_CHARS || /[\0\r\n]/.test(input)) {
+          throw acpError("EINVAL", t("Sign-in input is invalid"));
+        }
+        if (!job.child?.stdin || job.child.stdin.destroyed || !job.child.stdin.writable) {
+          throw acpError("ENOENT", t("Sign-in job is not running"));
+        }
+        try {
+          job.child.stdin.write(`${input}\n`);
+        } catch (error) {
+          throw acpError("EINVAL", t("Sign-in input is invalid"));
+        }
+        send({ id, result: { ok: true } });
+        return;
+      }
+      case "harness.authCancel": {
+        const loginId = validateAuthLoginId(params?.loginId);
+        const job = authJobs.get(loginId);
+        if (!job || job.finished) throw acpError("ENOENT", t("Sign-in job is not running"));
+        job.cancelled = true;
+        await terminateProcessTree(job.child, { detached: job.detached }).catch(() => {});
+        send({ id, result: { ok: true } });
+        return;
+      }
       case "workspace.list": {
         const result = await listHostWorkspace(params);
         send({ id, result });
@@ -5519,6 +6052,7 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
     sessions.clear();
     for (const session of closingSessions) session.registered = false;
     await Promise.allSettled(closingSessions.map((session) => session.close()));
+    await stopAllAuthJobs();
     const mounts = [...activeMounts.keys()];
     await Promise.allSettled(
       mounts.map((mountPoint) =>
@@ -5556,6 +6090,19 @@ function emergencyCleanup() {
       /* ignore */
     }
   }
+  for (const job of authJobs.values()) {
+    try {
+      if (job.timer) clearTimeout(job.timer);
+      if (process.platform !== "win32" && job.child?.pid && job.detached) {
+        process.kill(-job.child.pid, "SIGKILL");
+      } else {
+        job.child?.kill?.("SIGKILL");
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  authJobs.clear();
   for (const mountPoint of activeMounts.keys()) {
     try {
       spawnSync("fusermount3", ["-uz", mountPoint], { timeout: 1000, stdio: "ignore" });

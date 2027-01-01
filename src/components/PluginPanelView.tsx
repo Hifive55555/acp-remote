@@ -265,6 +265,34 @@ export function PluginPanelView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginId, panelId, kind]);
 
+  const refreshSilently = useCallback(async () => {
+    if (loading || busyAction || formSubmitting) return;
+    const nextInput = inputRef.current;
+    const actionKey = inputKey(nextInput);
+    const seq = loadSeqRef.current;
+    try {
+      const result =
+        kind === "settings"
+          ? await api.renderPluginSettings(pluginId, panelId, nextInput)
+          : await api.renderPluginPanel(pluginId, panelId, nextInput);
+      if (seq !== loadSeqRef.current) return;
+      if (inputKey(inputRef.current) !== actionKey) return;
+      if (result.ok && result.view) setView(result.view);
+    } catch {
+      /* keep the last view on transient polling failures */
+    }
+  }, [api, pluginId, panelId, kind, loading, busyAction, formSubmitting]);
+
+  useEffect(() => {
+    const interval = view?.autoRefreshMs;
+    if (!interval || interval < 500) return;
+    const timer = setInterval(
+      () => void refreshSilently(),
+      Math.min(Math.max(interval, 500), 10_000),
+    );
+    return () => clearInterval(timer);
+  }, [view?.autoRefreshMs, refreshSilently]);
+
   const submitForm = useCallback(
     async (section: FormSection, values: Record<string, string>): Promise<string | null> => {
       const actionInput = inputRef.current;

@@ -34,11 +34,14 @@ export const HARNESS_SETTINGS_ID = "core.harness-setup";
 /** Limits for the optional `setup` metadata on a harness contribution. */
 export const MAX_HARNESS_SETUP_INSTALL_COMPONENTS = 4;
 export const MAX_HARNESS_SETUP_INSTALL_PACKAGES = 8;
+export const MAX_HARNESS_SETUP_AUTH_METHODS = 8;
+export const MAX_HARNESS_SETUP_AUTH_ARGS = 16;
 export const MAX_HARNESS_SETUP_LABEL_CHARS = 120;
 export const MAX_HARNESS_SETUP_DESCRIPTION_CHARS = 500;
 export const MAX_HARNESS_SETUP_DOCS_CHARS = 500;
 export const MAX_HARNESS_SETUP_COMMAND_CHARS = 1000;
 export const MAX_HARNESS_SETUP_PACKAGE_CHARS = 200;
+export const MAX_HARNESS_SETUP_PLACEHOLDER_CHARS = 200;
 export const HARNESS_SETUP_COMPONENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /**
  * npm package spec: `name`, `@scope/name`, with optional `@version`/`@tag`.

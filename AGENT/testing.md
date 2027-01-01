@@ -15,6 +15,9 @@ pnpm test
 - `tests/peer.test.mjs`：局域网对等协同端到端（回环 TCP/UDP，两个真实 `Controller` + 本地 Host + mock Harness）——单侧监听形态下的发现、6 位配对码配对、只读共享与历史镜像、可继续 + 审批委托（默认 owner，可切 peer）、离线缓存与取消配对；双方都监听时配对后两个方向自动连接并自动同步、镜像与本地历史一致；以及两方向独立性（只读只影响单方向、审批按方向生效、按方向断开/重连、手动暂停被尊重、任一侧取消配对双向清理）。`tests/peer-unit.test.mjs` 覆盖对等协议的加解密/签名/配对 proof、发现帧/目标选择/回环应答，以及 `PeerStore` 的监听即共享、`listen` 校验与旧 `role` 记录迁移。详见 [docs/peer-collaboration.md](../docs/peer-collaboration.md) §10。
 - `tests/harness-plugins.test.mjs`：插件贡献 Harness 端到端——插件运行时与 API 校验、适配器路径/大小/SHA-256 校验、跨插件 `id`/`kind` 冲突与全局上限、本机与回环 sshd 远端 `harness.sync` 部署/使用/停用清理、同一 HOME 下多连接隔离、注册表和适配器损坏后自动恢复、onlyA 策略与 `$HOME` 展开、插件密钥映射为会话环境变量。
 - `tests/harness-setup.test.mjs`：Harness 安装引导与启动设置——`setup` 元数据校验（含 `minVersion`）、核心注入的「Harness 设置」页、Host 离线/缺失/就绪状态、命令/附加参数/环境变量按 Host 覆盖与 `state.json` 持久化、同步失败回滚，以及通过假 npm 的 `harness.install` 一键安装与托管 PATH 发现。
+- `tests/harness-auth-settings.test.mjs`：Harness 设置页引导式认证——`setup.auth` 元数据校验、API Key 表单保存/移除与 env 注入、登录任务输出/URL 动作/验证码回填/取消、Host `harnessAuth` 能力门控与失败状态。
+- `tests/harness-profile-seed.test.mjs`、`tests/host-auth.test.mjs`：Host 隔离 Profile 的 Codex/DSH 配置播种，以及 Host `harness.auth`/`authInput`/`authCancel` 流式输出、ANSI 清理、密钥脱敏、stdin、取消、失败与 Profile 环境。
+- `tests/host-selection-memory.test.mjs`：新建会话与 Harness 设置页共享并持久化上次选择的 Host。
 - `tests/harness-auto-setup.test.mjs`：本机自动引导与插件升级自动更新适配器——市场 `detection` 归一化、命令扫描、自动安装对应插件与缺失 ACP 适配器、Harness 版本检查（`minVersion`/带版本包要求）、插件升级时刷新过期或未固定版本的 ACP 适配器、重复运行不重复安装。
 - `tests/harness-install-host.test.mjs`：直接启动 Host 子进程验证 `harness.install` 参数校验、假 npm 安装到 `~/.acp-remote/harness-tools/`、托管 PATH 前插、版本探测、失败输出截断/脱敏与新建目录清理。
 - `tests/harness-market.test.mjs`：官方 Harness 插件（`official.harness-*`，见 [docs/plugins.md](../docs/plugins.md) §4.11）的市场端到端——从已构建的 `acp-remote-extensions` 市场解析并本地托管、`0.1.0-beta.2` 下安装/启用/贡献 Harness 元数据、本机 Host 发现 `source: "plugin"` 的 Harness、`0.1.0-beta.1` 下标记不兼容并拒绝安装；市场构建缺失时跳过。

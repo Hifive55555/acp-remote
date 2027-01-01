@@ -67,6 +67,7 @@ export type HostInfo = {
     processTreeKill?: boolean;
     mount?: boolean;
     harnessInstall?: boolean;
+    harnessAuth?: boolean;
     sessionContinue?: boolean;
   } | null;
 };
@@ -604,6 +605,8 @@ export const EMPTY_PEER_SETTINGS: PeerSettings = {
 export type AppSnapshot = {
   profiles: ServerProfile[];
   activeProfileId: string | null;
+  /** Last Host picked for a new conversation or Harness settings page. */
+  lastHostProfileId?: string | null;
   connection: Connection;
   /** Connection state for every saved Host profile (profiles can stay connected simultaneously). */
   connections: Connection[];
@@ -1041,6 +1044,8 @@ export type PluginPanelView = {
     disabledReason?: string;
   }[];
   sections?: PluginPanelSection[];
+  /** While set, the panel silently reloads its view on this interval (ms). */
+  autoRefreshMs?: number;
 };
 
 export type PluginConversationFormOption = PluginFormFieldOption;
@@ -1157,6 +1162,7 @@ export const EMPTY_CONNECTION: Connection = {
 export const EMPTY_SNAPSHOT: AppSnapshot = {
   profiles: [],
   activeProfileId: null,
+  lastHostProfileId: null,
   connection: EMPTY_CONNECTION,
   connections: [],
   conversations: [],

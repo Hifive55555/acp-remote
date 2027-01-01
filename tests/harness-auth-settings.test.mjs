@@ -1,0 +1,466 @@
+// Guided Harness authentication in the core settings page:
+// setup.auth metadata validation, API-key forms/actions, sign-in job progress,
+// URL action, input forwarding, cancellation, and env resolution.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { HARNESS_SETTINGS_ID } from "../electron/lib/plugin-protocol.mjs";
+import {
+  normalizeHarnessSetup,
+} from "../electron/lib/plugins.mjs";
+import { Controller } from "../electron/lib/controller.mjs";
+import { defaultProfileId } from "../electron/lib/harness-profiles.mjs";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const hostScriptPath = join(repoRoot, "host/host.mjs");
+const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
+
+const PLUGIN_ID = "test.harness-auth";
+const SETUP = {
+  docs: "https://example.com/auth-demo",
+  envHint: "不要填写密钥。",
+  install: [
+    {
+      id: "auth-demo-cli",
+      label: "Auth Demo CLI",
+      description: "Demo CLI",
+      required: true,
+      packages: ["auth-demo-cli"],
+    },
+  ],
+  auth: {
+    methods: [
+      {
+        id: "api-key",
+        kind: "api-key",
+        label: "API Key",
+        description: "Use an API key",
+        env: "AUTH_DEMO_API_KEY",
+        secretKey: "authDemoApiKey",
+        placeholder: "sk-demo",
+        provision: {
+          command: "auth-demo",
+          args: ["login", "--with-api-key"],
+          stdin: "secret",
+        },
+        deprovision: {
+          command: "auth-demo",
+          args: ["logout"],
+        },
+      },
+      {
+        id: "login",
+        kind: "login",
+        label: "Subscription",
+        description: "Sign in with a subscription",
+        command: "auth-demo",
+        args: ["login", "--device"],
+      },
+      {
+        id: "host",
+        kind: "host",
+        label: "Host config",
+        description: "Reuse existing Host login",
+      },
+    ],
+  },
+};
+
+function writeAuthPlugin(stateDir) {
+  const pluginsRoot = join(stateDir, "plugins");
+  const dir = join(pluginsRoot, "auth-demo");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "plugin.json"),
+    JSON.stringify(
+      {
+        id: PLUGIN_ID,
+        name: "Auth Demo Harness 插件",
+        version: "1.0.0",
+        description: "Auth demo",
+        apiVersion: 1,
+        main: "index.mjs",
+      },
+      null,
+      2,
+    ),
+  );
+  const descriptor = {
+    id: "authdemo",
+    kind: "authdemo",
+    name: "Auth Demo",
+    description: "Auth demo Harness",
+    command: "auth-demo",
+    args: [],
+    versionArgs: ["--version"],
+    setup: SETUP,
+  };
+  writeFileSync(
+    join(dir, "index.mjs"),
+    [
+      "export default function activate(ctx) {",
+      `  ctx.harnesses.register(${JSON.stringify(descriptor, null, 2)});`,
+      "}",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(stateDir, "plugins.json"),
+    JSON.stringify({ version: 1, enabled: { [PLUGIN_ID]: true } }, null, 2),
+  );
+}
+
+function findSection(view, type) {
+  return (view.sections || []).find((section) => section.type === type);
+}
+
+function findSections(view, type) {
+  return (view.sections || []).filter((section) => section.type === type);
+}
+
+test("setup.auth metadata validation accepts methods and rejects invalid entries", () => {
+  const normalized = normalizeHarnessSetup(SETUP);
+  assert.equal(normalized.ok, true, normalized.error);
+  assert.deepEqual(normalized.value.auth.methods.map((method) => method.id), [
+    "api-key",
+    "login",
+    "host",
+  ]);
+  assert.deepEqual(normalized.value.auth.methods[1].args, ["login", "--device"]);
+  assert.deepEqual(normalized.value.auth.methods[0].provision, {
+    command: "auth-demo",
+    args: ["login", "--with-api-key"],
+    stdin: "secret",
+  });
+  assert.deepEqual(normalized.value.auth.methods[0].deprovision, {
+    command: "auth-demo",
+    args: ["logout"],
+  });
+  assert.equal(normalizeHarnessSetup({ auth: "nope" }).ok, false);
+  assert.equal(normalizeHarnessSetup({ auth: { methods: "nope" } }).ok, false);
+  assert.equal(
+    normalizeHarnessSetup({
+      auth: { methods: [{ id: "x", kind: "unknown", label: "X" }] },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    normalizeHarnessSetup({
+      auth: {
+        methods: [
+          {
+            id: "api-key",
+            kind: "api-key",
+            label: "API Key",
+            env: "A_KEY",
+            secretKey: "a",
+            provision: { command: "codex", stdin: "plaintext" },
+          },
+        ],
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    normalizeHarnessSetup({
+      auth: {
+        methods: [
+          { id: "a", kind: "api-key", label: "A", env: "A_KEY", secretKey: "a" },
+          { id: "b", kind: "api-key", label: "B", env: "A_KEY", secretKey: "b" },
+        ],
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    normalizeHarnessSetup({
+      auth: {
+        methods: [
+          { id: "login", kind: "login", label: "Login", command: "codex", args: ["a\nb"] },
+        ],
+      },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    normalizeHarnessSetup({
+      auth: { methods: [{ id: "dup", kind: "host", label: "A" }, { id: "dup", kind: "host", label: "B" }] },
+    }).ok,
+    false,
+  );
+});
+
+test("Harness settings auth: API key forms, login output/actions and Host capability gating", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-auth-settings-"));
+  writeAuthPlugin(stateDir);
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const profileId = controller.getSnapshot().activeProfileId;
+  const profile = controller.state.profiles.find((item) => item.id === profileId);
+  const hostRequests = [];
+  const fakeAgent = {
+    async request(method, params) {
+      hostRequests.push({ method, params });
+      if (method === "harness.sync") {
+        return { ok: true, harnesses: params.harnesses.map((item) => item.harness.id) };
+      }
+      if (method === "harness.list") return { harnesses: [], warnings: [] };
+      if (method === "harness.auth") {
+        if (params.wait === true) {
+          return {
+            ok: true,
+            loginId: "provision-job",
+            phase: "succeeded",
+            exitCode: 0,
+            output: "configured",
+          };
+        }
+        return { ok: true, loginId: params.loginId };
+      }
+      if (method === "harness.authInput" || method === "harness.authCancel") return { ok: true };
+      throw new Error(`Unexpected Host method: ${method}`);
+    },
+    stop() {},
+  };
+  const hostHarness = {
+    id: "authdemo",
+    kind: "authdemo",
+    name: "Auth Demo",
+    source: "plugin",
+    pluginId: PLUGIN_ID,
+    command: "auth-demo",
+    args: [],
+    available: true,
+    version: "1.0.0",
+  };
+  const rt = {
+    status: "online",
+    profile,
+    agent: fakeAgent,
+    info: {
+      hostname: "auth-host",
+      platform: "linux",
+      home: tmpdir(),
+      nodeRuntime: { available: true, source: "system", version: "v24.0.0" },
+      capabilities: { harnessInstall: true, harnessAuth: true },
+      harnesses: [hostHarness],
+      warnings: [],
+    },
+    probe: null,
+    harnessSyncError: null,
+  };
+  controller.connections.set(profileId, rt);
+
+  // Initial render: methods list, API key form, host-config guidance, and a
+  // note that no ACP Remote credential/sign-in is configured yet.
+  const initial = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  assert.equal(initial.ok, true, initial.error);
+  const initialAuthList = findSections(initial.view, "list").find(
+    (section) => section.items.some((item) => item.id === "api-key"),
+  );
+  assert.ok(initialAuthList, "auth methods render as a list");
+  assert.deepEqual(initialAuthList.items.map((item) => item.id), ["api-key", "login", "host"]);
+  const loginItem = initialAuthList.items.find((item) => item.id === "login");
+  assert.equal(loginItem.action.id, "auth-login:login");
+  assert.match(loginItem.subtitle, /auth-demo login --device/);
+  assert.ok(
+    findSections(initial.view, "form").some((section) => section.id === "auth-save:api-key"),
+    "API key method renders a password form",
+  );
+  assert.equal(initial.view.autoRefreshMs, undefined);
+  assert.equal(
+    findSections(initial.view, "form").some((section) => section.id === "credential-save"),
+    false,
+    "auth methods replace the legacy credential form for the same env",
+  );
+  assert.ok(
+    initial.view.sections.some(
+      (section) => section.type === "notice" && /Host/.test(section.text) && /API/.test(section.text),
+    ),
+    "guidance notice explains host login reuse / sign-in / API key choices",
+  );
+
+  // Save, resolve into session env, then remove an API key.
+  const saved = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-save:api-key", values: { value: "sk-test-123" } }, {});
+  assert.equal(saved.ok, true, saved.error);
+  const provisionRequest = hostRequests.find(
+    (item) => item.method === "harness.auth" && item.params.wait === true,
+  );
+  assert.ok(provisionRequest, "saving the API key provisions it on the Host");
+  assert.equal(provisionRequest.params.command, "auth-demo");
+  assert.deepEqual(provisionRequest.params.args, ["login", "--with-api-key"]);
+  assert.equal(provisionRequest.params.stdin, "sk-test-123");
+  assert.equal(provisionRequest.params.methodId, "api-key");
+  assert.equal(
+    provisionRequest.params.profileId,
+    defaultProfileId({ hostId: profileId, pluginId: PLUGIN_ID, harnessId: "authdemo" }),
+  );
+  assert.equal(controller.pluginManager.getSecret(PLUGIN_ID, "authDemoApiKey"), "sk-test-123");
+  assert.deepEqual(await controller.harnessEnvForConversation(rt, "authdemo"), {
+    AUTH_DEMO_API_KEY: "sk-test-123",
+  });
+  const configuredView = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  const configuredItem = findSections(configuredView.view, "list")
+    .flatMap((section) => section.items)
+    .find((item) => item.id === "api-key");
+  assert.equal(configuredItem.action.id, "auth-clear:api-key");
+  assert.equal(configuredItem.meta, "已配置");
+  assert.ok(
+    findSections(configuredView.view, "rows")
+      .flatMap((section) => section.items)
+      .some((item) => item.label === "认证" && item.value === "已配置 API Key"),
+  );
+  const cleared = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-clear:api-key", values: {} }, {});
+  assert.equal(cleared.ok, true, cleared.error);
+  const deprovisionRequest = hostRequests.filter(
+    (item) => item.method === "harness.auth" && item.params.wait === true,
+  ).at(-1);
+  assert.deepEqual(deprovisionRequest.params.args, ["logout"]);
+  assert.equal(deprovisionRequest.params.stdin, undefined);
+  assert.equal(await controller.pluginManager.getSecret(PLUGIN_ID, "authDemoApiKey"), null);
+
+  // Old Hosts without harnessAuth are rejected clearly.
+  rt.info.capabilities.harnessAuth = false;
+  const unsupported = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-login:login", values: {} }, {});
+  assert.equal(unsupported.ok, false);
+  assert.match(unsupported.error, /Host/);
+  assert.match(unsupported.error, /登录/);
+  rt.info.capabilities.harnessAuth = true;
+
+  // Start sign-in: sends the plugin command, Host profile binding and loginId.
+  const started = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-login:login", values: {} }, {});
+  assert.equal(started.ok, true, started.error);
+  const loginRequest = hostRequests.find(
+    (item) => item.method === "harness.auth" && item.params.wait !== true,
+  );
+  assert.ok(loginRequest);
+  assert.equal(loginRequest.params.command, "auth-demo");
+  assert.deepEqual(loginRequest.params.args, ["login", "--device"]);
+  assert.equal(loginRequest.params.pluginId, PLUGIN_ID);
+  assert.equal(loginRequest.params.harnessId, "authdemo");
+  assert.equal(loginRequest.params.methodId, "login");
+  assert.equal(
+    loginRequest.params.profileId,
+    defaultProfileId({ hostId: profileId, pluginId: PLUGIN_ID, harnessId: "authdemo" }),
+    "sign-in targets the same managed Profile binding as real sessions",
+  );
+  assert.ok(loginRequest.params.loginId);
+  const loginId = loginRequest.params.loginId;
+
+  // Another start while running is rejected.
+  const duplicate = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-login:login", values: {} }, {});
+  assert.equal(duplicate.ok, false);
+
+  // Stream output + URL/code; the page polls, exposes an open-URL action and
+  // shows the input form while the job is running.
+  controller.onHostNotification(profileId, {
+    method: "harness.authProgress",
+    params: {
+      loginId,
+      pluginId: PLUGIN_ID,
+      harnessId: "authdemo",
+      methodId: "login",
+      phase: "running",
+      chunk: "\u001b[32mOpen https://example.test/sign-in\u001b[0m\nEnter CODE-1234\n",
+    },
+  });
+  const runningView = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  assert.equal(runningView.view.autoRefreshMs, 1000);
+  const openAction = runningView.view.actions.find((action) => action.openUrl === "https://example.test/sign-in");
+  assert.ok(openAction);
+  assert.ok(
+    findSections(runningView.view, "form").some((section) => section.id === `auth-input:${loginId}`),
+    "running sign-in shows an input form",
+  );
+  assert.ok(
+    runningView.view.sections.some(
+      (section) => section.type === "notice" && /CODE-1234/.test(section.text) && /example\.test/.test(section.text),
+    ),
+  );
+  const runningItem = findSections(runningView.view, "list")
+    .flatMap((section) => section.items)
+    .find((item) => item.id === "login");
+  assert.equal(runningItem.action.id, `auth-cancel:${loginId}`);
+  assert.equal(runningItem.meta, "正在登录");
+
+  // Forward verification code.
+  const sent = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    { id: `auth-input:${loginId}`, values: { input: "CODE-1234" } },
+    {},
+  );
+  assert.equal(sent.ok, true, sent.error);
+  const inputRequest = hostRequests.find((item) => item.method === "harness.authInput");
+  assert.deepEqual(inputRequest.params, { loginId, input: "CODE-1234" });
+
+  // Cancel the running job.
+  const cancelled = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    { id: `auth-cancel:${loginId}`, values: {} },
+    {},
+  );
+  assert.equal(cancelled.ok, true, cancelled.error);
+  const cancelRequest = hostRequests.find((item) => item.method === "harness.authCancel");
+  assert.deepEqual(cancelRequest.params, { loginId });
+  const cancelledView = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  assert.equal(cancelledView.view.autoRefreshMs, undefined);
+  const cancelledItem = findSections(cancelledView.view, "list")
+    .flatMap((section) => section.items)
+    .find((item) => item.id === "login");
+  assert.equal(cancelledItem.action.id, "auth-login:login");
+  assert.equal(cancelledItem.meta, "登录已取消");
+
+  // A second job fails on the Host; the page shows the failure.
+  rt.info.capabilities.harnessAuth = true;
+  const secondStart = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-login:login", values: {} }, {});
+  assert.equal(secondStart.ok, true, secondStart.error);
+  const secondLoginId = hostRequests
+    .filter((item) => item.method === "harness.auth" && item.params.wait !== true)
+    .at(-1).params.loginId;
+  controller.onHostNotification(profileId, {
+    method: "harness.authProgress",
+    params: {
+      loginId: secondLoginId,
+      pluginId: PLUGIN_ID,
+      harnessId: "authdemo",
+      methodId: "login",
+      phase: "failed",
+      error: "Sign-in command exited with code 3",
+      exitCode: 3,
+    },
+  });
+  const failedView = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  assert.ok(
+    failedView.view.sections.some(
+      (section) => section.type === "notice" && section.tone === "error" && /exited with code 3/.test(section.text),
+    ),
+  );
+  const failedItem = findSections(failedView.view, "list")
+    .flatMap((section) => section.items)
+    .find((item) => item.id === "login");
+  assert.equal(failedItem.meta, "登录失败");
+
+  // Host exit marks running jobs as failed instead of leaving them spinning.
+  const thirdStart = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-login:login", values: {} }, {});
+  assert.equal(thirdStart.ok, true, thirdStart.error);
+  controller.failHarnessAuthJobsForHost(profileId, "Host disconnected");
+  const offlineView = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  assert.equal(offlineView.view.autoRefreshMs, undefined);
+  assert.ok(
+    offlineView.view.sections.some(
+      (section) => section.type === "notice" && section.tone === "error" && /Host disconnected/.test(section.text),
+    ),
+  );
+});

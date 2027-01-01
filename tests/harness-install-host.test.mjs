@@ -321,7 +321,7 @@ test(
 
     const hello = await host.request("hello");
     assert.equal(hello.protocol, 2);
-    assert.equal(hello.hostVersion, "0.7.0");
+    assert.equal(hello.hostVersion, "0.8.0");
     assert.equal(hello.capabilities.harnessInstall, true);
     assert.equal(Object.prototype.hasOwnProperty.call(hello.capabilities, "harnessSync"), false);
 

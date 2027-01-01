@@ -73,7 +73,7 @@
 客户端不直接访问模型网关，也不硬编码模型名。它显示的模型和推理强度选项来自 ACP `session/new`（以及运行中的 `config_option_update`）返回的 `configOptions`，也就是每个 Harness 自己报告的选项：
 
 - DSH 的选项来自 DSH 的 provider/model 配置（服务器 B 上 `deepseek-flash` / `deepseek-v4-pro`）。
-- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。
+- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。Beta13 起隔离的 Codex Profile 会自动复制 Host 的 `~/.codex/config.toml` 与 `auth.json`（DSH 同理复制凭据与自定义 provider patch），因此自托管 provider 配置与已有登录无需手工复制；也可以在 Harness 设置页的认证区域登录或保存 API Key。
 
 模型是否能真正调用由服务器 B 上的 Harness 配置（base URL、密钥、模型名）决定；客户端只负责把 Harness 报告的选项呈现出来并通过 `session/set_config_option` 切换。
 

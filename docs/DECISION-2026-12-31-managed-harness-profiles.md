@@ -57,6 +57,13 @@ Profile 只保存凭据引用。密钥值通过插件密钥存储或系统密钥
 
 `AUTH`、模型不可用和权限错误需要进入“修正 Profile 或发送新消息”的状态。`EACP_UNSUPPORTED` 需要与 Harness 连接失败分开分类，回退文本发送后要重置 continuation 状态。
 
+### Beta13 更新：隔离 Profile 播种与引导式认证
+
+- Host 0.8.0 在创建新的隔离 Profile 时，从 Host 用户已有配置播种：Codex 复制 `~/.codex/config.toml` 与 `auth.json`，DSH 复制 `~/.dsh/.credentials.yaml` 并用 Host 的 `profiles/acp/cordis.patch.yml` 替换空/默认模板。已有 Profile 文件不覆盖，显式 `CODEX_HOME`/`DSH_HOME` 保持权威，复制文件权限为 0600。这修复了 Beta12 隔离 Profile 为空导致自托管 Codex 显示 `Authentication required`、DSH 丢失自定义 provider/凭据的问题。
+- Harness 设置页新增由插件 `setup.auth` 驱动的引导式认证：API Key 加密保存并注入会话环境；订阅/账号登录通过 Host `harness.auth` 在相同隔离 Profile 环境中运行厂商 CLI，流式展示脱敏后的链接/验证码并支持回填与取消；`host` 方式说明复用 Host 登录/自托管配置。官方 16 个 Harness 插件已声明对应元数据（Beta13：DSH 0.7.0，其余 0.4.0）。
+- 新建会话与 Harness 设置共享最后选择的 Host（`lastHostProfileId`），解决切换服务节点后默认目标丢失的问题。
+- 登录任务仅保存在 Host 与控制器内存中，不写入 `state.json`/日志；Host 对登录输出做 ANSI 清理与密钥变量值脱敏，输出与并发数有上限，超时/断开时终止进程树。
+
 ## 验证
 
 新增 `tests/harness-profiles.test.mjs`，覆盖路由解析、Profile revision 稳定性、Host/插件/Harness 隔离和损坏状态清理。类型检查通过：
@@ -66,3 +73,4 @@ pnpm typecheck
 node --test tests/harness-profiles.test.mjs
 ```
 
+Beta13 另新增 `tests/harness-profile-seed.test.mjs`（Host 配置播种）、`tests/host-auth.test.mjs`（Host 登录任务）、`tests/harness-auth-settings.test.mjs`（设置页认证交互）与 `tests/host-selection-memory.test.mjs`（Host 选择记忆）。

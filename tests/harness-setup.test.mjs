@@ -652,7 +652,18 @@ test("Harness settings: launch overrides are isolated per Host", async (t) => {
   assert.ok(rows.some((row) => row.label === "目标 Host" && row.value.includes("第二台 Host")));
   assert.ok(rows.some((row) => row.label === "启动设置" && row.value === "已自定义"));
 
-  const localView = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
+  // Opening settings on the second Host remembers it as the default target;
+  // selecting the local Host explicitly still shows its (empty) override.
+  const reopened = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
+  assert.equal(
+    reopened.view.controls.find((control) => control.id === "profileId")?.value,
+    secondProfile.id,
+    "the last selected Host is remembered as the default",
+  );
+  assert.equal(findFormField(reopened.view, "command").value, "/second/bin/demo");
+  const localView = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {
+    profileId: localProfileId,
+  });
   assert.equal(findFormField(localView.view, "command").value, "", "the local Host has no override");
   assert.ok(
     findSection(localView.view, "rows").items.some(
