@@ -1,4 +1,4 @@
-import { Cpu, Loader2, Mic, Paperclip, Play, Send, Square, X } from "lucide-react";
+import { Cpu, Loader2, Mic, Paperclip, Play, Send, Square, Undo2, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { isModelUnsupportedError } from "../../electron/lib/error-info.mjs";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -11,6 +11,12 @@ import {
 } from "../lib/composer";
 import { isImageAttachment } from "../lib/attachments";
 import { t, useLocale } from "../lib/i18n";
+import {
+  appendWithdrawnPrompt,
+  queuedAttachmentBytes,
+  queuedPromptPreview,
+  type QueuedPrompt,
+} from "../lib/message-queue";
 import {
   cancelNativeSpeech,
   clearNativeSpeechListener,
@@ -112,6 +118,8 @@ export const Composer = memo(function Composer({
   draft,
   onDraftChange,
   onSend,
+  queuedPrompts,
+  onWithdrawQueued,
   onContinue,
   canContinue,
   onCancel,
@@ -130,6 +138,9 @@ export const Composer = memo(function Composer({
   draft: string;
   onDraftChange: (value: string) => void;
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<boolean>;
+  /** Follow-up messages waiting for the running turn to settle. */
+  queuedPrompts?: QueuedPrompt[];
+  onWithdrawQueued?: (id: string) => QueuedPrompt | null;
   onContinue: (text?: string) => Promise<boolean>;
   canContinue: boolean;
   onCancel: () => void;
@@ -178,7 +189,9 @@ export const Composer = memo(function Composer({
   const busy = conversation.status === "starting";
   const blocked = !connected || disabled || Boolean(blockedReason);
   const locked = blocked || reading || sending || speechBusy;
-  const canSend = !locked && !busy && !running && !fileIssue && Boolean(draft.trim() || files.length);
+  const hasInput = Boolean(draft.trim() || files.length);
+  const canSend = !locked && !busy && !fileIssue && hasInput;
+  const queued = queuedPrompts ?? [];
   const showContinue = canContinue && files.length === 0;
   const harnessName = conversation.harnessLabel.split(" · ")[0] || conversation.harnessKind.toUpperCase();
   const suggestions = useComposerSuggestions({
@@ -224,7 +237,9 @@ export const Composer = memo(function Composer({
     setSending(true);
     setError("");
     try {
-      const attachments = files.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
+      const attachments = files.map(({ name, mimeType, data, size }) => ({
+        name, mimeType, data, size,
+      }));
       if (await onSend(draft.trim(), attachments.length ? attachments : undefined) && !pending) {
         onDraftChange("");
         updateFiles([]);
@@ -234,6 +249,27 @@ export const Composer = memo(function Composer({
     } finally {
       setSending(false);
     }
+  };
+
+  const withdrawQueued = (id: string) => {
+    const item = onWithdrawQueued?.(id);
+    if (!item) return;
+    const nextDraft = appendWithdrawnPrompt(draftRef.current, item.text);
+    if (nextDraft !== draftRef.current) onDraftChange(nextDraft);
+    if (item.attachments?.length) {
+      const restored = item.attachments.map((file) => ({
+        ...file,
+        size: queuedAttachmentBytes(file),
+      }));
+      updateFiles([...files, ...restored]);
+    }
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea || textarea.disabled) return;
+      textarea.focus();
+      const end = textarea.value.length;
+      textarea.setSelectionRange(end, end);
+    });
   };
 
   const resume = async () => {
@@ -393,6 +429,41 @@ export const Composer = memo(function Composer({
   return (
     <div className="composer-wrap">
       <div className="composer-inner">
+        {queued.length > 0 && (
+          <div className="composer-queue" role="status" aria-live="polite">
+            <div className="composer-queue-title">{t("Queued ({count})", { count: queued.length })}</div>
+            <div className="composer-queue-list">
+              {queued.map((item) => {
+                const preview = queuedPromptPreview(item);
+                return (
+                  <div className="composer-queue-item" key={item.id} data-queued-message={item.id}>
+                    <span className="composer-queue-text" title={item.text || preview}>{preview}</span>
+                    {item.attachments?.length ? (
+                      <span
+                        className="composer-queue-attachments"
+                        data-tooltip={item.attachments.map((file) => file.name).join(", ")}
+                      >
+                        <Paperclip size={11} />
+                        {item.attachments.length}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="composer-queue-withdraw"
+                      onClick={() => withdrawQueued(item.id)}
+                      disabled={reading || sending}
+                      data-tooltip={t("Withdraw to input")}
+                      aria-label={t("Withdraw queued message")}
+                    >
+                      <Undo2 size={12} />
+                      <span>{t("Withdraw")}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {suggestions.popup}
         <div className="composer"
           onDragOver={(event) => {
@@ -614,7 +685,7 @@ export const Composer = memo(function Composer({
                 );
               })}
             </div>
-            {running ? (
+            {running && !hasInput ? (
               <button
                 type="button"
                 className="composer-send stop"
@@ -669,6 +740,8 @@ export const Composer = memo(function Composer({
   previous.blockedReason === next.blockedReason &&
   previous.onDraftChange === next.onDraftChange &&
   previous.onSend === next.onSend &&
+  previous.queuedPrompts === next.queuedPrompts &&
+  previous.onWithdrawQueued === next.onWithdrawQueued &&
   previous.onContinue === next.onContinue &&
   previous.onCancel === next.onCancel &&
   previous.onSetOption === next.onSetOption &&

@@ -56,6 +56,15 @@ import {
 } from "./lib/format";
 import { configureDraftPersistence, draftStorageKey, hydrateDrafts, loadDraft, removeDraft, saveDraft } from "./lib/drafts";
 import { clearComposerAttachments, loadComposerAttachments, saveComposerAttachments } from "./lib/composer";
+import {
+  appendQueuedPrompt,
+  combineQueuedPrompts,
+  createQueuedPrompt,
+  takeQueuedPromptBatch,
+  withdrawQueuedPrompt as removeQueuedPrompt,
+  type QueuedPrompt,
+  type QueuedPromptAttachment,
+} from "./lib/message-queue";
 import { hostWorkspaceDraftKey, sendFirstPrompt, type PendingConversation } from "./lib/new-conversation";
 import {
   DEFAULT_FONT_SIZE,
@@ -110,6 +119,7 @@ function androidBars(): AndroidBars | null {
 
 /** Recent messages fetched initially and per older-history page. */
 const HISTORY_PAGE_SIZE = 50;
+const EMPTY_QUEUED_PROMPTS: QueuedPrompt[] = [];
 
 function emptyMessageCache(): MessageCache {
   return { messages: {}, loaded: {}, hasMore: {}, nextCursor: {}, totalCount: {} };
@@ -363,6 +373,13 @@ function AppContent({
   const [deleteReturnFocus, setDeleteReturnFocus] = useState<HTMLElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [queuedPrompts, setQueuedPrompts] = useState<Record<string, QueuedPrompt[]>>({});
+  const queuedPromptsRef = useRef(queuedPrompts);
+  queuedPromptsRef.current = queuedPrompts;
+  const flushingQueuedRef = useRef(new Set<string>());
+  const queueFlushFailedRef = useRef(new Set<string>());
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   const changeConversationGroupMode = useCallback((mode: ConversationGroupMode) => {
     setConversationGroupMode(mode);
     localStorage.setItem("acp-remote-conversation-group-mode", mode);
@@ -394,6 +411,144 @@ function AppContent({
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 4500);
   }, []);
+
+  const updateQueuedPrompts = useCallback(
+    (conversationId: string, updater: (current: QueuedPrompt[]) => QueuedPrompt[]) => {
+      const current = queuedPromptsRef.current[conversationId] ?? EMPTY_QUEUED_PROMPTS;
+      const nextList = updater(current);
+      const next = { ...queuedPromptsRef.current };
+      if (nextList.length === 0) delete next[conversationId];
+      else next[conversationId] = nextList;
+      queuedPromptsRef.current = next;
+      setQueuedPrompts(next);
+    },
+    [],
+  );
+
+  const enqueueQueuedMessage = useCallback(
+    (conversationId: string, text: string, attachments?: QueuedPromptAttachment[]) => {
+      const item = createQueuedPrompt(text, attachments);
+      updateQueuedPrompts(conversationId, (current) => appendQueuedPrompt(current, item));
+      queueFlushFailedRef.current.delete(conversationId);
+      return item;
+    },
+    [updateQueuedPrompts],
+  );
+
+  const withdrawQueuedMessage = useCallback(
+    (conversationId: string, id: string): QueuedPrompt | null => {
+      const { queue, item } = removeQueuedPrompt(
+        queuedPromptsRef.current[conversationId] ?? EMPTY_QUEUED_PROMPTS,
+        id,
+      );
+      if (!item) return null;
+      updateQueuedPrompts(conversationId, () => queue);
+      return item;
+    },
+    [updateQueuedPrompts],
+  );
+
+  const flushQueuedPrompts = useCallback(
+    async (conversationId: string) => {
+      if (flushingQueuedRef.current.has(conversationId)) return;
+      const current = queuedPromptsRef.current[conversationId] ?? EMPTY_QUEUED_PROMPTS;
+      if (!current.length) return;
+      const { batch } = takeQueuedPromptBatch(current);
+      if (!batch.length) return;
+      const batchIds = new Set(batch.map((item) => item.id));
+      flushingQueuedRef.current.add(conversationId);
+      updateQueuedPrompts(conversationId, (list) =>
+        list.filter((item) => !batchIds.has(item.id)),
+      );
+      const restore = () => {
+        updateQueuedPrompts(conversationId, (list) => {
+          const existing = new Set(list.map((item) => item.id));
+          return [...batch.filter((item) => !existing.has(item.id)), ...list];
+        });
+      };
+      const { text, attachments } = combineQueuedPrompts(batch);
+      try {
+        const result = await api.sendPrompt(
+          conversationId,
+          text,
+          attachments.length ? attachments : undefined,
+        );
+        if (!result.ok) {
+          restore();
+          queueFlushFailedRef.current.add(conversationId);
+          showToast(result.error || t("Failed to send"), true);
+        } else {
+          queueFlushFailedRef.current.delete(conversationId);
+        }
+      } catch (error) {
+        restore();
+        queueFlushFailedRef.current.add(conversationId);
+        showToast(error instanceof Error ? error.message : t("Failed to send"), true);
+      } finally {
+        flushingQueuedRef.current.delete(conversationId);
+      }
+    },
+    [api, showToast, updateQueuedPrompts],
+  );
+
+  const sendConversationPrompt = useCallback(
+    async (
+      conversationId: string,
+      text: string,
+      attachments?: QueuedPromptAttachment[],
+    ): Promise<ActionResult> => {
+      const conversations = snapshotRef.current;
+      const conversation =
+        conversations.conversations.find((item) => item.id === conversationId) ??
+        conversations.sharedConversations.find((item) => item.id === conversationId);
+      const queuedCount = queuedPromptsRef.current[conversationId]?.length ?? 0;
+      const shouldQueue =
+        conversation?.status === "running" ||
+        conversation?.status === "starting" ||
+        flushingQueuedRef.current.has(conversationId) ||
+        queuedCount > 0;
+      if (shouldQueue) {
+        enqueueQueuedMessage(conversationId, text, attachments);
+        if (conversation && (conversation.status === "idle" || conversation.status === "error")) {
+          void flushQueuedPrompts(conversationId);
+        }
+        return { ok: true };
+      }
+      const files = attachments?.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
+      return api.sendPrompt(conversationId, text, files);
+    },
+    [api, enqueueQueuedMessage, flushQueuedPrompts],
+  );
+
+  useEffect(() => {
+    const conversationsById = new Map(allConversations.map((conv) => [conv.id, conv] as const));
+    if (loaded) {
+      let pruned: Record<string, QueuedPrompt[]> | null = null;
+      for (const conversationId of Object.keys(queuedPromptsRef.current)) {
+        if (conversationsById.has(conversationId)) continue;
+        if (!pruned) pruned = { ...queuedPromptsRef.current };
+        delete pruned[conversationId];
+        queueFlushFailedRef.current.delete(conversationId);
+      }
+      if (pruned) {
+        queuedPromptsRef.current = pruned;
+        setQueuedPrompts(pruned);
+      }
+    }
+    for (const [conversationId, list] of Object.entries(queuedPromptsRef.current)) {
+      if (!list.length) continue;
+      const conversation = conversationsById.get(conversationId);
+      if (!conversation) continue;
+      if (conversation.status === "running" || conversation.status === "starting") {
+        queueFlushFailedRef.current.delete(conversationId);
+        continue;
+      }
+      if (conversation.status !== "idle") continue;
+      if (queueFlushFailedRef.current.has(conversationId)) continue;
+      if (flushingQueuedRef.current.has(conversationId)) continue;
+      void flushQueuedPrompts(conversationId);
+    }
+  }, [allConversations, loaded, queuedPrompts, flushQueuedPrompts]);
 
   const cacheVisits = useRef(new Map<string, number>());
   const activeIdRef = useRef<string | null>(null);
@@ -1133,6 +1288,7 @@ function AppContent({
         return false;
       }
       removeDraft(id);
+      updateQueuedPrompts(id, () => []);
       if (selectedId === id) {
         const nextId = nextVisibleConversationId(
           snapshot.conversations,
@@ -1146,7 +1302,7 @@ function AppContent({
       showToast(t("Conversation deleted"));
       return true;
     },
-    [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showArchived, showToast],
+    [api, snapshot.conversations, snapshot.sharedConversations, selectedId, showArchived, showToast, updateQueuedPrompts],
   );
 
   const refreshHarnesses = useCallback(async (profileId?: string) => {
@@ -1769,7 +1925,9 @@ function AppContent({
               connection={selectedConnection}
               connections={snapshot.connections}
               api={api}
-              onSend={(text, attachments) => api.sendPrompt(selected.id, text, attachments)}
+              onSend={(text, attachments) => sendConversationPrompt(selected.id, text, attachments)}
+              queuedPrompts={queuedPrompts[selected.id] ?? EMPTY_QUEUED_PROMPTS}
+              onWithdrawQueued={(id) => withdrawQueuedMessage(selected.id, id)}
               onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
               onForkTurn={(messageId) => forkConversation(selected.id, messageId)}

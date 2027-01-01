@@ -25,6 +25,7 @@ import type { AcpRemoteBridge } from "../lib/bridge";
 import { envAllowOf, envLabel, filesPathOf, shortenPath } from "../lib/format";
 import { loadDraft, saveDraft } from "../lib/drafts";
 import { t } from "../lib/i18n";
+import type { QueuedPrompt } from "../lib/message-queue";
 import { connectionDisplayName } from "../lib/profiles";
 import { BlockList, blocksEqual } from "./Blocks";
 import { Fragment } from "react";
@@ -270,6 +271,8 @@ export function ConversationView({
   connection,
   connections,
   onSend,
+  queuedPrompts,
+  onWithdrawQueued,
   onContinue,
   onCancel,
   onReplyPermission,
@@ -293,6 +296,9 @@ export function ConversationView({
   connections: Connection[];
   api: AcpRemoteBridge;
   onSend: (text: string, attachments?: PromptAttachment[]) => Promise<ActionResult>;
+  /** Follow-up messages queued while the current turn is running. */
+  queuedPrompts?: QueuedPrompt[];
+  onWithdrawQueued?: (id: string) => QueuedPrompt | null;
   onContinue: (text?: string) => Promise<ActionResult>;
   onCancel: () => Promise<ActionResult>;
   onReplyPermission: (requestId: string, optionId: string | null) => Promise<ActionResult>;
@@ -359,8 +365,24 @@ export function ConversationView({
   // The App passes fresh inline callbacks every snapshot. The composer is
   // memoized, so its handlers must stay referentially stable and read the
   // latest props through this ref instead.
-  const latestCallbacks = useRef({ onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment });
-  latestCallbacks.current = { onSend, onContinue, onCancel, onSetOption, onToast, onOpenAttachment };
+  const latestCallbacks = useRef({
+    onSend,
+    onWithdrawQueued,
+    onContinue,
+    onCancel,
+    onSetOption,
+    onToast,
+    onOpenAttachment,
+  });
+  latestCallbacks.current = {
+    onSend,
+    onWithdrawQueued,
+    onContinue,
+    onCancel,
+    onSetOption,
+    onToast,
+    onOpenAttachment,
+  };
   // Shared conversations run on the peer's machine, so their transport is the peer link,
   // not the SSH/host connection to the user's own server.
   const connected = shared ? shared.online : connection.status === "online";
@@ -764,6 +786,10 @@ export function ConversationView({
       return false;
     }
     return true;
+  }, []);
+
+  const handleWithdrawQueued = useCallback((id: string): QueuedPrompt | null => {
+    return latestCallbacks.current.onWithdrawQueued?.(id) ?? null;
   }, []);
 
   const handleContinue = useCallback(async (text?: string): Promise<boolean> => {
@@ -1186,6 +1212,8 @@ export function ConversationView({
           draft={draft}
           onDraftChange={handleDraftChange}
           onSend={handleSend}
+          queuedPrompts={queuedPrompts}
+          onWithdrawQueued={handleWithdrawQueued}
           onContinue={handleContinue}
           canContinue={canContinue}
           onCancel={handleCancel}
