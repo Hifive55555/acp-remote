@@ -96,6 +96,7 @@ import {
 } from "./plugin-protocol.mjs";
 import {
   activeProfileForScope,
+  defaultCredentialRef,
   defaultProfileId,
   profileFromConfigOptions,
   profileScopeKey,
@@ -1492,6 +1493,9 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
     sessionEnv && typeof sessionEnv === "object" && !Array.isArray(sessionEnv) && Object.keys(sessionEnv).length
       ? { env: sessionEnv }
       : {};
+  const credentialRef =
+    typeof conv?.harnessCredentialRef === "string" ? conv.harnessCredentialRef.trim() : "";
+  const credentialParams = credentialRef ? { credentialRef } : {};
   if (conv.local) {
     // Localhost: the harness runs on the same machine as the workspace, so it
     // uses its native tools directly (no bridge, no SSHFS mount).
@@ -1502,6 +1506,7 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
       clientBridge: false,
       ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
       ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
+      ...credentialParams,
       ...envParams,
       ...extra,
     };
@@ -1515,6 +1520,7 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
     clientBridge: files === "A" && env !== "B",
     ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
     ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
+    ...credentialParams,
     ...envParams,
     ...extra,
   };
@@ -2277,8 +2283,67 @@ export class Controller extends EventEmitter {
         }
       }
       conv.harnessLabel = cleanHarnessLabel(conv.harnessLabel);
-      for (const key of ["harnessProfileId", "harnessProfileRevision", "harnessProvider", "harnessModel"]) {
+      for (const key of [
+        "harnessProfileId",
+        "harnessProfileRevision",
+        "harnessProvider",
+        "harnessModel",
+        "harnessCredentialRef",
+      ]) {
         if (typeof conv[key] !== "string" || !conv[key] || /[\0\r\n]/.test(conv[key])) delete conv[key];
+      }
+      if (conv.harnessCredentialRef !== undefined) {
+        const trimmed = conv.harnessCredentialRef.trim();
+        if (!trimmed || trimmed.length > 512) delete conv.harnessCredentialRef;
+        else conv.harnessCredentialRef = trimmed;
+      }
+      if (!conv.harnessCredentialRef && conv.profileId && conv.harnessId) {
+        const pluginId =
+          typeof conv.pluginId === "string" && conv.pluginId ? conv.pluginId : null;
+        const identity = {
+          hostId: conv.profileId,
+          pluginId: pluginId || "core",
+          harnessId: conv.harnessId,
+        };
+        const buckets = Object.values(this.state.harnessProfiles);
+        let matched = null;
+        if (conv.harnessProfileId) {
+          for (const bucket of buckets) {
+            matched = bucket.profiles.find(
+              (item) =>
+                item.id === conv.harnessProfileId &&
+                item.hostId === conv.profileId &&
+                item.harnessId === conv.harnessId &&
+                (!pluginId || item.pluginId === pluginId),
+            );
+            if (matched) break;
+          }
+        }
+        let active = null;
+        if (!conv.harnessProfileId) {
+          active = activeProfileForScope(
+            this.state.harnessProfiles,
+            profileScopeKey(identity),
+          );
+          if (!active && !pluginId) {
+            const candidates = buckets.filter((bucket) =>
+              bucket.profiles.some(
+                (item) => item.hostId === conv.profileId && item.harnessId === conv.harnessId,
+              ),
+            );
+            if (candidates.length === 1) {
+              const bucket = candidates[0];
+              active =
+                bucket.profiles.find((item) => item.id === bucket.activeProfileId) ||
+                bucket.profiles[0] ||
+                null;
+            }
+          }
+        }
+        conv.harnessCredentialRef =
+          matched?.credentialRef ||
+          active?.credentialRef ||
+          defaultCredentialRef(identity);
       }
       const marker = normalizeConversationMarker(conv.marker);
       if (marker) conv.marker = marker;
@@ -3132,6 +3197,12 @@ export class Controller extends EventEmitter {
     conv.harnessId = target.harness.id;
     conv.harnessKind = target.harness.kind;
     conv.harnessLabel = harnessLabelOf(target.harness);
+    delete conv.harnessProfileId;
+    delete conv.harnessProfileRevision;
+    delete conv.harnessProvider;
+    delete conv.harnessModel;
+    delete conv.harnessCredentialRef;
+    this.ensureConversationProfileBinding(conv, target.harness);
     // Restore the target server's own native session record (if any).
     const targetEntry = nativeSessionEntry(conv, conv.profileId);
     const targetKindMatches =
@@ -3802,12 +3873,16 @@ export class Controller extends EventEmitter {
     return { ok: true, id: conv.id };
   }
 
-  harnessProfileScope(profileId, harness) {
-    return profileScopeKey({
+  harnessProfileIdentity(profileId, harness, fallbackHarnessId = "") {
+    return {
       hostId: profileId,
       pluginId: harness?.pluginId || "core",
-      harnessId: harness?.id || harness?.kind || "",
-    });
+      harnessId: harness?.id || harness?.kind || fallbackHarnessId || "",
+    };
+  }
+
+  harnessProfileScope(profileId, harness, fallbackHarnessId = "") {
+    return profileScopeKey(this.harnessProfileIdentity(profileId, harness, fallbackHarnessId));
   }
 
   harnessProfileDefaults(profileId, harness) {
@@ -3817,39 +3892,50 @@ export class Controller extends EventEmitter {
 
   /** The Profile a new session on this Host/Harness would be bound to. */
   harnessProfileBinding(profileId, harness) {
-    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
+    const identity = this.harnessProfileIdentity(profileId, harness);
+    const active = activeProfileForScope(
+      this.state.harnessProfiles,
+      profileScopeKey(identity),
+    );
     return {
-      id: active?.id || defaultProfileId({
-        hostId: profileId,
-        pluginId: harness?.pluginId || "core",
-        harnessId: harness?.id || harness?.kind || "",
-      }),
+      id: active?.id || defaultProfileId(identity),
       revision: active?.revision || null,
+      credentialRef: active?.credentialRef || defaultCredentialRef(identity),
     };
   }
 
   ensureConversationProfileBinding(conv, harness) {
-    if (conv.harnessProfileId) return;
-    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(conv.profileId, harness));
-    conv.harnessProfileId = active?.id || defaultProfileId({
-      hostId: conv.profileId,
-      pluginId: harness?.pluginId || "core",
-      harnessId: harness?.id || harness?.kind || conv.harnessId,
-    });
-    if (active) {
-      conv.harnessProfileRevision = active.revision;
-      conv.harnessProvider = active.provider;
-      conv.harnessModel = active.model;
+    const identity = this.harnessProfileIdentity(conv.profileId, harness, conv.harnessId);
+    const scope = profileScopeKey(identity);
+    const active = activeProfileForScope(this.state.harnessProfiles, scope);
+    if (!conv.harnessProfileId) {
+      conv.harnessProfileId = active?.id || defaultProfileId(identity);
+      if (active) {
+        conv.harnessProfileRevision = active.revision;
+        conv.harnessProvider = active.provider;
+        conv.harnessModel = active.model;
+      }
+    }
+    const currentCredentialRef =
+      typeof conv.harnessCredentialRef === "string" ? conv.harnessCredentialRef.trim() : "";
+    if (!currentCredentialRef) {
+      const bound = profilesForScope(this.state.harnessProfiles, scope).find(
+        (item) => item.id === conv.harnessProfileId,
+      );
+      conv.harnessCredentialRef = bound?.credentialRef || defaultCredentialRef(identity);
+    } else if (currentCredentialRef !== conv.harnessCredentialRef) {
+      conv.harnessCredentialRef = currentCredentialRef;
     }
   }
 
   rememberHarnessProfile(profileId, harness, configOptions) {
+    const identity = this.harnessProfileIdentity(profileId, harness);
+    const binding = this.harnessProfileBinding(profileId, harness);
     const profile = profileFromConfigOptions({
-      hostId: profileId,
-      pluginId: harness?.pluginId || "core",
-      harnessId: harness?.id || harness?.kind || "",
+      ...identity,
       configOptions,
       runtimeId: harness?.version ? `${harness.environmentSource || "unknown"}:${harness.version}` : null,
+      credentialRef: binding.credentialRef,
       now: nowIso(),
     });
     if (!profile) return null;
@@ -3946,12 +4032,7 @@ export class Controller extends EventEmitter {
         this.setHarnessHealth(profileId, harness, result);
         return { ok: false, error: runtimeProblem, health: result };
       }
-      const profiles = this.harnessProfilesFor(profileId, harness);
-      const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness)) || profiles[0] || null;
-      const profileBinding = active || {
-        id: defaultProfileId({ hostId: profileId, pluginId: harness?.pluginId || "core", harnessId: harness?.id || "" }),
-        revision: null,
-      };
+      const profileBinding = this.harnessProfileBinding(profileId, harness);
       const env = await this.harnessEnvForConversation(rt, harness.id);
       const cwd = join(rt.info?.home || homedir(), ".acp-remote", "health", randomUUID());
       const result = await rt.agent.request("session.create", {
@@ -3962,6 +4043,7 @@ export class Controller extends EventEmitter {
         env,
         profileId: profileBinding.id,
         ...(profileBinding.revision ? { profileRevision: profileBinding.revision } : {}),
+        credentialRef: profileBinding.credentialRef,
       }, 120000);
       temporarySessionId = result?.sessionId || null;
       const options = Array.isArray(result?.configOptions) ? result.configOptions : [];
@@ -4061,6 +4143,7 @@ export class Controller extends EventEmitter {
             envAllow,
             harnessProfileId: profileBinding.id,
             harnessProfileRevision: profileBinding.revision,
+            harnessCredentialRef: profileBinding.credentialRef,
           },
           { cwd, clientBridge: false },
           sessionEnv,
@@ -4311,6 +4394,9 @@ export class Controller extends EventEmitter {
         conv.harnessProfileId = result.profile.id;
         conv.harnessProfileRevision = result.profile.revision || conv.harnessProfileRevision || null;
       }
+      if (typeof result.profile?.credentialRef === "string" && result.profile.credentialRef) {
+        conv.harnessCredentialRef = result.profile.credentialRef;
+      }
       conv.nativeSessionId = result.nativeSessionId || null;
       setNativeSessionEntry(conv, conv.profileId, {
         nativeSessionId: conv.nativeSessionId,
@@ -4456,6 +4542,9 @@ export class Controller extends EventEmitter {
         conv.harnessProfileId = result.profile.id;
         conv.harnessProfileRevision = result.profile.revision || conv.harnessProfileRevision || null;
       }
+      if (typeof result.profile?.credentialRef === "string" && result.profile.credentialRef) {
+        conv.harnessCredentialRef = result.profile.credentialRef;
+      }
       if (!resumed && conv.nativeSessionId) {
         this.pushSystemMessage(
           conv,
@@ -4558,9 +4647,24 @@ export class Controller extends EventEmitter {
     }
     // Existing conversations stay on their bound Profile; fall back to the
     // Profile a resumed session would bind to so legacy state also matches.
-    const profileBinding = conv.harnessProfileId
-      ? { id: conv.harnessProfileId, revision: conv.harnessProfileRevision || null }
-      : this.harnessProfileBinding(conv.profileId, harness);
+    let profileBinding;
+    if (conv.harnessProfileId) {
+      const identity = this.harnessProfileIdentity(conv.profileId, harness, conv.harnessId);
+      const bound = profilesForScope(
+        this.state.harnessProfiles,
+        profileScopeKey(identity),
+      ).find((item) => item.id === conv.harnessProfileId);
+      profileBinding = {
+        id: conv.harnessProfileId,
+        revision: conv.harnessProfileRevision || null,
+        credentialRef:
+          conv.harnessCredentialRef ||
+          bound?.credentialRef ||
+          defaultCredentialRef(identity),
+      };
+    } else {
+      profileBinding = this.harnessProfileBinding(conv.profileId, harness);
+    }
     this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
     let session;
     try {
@@ -4574,6 +4678,7 @@ export class Controller extends EventEmitter {
             envAllow: conv.envAllow,
             harnessProfileId: profileBinding.id,
             harnessProfileRevision: profileBinding.revision,
+            harnessCredentialRef: profileBinding.credentialRef,
           },
           { cwd, clientBridge: false },
           sessionEnv,
@@ -6880,6 +6985,7 @@ export class Controller extends EventEmitter {
       harnessKind: conv.harnessKind || null,
       harnessProfileId: conv.harnessProfileId || null,
       harnessProfileRevision: conv.harnessProfileRevision || null,
+      harnessCredentialRef: conv.harnessCredentialRef || null,
       harnessProvider: conv.harnessProvider || null,
       harnessModel: conv.harnessModel || null,
       nativeSessionId: conv.nativeSessionId || null,
@@ -7176,6 +7282,13 @@ export class Controller extends EventEmitter {
         }),
       };
     }
+    // Legacy conversations may predate Profile credential references; the
+    // temporary title/model session must use the conversation's bound scope.
+    const convHarness =
+      (rt.info?.harnesses || []).find((item) => item && item.id === convHarnessId) || harness;
+    const hadProfileBinding = Boolean(conv.harnessProfileId && conv.harnessCredentialRef);
+    this.ensureConversationProfileBinding(conv, convHarness);
+    if (!hadProfileBinding) this.flush();
     const agent = rt.agent;
     const harnessId = harness.id;
     let sessionEnv = {};
@@ -8012,6 +8125,7 @@ export class Controller extends EventEmitter {
         env: launchEnv,
         profileId: binding.id,
         ...(binding.revision ? { profileRevision: binding.revision } : {}),
+        credentialRef: binding.credentialRef,
         ...(stdin ? { stdin } : {}),
         wait: true,
         timeoutMs,
@@ -8966,6 +9080,7 @@ export class Controller extends EventEmitter {
               env: launchEnv,
               profileId: binding.id,
               ...(binding.revision ? { profileRevision: binding.revision } : {}),
+              credentialRef: binding.credentialRef,
             },
             AUTH_JOB_START_TIMEOUT_MS,
           );
@@ -9073,10 +9188,13 @@ export class Controller extends EventEmitter {
         return { ok: false, error: t("Profile name is invalid") };
       }
       const credentialRef = typeof values.credentialRef === "string" ? values.credentialRef.trim() : "";
-      const result = updateHarnessProfile(this.state.harnessProfiles, scope, profileIdValue, {
+      const patch = {
         name,
-        credentialRef: credentialRef || null,
-      });
+        ...(Object.prototype.hasOwnProperty.call(values, "credentialRef")
+          ? { credentialRef: credentialRef || null }
+          : {}),
+      };
+      const result = updateHarnessProfile(this.state.harnessProfiles, scope, profileIdValue, patch);
       if (!result.changed) return { ok: false, error: t("Profile does not exist") };
       this.state.harnessProfiles = result.store;
       this.flush();

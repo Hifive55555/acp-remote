@@ -1,6 +1,6 @@
 # 客户端 ↔ Host 协议（Protocol v2，Beta12）
 
-> Beta12 是破坏式更新。适用版本为 Beta12 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.8.0` 在 `0.7.0` 基础上新增只读 Git 能力 `capabilities.workspaceGit` 与 `workspace.git*` 方法（Beta13 实验，第二阶段补充 `workspaceGitRefs` / `workspaceGitTurns` 能力位与 `workspace.gitRefs` / `workspace.gitTurn*` 方法）；历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
+> Beta12 是破坏式更新。适用版本为 Beta12 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.8.0` 在 `0.7.0` 基础上新增引导式认证（`capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress`）、Codex/DSH 共享 Harness 凭据作用域（`capabilities.harnessCredentials`，`session.create` / `harness.auth` 可选 `credentialRef`）与只读 Git 能力 `capabilities.workspaceGit` 与 `workspace.git*` 方法（Beta13 实验，第二阶段补充 `workspaceGitRefs` / `workspaceGitTurns` 能力位与 `workspace.gitRefs` / `workspace.gitTurn*` 方法）；历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
 > 协议以 `host/host.mjs` 的实现为准；本文档把线上格式固定下来，方便以后用 Rust 重写 Host、做独立可执行 Host，或接入 Android / Web 客户端。
 
 客户端（电脑 A）与 Host（服务器 B，或本机 localhost 模式下由客户端拉起的 Host）之间只有一条 stdio 连接，上面跑的就是这份协议。以下所有方法名、通知名和 RPC 名都来自 `host/host.mjs`，未在代码中实现的名字不在本文档中。
@@ -72,6 +72,8 @@
 | `EACP_RPC` | Harness 返回了 JSON-RPC 错误；Host 会保留 `error.message` 并合并可读的 `error.data` 细节（如 codex-acp 放在 `data` 中的凭据失效说明） |
 | `EACP_PROTOCOL` | Harness 返回缺少 `sessionId` 等协议错误 |
 | `EACP_UNSUPPORTED` | Harness 不支持所请求的 ACP 能力（如恢复会话），或当前会话无法继续上一轮请求 |
+
+- 客户端会合并 `EACP_RPC` 的 `error.message` 与可读 `error.data` 细节（超长截断），并把认证类错误（如 `Authentication required`、未认证、API Key/凭据缺失、登录失效、访问令牌无法刷新、刷新令牌被撤销/过期、`token_revoked` 等）归类为「认证错误」，在错误卡片中给出可读的修正提示（保存 API Key、重新登录或复用 Host 登录/配置）。
 
 客户端侧还有自己的请求超时（不属于 Host 协议，但未来实现可参考）：`hello` 30 秒、`harness.list` 20 秒、`harness.sync` 60 秒、`harness.install` 11 分钟（Host 内部 npm 超时 10 分钟）、`session.create` 120 秒、`session.prompt` / `session.continue` 空闲 31 分钟（随 Host 的 `session.event` / `session.permission` / `session.question` 等会话活动重置；Host 内部回合空闲超时 30 分钟）、`session.cancel` / `session.close` 10 秒、`session.setOption` / `session.permissionReply` / `session.questionReply` 30 秒 / 15 秒 / 15 秒、`mount.create` 70 秒、`mount.remove` / `sftp.installKey` 15 秒、`bye` 3 秒。超时后客户端丢弃该 `id`，之后才到的响应被忽略。
 
@@ -203,6 +205,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
       "promptAttachments": true,
       "harnessInstall": true,
       "harnessAuth": true,
+      "harnessCredentials": true,
       "sessionContinue": true,
       "processTreeKill": true,
       "mount": true,
@@ -250,7 +253,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `home` | string | Host 用户主目录，客户端据此拼 `~/.acp-remote/workspaces/<会话id>`。 |
 | `hostVersion` | string | Host 版本；本版本为 `"0.8.0"`。 |
 | `protocol` | integer | 协议版本；本版本为 `2`。0.3.0 之前的 Host 没有这个字段。 |
-| `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除；0.6.0 增加 `harnessInstall`，0.7.0 增加 `sessionContinue`，0.8.0 增加 `harnessAuth`、`workspaceGit`、`workspaceGitRefs` 与 `workspaceGitTurns`（Beta13 实验）。字段见 3.4。 |
+| `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除；0.6.0 增加 `harnessInstall`，0.7.0 增加 `sessionContinue`，0.8.0 增加 `harnessAuth`、`harnessCredentials`、`workspaceGit`、`workspaceGitRefs` 与 `workspaceGitTurns`（Beta13 实验）。字段见 3.4。 |
 | `nodeRuntime` | object | Host 当前可用的 Node/npm 运行时。`source` 为 `system` 或 `managed`，`available: false` 表示安装阶段会按需准备托管运行时。 |
 | `harnesses` | array | 发现的 Harness 实例，字段同 `harness.list`。Host 0.5.0 起所有条目都是插件贡献的 `source: "plugin"`。 |
 | `warnings` | array | 非致命提示（例如插件 Harness 注册表解析失败、条目无效或冲突被跳过）。 |
@@ -264,6 +267,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `promptAttachments` | boolean | 仅当 Host 明确返回 `true`，客户端才能发送 `session.prompt.attachments`。可用的附件类型还取决于会话所用的 Harness（见 §4.10）。 |
 | `harnessInstall` | boolean | Host 是否支持 `harness.install`（把 Harness 的 npm 包安装到托管目录）。Host 0.6.0 起恒为 `true`；0.5.0 及更早没有该字段，客户端应按“不支持”处理。 |
 | `harnessAuth` | boolean | Host 是否支持 `harness.auth` / `harness.authInput` / `harness.authCancel`（引导式 Harness 登录任务）。Host 0.8.0 起恒为 `true`；0.7.0 及更早没有该字段，客户端隐藏登录按钮并提示重新连接以更新 Host。 |
+| `harnessCredentials` | boolean | Host 是否支持共享 Harness 凭据作用域与 `session.create` / `harness.auth` 的可选 `credentialRef` 参数（Codex `auth.json`、DSH `.credentials.yaml` 的 canonical 凭据与 Profile 链接）。Host 0.8.0 起恒为 `true`；缺失或非 `true` 时客户端仍可发送该可选字段（旧 Host 按未知字段忽略），但不依赖共享凭据行为，沿用旧 Host 的隔离 Profile 播种规则。 |
 | `sessionContinue` | boolean | Host 是否支持 `session.continue`（请求 Harness 上游重试上一轮、不新增用户消息）。Host 0.7.0 起恒为 `true`；0.6.0 及更早没有该字段，客户端按“不支持”处理并退回发送简短的“继续”提示。 |
 | `workspaceGit` | boolean | Host 是否支持只读 `workspace.git*` 方法（Beta13 实验）。Host 0.8.0 起恒为 `true`；0.7.0 及更早没有该字段，客户端按“不支持”处理并提示重新连接以更新 Host，不发送 RPC。 |
 | `workspaceGitRefs` | boolean | Host 是否支持 `workspace.gitRefs` 与 `workspace.gitLog` 的 `ref` 过滤（Beta13 实验第二阶段）。缺失或 `false` 时客户端隐藏引用过滤入口并返回 `refs: []`，带 `ref` 的日志请求报错。 |
@@ -271,11 +275,11 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `processTreeKill` | boolean | Host 是否能结束整棵进程树。本版本恒为 `true`：POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`、宽限期后 `SIGKILL`；Windows 上用 `taskkill /pid <pid> /T /F`（异步执行，不阻塞事件循环）。 |
 | `mount` | boolean | Host 是否能作为 B 端挂载 A 的工作区。**只有 `platform === "linux"` 且 `PATH` 上找到 `sshfs` 时为 `true`**；Windows / macOS 或缺少 `sshfs` 的 Linux 主机为 `false`。 |
 
-规范要求（v2 Host，0.8.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。`harnessInstall` 在 0.6.0 新增，用于门控 `harness.install`（见 §3.5、§4.4）；`sessionContinue` 在 0.7.0 新增，与 Harness 自身的 ACP 能力一起门控 `session.continue`；`harnessAuth` 在 0.8.0 新增，用于门控引导式登录（见 §4.4.1）；`workspaceGit` 在 0.8.0 新增，门控 Beta13 实验性的只读 Git 视图，`workspaceGitRefs` 与 `workspaceGitTurns` 门控该视图的引用过滤与本轮改动快照（见 §4.5.1）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
+规范要求（v2 Host，0.8.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。`harnessInstall` 在 0.6.0 新增，用于门控 `harness.install`（见 §3.5、§4.4）；`sessionContinue` 在 0.7.0 新增，与 Harness 自身的 ACP 能力一起门控 `session.continue`；`harnessAuth` 在 0.8.0 新增，用于门控引导式登录（见 §4.4.1）；`harnessCredentials` 在 0.8.0 新增，用于门控共享凭据作用域与 `credentialRef` 参数（见 §3.5、§4.4.1、§4.9）；`workspaceGit` 在 0.8.0 新增，门控 Beta13 实验性的只读 Git 视图，`workspaceGitRefs` 与 `workspaceGitTurns` 门控该视图的引用过滤与本轮改动快照（见 §4.5.1）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
 
 ### 3.5 能力协商当前如何生效
 
-当前真正用于开关功能的有九处：**共享挂载（`mount`）**、**Harness 托管安装（`harnessInstall`）**、**引导式 Harness 登录（`harnessAuth`）**、**上游继续（`sessionContinue`）**、**只读 Git 视图（`workspaceGit`，Beta13 实验）**、**Git 引用过滤（`workspaceGitRefs`）**、**本轮改动快照（`workspaceGitTurns`）**、**ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力），以及 **ACP 标准压缩通知转发**（Host 按 `hello` 的 `clientCapabilities.session.compaction` 决定是否向 Harness 声明 `session.compaction`）。**插件 Harness 同步（`harness.sync`）不再由能力位门控**：控制器在 `hello` 成功后总是调用它。
+当前真正用于开关功能的有十处：**共享挂载（`mount`）**、**Harness 托管安装（`harnessInstall`）**、**引导式 Harness 登录（`harnessAuth`）**、**共享 Harness 凭据作用域（`harnessCredentials`）**、**上游继续（`sessionContinue`）**、**只读 Git 视图（`workspaceGit`，Beta13 实验）**、**Git 引用过滤（`workspaceGitRefs`）**、**本轮改动快照（`workspaceGitTurns`）**、**ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力），以及 **ACP 标准压缩通知转发**（Host 按 `hello` 的 `clientCapabilities.session.compaction` 决定是否向 Harness 声明 `session.compaction`）。**插件 Harness 同步（`harness.sync`）不再由能力位门控**：控制器在 `hello` 成功后总是调用它。
 
 **共享挂载（`mount`）**
 
@@ -300,9 +304,17 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 **引导式 Harness 登录（`harness.auth`）**
 
 - 触发条件：Host 在 `hello` 中明确返回 `capabilities.harnessAuth === true`（Host 0.8.0 及更新）。控制器据此在 Harness 设置页显示插件 `setup.auth` 声明的登录按钮；旧 Host（0.7.0 及更早）没有该能力位，登录按钮返回“不支持登录命令”的提示，API Key 表单与复用 Host 配置仍可用。
-- `harness.auth` 在 Host 上以独立进程组启动插件声明的登录命令（不经 shell），环境与真实会话一致：合并 Host 环境、插件 `env`、启动覆盖与客户端解析的密钥环境变量，并对 `codex`/`dsh` 使用与 `session.create` 相同的隔离 Profile 目录与 Host 配置播种（`CODEX_HOME`/`DSH_HOME`）。因此登录凭据写入 Harness 实际读取的 Profile，而不是另一个目录。
+- `harness.auth` 在 Host 上以独立进程组启动插件声明的登录命令（不经 shell），环境与真实会话一致：合并 Host 环境、插件 `env`、启动覆盖与客户端解析的密钥环境变量，并对 `codex`/`dsh` 使用与 `session.create` 相同的隔离 Profile 目录、非凭据配置播种（`CODEX_HOME`/`DSH_HOME`）与 `credentialRef` 共享凭据作用域。Host 0.8.0 下登录命令通过 Profile 的凭据链接读写共享 canonical 文件，并在成功/退出后同步同作用域所有 Profile；显式 `CODEX_HOME`/`DSH_HOME` 时凭据留在用户指定目录，不参与共享凭据管理。
 - 输出经 ANSI/控制字符清理与密钥变量值脱敏后通过 `harness.authProgress` 流式发送；客户端可用 `harness.authInput` 回填验证码或确认文本，用 `harness.authCancel` 取消任务。每个 Host 最多同时运行 4 个登录任务，超时 15 分钟（可用 `ACP_REMOTE_AUTH_TIMEOUT_MS` 调整）；连接断开或 Host 退出时清理所有子进程并把运行中的任务标记为失败。
 - 登录任务只存在于 Host 进程与控制器内存中，不写入 `state.json`/会话日志；输出上限约 16000 字符，单个分片上限 8000 字符。
+
+**共享 Harness 凭据作用域（`harnessCredentials`）**
+
+- 触发条件：Host 在 `hello` 中明确返回 `capabilities.harnessCredentials === true`（Host 0.8.0 及更新）。控制器随 `session.create` 与 `harness.auth` 发送 Profile 的稳定 `credentialRef`（同一 Host、插件和 Harness 默认相同，可显式覆盖；旧 Profile 迁移补默认值）；该字段只是作用域引用，不含密钥值。
+- Host 以 `credentialRef`（省略时按该 Harness 作用域的默认引用）确定共享凭据作用域目录 `~/.acp-remote/credentials/<digest>/`（0700）：Codex canonical 文件为 `auth.json`，DSH canonical 文件为 `.credentials.yaml`（0600）。每个隔离 Profile 的凭据路径链接到 canonical（硬链接优先，失败回退符号链接或 copy），Profile 目录继续按 Host、插件、Harness 与模型路由隔离保存 `config.toml`、DSH provider patch 与会话状态；凭据不再按 Profile 各自复制出可漂移副本。
+- 首次播种与迁移按 mtime 取已有 canonical、Host 用户 `~/.codex/auth.json` / `~/.dsh/.credentials.yaml` 与旧 Profile 普通凭据文件中最新的内容写入 canonical（mtime 相同保留已有 canonical，内容相同不重写）；canonical 更新时原子替换并重链同作用域所有 Profile。已初始化的作用域在登出清空后不会从旧 Host 文件复活，直到重新登录或重新 provision。
+- 登录或 API Key provision 成功后同步回 canonical 并链接同作用域所有 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）清空 canonical 并移除同作用域所有 Profile 凭据。显式 `CODEX_HOME`/`DSH_HOME` 保持权威、不参与共享凭据管理；DSH 显式 `DEEPSEEK_API_KEY` 优先于凭据文件。
+- 旧 Host（0.7.0 及更早，或未声明该能力位）没有共享凭据作用域：控制器仍会发送该可选字段但旧 Host 按未知字段忽略，也不依赖该能力位；各 Profile 仍按旧 Host 的隔离 Profile 播种规则各自复制凭据文件，不会在 Profile 间同步登录或登出状态。详情见 §4.4.1、§4.9。
 
 **上游继续（`session.continue`）**
 
@@ -451,22 +463,24 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 ### 4.4.1 `harness.auth` / `harness.authInput` / `harness.authCancel`（Host 0.8.0）
 
-Beta13 的引导式认证：插件在客户端 `setup.auth.methods` 中声明登录命令，控制器把命令交给 Host 在当前 Profile 环境中运行，并把输出流式显示在 Harness 设置页。需要 `capabilities.harnessAuth === true`。
+Beta13 的引导式认证：插件在客户端 `setup.auth.methods` 中声明登录命令，控制器把命令交给 Host 在当前 Profile 环境中运行，并把输出流式显示在 Harness 设置页。需要 `capabilities.harnessAuth === true`；共享凭据同步与可选 `credentialRef` 还需要 `capabilities.harnessCredentials === true`（见 §3.5）。
 
-- **`harness.auth` params**：`{ pluginId, harnessId, methodId, command, args?, env?, profileId?, profileRevision?, loginId?, stdin?, wait?, timeoutMs? }`。
+- **`harness.auth` params**：`{ pluginId, harnessId, methodId, command, args?, env?, profileId?, profileRevision?, credentialRef?, loginId?, stdin?, wait?, timeoutMs? }`。
   - `pluginId` / `harnessId` / `methodId`：分别匹配插件 id、Harness id 与登录方法 id（`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`）。`harnessId` 必须存在于当前发现的 Harness 列表，否则返回 `ENOENT`。
   - `command`：非空可执行命令名或绝对/相对路径（≤1000 字符，不含 NUL/CR/LF）；`args` 最多 64 项、每项 ≤1000 字符且不含 NUL/CR/LF。Host 用 `buildSpawnSpec` 直接启动，不经过 shell；`command` 先按登录会话的 `PATH`（含托管 `.bin`）解析，找不到时再尝试该 Harness 的托管 `.bin`。找不到命令返回 `EINVAL`。
-  - `env`：可选非密环境变量对象（与插件 `env`、会话密钥环境合并，客户端已在 `session.create` 同款路径中解析插件密钥）。Host 另外会注入 `ACP_REMOTE_PROFILE_DIR`/`ACP_REMOTE_PROFILE_REVISION`，并在未显式设置 `CODEX_HOME`/`DSH_HOME` 时为 `codex`/`dsh` 隔离 Profile 播种 Host 已有配置（Codex 复制 `config.toml` 与 `auth.json`，DSH 复制 `.credentials.yaml` 并替换空的默认 `cordis.patch.yml`）。显式 `CODEX_HOME`/`DSH_HOME` 保持权威。
+  - `env`：可选非密环境变量对象（与插件 `env`、会话密钥环境合并，客户端已在 `session.create` 同款路径中解析插件密钥）。Host 另外会注入 `ACP_REMOTE_PROFILE_DIR`/`ACP_REMOTE_PROFILE_REVISION`，并在未显式设置 `CODEX_HOME`/`DSH_HOME` 时为 `codex`/`dsh` 隔离 Profile 播种非凭据配置（Codex 复制 `config.toml`，DSH 替换空的默认 `cordis.patch.yml`），并按 `credentialRef` 把 Profile 凭据路径链接到共享凭据作用域 canonical（见 §3.5、§4.9）。显式 `CODEX_HOME`/`DSH_HOME` 保持权威，不参与共享凭据管理。
   - `loginId`：可选客户端预分配的任务 id（≤80 字符，不含控制字符）；省略时 Host 生成 UUID。控制器提前用该 id 登记任务以避免响应/通知竞态。
   - `stdin`：可选字符串（非空、≤20000 字符、不含 NUL）；Host 在启动后立即写入登录进程 stdin（补一个换行）并关闭 stdin，用于 `codex login --with-api-key` 等非交互式密钥写入；其值也会加入脱敏列表。
   - `wait`：可选布尔值。为 `true` 时不发送 `harness.authProgress` 通知，而是等待命令结束并直接返回 `{ ok, loginId, phase, error?, exitCode, output }`（`ok` 仅在退出码为 0 时为 `true`；`output` 为脱敏后的输出尾部，≤16000 字符）。用于保存/移除 API Key 时的 `provision`/`deprovision`。
   - `timeoutMs`：可选超时（1000–900000 ms，缺省 15 分钟）；超时后终止进程树并上报 `failed`。
-  - `profileId`/`profileRevision`：与 `session.create` 相同的隔离 Profile 绑定；登录命令的 `cwd` 为该 Profile 目录（没有时为主目录）。
+  - `profileId`/`profileRevision`/`credentialRef`：与 `session.create` 相同的隔离 Profile 与共享凭据作用域绑定；登录命令的 `cwd` 为该 Profile 目录（没有时为主目录）。
+  - `credentialRef`：可选字符串（trim 后 1–200 字符，不含密钥值，不含 NUL/CR/LF），共享凭据作用域引用；显式 `CODEX_HOME`/`DSH_HOME` 时不参与共享凭据管理，缺省时按该 Harness 作用域的默认引用处理，非法值返回 `EINVAL`。
+  - **共享凭据同步**：登录命令成功（含 `wait` 模式的 `provision` 写入凭据）后，Host 将该 Profile 的 Codex `auth.json` / DSH `.credentials.yaml` 同步回共享凭据作用域 canonical（原子替换并重链同作用域所有 Profile）；退出命令或 `deprovision` 清空凭据后，Host 清空 canonical 并移除同作用域所有 Profile 的凭据。
 - **result**：`{ ok: true, loginId }`。响应发出后 Host 才开始投递该任务的 `harness.authProgress` 通知（响应前产生的输出会缓冲到响应之后）。
 - **`harness.authProgress` 通知**：`{ loginId, pluginId, harnessId, methodId, phase, chunk?, error?, exitCode?, signal? }`。`phase: "running"` 的 `chunk` 是清理 ANSI/控制字符并替换敏感环境变量值（`[redacted]`）后的输出；终态为 `succeeded`（退出码 0）、`failed`（非零退出/信号/启动失败/超时）或 `cancelled`。
 - **`harness.authInput` params**：`{ loginId, input }`。`input` 非空、≤4000 字符、不含 NUL/CR/LF；Host 向登录进程 stdin 写入 `input + "\n"`。任务不存在或已结束返回 `ENOENT`。
 - **`harness.authCancel` params**：`{ loginId }`。Host 以整个进程树发送终止信号（POSIX 进程组 SIGTERM→SIGKILL，Windows `taskkill /T /F`），任务最终发送 `phase: "cancelled"`；任务不存在或已结束返回 `ENOENT`。
-- **限制与安全**：每个 Host 同时最多 4 个登录任务（超出返回 `EBUSY`）；超时默认 15 分钟，超时后终止进程树并上报 `failed`；输出累计与单次分片都有上限；登录任务不持久化。Host 退出/连接断开时会清理所有登录进程。登录命令由受信任的插件元数据提供，控制器与 Host 都会校验字段；Host 仅通过 `harness.authProgress` 回传脱敏后的输出，不会把环境变量或档案文件内容写回客户端。
+- **限制与安全**：每个 Host 同时最多 4 个登录任务（超出返回 `EBUSY`）；超时默认 15 分钟，超时后终止进程树并上报 `failed`；输出累计与单次分片都有上限；登录任务不持久化。Host 退出/连接断开时会清理所有登录进程。登录命令由受信任的插件元数据提供，控制器与 Host 都会校验字段；`credentialRef` 只是作用域引用，不包含密钥值；Host 仅通过 `harness.authProgress` 回传脱敏后的输出，不会把环境变量或凭据文件内容写回客户端。
 
 ### 4.5 `workspace.list` / `workspace.read`
 
@@ -525,7 +539,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
   - **`$HOME` 展开**：`harness.args` 与 `harness.onlyA.args` 里每个字符串中的 `$HOME` / `${HOME}` 会在启动前替换为 Host 用户主目录（`os.homedir()`）。只做这两个变量的字面替换，不经过 shell，也不展开其它变量/通配符/命令替换。
   - `envAllow`（可选）：`"A"`、`"B"`、`"AB"`。Host 只在 `"A"` 时强制“仅 A”：要求 `supportsOnlyA` 为真，否则 `EUNSUPPORTED`；启动前确保 `~/.acp-remote/patches/only-a.yml` 存在；若 Harness 带 `onlyA` 策略，则先展开 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`（仅在此分支生效）。Host 不再按 `kind` 特判，也不会自动追加 `--patch`：官方 `official.harness-dsh` 插件在 `onlyA.args` 中显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`。其它值不会阻止 Harness 使用 B 的原生工具——是否启用桥接由客户端通过 `clientBridge` 决定。
   - `env`（可选）：会话级环境变量对象（用于注入插件 `secrets` 解析结果）。非对象返回 `EINVAL`；键必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串，最多 100 项；无效或超额条目被忽略。Host 不记录这些值。
-  - `profileId` / `profileRevision`（可选）：客户端管理的 Harness Profile 标识与内容修订。Host 为每个 Profile 建立隔离的 `~/.acp-remote/profiles/` 配置目录，并通过 `ACP_REMOTE_PROFILE_DIR`、`ACP_REMOTE_PROFILE_REVISION` 传给 Harness；Codex 和 DSH 还会分别在未显式指定时得到 `CODEX_HOME`、`DSH_HOME`。同一 Host、插件和 Harness 之外的 Profile 不共享目录。
+  - `profileId` / `profileRevision` / `credentialRef`（可选）：客户端管理的 Harness Profile 标识、内容修订与共享凭据作用域引用。Host 为每个 Profile 建立隔离的 `~/.acp-remote/profiles/` 配置目录，并通过 `ACP_REMOTE_PROFILE_DIR`、`ACP_REMOTE_PROFILE_REVISION` 传给 Harness；Codex 和 DSH 还会分别在未显式指定时得到 `CODEX_HOME`、`DSH_HOME`。同一 Host、插件和 Harness 之外的 Profile 不共享目录；Codex/DSH 的隔离 Profile 默认仍按 Host、插件和 Harness 共享同一凭据作用域（同一 `credentialRef`），而不是各自保存独立凭据副本。`credentialRef` 是 trim 后 1–200 字符的稳定引用（不含密钥值，不含 NUL/CR/LF），缺省时按该 Harness 作用域的默认引用处理；非法值返回 `EINVAL`；仅当 Host 声明 `capabilities.harnessCredentials === true` 时启用共享凭据作用域。
   - `clientBridge`（可选，默认 `true`）：是否为本会话启动 `acp_remote_a` 桥接。传 `false` 时（本机会话）不启动 MCP 端点、不发桥接 RPC。
 - **result**：
 
@@ -549,9 +563,9 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 - `availableCommands` 是新建或恢复会话时收到的最后一份命令列表。若尚无通知，使用建会响应中的同名字段。两者都没有时省略该字段，显式空数组表示清空命令。Host 最多按 4 个原生会话 id 暂存命令，只返回与当前会话匹配的列表。每份列表最多 256 条，按名称去重。名称不可为空或含空白、控制字符，最多 128 字符。描述和可选的 `input.hint` 分别截取前 512 和 256 字符。
 - 会话建立后，Host 通过 `session.event` 转发 `{sessionUpdate:"available_commands_update", availableCommands, availableCommandsVersion}`。版本号从创建结果的 0 开始，每次更新加 1，仅在同一 Host 会话内比较。即使 `turnId` 为 `null`，也应按新版本替换整个列表，空列表即清空。
 - **环境变量合并**（低 → 高）：Host 进程环境（含启动时加载的 `~/.acp-remote/env`） < Harness 的 `env` < `onlyA.env`（仅 `envAllow === "A"`） < 本次请求的 `env`。Harness 进程启动后环境不可变；Host 不把这些值写入日志或落盘。
-- **Profile 环境**：`profileId` 对应的目录由 Host 创建并限制为用户私有权限。Profile 内容由客户端状态管理，Host 只接收标识和修订，不保存模型 API key；插件的 `secrets` 仍通过现有会话环境注入流程处理。
+- **Profile 环境与共享凭据作用域**：`profileId` 对应的目录由 Host 创建并限制为用户私有权限（0700），保存路由相关配置（Codex `config.toml`、DSH `profiles/acp/cordis.patch.yml` 等）与会话状态；Profile 内容由客户端状态管理，Host 只接收标识、修订与 `credentialRef`，不保存模型 API key；插件的 `secrets` 仍通过现有会话环境注入流程处理。Codex `auth.json` 与 DSH `.credentials.yaml` 归 Host 共享凭据作用域管理：作用域目录为 `~/.acp-remote/credentials/<digest>/`（0700），canonical 文件权限为 0600，每个隔离 Profile 的凭据路径链接到 canonical（硬链接优先，失败回退符号链接或 copy）；同一 Host、插件和 Harness 的 Profile 默认使用同一 `credentialRef`，也可显式覆盖，旧 Profile 迁移补默认值。首次播种与迁移按 mtime 从已有 canonical、Host 用户 `~/.codex/auth.json` / `~/.dsh/.credentials.yaml` 与旧 Profile 普通凭据文件中取最新一份写入 canonical；mtime 相同保留已有 canonical，内容相同不重写；canonical 更新后原子替换并重链同作用域所有 Profile。已初始化的作用域在登出清空后不会从旧 Host 文件复活，直到重新登录或重新 provision。登录或 API Key provision 成功后同步回 canonical 并链接同作用域所有 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）清空 canonical 并移除同作用域所有 Profile 凭据。Codex `config.toml` 与 DSH 自定义 provider patch 仍按 Profile 隔离并从 Host 用户配置播种，不参与共享凭据作用域；显式 `CODEX_HOME`/`DSH_HOME` 保持权威、不参与共享凭据管理；DSH 显式 `DEEPSEEK_API_KEY` 优先于凭据文件。
 - **only-A patch 副作用**：每次 `envAllow === "A"` 的会话启动前，Host 都会创建/刷新 `~/.acp-remote/patches/only-a.yml`（禁用 DSH 原生工具插件的 profile overlay）；该文件由 Host 维护，不随插件同步，也不写入插件目录。Host 不按 Harness `kind` 判断，也不会自动向 Harness 参数追加 `--patch`；需要该 overlay 的 Harness 应在 `onlyA.args` 中用 `$HOME` 引用它（官方 `official.harness-dsh` 即如此）。
-- **错误**：`EINVAL`（缺参数、cwd 无法创建、`env` 非对象）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
+- **错误**：`EINVAL`（缺参数、cwd 无法创建、`env` 非对象、无效的 Profile 标识或 `credentialRef`）、`EUNSUPPORTED`（Harness 不可用或不支持仅 A）、`EBUSY`（会话数达到上限 64）、`EACP_*`（子进程、握手、会话创建失败）。
 
 ### 4.10 `session.prompt`
 
@@ -627,9 +641,9 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 | `0.5.0` | `2` | 移除 `capabilities.harnessSync`、内置 Harness 与 `harnesses.json` 自定义入口，所有 Harness 只来自插件贡献（`source: "plugin"`）；保留 `harness.sync`，但不再由能力位门控。方法、通知与载荷只增不改。 |
 | `0.6.0` | `2` | 在 0.5.0 基础上增加 `capabilities.harnessInstall` 与 `harness.install`，新增托管工具目录 `~/.acp-remote/harness-tools/` 及 PATH 前插，命令型 Harness 的 `command` 支持 `$HOME`/`${HOME}`/前导 `~/` 展开。`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
 | `0.7.0` | `2` | 在 0.6.0 基础上增加 `capabilities.sessionContinue` 与 `session.continue`（Harness 上游继续上一轮，不新增用户消息）；`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
-| `0.8.0` | `2` | 在 0.7.0 基础上增加 `capabilities.harnessAuth` 与 `harness.auth` / `harness.authInput` / `harness.authCancel`、`harness.authProgress` 通知，为 Codex/DSH 隔离 Profile 增加从 Host 已有登录/配置的一次性播种；同时增加 `capabilities.workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 与只读 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（Beta13 实验性 Git 图及其第二阶段）；`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
+| `0.8.0` | `2` | 在 0.7.0 基础上增加 `capabilities.harnessAuth` 与 `harness.auth` / `harness.authInput` / `harness.authCancel`、`harness.authProgress` 通知；增加 `capabilities.harnessCredentials`、`session.create` / `harness.auth` 的可选 `credentialRef`，以及 Codex `auth.json` / DSH `.credentials.yaml` 的 Host 共享凭据作用域 `~/.acp-remote/credentials/<digest>/`（canonical 凭据、Profile 链接与回退、按 mtime 首次播种/迁移、原子替换重链、登录/provision/登出同步），并为 Codex/DSH 隔离 Profile 播种非凭据配置；同时增加 `capabilities.workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 与只读 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（Beta13 实验性 Git 图及其第二阶段）；`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
 
-协议版本 2 是第一个在 `hello` 中显式带版本号的版本；此前的线上格式与 v2 的方法/通知基本一致，只是没有 `protocol`、`capabilities` 和 `clientCapabilities`。Host `0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`；Harness 同步不再通过 `capabilities.harnessSync` 门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5、§5.5）；`harness.install` 则由 `capabilities.harnessInstall` 门控，`harness.auth*` 由 `capabilities.harnessAuth` 门控，`session.continue` 由 `capabilities.sessionContinue` 与 Harness 能力共同门控，只读 Git 视图由 `capabilities.workspaceGit` 门控，其引用过滤与本轮改动快照再分别由 `workspaceGitRefs` 与 `workspaceGitTurns` 门控（Beta13 实验，见 §4.5.1）。
+协议版本 2 是第一个在 `hello` 中显式带版本号的版本；此前的线上格式与 v2 的方法/通知基本一致，只是没有 `protocol`、`capabilities` 和 `clientCapabilities`。Host `0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`；Harness 同步不再通过 `capabilities.harnessSync` 门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5、§5.5）；`harness.install` 则由 `capabilities.harnessInstall` 门控，`harness.auth*` 由 `capabilities.harnessAuth` 门控，共享凭据作用域与 `credentialRef` 由 `capabilities.harnessCredentials` 门控，`session.continue` 由 `capabilities.sessionContinue` 与 Harness 能力共同门控，只读 Git 视图由 `capabilities.workspaceGit` 门控，其引用过滤与本轮改动快照再分别由 `workspaceGitRefs` 与 `workspaceGitTurns` 门控（Beta13 实验，见 §4.5.1）。
 
 ### 5.2 新客户端 + 旧 Host（0.3.0 及更早 / legacy）
 
@@ -642,6 +656,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 - 旧 Host（0.4.0 及更早）不是 Harness 同步的兼容目标：客户端在 `hello` 后仍会调用 `harness.sync`，0.4.0 会按旧规则校验（可能因旧内置/自定义约定返回 `EINVAL`），0.3.0 及更早会返回 `ENOTFOUND`；同步失败记录到连接的 `harnessSyncError`，不导致连接失败，但该 Host 上不会得到插件 Harness。连接、已有会话、挂载与桥接照旧；插件的面板、侧栏与密钥存储仍在电脑 A 本地工作。客户端重连时会按现有 Host 上传逻辑把 `~/.acp-remote/host.mjs` 更新到当前版本。
 - 上游继续不可用：旧 Host 没有 `capabilities.sessionContinue`，控制器不调用 `session.continue`，点「继续」时仍发送简短的“继续”用户消息。旧版 Harness 适配器未声明 `agentCapabilities._meta["acp-remote.continuation"]` 时，新 Host 仍会把客户端随 `session.continue` 发来的继续指令发送到中断历史之后；旧 Host 不认识 `session.continue` 的 `text` 字段时仍退回发送“继续”。
 - 引导式登录不可用：旧 Host（0.7.0 及更早）没有 `capabilities.harnessAuth`，控制器隐藏登录按钮或在点击时提示重新连接以更新 Host；API Key 加密保存、启动环境注入与复用 Host 已有登录（Claude 等不使用隔离 `CODEX_HOME`/`DSH_HOME` 的 Harness 天然共享 Host 配置）仍可用。旧客户端不认识 `harness.auth*`，不会调用它们。
+- 共享凭据作用域不可用：旧 Host（没有 `capabilities.harnessCredentials`）会忽略未知的可选 `credentialRef` 参数；控制器不依赖该能力位，各隔离 Profile 仍按旧 Host 的播种规则各自复制凭据文件，登录/登出不会在 Profile 间同步，既有会话创建与登录命令仍可使用。
 - 只读 Git 视图不可用：旧 Host 没有 `capabilities.workspaceGit`，控制器不调用 `workspace.git*`，右侧 Git 标签页显示「此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host」；A 侧本地工作区的 Git 视图不受影响。旧 Host 只有 `workspaceGit` 而缺少 `workspaceGitRefs` / `workspaceGitTurns` 时，只读总览与 diff 仍可用，引用过滤隐藏且本轮改动不记录。
 - 旧 Host 的 `hello` 不返回 `protocol`/`capabilities`，客户端界面按 legacy 处理（不因能力字段缺失而额外禁用功能）。
 
@@ -650,6 +665,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 - 旧客户端（0.2.0 及更早）发 `hello` 时不带 `clientCapabilities`，Host 容忍并正常响应；响应里多出的 `protocol`、`capabilities` 等字段被旧客户端忽略（按旧字段/方法未变推导，分支内未用 0.2.0 客户端端到端实测）。
 - 0.4.0 客户端只认识旧的 `capabilities.harnessSync` 能力位；Host 0.5.0 不再返回该字段，因此它不会调用 `harness.sync`。0.3.0 客户端不认识 `harness.sync` 或 `session.create.env`，同样不会调用同步；连接新 Host 时行为与连接旧 Host 相同，只是忽略新字段。
 - 旧客户端不认识 `capabilities.harnessInstall`、`harness.install`、`capabilities.sessionContinue` 与 `session.continue`，不会调用托管安装或上游继续；Host 0.6.0 的托管 PATH 只影响 Host 自身启动的 Harness 进程，不改变旧客户端已有方法的行为。`session.continue` 的 `text` 字段是可选增量，旧客户端不会发送，Host 只返回 `EACP_UNSUPPORTED`。
+- 旧客户端不发送 `credentialRef` 参数，也不识别 `capabilities.harnessCredentials`；Host 对省略 `credentialRef` 的请求按该 Harness 作用域的默认凭据引用处理，既有调用方式与结果字段保持兼容。
 - 旧方法的名字与载荷均未变（`harness.sync` 与 `harness.install` 是新增方法，旧客户端不会调用）；新增的 `session.questionReply`、`session.question`、`session.interactionClosed` 只有在新客户端声明 `elicitation.form` 后才会出现，旧客户端连接新 Host 应仍可用。
 - 如果 Host 上已有其他客户端通过 `harness.sync` 部署的插件 Harness，旧客户端会在 `hello`/`harness.list` 里看到 `source: "plugin"` 的项；它忽略 `pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等未知字段，`secrets` 映射的环境变量不会被注入（因为没有 `session.create.env`），但 Harness 描述符里的 `env` 与 `onlyA` 策略仍由 Host 正常应用。
 - 旧客户端（0.2.0）不会根据 `capabilities.mount: false` 提前禁用界面选项，但真正挂载时仍会得到原有错误（`EUNSUPPORTED` 等）。
@@ -658,7 +674,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 
 - **客户端 → Host 的 `clientCapabilities`**：缺失、`null`、数组或非对象 → Host 忽略（`null`/数组/非对象会写一条 stderr 诊断），`hello` 仍成功；对象中的未知字段被静默忽略；Host 读取 `elicitation.form`（缺失/非对象按不支持提问处理）与 `session.compaction`（对象按支持 ACP 压缩更新处理）。
 - **Host → 客户端的 `protocol`**：缺失或不是整数 → 视为 `null`（按 legacy 处理）；任何整数（包括 `0`、`1`、`>2`）都原样保留，不报错。
-- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments`、`harnessInstall`、`harnessAuth`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 十一个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
+- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments`、`harnessInstall`、`harnessAuth`、`harnessCredentials`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 十二个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
 - **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。Harness 托管安装以“明确声明支持”为准：只有 `capabilities.harnessInstall === true` 才提供一键安装，字段缺失或非 `true` 按不支持处理。
 - **Harness 项的新增字段**：`source: "plugin"`、`pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等对旧客户端是未知字段，按未知字段忽略（`onlyA` 由 Host 应用，不依赖客户端理解）；`secrets` 只有新客户端会解析并转为 `session.create.env`。
 - **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 32 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
@@ -667,8 +683,8 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 
 ### 5.5 协议版本不匹配
 
-- 本版本**没有硬性拒绝分支**：客户端不会因为 `protocol` 不等于 2 而拒绝连接；缺失/非整数按 legacy 处理，大整数原样接受。`mount`、`harnessInstall`、`harnessAuth` 等能力仍通过 `capabilities` 字段判断；插件 Harness 同步不再看能力字段，而是每次 `hello` 后直接调用 `harness.sync`。
-- Host `0.4.0`、`0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`：0.4.0 增加的 `capabilities.harnessSync` 与 `harness.sync` 是历史增量；0.5.0 移除 `harnessSync`、把 Harness 来源统一为插件并保留 `harness.sync`；0.6.0 增加 `capabilities.harnessInstall`、`harness.install` 与托管工具目录/PATH/命令 HOME 展开；0.7.0 增加 `capabilities.sessionContinue` 与 `session.continue`（原生继续或通用继续指令）；0.8.0 增加 `capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress` 与 Codex/DSH 隔离 Profile 播种，以及 `capabilities.workspaceGit` / `workspaceGitRefs` / `workspaceGitTurns` 与只读 `workspace.git*` / 快照方法（Beta13 实验性 Git 图及第二阶段），既有字段含义不变。不支持新 Harness 约定的旧 Host 不属于同步兼容目标；不支持 `harness.install` 的旧 Host 仍可手动安装。
+- 本版本**没有硬性拒绝分支**：客户端不会因为 `protocol` 不等于 2 而拒绝连接；缺失/非整数按 legacy 处理，大整数原样接受。`mount`、`harnessInstall`、`harnessAuth`、`harnessCredentials` 等能力仍通过 `capabilities` 字段判断；插件 Harness 同步不再看能力字段，而是每次 `hello` 后直接调用 `harness.sync`。
+- Host `0.4.0`、`0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`：0.4.0 增加的 `capabilities.harnessSync` 与 `harness.sync` 是历史增量；0.5.0 移除 `harnessSync`、把 Harness 来源统一为插件并保留 `harness.sync`；0.6.0 增加 `capabilities.harnessInstall`、`harness.install` 与托管工具目录/PATH/命令 HOME 展开；0.7.0 增加 `capabilities.sessionContinue` 与 `session.continue`（原生继续或通用继续指令）；0.8.0 增加 `capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress`、`capabilities.harnessCredentials`、`session.create` / `harness.auth` 的可选 `credentialRef` 与 Codex/DSH 共享凭据作用域（canonical 凭据、Profile 链接、迁移与登录/登出同步）、非凭据配置播种，以及 `capabilities.workspaceGit` / `workspaceGitRefs` / `workspaceGitTurns` 与只读 `workspace.git*` / 快照方法（Beta13 实验性 Git 图及第二阶段），既有字段含义不变。不支持新 Harness 约定的旧 Host 不属于同步兼容目标；不支持 `harness.install` 的旧 Host 仍可手动安装。
 - 因此：新 Host 连旧客户端、旧 Host 连新客户端都能完成 `hello` 与既有流程；两端有差异时，`capabilities` 描述的能力以“是否明确声明支持”为准，不支持的功能在操作时返回明确错误；Harness 同步是例外——旧 Host 不是兼容目标，同步失败会记录到 `harnessSyncError`，不会阻塞连接。
 - 给未来实现者的建议：如果未来协议 3 要改帧格式、删方法或改语义，必须提升 `protocol` 并保证 v2 端要么继续兼容、要么在 `hello` 阶段明确返回错误，而不是让旧端在后续方法上静默失败。
 
@@ -721,7 +737,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 
 ## 7. 给未来实现者
 
-- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + 完整 `capabilities`）、§4 的 29 个方法和 §2 的通知/RPC，客户端无需改动。其中 `harness.sync` 需要按 §4.3 实现严格校验、全量替换与 `~/.acp-remote/plugin-harnesses*` 落盘（含失败回滚），`hello`/`harness.list` 需合并插件注册表中的 Harness；`harness.install` 需要按 §4.4 实现包 spec 校验、无 shell 的 npm 本地前缀安装、托管目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`、PATH 前插与截断错误输出；`harness.auth` 需要按 §4.4.1 实现登录命令启动、流式脱敏输出、stdin 回填、进程树取消与超时清理，并与 `session.create` 共享隔离 Profile 环境与 Host 配置播种；`configOptions` 归一化需保留模型 choice 的 `inputModalities`/`promptCapabilities` 元数据，并在 `session.prompt` 与 `session.continue` 中按当前模型收窄有效附件能力；命令型 Harness 的 `command` 还需支持 `$HOME`/`${HOME}`/前导 `~/` 展开；`session.continue` 需要把空 `prompt: []` 转发给声明原生继续的 Harness（`-32010` 时按是否有继续指令 `text` 处理），否则把客户端提供的 `text` 继续指令构造为普通 `prompt` 发送，两者都没有时返回 `EACP_UNSUPPORTED`；客户端声明 `session.compaction` 时还需在 `initialize` 中转发该能力并透传/截断 `compaction_update`、`compaction_summary_chunk` 与 `_meta["acp-remote.compaction"]`；`workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard` 需要按 §4.5.1 实现只读、固定 argv、无 shell 的 Git 查询、引用校验、输出上限以及临时目录隔离的回合快照。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`refreshManagedHarnessPath`、`supportsFormElicitation`、`supportsCompactionUpdates`、`normalizeElicitationContent`、`stripTerminalControl`、`seedHarnessProfileEnvironment`、`applyHarnessProfileEnvironment`、`effectivePromptCapabilities`、`hostGitStatusRpc`、`hostGitLogRpc`、`hostGitCommitRpc`、`hostGitDiffRpc`、`hostGitRefsRpc`、`hostGitTurnBeginRpc`、`hostGitTurnFinishRpc`、`hostGitTurnDiscardRpc`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
+- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + 完整 `capabilities`）、§4 的 29 个方法和 §2 的通知/RPC，客户端无需改动。其中 `harness.sync` 需要按 §4.3 实现严格校验、全量替换与 `~/.acp-remote/plugin-harnesses*` 落盘（含失败回滚），`hello`/`harness.list` 需合并插件注册表中的 Harness；`harness.install` 需要按 §4.4 实现包 spec 校验、无 shell 的 npm 本地前缀安装、托管目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`、PATH 前插与截断错误输出；`harness.auth` 需要按 §4.4.1 实现登录命令启动、流式脱敏输出、stdin 回填、进程树取消与超时清理，并与 `session.create` 共享隔离 Profile 环境、`credentialRef` 共享凭据作用域（`~/.acp-remote/credentials/<digest>/` 的 canonical 凭据、Profile 链接/回退/重链、按 mtime 首次播种与迁移、登录/provision 同步及登出清理）、非凭据配置播种与显式 `CODEX_HOME`/`DSH_HOME` 优先语义；`configOptions` 归一化需保留模型 choice 的 `inputModalities`/`promptCapabilities` 元数据，并在 `session.prompt` 与 `session.continue` 中按当前模型收窄有效附件能力；命令型 Harness 的 `command` 还需支持 `$HOME`/`${HOME}`/前导 `~/` 展开；`session.continue` 需要把空 `prompt: []` 转发给声明原生继续的 Harness（`-32010` 时按是否有继续指令 `text` 处理），否则把客户端提供的 `text` 继续指令构造为普通 `prompt` 发送，两者都没有时返回 `EACP_UNSUPPORTED`；客户端声明 `session.compaction` 时还需在 `initialize` 中转发该能力并透传/截断 `compaction_update`、`compaction_summary_chunk` 与 `_meta["acp-remote.compaction"]`；`workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard` 需要按 §4.5.1 实现只读、固定 argv、无 shell 的 Git 查询、引用校验、输出上限以及临时目录隔离的回合快照。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`refreshManagedHarnessPath`、`supportsFormElicitation`、`supportsCompactionUpdates`、`normalizeElicitationContent`、`stripTerminalControl`、`seedHarnessProfileEnvironment`、`applyHarnessProfileEnvironment`、`effectivePromptCapabilities`、`hostGitStatusRpc`、`hostGitLogRpc`、`hostGitCommitRpc`、`hostGitDiffRpc`、`hostGitRefsRpc`、`hostGitTurnBeginRpc`、`hostGitTurnFinishRpc`、`hostGitTurnDiscardRpc`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
 - **客户端传输替换**：`electron/lib/transport.mjs` 定义了 `OpenSshConnection`（系统 `ssh`）和 `InProcessConnection`（本机子进程），`createConnection(profile, options)` 按 profile 选择；`HostAgent` 通过该连接启动 Host。换成 SSH 库或网关时，从这两个实现入手。注意：目前的服务器探测、Host 上传（`electron/lib/host-client.mjs` 的 `ensureHostScript`）和 `electron/lib/ssh.mjs` 的 `probeServer` 仍直接使用系统 `ssh`，接 Android/Web 时还需要把这些路径收进连接接口。
 - **Android / Web 客户端**：`clientCapabilities` 的 `platform` 可填新平台名；`mount` 按该平台是否有能力提供文件访问填 `true/false`；本版本 `fileService` 固定 `false`，阶段 3 的客户端 SFTP 服务上线后才可能为 `true`。Web 网关可以在浏览器与 Host 之间转发同一份换行 JSON 帧。
 - **阶段 3 的 `fileService`**：计划用客户端自带的 SFTP 服务（只监听 `127.0.0.1`）经现有 SSH 反向隧道给 B 的 `sshfs` 使用，替代 `sftp.installKey` + A 的 sshd；届时可新增能力字段/方法（需要升 `protocol`），不要改现有字段含义。
@@ -737,6 +753,8 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 **插件 Harness 同步（harness.sync）**：插件在电脑 A 上贡献 Harness 与自包含的适配器文件；客户端把当前所有已启用插件的完整清单发给每台已连接的 Host（`hello` 成功后总是发，不再检查旧的能力位）。Host 校验后把适配器文件放到当前连接的 `plugin-harnesses/`，并用一份只含描述符（不含文件内容和密钥值）的注册表记住它们，之后 `hello`/`harness.list` 就会列出这些 `source: "plugin"` 的 Harness（Host 0.5.0 起不再有内置 Harness，也不再读 `harnesses.json`）。创建会话时，客户端才按 `secrets` 映射把插件密钥解析成环境变量，随 `session.create.env` 发过去；密钥值不会写进 Host 的注册表或文件。旧 Host 不支持这个约定，不是兼容目标：同步失败会记录在该连接的 `harnessSyncError` 里，连接本身不受影响，但不会出现插件 Harness。
 
 **Harness 托管安装（harness.install）**：有些 Harness 是 npm 上的命令行工具，装在电脑 A 上没用，必须装在真正运行 Harness 的 Host 上。Host 0.6.0 在 `hello` 里声明 `capabilities.harnessInstall: true`，客户端就可以请它在 Host 上执行 `npm install --prefix <托管目录> ...`，把包装进 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`；Host 会把该目录的 `node_modules/.bin` 前插到自己的 `PATH`，所以下一次发现 Harness 或启动会话时，新命令就像手装在机器上一样可用。安装包名会被严格校验，npm 直接启动、不经过 shell；失败时只把 npm 输出末尾的一小段告诉客户端，方便排查又不会刷屏。旧 Host 没有这个能力位，界面就退回手动安装指引。
+
+**Harness 共享凭据（harnessCredentials）**：Codex 和 DSH 的登录凭据不再跟着每个模型路由 Profile 各存一份，而是放在 Host 上按 `credentialRef` 划分的共享凭据目录 `~/.acp-remote/credentials/<digest>/` 里；每个隔离 Profile 只是链接到 canonical 文件。登录或保存 API Key 会把最新凭据写回共享文件并同步到同一作用域的所有 Profile，登出或令牌失效会自动清空 canonical 并一起移除同作用域 Profile 的凭据，避免切换模型后用到过期副本，也避免登出后又被旧文件“复活”。显式 `CODEX_HOME`/`DSH_HOME` 仍完全由用户控制，不参与这套共享管理。
 
 **为什么先发 `clientCapabilities`**：当前版本真正拍板的是客户端（它知道自己是 Windows 还是 Linux），所以 Host 暂时只需要声明自己的能力并接受客户端的声明。把字段先定下来，以后 Android/Web 或新 Host 就能直接使用，不用重改协议。
 

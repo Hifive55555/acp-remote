@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { groupConversationsByWorkspace } from "../src/lib/format.ts";
+import {
+  defaultCredentialRef,
+  defaultProfileId,
+  profileRevision,
+  profileScopeKey,
+} from "../electron/lib/harness-profiles.mjs";
 
 const HOST_SCRIPT = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
 
@@ -758,4 +764,188 @@ test("lifecycle: create/send/complete states reach state.json without waiting fo
   const persisted = readState().conversations.find((c) => c.id === created.id);
   assert.equal(persisted?.status, "idle", "runTurn end is flushed immediately");
   assert.ok(persisted?.nativeSessionId, "runTurn end persists the native session id");
+});
+
+test("lifecycle: legacy profiles and conversations without credentialRef migrate to the default scope", { timeout: 30000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-credential-migrate-"));
+  const statePath = join(stateDir, "state.json");
+  const scope = { hostId: "p1", pluginId: "core", harnessId: "mock" };
+  const expectedCredentialRef = defaultCredentialRef(scope);
+  const legacyProfile = {
+    schemaVersion: 1,
+    id: "profile-legacy-route",
+    hostId: scope.hostId,
+    pluginId: scope.pluginId,
+    harnessId: scope.harnessId,
+    name: "Legacy route",
+    route: "mock-model-pro",
+    provider: null,
+    model: "mock-model-pro",
+    label: "Mock Model Pro",
+    runtimeId: null,
+    credentialRef: null,
+    selections: [{ id: "model", currentValue: "mock-model-pro" }],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  legacyProfile.revision = profileRevision(legacyProfile);
+  const workspace = mkdtempSync(join(tmpdir(), "acp-remote-life-credential-migrate-ws-"));
+  writeFileSync(
+    statePath,
+    JSON.stringify({
+      version: 3,
+      profiles: [
+        { id: "p1", name: "one", mode: "manual", alias: "", host: "10.0.0.1", port: 22, user: "u", identityFile: "" },
+      ],
+      activeProfileId: "p1",
+      connectedProfileIds: [],
+      conversations: [
+        {
+          id: "conv-legacy",
+          title: "legacy",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          profileId: "p1",
+          hostName: "one",
+          harnessId: "mock",
+          harnessKind: "mock",
+          harnessLabel: "Mock ACP Agent",
+          harnessProfileId: legacyProfile.id,
+          filesSide: "A",
+          envAllow: "A",
+          workspaceLocal: workspace,
+          workspaceRemote: workspace,
+          nativeSessionId: "native-old",
+          nativeSessions: { p1: { nativeSessionId: "native-old", watermark: 1, harnessKind: "mock" } },
+          agentInfo: null,
+          configOptions: [],
+          status: "idle",
+          statusText: null,
+          error: null,
+          lastSyncedAt: null,
+        },
+      ],
+      harnessProfiles: {
+        [profileScopeKey(scope)]: {
+          activeProfileId: legacyProfile.id,
+          profiles: [legacyProfile],
+        },
+      },
+    }),
+  );
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+
+  const migratedProfile =
+    controller.state.harnessProfiles[profileScopeKey(scope)].profiles[0];
+  assert.equal(migratedProfile.credentialRef, expectedCredentialRef);
+  assert.equal(migratedProfile.revision, profileRevision(migratedProfile));
+  assert.notEqual(migratedProfile.revision, legacyProfile.revision);
+
+  const conv = controller.findConversation("conv-legacy");
+  assert.equal(conv.harnessCredentialRef, expectedCredentialRef);
+
+  // Unbound legacy conversations also receive the active/default credential
+  // reference when their Profile binding is resolved later.
+  const unbound = { id: "conv-unbound", profileId: "p1", harnessId: "mock" };
+  controller.ensureConversationProfileBinding(unbound, {
+    id: "mock",
+    kind: "mock",
+    pluginId: "core",
+  });
+  assert.equal(unbound.harnessProfileId, legacyProfile.id);
+  assert.equal(unbound.harnessCredentialRef, expectedCredentialRef);
+});
+
+test("lifecycle: session.create carries credentialRef and records a Host-returned reference", { timeout: 30000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-credential-create-"));
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const p1 = addProfile(controller, {
+    id: "p1",
+    name: "one",
+    mode: "manual",
+    alias: "",
+    host: "10.0.0.1",
+    port: 22,
+    user: "u",
+    identityFile: "",
+  });
+  const scope = { hostId: p1.id, pluginId: "core", harnessId: "mock" };
+  const defaultRef = defaultCredentialRef(scope);
+  const calls = [];
+  let sessionCounter = 0;
+  const agent = {
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === "session.create") {
+        sessionCounter += 1;
+        return {
+          sessionId: `session-${sessionCounter}`,
+          nativeSessionId: `native-${sessionCounter}`,
+          configOptions: [],
+          profile: {
+            id: params.profileId,
+            revision: params.profileRevision || "host-revision",
+            credentialRef: `credential-returned-${sessionCounter}`,
+          },
+        };
+      }
+      if (method === "session.close" || method === "session.setOption") return { ok: true };
+      throw new Error(`Unexpected Host method: ${method}`);
+    },
+    stop() {},
+  };
+  controller.connections.set(p1.id, fakeHost(p1, { agent }));
+
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-credential-create-ws-"));
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    profileId: p1.id,
+    localWorkspace: workspaceLocal,
+    filesSide: "A",
+    envAllow: "A",
+  });
+  assert.equal(created.ok, true, created.error);
+  const conv = controller.findConversation(created.id);
+  const createCall = calls.find((call) => call.method === "session.create");
+  assert.ok(createCall);
+  assert.equal(createCall.params.profileId, defaultProfileId(scope));
+  assert.equal(createCall.params.credentialRef, defaultRef, "the remote branch sends credentialRef");
+  assert.equal(
+    conv.harnessCredentialRef,
+    "credential-returned-1",
+    "a Host-returned profile credentialRef is stored on the conversation",
+  );
+
+  // Restoring the conversation resumes it with its bound credential reference.
+  controller.runtime.delete(conv.id);
+  calls.length = 0;
+  const resumedSessionId = await controller.ensureSession(conv);
+  assert.ok(resumedSessionId);
+  const resumeCall = calls.find(
+    (call) => call.method === "session.create" && call.params.resumeNativeId,
+  );
+  assert.ok(resumeCall);
+  assert.equal(resumeCall.params.credentialRef, "credential-returned-1");
+  assert.equal(conv.harnessCredentialRef, "credential-returned-2");
+
+  // A legacy conversation without a binding falls back to the default scope.
+  const legacyId = "conv-legacy-default";
+  addFakeConversation(controller, {
+    id: legacyId,
+    profileId: p1.id,
+    workspaceLocal,
+    nativeSessionId: "native-legacy",
+  });
+  const legacy = controller.findConversation(legacyId);
+  delete legacy.harnessCredentialRef;
+  calls.length = 0;
+  const legacySessionId = await controller.ensureSession(legacy);
+  assert.ok(legacySessionId);
+  const legacyCreate = calls.find((call) => call.method === "session.create");
+  assert.ok(legacyCreate);
+  assert.equal(legacyCreate.params.credentialRef, defaultRef);
+  assert.equal(legacyCreate.params.profileId, defaultProfileId(scope));
+  assert.equal(legacy.harnessCredentialRef, "credential-returned-3");
 });

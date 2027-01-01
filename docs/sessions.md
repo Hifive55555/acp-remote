@@ -48,7 +48,7 @@
 
 ## 错误展示
 
-客户端会把 ACP/Host 返回的错误归类后展示，而不是只显示一段原始文本：错误卡片会标明类别（如「Harness 配置错误」「ACP 内部错误」「模型服务错误」「连接错误」「Harness 不可用」），用一句话说明发生在哪一层、给出修正建议和关键事实（例如配置文件路径、不支持的值与行号），原始错误和错误码折叠在「原始错误」里供排查。对话创建、发送、Host 连接和服务器设置弹窗使用同一套错误卡片；Toast 只展示归类后的简短摘要。
+客户端会把 ACP/Host 返回的错误归类后展示，而不是只显示一段原始文本：错误卡片会标明类别（如「Harness 配置错误」「ACP 内部错误」「模型服务错误」「认证错误」「连接错误」「Harness 不可用」），用一句话说明发生在哪一层、给出修正建议和关键事实（例如配置文件路径、不支持的值与行号），原始错误和错误码折叠在「原始错误」里供排查。对话创建、发送、Host 连接和服务器设置弹窗使用同一套错误卡片；Toast 只展示归类后的简短摘要。Host 转发 Harness 的 JSON-RPC 错误时会保留 `error.message` 并合并 `error.data` 中可读的细节；缺少登录、未认证、API Key/凭据缺失，以及 Codex 访问令牌无法刷新、刷新令牌被撤销或过期等认证失效会归类为「认证错误」，并提示到 Harness 设置中保存 API Key、重新登录或复用 Host 登录/配置后重试。
 
 ## 界面
 
@@ -77,7 +77,7 @@
 客户端不直接访问模型网关，也不硬编码模型名。它显示的模型和推理强度选项来自 ACP `session/new`（以及运行中的 `config_option_update`）返回的 `configOptions`，也就是每个 Harness 自己报告的选项。模型列表、推理强度和其它配置项作为同一份 `configOptions` 一起探测与刷新；推理强度兼容 `category: "thought_level"` 以及 `thinking_level`、`reasoning_effort`、`effort`、`推理强度` 等常见 id/名称，新会话默认值、Profile 选择与刷新恢复都使用同一套识别规则。
 
 - DSH 的选项来自 DSH 的 provider/model 配置（服务器 B 上 `deepseek-flash` / `deepseek-v4-pro`）。
-- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。Beta13 起隔离的 Codex Profile 会自动复制 Host 的 `~/.codex/config.toml` 与 `auth.json`（DSH 同理复制凭据与自定义 provider patch），因此自托管 provider 配置与已有登录无需手工复制；也可以在 Harness 设置页的认证区域登录或保存 API Key。
+- Codex 的选项来自 Codex 的模型目录；不配置时是 Codex 内置列表（`gpt-5.5`、`gpt-5.2` 等），可能与你的网关不匹配。可在服务器 B 上把 Codex 的 `model_catalog_json` 切到网关 `/v1/models` 的结果。Beta13 起隔离的 Codex Profile 会从 Host 的 `~/.codex/config.toml` 播种自托管 provider 配置（DSH 同理从 Host 播种自定义 provider patch `profiles/acp/cordis.patch.yml`），因此自托管配置无需手工复制。Codex `auth.json` 与 DSH `.credentials.yaml` 不再随每个路由 Profile 各自复制，而是存放在 Host 共享凭据作用域 `~/.acp-remote/credentials/<digest>/` 的 canonical 文件，并由同一作用域的所有隔离 Profile 链接使用（硬链接优先，失败回退符号链接或副本）。同一 Host、插件和 Harness 的不同模型路由 Profile 默认共享同一个 `credentialRef`，所以新建会话、切换模型或新建路由 Profile 不需要重新登录；也可在 Profile 元数据中显式指定不同的 `credentialRef` 以隔离凭据。在 Harness 设置页的认证区域登录或保存 API Key（provision）成功后，凭据会写回 canonical 并同步到该作用域的所有 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）会清空 canonical 并移除同作用域所有 Profile 的凭据。显式 `CODEX_HOME`/`DSH_HOME` 仍保持权威，不参与共享凭据管理；DSH 显式 `DEEPSEEK_API_KEY` 优先于凭据文件。
 
 模型是否能真正调用由服务器 B 上的 Harness 配置（base URL、密钥、模型名）决定；客户端只负责把 Harness 报告的选项呈现出来并通过 `session/set_config_option` 切换。
 

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
+import { defaultCredentialRef } from "../electron/lib/harness-profiles.mjs";
 
 async function localController(t, scenario = "basic") {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-profile-home-"));
@@ -59,6 +60,12 @@ test("new-conversation probe uses the active Harness Profile binding", { timeout
   const profile = controller.rememberHarnessProfile("localhost", harness, modelOptions("mock-model-pro"));
   assert.ok(profile?.id);
   assert.ok(profile?.revision);
+  const expectedCredentialRef = defaultCredentialRef({
+    hostId: "localhost",
+    pluginId: harness.pluginId || "core",
+    harnessId: harness.id,
+  });
+  assert.equal(profile.credentialRef, expectedCredentialRef);
 
   const agent = rt.agent;
   const originalRequest = agent.request.bind(agent);
@@ -88,6 +95,7 @@ test("new-conversation probe uses the active Harness Profile binding", { timeout
   assert.ok(probeCreate, "draft probe creates a temporary Harness session");
   assert.equal(probeCreate[1].profileId, profile.id, "draft probe uses the active Profile");
   assert.equal(probeCreate[1].profileRevision, profile.revision, "draft probe uses the active Profile revision");
+  assert.equal(probeCreate[1].credentialRef, expectedCredentialRef, "draft probe uses the Profile credential scope");
   const draftModel = draft.configOptions.find((option) => option.id === "model");
   assert.ok(draftModel.choices.some((choice) => choice.value === "mock-model-pro"));
   assert.equal(
@@ -137,6 +145,121 @@ test("conversation refresh probe keeps the conversation's bound Profile", { time
   assert.ok(probeCreate, "refresh probes with a temporary session");
   assert.equal(probeCreate[1].profileId, boundProfileId);
   assert.equal(probeCreate[1].profileRevision, boundRevision || undefined);
+  assert.equal(probeCreate[1].credentialRef, conv.harnessCredentialRef);
+  assert.equal(probeCreate[1].credentialRef, defaultCredentialRef({
+    hostId: "localhost",
+    pluginId: harness.pluginId || "core",
+    harnessId: harness.id,
+  }));
+});
+
+test("session.create carries the shared credential reference across draft, create, restore, health and title", { timeout: 120000 }, async (t) => {
+  const { home, controller } = await localController(t);
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const rt = controller.connectionFor("localhost");
+  const harness = rt.info.harnesses.find((item) => item.id === "mock");
+  assert.ok(harness);
+  const expectedCredentialRef = defaultCredentialRef({
+    hostId: "localhost",
+    pluginId: harness.pluginId || "core",
+    harnessId: harness.id,
+  });
+
+  const agent = rt.agent;
+  const originalRequest = agent.request.bind(agent);
+  const calls = [];
+  agent.request = async (method, params, ...rest) => {
+    calls.push([method, params]);
+    return originalRequest(method, params, ...rest);
+  };
+
+  const firstProfile = controller.rememberHarnessProfile("localhost", harness, modelOptions("mock-model"));
+  const secondProfile = controller.rememberHarnessProfile("localhost", harness, modelOptions("mock-model-pro"));
+  assert.ok(firstProfile?.id && secondProfile?.id);
+  assert.notEqual(firstProfile.id, secondProfile.id, "different routes create different Profiles");
+  assert.equal(firstProfile.credentialRef, expectedCredentialRef);
+  assert.equal(
+    secondProfile.credentialRef,
+    expectedCredentialRef,
+    "a new route Profile keeps the shared credential scope",
+  );
+
+  // Draft probe.
+  const draft = await controller.configureNewConversation({
+    harnessId: "mock",
+    profileId: "localhost",
+    localWorkspace: home,
+    filesSide: "A",
+    envAllow: "A",
+  });
+  assert.ok(draft.ok, draft.error);
+  const probeCreate = calls.find(([method]) => method === "session.create");
+  assert.ok(probeCreate, "draft probe creates a temporary session");
+  assert.equal(probeCreate[1].profileId, secondProfile.id);
+  assert.equal(probeCreate[1].credentialRef, expectedCredentialRef);
+
+  // Health check temporary session.
+  calls.length = 0;
+  const health = await controller.runHarnessHealthCheck("localhost", harness);
+  assert.ok(health.ok, health.error);
+  const healthCreate = calls.find(([method]) => method === "session.create");
+  assert.ok(healthCreate, "health check creates a temporary session");
+  assert.equal(healthCreate[1].profileId, secondProfile.id);
+  assert.equal(healthCreate[1].credentialRef, expectedCredentialRef);
+
+  // Real conversation creation.
+  calls.length = 0;
+  const created = await controller.createConversation({
+    harnessId: "mock",
+    profileId: "localhost",
+    localWorkspace: home,
+    filesSide: "A",
+    envAllow: "A",
+  });
+  assert.ok(created.ok, created.error);
+  const conv = controller.findConversation(created.id);
+  const createCall = calls.find(([method]) => method === "session.create");
+  assert.ok(createCall, "createConversation starts its session");
+  assert.equal(createCall[1].credentialRef, expectedCredentialRef);
+  assert.equal(conv.harnessCredentialRef, expectedCredentialRef);
+  assert.equal(conv.harnessProfileId, secondProfile.id);
+
+  // Restore/resume path.
+  const nativeSessionId = conv.nativeSessionId;
+  assert.ok(nativeSessionId);
+  controller.runtime.delete(conv.id);
+  calls.length = 0;
+  const resumed = await controller.startConversationSession(conv);
+  assert.ok(resumed.ok, resumed.error);
+  const resumeCall = calls.find(
+    ([method, params]) => method === "session.create" && params.resumeNativeId === nativeSessionId,
+  );
+  assert.ok(resumeCall, "reconnect resumes the native session");
+  assert.equal(resumeCall[1].credentialRef, expectedCredentialRef);
+
+  // Fresh-session path after the native session disappears.
+  conv.nativeSessionId = null;
+  for (const entry of Object.values(conv.nativeSessions || {})) entry.nativeSessionId = null;
+  controller.runtime.delete(conv.id);
+  calls.length = 0;
+  const restarted = await controller.startConversationSession(conv);
+  assert.ok(restarted.ok, restarted.error);
+  const freshCall = calls.find(
+    ([method, params]) => method === "session.create" && !params.resumeNativeId,
+  );
+  assert.ok(freshCall, "reconnect creates a new native session without a resume id");
+  assert.equal(freshCall[1].credentialRef, expectedCredentialRef);
+
+  // Title/model-completion temporary session.
+  calls.length = 0;
+  const completed = await controller.completeWithConversationHarness({
+    conversationId: created.id,
+    prompt: "Generate a short title",
+  });
+  assert.equal(completed.ok, true, completed.error);
+  const titleCreate = calls.find(([method]) => method === "session.create");
+  assert.ok(titleCreate, "title generation starts a temporary session");
+  assert.equal(titleCreate[1].credentialRef, expectedCredentialRef);
 });
 
 test("Codex-style session/new Internal error keeps the RPC data detail and classifies as auth", { timeout: 120000 }, async (t) => {

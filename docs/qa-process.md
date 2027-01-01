@@ -100,6 +100,28 @@ $Q logs 80
 7. **原生交互与弹性**：目录/文件选择器、插件确认弹窗、删除确认、复制到剪贴板、外链拦截记录、窗口缩放/最小尺寸、重启后状态保持、SIGINT 后沙箱清理。
 8. **协同与移动端（按改动范围）**：配对弹窗、共享工作区与会话镜像、Android/移动布局与网关场景；可用双沙箱和回环地址验证，必要时配合 `scripts/android-smoke.mjs`。
 
+## Harness 真实 Live Smoke（发布前可选门禁）
+
+真实 Codex/DSH 登录与模型调用依赖厂商账号、网络和真实凭据。**默认 CI（推送与 PR）不运行 Live Smoke，也不依赖任何真实凭据**；它属于发布前的人工执行或通过 Secrets 注入凭据的门禁。默认测试继续用 mock Harness 覆盖「Harness 登录 + 新建会话/切换模型后发送消息」的模拟闭环。
+
+涉及凭据作用域、Harness 登录/登出或模型路由的改动，发布前至少在沙箱或隔离 `HOME` 中对 Codex（并按改动范围扩展到 DSH）执行：
+
+1. 在隔离 `HOME` 或临时沙箱中通过「Harness 设置」完成引导登录或保存 API Key，并确认 Harness 健康检查可用。
+2. 新建会话并选择模型，发送一条最小消息（例如要求只回复短文本且不要修改文件），等待回合结束。
+3. 切换模型或新建第二个路由 Profile 会话再发送一条最小消息，确认共享凭据作用域生效且不需要重复登录；按改动范围对 DSH 做同样验证。
+4. 若改动涉及登出或凭据失效链路，再执行登出，确认同作用域 Profile 凭据被清理且后续请求提示需要认证。
+
+Codex 可直接调用仓库内的烟雾脚本，对已登录的隔离 Profile 走一遍最小 ACP 流程（`initialize` → `session/new` → 可选选模型 → `session/prompt` → `session/close`）：
+
+```sh
+node scripts/codex-live-smoke.mjs --codex-home <登录后的隔离 Profile 目录>
+```
+
+- 未传 `--codex-home` 时，脚本依次使用环境变量 `CODEX_HOME`、`ACP_REMOTE_CODEX_HOME`，再自动选择 `~/.acp-remote/profiles/*/auth.json` 中最新的可用 Profile；不会隐式读取或修改 `~/.codex`。`--codex-acp <path>` 指定真实 `codex-acp`（默认使用托管目录 `~/.acp-remote/harness-tools/official.harness-codex/codex/node_modules/.bin/codex-acp` 或 PATH），`--model <id>` 验证模型切换，`--timeout-ms` 控制总超时，`--json` 输出单行机器可读摘要。
+- 失败时脚本非零退出，并提示重新登录或配置 API Key；摘要只包含 `status`、`sessionId`、`model`、`prompt`、`assistantTextTail`、`durationMs` 以及失败时的 `errorCode`/`errorMessage`，错误与日志中的 token/Key 会被脱敏，`auth.json` 内容不会被打印或保存。
+- 每次执行在验收记录中写明：执行的命令（不含真实 Key/token）、输出摘要、失败截图或日志位置，以及是否因凭据失效需要重新登录。日志、截图和 Issue 证据不得包含 token、API Key 或 `auth.json` 内容。
+- 该门禁需要真实账号/网络或 Secrets 注入，失败不计入默认 CI 阻断，但发布前必须确认通过；确实无法执行时，在发布说明或 Issue 中明确记录环境限制。
+
 ## 本地 Issue 队列（Beta13 起）
 
 发布前验收统一使用本地队列，无需账号、可离线、并发安全。队列的存储格式、状态机、去重和 CLI 详见 [docs/local-issue-queue.md](local-issue-queue.md)。

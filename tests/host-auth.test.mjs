@@ -13,6 +13,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +42,15 @@ function fakeLoginSource() {
     'console.log("CODEX_HOME=" + codexHome);',
     'console.log("CONFIG_PRESENT=" + (configPresent ? "1" : "0"));',
     'console.log("SECRET=" + (process.env.FAKE_API_KEY || "none"));',
+    'if (/logout/i.test(mode)) { console.log("SIGNED_OUT=1"); process.exit(0); }',
+    'if (mode === "--write-auth") {',
+    '  const authPath = require("node:path").join(codexHome, "auth.json");',
+    '  const tmpPath = authPath + ".tmp";',
+    '  fs.writeFileSync(tmpPath, JSON.stringify({ tokens: { access_token: "login-profile-token" } }) + "\\n");',
+    '  fs.renameSync(tmpPath, authPath);',
+    '  console.log("WROTE_AUTH=1");',
+    '  process.exit(0);',
+    '}',
     'if (mode === "--fail") { console.error("sign-in rejected"); process.exit(3); }',
     'if (mode === "--exit") process.exit(0);',
     'process.stdin.setEncoding("utf8");',
@@ -64,6 +74,15 @@ function syncEntry(pluginId, harness) {
       ...harness,
     },
   };
+}
+
+function expectedCredentialDir(home, kind, credentialRef) {
+  const scopeKey =
+    typeof credentialRef === "string" && credentialRef.trim()
+      ? `ref:${credentialRef.trim()}`
+      : `kind:${kind}`;
+  const digest = createHash("sha256").update(scopeKey).digest("hex").slice(0, 32);
+  return join(home, ".acp-remote", "credentials", digest);
 }
 
 function startHost({ home, binDir }) {
@@ -217,6 +236,7 @@ test(
     const hello = await host.request("hello");
     assert.equal(hello.hostVersion, "0.8.0");
     assert.equal(hello.capabilities.harnessAuth, true);
+    assert.equal(hello.capabilities.harnessCredentials, true);
 
     const pluginId = "test.auth-host";
     const harness = syncEntry(pluginId, {
@@ -297,6 +317,35 @@ test(
       ],
     });
 
+    for (const credentialRef of ["", "   ", "x".repeat(201), "bad\0ref", "bad\rref", "bad\nref", 42]) {
+      await assert.rejects(
+        host.request("harness.auth", {
+          pluginId,
+          harnessId: "fake",
+          methodId: "test-login",
+          command: "fake-login",
+          credentialRef,
+        }),
+        (error) => {
+          assert.equal(error.code, "EINVAL");
+          assert.match(error.message, /credentialRef/i);
+          return true;
+        },
+      );
+    }
+    await assert.rejects(
+      host.request("session.create", {
+        harnessId: "fake",
+        cwd: home,
+        credentialRef: "",
+      }),
+      (error) => {
+        assert.equal(error.code, "EINVAL");
+        assert.match(error.message, /credentialRef/i);
+        return true;
+      },
+    );
+
     await assert.rejects(
       host.request("harness.auth", {
         pluginId,
@@ -361,6 +410,13 @@ test(
     const profileId = "codex-login-profile";
     const digest = createHash("sha256").update(profileId).digest("hex").slice(0, 32);
     const expectedDir = join(home, ".acp-remote", "profiles", digest);
+    const credentialRef = "codex-managed-login";
+    const credentialDigest = createHash("sha256")
+      .update(`ref:${credentialRef}`)
+      .digest("hex")
+      .slice(0, 32);
+    const credentialDir = expectedCredentialDir(home, "codex", credentialRef);
+    const canonicalPath = join(credentialDir, "auth.json");
     const loginId = "login-profile-1111-2222-3333";
     await host.request("harness.auth", {
       pluginId,
@@ -371,6 +427,7 @@ test(
       args: ["--exit"],
       profileId,
       profileRevision: "rev-1",
+      credentialRef,
     });
     const final = await host.waitForProgress(
       (item) => item.loginId === loginId && item.phase === "succeeded",
@@ -385,6 +442,165 @@ test(
     assert.equal(existsSync(join(expectedDir, "config.toml")), true);
     assert.equal(existsSync(join(expectedDir, "auth.json")), true);
     assert.equal(readFileSync(join(expectedDir, "config.toml"), "utf8"), 'model_provider = "custom"\n');
+    assert.equal(readFileSync(canonicalPath, "utf8"), '{"tokens":{"access_token":"host"}}\n');
+    assert.equal(readFileSync(join(expectedDir, "auth.json"), "utf8"), '{"tokens":{"access_token":"host"}}\n');
+    assert.equal(statSync(join(expectedDir, "auth.json")).ino, statSync(canonicalPath).ino);
+    assert.equal(
+      readFileSync(join(expectedDir, ".acp-remote-codex-credentials"), "utf8").trim(),
+      credentialDigest,
+    );
+    if (process.platform !== "win32") {
+      assert.equal(statSync(credentialDir).mode & 0o777, 0o700);
+      assert.equal(statSync(canonicalPath).mode & 0o777, 0o600);
+    }
+  },
+);
+
+test(
+  "Host harness.auth login and logout synchronize shared canonical credentials across Profiles",
+  { skip: skipOnWindows, timeout: 30000 },
+  async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "acp-remote-host-auth-shared-home-"));
+    const binDir = join(home, "bin");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "config.toml"), 'model_provider = "custom"\n');
+    writeFileSync(join(home, ".codex", "auth.json"), '{"tokens":{"access_token":"stale-host-token"}}\n');
+    writeExecutable(join(binDir, "fake-harness"), `#!${process.execPath}\nconsole.log("fake-harness 1.0.0");\n`);
+    writeExecutable(join(binDir, "fake-login"), fakeLoginSource());
+    const host = startHost({ home, binDir });
+    t.after(() => host.stop());
+
+    const pluginId = "test.auth-host-shared";
+    await host.request("harness.sync", {
+      harnesses: [
+        syncEntry(pluginId, {
+          id: "codex",
+          kind: "codex",
+          name: "Fake Codex",
+          command: "fake-harness",
+        }),
+      ],
+    });
+
+    const credentialRef = "shared-auth-ref";
+    const credentialDigest = createHash("sha256")
+      .update(`ref:${credentialRef}`)
+      .digest("hex")
+      .slice(0, 32);
+    const canonicalPath = join(expectedCredentialDir(home, "codex", credentialRef), "auth.json");
+    const profileA = join(
+      home,
+      ".acp-remote",
+      "profiles",
+      createHash("sha256").update("auth-profile-a").digest("hex").slice(0, 32),
+    );
+    const profileB = join(
+      home,
+      ".acp-remote",
+      "profiles",
+      createHash("sha256").update("auth-profile-b").digest("hex").slice(0, 32),
+    );
+
+    // Login writes a new auth.json in one Profile; the Host syncs it back to
+    // the shared canonical file and links the Profile to it.
+    const login = await host.request("harness.auth", {
+      pluginId,
+      harnessId: "codex",
+      methodId: "chatgpt-login",
+      command: "fake-login",
+      args: ["--write-auth"],
+      profileId: "auth-profile-a",
+      credentialRef,
+      wait: true,
+      timeoutMs: 5000,
+    });
+    assert.equal(login.ok, true);
+    assert.equal(login.phase, "succeeded");
+    assert.match(login.output, /WROTE_AUTH=1/);
+    assert.equal(
+      readFileSync(canonicalPath, "utf8"),
+      '{"tokens":{"access_token":"login-profile-token"}}\n',
+    );
+    assert.equal(statSync(join(profileA, "auth.json")).ino, statSync(canonicalPath).ino);
+    assert.equal(
+      readFileSync(join(profileA, ".acp-remote-codex-credentials"), "utf8").trim(),
+      credentialDigest,
+    );
+
+    // A second route Profile in the same scope shares the new login.
+    const second = await host.request("harness.auth", {
+      pluginId,
+      harnessId: "codex",
+      methodId: "chatgpt-login",
+      command: "fake-login",
+      args: ["--exit"],
+      profileId: "auth-profile-b",
+      credentialRef,
+      wait: true,
+      timeoutMs: 5000,
+    });
+    assert.equal(second.ok, true);
+    assert.equal(statSync(join(profileB, "auth.json")).ino, statSync(canonicalPath).ino);
+    assert.equal(
+      readFileSync(join(profileB, "auth.json"), "utf8"),
+      '{"tokens":{"access_token":"login-profile-token"}}\n',
+    );
+
+    // A successful logout command (case-insensitive argument) clears the
+    // canonical credential and every bound Profile, keeping markers.
+    const logout = await host.request("harness.auth", {
+      pluginId,
+      harnessId: "codex",
+      methodId: "chatgpt-logout",
+      command: "fake-login",
+      args: ["LoGoUt"],
+      profileId: "auth-profile-a",
+      credentialRef,
+      wait: true,
+      timeoutMs: 5000,
+    });
+    assert.equal(logout.ok, true);
+    assert.equal(logout.phase, "succeeded");
+    assert.match(logout.output, /SIGNED_OUT=1/);
+    assert.equal(existsSync(canonicalPath), false);
+    assert.equal(existsSync(join(profileA, "auth.json")), false);
+    assert.equal(existsSync(join(profileB, "auth.json")), false);
+    assert.equal(
+      readFileSync(join(profileA, ".acp-remote-codex-credentials"), "utf8").trim(),
+      credentialDigest,
+    );
+    assert.equal(
+      readFileSync(join(profileB, ".acp-remote-codex-credentials"), "utf8").trim(),
+      credentialDigest,
+    );
+    assert.equal(existsSync(join(home, ".codex", "auth.json")), true);
+
+    // Logging in again restores the shared login without seeding the stale
+    // Host auth file that is still on disk.
+    const relogin = await host.request("harness.auth", {
+      pluginId,
+      harnessId: "codex",
+      methodId: "chatgpt-login",
+      command: "fake-login",
+      args: ["--write-auth"],
+      profileId: "auth-profile-a",
+      credentialRef,
+      wait: true,
+      timeoutMs: 5000,
+    });
+    assert.equal(relogin.ok, true);
+    assert.equal(relogin.phase, "succeeded");
+    assert.equal(
+      readFileSync(canonicalPath, "utf8"),
+      '{"tokens":{"access_token":"login-profile-token"}}\n',
+    );
+    assert.equal(statSync(join(profileA, "auth.json")).ino, statSync(canonicalPath).ino);
+    assert.equal(statSync(join(profileB, "auth.json")).ino, statSync(canonicalPath).ino);
+    assert.equal(
+      readFileSync(join(profileB, "auth.json"), "utf8"),
+      '{"tokens":{"access_token":"login-profile-token"}}\n',
+    );
   },
 );
 

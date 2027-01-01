@@ -68,6 +68,7 @@ export type HostInfo = {
     mount?: boolean;
     harnessInstall?: boolean;
     harnessAuth?: boolean;
+    harnessCredentials?: boolean;
     sessionContinue?: boolean;
     workspaceGit?: boolean;
     workspaceGitRefs?: boolean;
@@ -465,6 +466,8 @@ export type Conversation = {
   /** Client-owned provider/model profile used when the native session started. */
   harnessProfileId?: string | null;
   harnessProfileRevision?: string | null;
+  /** Stable credential scope shared by route Profiles of the same Harness. */
+  harnessCredentialRef?: string | null;
   harnessProvider?: string | null;
   harnessModel?: string | null;
   /** Undefined on conversations created before the files/env split (treated as A + AB). */

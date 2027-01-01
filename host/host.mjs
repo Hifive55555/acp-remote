@@ -20,6 +20,7 @@ import {
   copyFileSync,
   existsSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -28,6 +29,8 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -181,6 +184,7 @@ const ZH_CN = {
   "harness.auth methodId is invalid": "harness.auth 的 methodId 无效",
   "harness.auth profileId is invalid": "harness.auth 的 profileId 无效",
   "harness.auth loginId is invalid": "harness.auth 的 loginId 无效",
+  "credentialRef is invalid": "credentialRef 无效",
   "Sign-in command is invalid or too long": "登录命令无效或过长",
   "Sign-in command arguments must be an array of strings": "登录命令参数必须是字符串数组",
   "Each sign-in argument must be a string of at most {max} characters":
@@ -435,6 +439,7 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     promptAttachments: true,
     harnessInstall: true,
     harnessAuth: true,
+    harnessCredentials: true,
     sessionContinue: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
@@ -2059,6 +2064,13 @@ function deployPluginHarnesses(entries) {
 
 const harnessToolsRootDir = () => join(homedir(), ".acp-remote", "harness-tools");
 const harnessProfilesRootDir = () => join(homedir(), ".acp-remote", "profiles");
+const harnessCredentialsRootDir = () => join(homedir(), ".acp-remote", "credentials");
+const CREDENTIAL_INITIALIZED_FILE = ".initialized";
+
+function ensurePrivateDir(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { chmodSync(dir, 0o700); } catch { /* best effort */ }
+}
 
 function managedHarnessProfileDir(profileId) {
   if (typeof profileId !== "string" || !profileId.trim()) return null;
@@ -2066,11 +2078,9 @@ function managedHarnessProfileDir(profileId) {
   // from path syntax and platform-specific reserved names.
   const digest = createHash("sha256").update(profileId.trim()).digest("hex").slice(0, 32);
   const root = harnessProfilesRootDir();
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  try { chmodSync(root, 0o700); } catch { /* best effort */ }
+  ensurePrivateDir(root);
   const dir = join(root, digest);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try { chmodSync(dir, 0o700); } catch { /* best effort */ }
+  ensurePrivateDir(dir);
   return dir;
 }
 
@@ -2099,42 +2109,428 @@ function seedProfileFile(source, target) {
   }
 }
 
-/**
- * Copy the newest existing file from a list of candidate sources into a
- * managed Profile without replacing an existing target file. Sources are
- * checked in order, so an earlier source wins mtime ties.
- */
-function seedProfileFileFromNewest(sources, target) {
-  if (existsSync(target)) return false;
-  let newest = null;
-  for (const source of sources) {
-    let mtimeMs;
-    try {
-      const stat = statSync(source);
-      if (!stat.isFile()) continue;
-      mtimeMs = stat.mtimeMs;
-    } catch {
-      continue;
-    }
-    if (!newest || mtimeMs > newest.mtimeMs) newest = { source, mtimeMs };
+function validateCredentialRef(value) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.trim().length > 200 ||
+    /[\0\r\n]/.test(value)
+  ) {
+    throw acpError("EINVAL", t("credentialRef is invalid"));
   }
-  return newest ? seedProfileFile(newest.source, target) : false;
+  return value.trim();
 }
 
-/**
- * Seed sources for one Codex file: the Host's ~/.codex file plus the same
- * file from every other isolated Codex Profile. The guided login/sign-in flow
- * writes credentials to the active Profile directory, so a newly created
- * route Profile must prefer that newer login over a stale Host auth.json.
- */
-function codexProfileSeedSources(name, targetDir) {
-  const sources = [join(homedir(), ".codex", name)];
-  const resolvedTarget = resolve(targetDir);
-  for (const profile of listManagedHarnessProfiles()) {
-    if (resolve(profile.directory) === resolvedTarget) continue;
-    sources.push(join(profile.directory, name));
+function credentialScopeKey(harnessKind, credentialRef) {
+  const trimmed = typeof credentialRef === "string" ? credentialRef.trim() : "";
+  return trimmed ? `ref:${trimmed}` : `kind:${harnessKind}`;
+}
+
+/** Digest of the credential scope (`ref:<credentialRef>` or `kind:<kind>`). */
+export function credentialScopeDigest(harnessKind, credentialRef) {
+  return createHash("sha256").update(credentialScopeKey(harnessKind, credentialRef)).digest("hex").slice(0, 32);
+}
+
+/** Shared credential directory for a Harness kind and optional credentialRef. */
+export function managedHarnessCredentialDir(harnessKind, credentialRef) {
+  return join(harnessCredentialsRootDir(), credentialScopeDigest(harnessKind, credentialRef));
+}
+
+function harnessCredentialFileSpec(harnessKind) {
+  if (harnessKind === "codex") {
+    return { fileName: "auth.json", markerName: ".acp-remote-codex-credentials" };
   }
-  return sources;
+  if (harnessKind === "dsh") {
+    return { fileName: ".credentials.yaml", markerName: ".acp-remote-dsh-credentials" };
+  }
+  return null;
+}
+
+function harnessCredentialHostSource(harnessKind) {
+  if (harnessKind === "codex") return join(homedir(), ".codex", "auth.json");
+  if (harnessKind === "dsh") return join(homedir(), ".dsh", ".credentials.yaml");
+  return null;
+}
+
+function createHarnessCredentialBinding(harnessKind, credentialRef, profileDir = null) {
+  const spec = harnessCredentialFileSpec(harnessKind);
+  if (!spec) return null;
+  const trimmed = typeof credentialRef === "string" ? credentialRef.trim() : "";
+  const scopeDigest = credentialScopeDigest(harnessKind, trimmed || null);
+  const scopeDir = join(harnessCredentialsRootDir(), scopeDigest);
+  return {
+    kind: harnessKind,
+    credentialRef: trimmed || null,
+    scopeKey: credentialScopeKey(harnessKind, trimmed || null),
+    scopeDigest,
+    scopeDir,
+    canonicalPath: join(scopeDir, spec.fileName),
+    initializedPath: join(scopeDir, CREDENTIAL_INITIALIZED_FILE),
+    fileName: spec.fileName,
+    markerName: spec.markerName,
+    hostSource: harnessCredentialHostSource(harnessKind),
+    profileDir: profileDir || null,
+  };
+}
+
+function ensureCredentialScopeDir(binding) {
+  ensurePrivateDir(harnessCredentialsRootDir());
+  ensurePrivateDir(binding.scopeDir);
+}
+
+function profileMarkerMatchesCredentialScope(profileDir, binding) {
+  try {
+    return readFileSync(join(profileDir, binding.markerName), "utf8").trim() === binding.scopeDigest;
+  } catch {
+    return false;
+  }
+}
+
+function listProfilesMatchingCredentialScope(binding) {
+  const directories = [];
+  for (const profile of listManagedHarnessProfiles()) {
+    if (profileMarkerMatchesCredentialScope(profile.directory, binding)) {
+      directories.push(profile.directory);
+    }
+  }
+  return directories;
+}
+
+function writeCredentialMarker(profileDir, binding) {
+  try {
+    ensurePrivateDir(profileDir);
+    const markerPath = join(profileDir, binding.markerName);
+    writeFileSync(markerPath, binding.scopeDigest, { mode: 0o600 });
+    try { chmodSync(markerPath, 0o600); } catch { /* best effort */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readInitializedCredentialKinds(scopeDir) {
+  try {
+    return new Set(
+      readFileSync(join(scopeDir, CREDENTIAL_INITIALIZED_FILE), "utf8")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+function credentialScopeInitialized(binding) {
+  return readInitializedCredentialKinds(binding.scopeDir).has(binding.kind);
+}
+
+function markCredentialScopeInitialized(binding) {
+  try {
+    ensureCredentialScopeDir(binding);
+    const kinds = readInitializedCredentialKinds(binding.scopeDir);
+    kinds.add(binding.kind);
+    const initializedPath = join(binding.scopeDir, CREDENTIAL_INITIALIZED_FILE);
+    writeFileSync(initializedPath, `${[...kinds].sort().join("\n")}\n`, { mode: 0o600 });
+    try { chmodSync(initializedPath, 0o600); } catch { /* best effort */ }
+  } catch {
+    /* best effort */
+  }
+}
+
+function readCredentialFileInfo(path, { follow = true } = {}) {
+  try {
+    const stat = follow ? statSync(path) : lstatSync(path);
+    if (!stat.isFile()) return null;
+    return { path, content: readFileSync(path), mtimeMs: stat.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+function atomicWriteCredentialFile(target, content) {
+  ensurePrivateDir(dirname(target));
+  const tempPath = join(
+    dirname(target),
+    `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`,
+  );
+  try {
+    writeFileSync(tempPath, content, { mode: 0o600 });
+    try { chmodSync(tempPath, 0o600); } catch { /* best effort */ }
+    renameSync(tempPath, target);
+    try { chmodSync(target, 0o600); } catch { /* best effort */ }
+  } catch (error) {
+    try { rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+function selectNewestCredentialSource(sources) {
+  let newest = null;
+  for (const source of sources) {
+    if (!source) continue;
+    if (!newest || source.mtimeMs > newest.mtimeMs) newest = source;
+  }
+  return newest;
+}
+
+function removeFileIfPresent(path) {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) return false;
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function linkCredentialFile(canonicalPath, targetPath) {
+  ensurePrivateDir(dirname(targetPath));
+  let current = null;
+  try { current = lstatSync(targetPath); } catch { /* missing */ }
+  if (current) {
+    if (current.isDirectory()) return null;
+    try {
+      const canonicalStat = statSync(canonicalPath);
+      if (current.isFile() && current.dev === canonicalStat.dev && current.ino === canonicalStat.ino) {
+        return "hardlink";
+      }
+      if (current.isSymbolicLink()) {
+        try {
+          if (realpathSync(targetPath) === realpathSync(canonicalPath)) return "symlink";
+        } catch {
+          /* broken symlink: replace below */
+        }
+      }
+    } catch {
+      /* canonical missing */
+    }
+    try {
+      unlinkSync(targetPath);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    linkSync(canonicalPath, targetPath);
+    return "hardlink";
+  } catch {
+    /* fall back to a symlink when hard links are unavailable */
+  }
+  try {
+    symlinkSync(canonicalPath, targetPath, "file");
+    return "symlink";
+  } catch {
+    /* fall back to a private copy */
+  }
+  try {
+    copyFileSync(canonicalPath, targetPath);
+    chmodSync(targetPath, 0o600);
+    return "copy";
+  } catch {
+    return null;
+  }
+}
+
+function relinkCredentialScopeProfiles(binding, extraProfileDirs = []) {
+  const directories = new Set(
+    listProfilesMatchingCredentialScope(binding).map((directory) => resolve(directory)),
+  );
+  for (const directory of extraProfileDirs) {
+    if (typeof directory === "string" && directory) directories.add(resolve(directory));
+  }
+  if (binding.profileDir) directories.add(resolve(binding.profileDir));
+  for (const directory of directories) {
+    linkCredentialFile(binding.canonicalPath, join(directory, binding.fileName));
+  }
+}
+
+function removeCredentialPathsForScope(binding, extraProfileDir = null) {
+  const directories = new Set(
+    listProfilesMatchingCredentialScope(binding).map((directory) => resolve(directory)),
+  );
+  if (extraProfileDir) directories.add(resolve(extraProfileDir));
+  if (binding.profileDir) directories.add(resolve(binding.profileDir));
+  for (const directory of directories) {
+    removeFileIfPresent(join(directory, binding.fileName));
+  }
+}
+
+function clearHarnessCredentialScope(binding, { extraProfileDir = null } = {}) {
+  if (!binding) return false;
+  ensureCredentialScopeDir(binding);
+  // Keep the scope marked initialized so a later session cannot seed from an
+  // old Host auth file and resurrect the logged-out account.
+  markCredentialScopeInitialized(binding);
+  let changed = removeFileIfPresent(binding.canonicalPath);
+  const directories = new Set(
+    listProfilesMatchingCredentialScope(binding).map((directory) => resolve(directory)),
+  );
+  if (extraProfileDir) directories.add(resolve(extraProfileDir));
+  if (binding.profileDir) directories.add(resolve(binding.profileDir));
+  for (const directory of directories) {
+    if (removeFileIfPresent(join(directory, binding.fileName))) changed = true;
+  }
+  return changed;
+}
+
+function syncHarnessCredentialScope(binding, { currentProfileDir = null } = {}) {
+  if (!binding) return;
+  ensureCredentialScopeDir(binding);
+  const profileDir = currentProfileDir || binding.profileDir || null;
+  let currentMarkerState = "none";
+  if (profileDir) {
+    let previousDigest = null;
+    try {
+      previousDigest = readFileSync(join(profileDir, binding.markerName), "utf8").trim();
+    } catch {
+      /* unbound legacy Profile */
+    }
+    currentMarkerState =
+      previousDigest === null
+        ? "none"
+        : previousDigest === binding.scopeDigest
+          ? "same"
+          : "other";
+    writeCredentialMarker(profileDir, binding);
+  }
+
+  const canonicalInfo = readCredentialFileInfo(binding.canonicalPath);
+  const initialized = credentialScopeInitialized(binding) || Boolean(canonicalInfo);
+
+  // Candidate sources: the Host user's config plus regular credential files
+  // from every Profile already bound to this credential scope. A Profile that
+  // was previously bound to a different scope is skipped so credentials can
+  // never leak across scopes during re-binding.
+  const sources = [];
+  const hostInfo = readCredentialFileInfo(binding.hostSource);
+  if (hostInfo) sources.push(hostInfo);
+  const scopeProfileDirs = listProfilesMatchingCredentialScope(binding);
+  const resolvedCurrent = profileDir ? resolve(profileDir) : null;
+  for (const directory of scopeProfileDirs) {
+    if (resolvedCurrent && resolve(directory) === resolvedCurrent && currentMarkerState === "other") {
+      continue;
+    }
+    const info = readCredentialFileInfo(join(directory, binding.fileName), { follow: false });
+    if (info) sources.push(info);
+  }
+  if (
+    resolvedCurrent &&
+    !scopeProfileDirs.some((directory) => resolve(directory) === resolvedCurrent) &&
+    currentMarkerState !== "other"
+  ) {
+    // Legacy Profile directories outside the managed root can still seed the
+    // scope on first use.
+    const info = readCredentialFileInfo(join(profileDir, binding.fileName), { follow: false });
+    if (info) sources.push(info);
+  }
+
+  if (!canonicalInfo) {
+    if (initialized) {
+      // Already initialized (for example after logout): keep the account
+      // logged out instead of reviving stale Host/Profile credentials.
+      markCredentialScopeInitialized(binding);
+      removeCredentialPathsForScope(binding, profileDir);
+      return;
+    }
+    const newest = selectNewestCredentialSource(sources);
+    if (!newest) {
+      markCredentialScopeInitialized(binding);
+      removeCredentialPathsForScope(binding, profileDir);
+      return;
+    }
+    try {
+      atomicWriteCredentialFile(binding.canonicalPath, newest.content);
+    } catch {
+      return;
+    }
+    markCredentialScopeInitialized(binding);
+    relinkCredentialScopeProfiles(binding, [profileDir]);
+    return;
+  }
+
+  if (!credentialScopeInitialized(binding)) markCredentialScopeInitialized(binding);
+  try { chmodSync(binding.canonicalPath, 0o600); } catch { /* best effort */ }
+
+  const newest = selectNewestCredentialSource(sources);
+  const shouldUpdate =
+    newest &&
+    newest.mtimeMs > canonicalInfo.mtimeMs &&
+    !newest.content.equals(canonicalInfo.content);
+  if (shouldUpdate) {
+    try {
+      atomicWriteCredentialFile(binding.canonicalPath, newest.content);
+    } catch {
+      /* keep linking to the previous canonical file */
+    }
+    // A rewrite changes the canonical inode; every hard link must be
+    // recreated so all route Profiles see the new credentials.
+    relinkCredentialScopeProfiles(binding, [profileDir]);
+    return;
+  }
+  if (profileDir) {
+    linkCredentialFile(binding.canonicalPath, join(profileDir, binding.fileName));
+  }
+}
+
+function syncHarnessCredentialFromProfile(binding, profileDir = null) {
+  if (!binding) return false;
+  const directory = profileDir || binding.profileDir;
+  if (!directory) return false;
+  const profileInfo = readCredentialFileInfo(join(directory, binding.fileName));
+  if (!profileInfo) return false;
+  ensureCredentialScopeDir(binding);
+  const canonicalInfo = readCredentialFileInfo(binding.canonicalPath);
+  if (!canonicalInfo || !canonicalInfo.content.equals(profileInfo.content)) {
+    try {
+      atomicWriteCredentialFile(binding.canonicalPath, profileInfo.content);
+    } catch {
+      return false;
+    }
+  }
+  try { chmodSync(binding.canonicalPath, 0o600); } catch { /* best effort */ }
+  markCredentialScopeInitialized(binding);
+  relinkCredentialScopeProfiles(binding, [directory]);
+  return true;
+}
+
+function clearProfileCredentialBindingForExplicitEnvironment(profileDir, harnessKind) {
+  const spec = harnessCredentialFileSpec(harnessKind);
+  if (!spec) return;
+  const markerPath = join(profileDir, spec.markerName);
+  if (!existsSync(markerPath)) return;
+  removeFileIfPresent(join(profileDir, spec.fileName));
+  removeFileIfPresent(markerPath);
+}
+
+function seedCodexProfileConfig(dir) {
+  // Only the Host user's own Codex config seeds a Profile. Other route
+  // Profiles are isolated session/config state and must not leak into it.
+  seedProfileFile(join(homedir(), ".codex", "config.toml"), join(dir, "config.toml"));
+}
+
+function seedDshProfilePatch(dir) {
+  const source = join(homedir(), ".dsh");
+  const targetPatch = join(dir, "profiles", "acp", "cordis.patch.yml");
+  const sourcePatch = join(source, "profiles", "acp", "cordis.patch.yml");
+  let seedPatch = !existsSync(targetPatch);
+  if (!seedPatch) {
+    try {
+      seedPatch = isEmptyDshProfilePatch(readFileSync(targetPatch, "utf8"));
+    } catch {
+      seedPatch = false;
+    }
+  }
+  if (seedPatch && existsSync(sourcePatch)) {
+    try {
+      mkdirSync(dirname(targetPatch), { recursive: true, mode: 0o700 });
+      copyFileSync(sourcePatch, targetPatch);
+      chmodSync(targetPatch, 0o600);
+    } catch {
+      /* best effort: the Harness can still create its own defaults */
+    }
+  }
 }
 
 /** DSH scaffold writes only comments and `[]` to an untouched profile patch. */
@@ -2149,6 +2545,32 @@ function isEmptyDshProfilePatch(content) {
   return meaningful === "" || meaningful === "[]";
 }
 
+function prepareHarnessProfileFiles(sessionHarness, dir, credentialRef = null) {
+  if (!dir) return null;
+  if (sessionHarness.kind === "codex") {
+    if (sessionHarness.env?.CODEX_HOME) return null;
+    seedCodexProfileConfig(dir);
+    const binding = createHarnessCredentialBinding("codex", credentialRef, dir);
+    syncHarnessCredentialScope(binding, { currentProfileDir: dir });
+    return binding;
+  }
+  if (sessionHarness.kind === "dsh") {
+    if (sessionHarness.env?.DSH_HOME) return null;
+    seedDshProfilePatch(dir);
+    // A DSH credentials file outranks process env. When the desktop injects an
+    // explicit DEEPSEEK_API_KEY (saved in the Harness credential form), keep
+    // the Profile free of a shared credentials file so the chosen key wins.
+    if (sessionHarness.env?.DEEPSEEK_API_KEY?.trim()) {
+      clearProfileCredentialBindingForExplicitEnvironment(dir, "dsh");
+      return null;
+    }
+    const binding = createHarnessCredentialBinding("dsh", credentialRef, dir);
+    syncHarnessCredentialScope(binding, { currentProfileDir: dir });
+    return binding;
+  }
+  return null;
+}
+
 /**
  * The Codex and DSH CLIs keep their login/session files in CODEX_HOME/DSH_HOME.
  * Beta12 moved those roots into isolated Profile directories, but an empty
@@ -2156,59 +2578,45 @@ function isEmptyDshProfilePatch(content) {
  * (for example Codex `config.toml` + `auth.json`). Seed a new or untouched
  * Profile from the Host user's existing configuration, while keeping an
  * explicit Profile override and existing Profile files authoritative.
+ *
+ * Credentials are shared per credential scope in
+ * ~/.acp-remote/credentials/<digest>/ and linked into each Profile instead of
+ * being copied, so multiple route Profiles share one login.
  */
-export function seedHarnessProfileEnvironment(sessionHarness, dir) {
-  if (sessionHarness.kind === "codex") {
-    for (const name of ["config.toml", "auth.json"]) {
-      seedProfileFileFromNewest(codexProfileSeedSources(name, dir), join(dir, name));
-    }
-    return;
-  }
-  if (sessionHarness.kind === "dsh") {
-    const source = join(homedir(), ".dsh");
-    const targetPatch = join(dir, "profiles", "acp", "cordis.patch.yml");
-    const sourcePatch = join(source, "profiles", "acp", "cordis.patch.yml");
-    let seedPatch = !existsSync(targetPatch);
-    if (!seedPatch) {
-      try {
-        seedPatch = isEmptyDshProfilePatch(readFileSync(targetPatch, "utf8"));
-      } catch {
-        seedPatch = false;
-      }
-    }
-    if (seedPatch && existsSync(sourcePatch)) {
-      try {
-        mkdirSync(dirname(targetPatch), { recursive: true, mode: 0o700 });
-        copyFileSync(sourcePatch, targetPatch);
-        chmodSync(targetPatch, 0o600);
-      } catch {
-        /* best effort: the Harness can still create its own defaults */
-      }
-    }
-    // A DSH credentials file outranks process env. When the desktop injects an
-    // explicit DEEPSEEK_API_KEY (saved in the Harness credential form), keep
-    // the Profile free of a Host credentials file so the chosen key wins.
-    if (!sessionHarness.env?.DEEPSEEK_API_KEY?.trim()) {
-      seedProfileFile(join(source, ".credentials.yaml"), join(dir, ".credentials.yaml"));
-    }
-  }
+export function seedHarnessProfileEnvironment(sessionHarness, dir, credentialRef = null) {
+  const normalizedCredentialRef =
+    credentialRef === undefined || credentialRef === null ? null : validateCredentialRef(credentialRef);
+  prepareHarnessProfileFiles(sessionHarness, dir, normalizedCredentialRef);
 }
 
-export function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision) {
+export function applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision, credentialRef = null) {
   const dir = managedHarnessProfileDir(profileId);
   if (!dir) return null;
+  const normalizedCredentialRef =
+    credentialRef === undefined || credentialRef === null ? null : validateCredentialRef(credentialRef);
   const env = { ...(sessionHarness.env || {}) };
   env.ACP_REMOTE_PROFILE_DIR = dir;
   if (profileRevision) env.ACP_REMOTE_PROFILE_REVISION = String(profileRevision);
+  delete sessionHarness.acpRemoteCredential;
   // These are the supported per-process configuration roots for the two
   // official CLIs. An explicit plugin setting remains authoritative.
   if (sessionHarness.kind === "codex" && !env.CODEX_HOME) {
-    seedHarnessProfileEnvironment(sessionHarness, dir);
+    seedCodexProfileConfig(dir);
+    const binding = createHarnessCredentialBinding("codex", normalizedCredentialRef, dir);
+    syncHarnessCredentialScope(binding, { currentProfileDir: dir });
+    sessionHarness.acpRemoteCredential = binding;
     env.CODEX_HOME = dir;
   }
   if (sessionHarness.kind === "dsh" && !env.DSH_HOME) {
     mkdirSync(join(dir, "profiles", "acp"), { recursive: true, mode: 0o700 });
-    seedHarnessProfileEnvironment(sessionHarness, dir);
+    seedDshProfilePatch(dir);
+    if (!env.DEEPSEEK_API_KEY?.trim()) {
+      const binding = createHarnessCredentialBinding("dsh", normalizedCredentialRef, dir);
+      syncHarnessCredentialScope(binding, { currentProfileDir: dir });
+      sessionHarness.acpRemoteCredential = binding;
+    } else {
+      clearProfileCredentialBindingForExplicitEnvironment(dir, "dsh");
+    }
     env.DSH_HOME = dir;
   }
   sessionHarness.env = env;
@@ -2312,6 +2720,10 @@ function validateHarnessAuthParams(params) {
     }
     profileId = params.profileId;
   }
+  let credentialRef = null;
+  if (params.credentialRef !== undefined && params.credentialRef !== null) {
+    credentialRef = validateCredentialRef(params.credentialRef);
+  }
   const profileRevision =
     typeof params.profileRevision === "string" &&
     params.profileRevision.length <= 200 &&
@@ -2343,6 +2755,7 @@ function validateHarnessAuthParams(params) {
     env,
     profileId,
     profileRevision,
+    credentialRef,
     stdin,
     wait: params.wait === true,
     timeoutMs,
@@ -2427,6 +2840,24 @@ function finishAuthJob(job, { phase, error = null, exitCode = null, signal = nul
   });
 }
 
+function authCommandIsLogout(command, args) {
+  const parts = [command, ...(Array.isArray(args) ? args : [])];
+  return parts.some((part) => typeof part === "string" && /logout/i.test(part));
+}
+
+function finalizeHarnessAuthCredentials(job) {
+  const binding = job.credentialBinding;
+  if (!binding) return;
+  if (authCommandIsLogout(job.command, job.args)) {
+    clearHarnessCredentialScope(binding, { extraProfileDir: job.profileDir });
+    return;
+  }
+  // A successful login may have atomically replaced the Profile credential
+  // hard link with a new regular file. Copy that content back into the shared
+  // canonical file and relink every Profile bound to this scope.
+  syncHarnessCredentialFromProfile(binding, job.profileDir);
+}
+
 function startHarnessAuthJob(params, requestedLoginId = null) {
   const {
     pluginId,
@@ -2437,6 +2868,7 @@ function startHarnessAuthJob(params, requestedLoginId = null) {
     env: extraEnv,
     profileId,
     profileRevision,
+    credentialRef,
     stdin,
     wait,
     timeoutMs,
@@ -2462,7 +2894,8 @@ function startHarnessAuthJob(params, requestedLoginId = null) {
   const mergedEnv = { ...(harness.env || {}), ...(extraEnv || {}) };
   if (Object.keys(mergedEnv).length) sessionHarness.env = mergedEnv;
   else delete sessionHarness.env;
-  const profileDir = applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision);
+  const profileDir = applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision, credentialRef);
+  const credentialBinding = sessionHarness.acpRemoteCredential || null;
   const env = withNodeEnvProxy({ ...process.env, ...(sessionHarness.env || {}) });
   applyHarnessEnvironmentPath(env, sessionHarness);
   const cwd = profileDir || homedir();
@@ -2487,6 +2920,11 @@ function startHarnessAuthJob(params, requestedLoginId = null) {
     harnessId,
     methodId,
     profileId,
+    command,
+    args,
+    profileDir,
+    credentialRef,
+    credentialBinding,
     harnessName: harness.name,
     child,
     detached,
@@ -2558,6 +2996,11 @@ function startHarnessAuthJob(params, requestedLoginId = null) {
       return;
     }
     if (code === 0) {
+      try {
+        finalizeHarnessAuthCredentials(job);
+      } catch (error) {
+        log("failed to synchronize harness credentials", error?.message || error);
+      }
       finishAuthJob(job, { phase: "succeeded", exitCode: code, signal });
       return;
     }
@@ -4081,7 +4524,18 @@ function normalizeAvailableCommands(commands) {
 }
 
 class AcpSession {
-  constructor({ id, harness, cwd, mcpServers = [], bridgeId = null, elicitationForm = false, compactionUpdates = false }) {
+  constructor({
+    id,
+    harness,
+    cwd,
+    mcpServers = [],
+    bridgeId = null,
+    elicitationForm = false,
+    compactionUpdates = false,
+    profileId = null,
+    profileDir = null,
+    credentialBinding = null,
+  }) {
     this.id = id;
     this.harness = harness;
     this.cwd = cwd;
@@ -4089,6 +4543,9 @@ class AcpSession {
     this.bridgeId = bridgeId;
     this.elicitationForm = Boolean(elicitationForm);
     this.compactionUpdates = Boolean(compactionUpdates);
+    this.profileId = profileId;
+    this.profileDir = profileDir;
+    this.credentialBinding = credentialBinding;
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -4177,6 +4634,7 @@ class AcpSession {
         send({ method: "session.exited", params: { sessionId: this.id, code, signal } });
       }
       dropBridge(this.bridgeId);
+      this.checkCredentialLogout();
     });
     this.proc.stdin.on("error", () => {
       /* surfaced through exit/close */
@@ -4222,6 +4680,32 @@ class AcpSession {
     }
     this.pending.clear();
     this.clearPermissions();
+  }
+
+  /**
+   * A Codex session may log out on its own (the ACP `/logout` command or a
+   * failed token refresh deleting CODEX_HOME/auth.json). If the shared
+   * canonical file still exists while this Profile's credential path is gone,
+   * clear the whole credential scope so every route Profile is logged out.
+   */
+  checkCredentialLogout() {
+    const binding = this.credentialBinding;
+    if (!binding || binding.kind !== "codex") return false;
+    if (!existsSync(binding.canonicalPath)) return false;
+    const profileDir = this.profileDir || binding.profileDir;
+    if (!profileDir) return false;
+    try {
+      lstatSync(join(profileDir, binding.fileName));
+      return false;
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") return false;
+    }
+    try {
+      return clearHarnessCredentialScope(binding, { extraProfileDir: profileDir });
+    } catch (error) {
+      log("failed to clear logged-out harness credentials", error?.message || error);
+      return false;
+    }
   }
 
   /** Build and cache an actionable error for a bridge activation failure. */
@@ -4754,7 +5238,11 @@ class AcpSession {
         } catch {
           /* ignore */
         }
-        await terminateProcessTree(this.proc, { graceMs: KILL_GRACE_MS, detached: this.detached });
+        try {
+          await terminateProcessTree(this.proc, { graceMs: KILL_GRACE_MS, detached: this.detached });
+        } finally {
+          this.checkCredentialLogout();
+        }
       }
     })();
     return this.closing;
@@ -7037,6 +7525,10 @@ async function handleRequest(msg) {
         const { harnessId, cwd, resumeNativeId, envAllow, profileId, profileRevision } = params;
         if (typeof harnessId !== "string" || !harnessId) throw acpError("EINVAL", t("Missing harnessId"));
         if (typeof cwd !== "string" || !cwd) throw acpError("EINVAL", t("Missing cwd"));
+        let credentialRef = null;
+        if (params.credentialRef !== undefined && params.credentialRef !== null) {
+          credentialRef = validateCredentialRef(params.credentialRef);
+        }
         let sessionEnv;
         if (params.env !== undefined) {
           if (!isPlainObject(params.env)) throw acpError("EINVAL", t("env must be an object"));
@@ -7117,7 +7609,12 @@ async function handleRequest(msg) {
         };
         if (Object.keys(mergedEnv).length) sessionHarness.env = mergedEnv;
         else delete sessionHarness.env;
-        const profileDir = applyHarnessProfileEnvironment(sessionHarness, profileId, profileRevision);
+        const profileDir = applyHarnessProfileEnvironment(
+          sessionHarness,
+          profileId,
+          profileRevision,
+          credentialRef,
+        );
         // Files-on-B workspaces may not exist yet; create the directory for them.
         try {
           mkdirSync(cwd, { recursive: true });
@@ -7156,6 +7653,9 @@ async function handleRequest(msg) {
           bridgeId,
           elicitationForm: clientSupportsElicitationForm,
           compactionUpdates: clientSupportsCompactionUpdates,
+          profileId: profileId || null,
+          profileDir,
+          credentialBinding: sessionHarness.acpRemoteCredential || null,
         });
         try {
           session.start();
@@ -7186,12 +7686,18 @@ async function handleRequest(msg) {
               initResult: init ?? null,
               bridge: bridgeId ? { id: bridgeId, tools: A_TOOLS.map((t) => t.name) } : null,
               profile: profileDir
-                ? { id: profileId, revision: profileRevision || null, directory: profileDir }
+                ? {
+                    id: profileId,
+                    revision: profileRevision || null,
+                    credentialRef: credentialRef || null,
+                    directory: profileDir,
+                  }
                 : null,
             },
           });
         } catch (error) {
           await session.close().catch(() => {});
+          session.checkCredentialLogout();
           dropBridge(bridgeId);
           throw error;
         }
@@ -7212,6 +7718,7 @@ async function handleRequest(msg) {
             PROMPT_IDLE_TIMEOUT_MS,
             PROMPT_CANCEL_GRACE_MS,
           );
+          session.checkCredentialLogout();
           // Cancel any lingering approval/question prompts from this turn.
           session.clearTurnInteractions(turnId);
           const usage = normalizePromptUsage(result?.usage);
@@ -7224,6 +7731,7 @@ async function handleRequest(msg) {
             },
           });
         } catch (error) {
+          session.checkCredentialLogout();
           session.clearTurnInteractions(turnId);
           send({ id, error: { code: error?.code || "EACP", message: error?.message || String(error) } });
         }
@@ -7234,6 +7742,7 @@ async function handleRequest(msg) {
         if (session.currentTurnId) throw acpError("EBUSY", t("This session is already running a turn"));
         const turnId = params.turnId || randomUUID();
         const sendFailure = (error, unavailable = false) => {
+          session.checkCredentialLogout();
           send({
             id,
             error: {
@@ -7256,6 +7765,7 @@ async function handleRequest(msg) {
               PROMPT_IDLE_TIMEOUT_MS,
               PROMPT_CANCEL_GRACE_MS,
             );
+            session.checkCredentialLogout();
             session.clearTurnInteractions(turnId);
             const usage = normalizePromptUsage(result?.usage);
             send({
@@ -7268,6 +7778,7 @@ async function handleRequest(msg) {
             });
             return;
           } catch (error) {
+            session.checkCredentialLogout();
             session.clearTurnInteractions(turnId);
             if (error?.harnessCode !== CONTINUATION_UNAVAILABLE_CODE) {
               sendFailure(error);
@@ -7307,6 +7818,7 @@ async function handleRequest(msg) {
             PROMPT_IDLE_TIMEOUT_MS,
             PROMPT_CANCEL_GRACE_MS,
           );
+          session.checkCredentialLogout();
           session.clearTurnInteractions(turnId);
           const usage = normalizePromptUsage(result?.usage);
           send({
@@ -7318,6 +7830,7 @@ async function handleRequest(msg) {
             },
           });
         } catch (error) {
+          session.checkCredentialLogout();
           session.clearTurnInteractions(turnId);
           sendFailure(error);
         }
