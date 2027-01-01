@@ -22,7 +22,7 @@
 4. `session.create` 启动 Harness（如 `dsh --profile acp`），并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/continue`（Host 按 Harness 原生继续能力发送空 `prompt: []` 或隐藏继续指令）、`session/update`、`session/request_permission`、`elicitation/create`（form）、`session/cancel`，以及 `$/cancel_request`。
 5. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
-> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`、`harnessInstall`、`sessionContinue`、`workspaceGit`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）；Host `0.6.0` 新增 `harness.install`，用于按用户操作安装 npm 分发的 Harness 依赖；Host `0.7.0` 新增 `session.continue`，用于继续模型被打断的工作（不新增用户消息）并在客户端声明支持时转发 ACP 标准压缩通知；Host `0.8.0` 新增只读 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff`（Beta13 实验性 Git 视图）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](../docs/protocol.md)。
+> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`、`harnessInstall`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）；Host `0.6.0` 新增 `harness.install`，用于按用户操作安装 npm 分发的 Harness 依赖；Host `0.7.0` 新增 `session.continue`，用于继续模型被打断的工作（不新增用户消息）并在客户端声明支持时转发 ACP 标准压缩通知；Host `0.8.0` 新增只读 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff`（Beta13 实验性 Git 视图）以及第二阶段的 `workspace.gitRefs` 与 `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（引用过滤与回合工作区快照）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](../docs/protocol.md)。
 
 上面这条纵向主线之外，还有局域网对等协同 MVP（见 [docs/peer-collaboration.md](../docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](../docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。
 
@@ -37,7 +37,7 @@
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限与提问、挂载的状态机 |
-| `electron/lib/workspace-files.mjs` / `electron/lib/git.mjs` | 工作区文件预览与 Beta13 实验性只读 Git 查询（固定 argv、无 shell、输出上限与路径/哈希校验） |
+| `electron/lib/workspace-files.mjs` / `electron/lib/git.mjs` | 工作区文件预览与 Beta13 实验性只读 Git 查询/回合工作区快照（固定 argv、无 shell、输出上限、路径/哈希/引用校验与临时索引/对象目录隔离） |
 | `electron/lib/plugins.mjs` / `plugin-host.mjs` / `plugin-protocol.mjs` / `theme-protocol.mjs` / `plugin-market.mjs` | 最小插件系统：插件发现、启停、扩展宿主进程、设置页/面板/侧栏与密钥调用、插件贡献 Harness 的归一化与密钥解析、主题贡献与 token 白名单、插件市场下载与更新 |
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
 | `scripts/sync-codex-models.mjs` | 在运行 codex-acp 的服务器上从 `/v1/models` 生成 Codex 模型目录 |

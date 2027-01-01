@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  FileDiff,
   GitBranch,
   GitCommitHorizontal,
   History,
@@ -17,7 +18,9 @@ import type {
   GitCommitDetail,
   GitDiff,
   GitDiffRequest,
+  GitRefOption,
   GitStatus,
+  GitTurnDiff,
 } from "../lib/types";
 import {
   GIT_LANE_COLOR_COUNT,
@@ -338,6 +341,9 @@ export type GitOverviewProps = {
   logLoadingMore: boolean;
   logError: string | null;
   hasMore: boolean;
+  refs: GitRefOption[];
+  refFilter: string;
+  onRefFilterChange: (ref: string) => void;
   onRetry: () => void;
   onLoadMore: () => void;
   onOpenCommit: (hash: string) => void;
@@ -353,6 +359,9 @@ export function GitOverview({
   logLoadingMore,
   logError,
   hasMore,
+  refs,
+  refFilter,
+  onRefFilterChange,
   onRetry,
   onLoadMore,
   onOpenCommit,
@@ -361,6 +370,9 @@ export function GitOverview({
   const localeTag = intlLocaleFor(useLocale());
   const grouped = useMemo(() => groupGitChanges(status?.changes ?? []), [status?.changes]);
   const rows = useMemo(() => layoutGitGraph(commits), [commits]);
+  const branchRefs = useMemo(() => refs.filter((ref) => ref.type === "branch"), [refs]);
+  const remoteRefs = useMemo(() => refs.filter((ref) => ref.type === "remote"), [refs]);
+  const tagRefs = useMemo(() => refs.filter((ref) => ref.type === "tag"), [refs]);
 
   if (!status) {
     if (statusError) {
@@ -488,8 +500,51 @@ export function GitOverview({
             <History size={13} />
             <span className="git-section-title">{t("History")}</span>
             {commits.length > 0 ? <span className="git-count">{commits.length}</span> : null}
+            {refs.length > 0 || refFilter ? (
+              <select
+                className="git-ref-filter"
+                aria-label={t("Filter history by ref")}
+                data-tooltip={t("Filter history by ref")}
+                value={refFilter}
+                onChange={(event) => onRefFilterChange(event.target.value)}
+              >
+                <option value="">{t("All branches and tags")}</option>
+                {refFilter && !refs.some((ref) => ref.fullName === refFilter) ? (
+                  <option value={refFilter}>
+                    {refFilter.replace(/^refs\/(?:heads|tags|remotes)\//, "")}
+                  </option>
+                ) : null}
+                {branchRefs.length > 0 ? (
+                  <optgroup label={t("Branches")}>
+                    {branchRefs.map((ref) => (
+                      <option key={ref.fullName} value={ref.fullName}>
+                        {ref.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {remoteRefs.length > 0 ? (
+                  <optgroup label={t("Remote branches")}>
+                    {remoteRefs.map((ref) => (
+                      <option key={ref.fullName} value={ref.fullName}>
+                        {ref.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {tagRefs.length > 0 ? (
+                  <optgroup label={t("Tags")}>
+                    {tagRefs.map((ref) => (
+                      <option key={ref.fullName} value={ref.fullName}>
+                        {ref.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+            ) : null}
           </div>
-          {statusLoading && !logLoading ? (
+          {(logLoading && commits.length > 0) || (statusLoading && !logLoading) ? (
             <div className="git-inline-loading">
               <Spinner size={12} />
               {t("Refreshing…")}
@@ -798,6 +853,122 @@ export function GitDiffView({
           <div>{t("No changes to show")}</div>
         </div>
       )}
+    </div>
+  );
+}
+
+export function GitTurnDiffView({
+  diff,
+  loading,
+  error,
+  onRetry,
+}: {
+  diff: GitTurnDiff | null;
+  loading: boolean;
+  error: string | null;
+  onRetry: () => void;
+}) {
+  if (loading) {
+    return (
+      <div className="git-turn-view">
+        <div className="preview-content-state">
+          <Spinner size={16} />
+          {t("Reading turn changes…")}
+        </div>
+      </div>
+    );
+  }
+  if (error) {
+    return (
+      <div className="git-turn-view">
+        <div className="preview-content-state error" role="alert">
+          <AlertTriangle size={18} />
+          <div>{error}</div>
+          <button type="button" className="btn sm" onClick={onRetry}>
+            {t("Retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (!diff) {
+    return (
+      <div className="git-turn-view">
+        <div className="preview-content-state">
+          <Spinner size={16} />
+          {t("Reading turn changes…")}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="git-turn-view">
+      <div className="git-turn-summary">
+        <span className="preview-kind-badge">{t("Turn changes")}</span>
+        <span className="git-summary-add">+{diff.additions}</span>
+        <span className="git-summary-del">-{diff.deletions}</span>
+        <span className="git-turn-file-count">
+          {t("{count} files", { count: diff.fileCount })}
+        </span>
+        {diff.patchTruncated ? <span className="git-meta-badge">{t("Truncated")}</span> : null}
+      </div>
+      {diff.patchTruncated ? (
+        <div className="git-truncated-note">{t("Diff truncated because it is too large")}</div>
+      ) : null}
+      <div className="git-turn-detail-scroll">
+        <section className="git-commit-files">
+          <div className="git-detail-section-head">
+            <FileDiff size={12} />
+            <span className="git-section-title">{t("Changed files")}</span>
+            <span className="git-count">{diff.fileCount}</span>
+          </div>
+          {diff.files.length === 0 ? (
+            <div className="git-empty-note">{t("No changed files")}</div>
+          ) : (
+            <div className="git-file-list">
+              {diff.files.map((file) => {
+                const label = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+                return (
+                  <div
+                    key={`${file.status}:${file.oldPath || ""}:${file.path}`}
+                    className="git-file-row git-file-row-static"
+                    title={label}
+                  >
+                    <StatusBadge code={file.status} />
+                    <span className="git-file-path">{label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {diff.filesTruncated ? (
+            <div className="git-empty-note">
+              {t("Only the first {count} changed files are shown", { count: diff.files.length })}
+            </div>
+          ) : null}
+        </section>
+        <section className="git-commit-patch">
+          <div className="git-detail-section-head">
+            <span className="git-section-title">{t("Patch")}</span>
+          </div>
+          {diff.patch ? (
+            <div className="git-diff-body">
+              <Suspense
+                fallback={
+                  <div className="preview-content-state">
+                    <Spinner size={16} />
+                    {t("Loading code highlighting…")}
+                  </div>
+                }
+              >
+                <CodePreview text={diff.patch} language="diff" />
+              </Suspense>
+            </div>
+          ) : (
+            <div className="git-empty-note">{t("No changes to show")}</div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

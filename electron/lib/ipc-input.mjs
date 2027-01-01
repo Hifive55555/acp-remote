@@ -201,11 +201,41 @@ function optionalGitLogInteger(value, label, fallback, min, max) {
   return value;
 }
 
+const GIT_REF_FILTER_RE = /^refs\/(?:heads|tags|remotes)\//;
+
+function validateGitRefFilter(value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (
+    typeof value !== "string" ||
+    value.length > 512 ||
+    !GIT_REF_FILTER_RE.test(value) ||
+    /[\0-\x20~^:?*[\\]/.test(value) ||
+    value.includes("..") ||
+    value.includes("@{") ||
+    value.endsWith("/") ||
+    value.endsWith(".") ||
+    value.endsWith(".lock") ||
+    value.split("/").some((part) => !part || part.startsWith("."))
+  ) {
+    throw new Error(t("Invalid argument: {label}", { label: t("Git ref filter") }));
+  }
+  return value;
+}
+
+function optionalGitFresh(value) {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== "boolean") {
+    throw new Error(t("Invalid argument: {label}", { label: t("Git cache flag") }));
+  }
+  return value;
+}
+
 /** Payload for workspace:gitStatus (a conversation id). */
 export function validateWorkspaceGitPayload(payload) {
   const source = requireObject(payload, t("workspace Git arguments"));
   return {
     conversationId: validateId(source.conversationId, t("conversation ID")),
+    ...(optionalGitFresh(source.fresh) ? { fresh: true } : {}),
   };
 }
 
@@ -215,7 +245,14 @@ export function validateWorkspaceGitLogPayload(payload) {
   const conversationId = validateId(source.conversationId, t("conversation ID"));
   const skip = optionalGitLogInteger(source.skip, t("Git log options"), 0, 0, 1_000_000);
   const limit = optionalGitLogInteger(source.limit, t("Git log options"), 50, 1, 100);
-  return { conversationId, skip, limit };
+  const ref = validateGitRefFilter(source.ref);
+  return {
+    conversationId,
+    skip,
+    limit,
+    ...(ref ? { ref } : {}),
+    ...(optionalGitFresh(source.fresh) ? { fresh: true } : {}),
+  };
 }
 
 /** Payload for workspace:gitShow (commit hash). */
@@ -247,6 +284,19 @@ export function validateWorkspaceGitDiffPayload(payload) {
     path,
     ...(oldPath ? { oldPath } : {}),
     ...(hash ? { hash } : {}),
+  };
+}
+
+/** Payload for workspace:gitTurnDiff (a conversation and its turn id). */
+export function validateWorkspaceGitTurnDiffPayload(payload) {
+  const source = requireObject(payload, t("workspace Git arguments"));
+  const turnId = requireString(source.turnId, t("turn ID"), { maxLength: 128 });
+  if (!/^[A-Za-z0-9._:-]+$/.test(turnId)) {
+    throw new Error(t("Invalid argument: {label}", { label: t("turn ID") }));
+  }
+  return {
+    conversationId: validateId(source.conversationId, t("conversation ID")),
+    turnId,
   };
 }
 

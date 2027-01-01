@@ -12,6 +12,7 @@ import {
   groupGitChanges,
 } from "../src/lib/git.ts";
 import { setLocale, t } from "../src/lib/i18n.ts";
+import { groupTranscriptTurns } from "../src/lib/turn.ts";
 
 const source = (path) =>
   readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8");
@@ -192,6 +193,12 @@ test("git helpers: group changes, build diff requests, format dates and localize
   assert.equal(t("Beta13 experiment"), "Beta13 experiment");
   assert.equal(gitChangeStatusLabel("M"), "Modified");
   assert.equal(gitDiffScopeLabel("untracked"), "Untracked");
+  assert.equal(t("Turn changes"), "Turn changes");
+  setLocale("zh-CN");
+  assert.equal(t("Turn changes"), "本轮改动");
+  assert.equal(t("Filter history by ref"), "按引用过滤提交历史");
+  assert.equal(t("View this turn's changes"), "查看本轮改动");
+  setLocale("en");
 });
 
 test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are present", () => {
@@ -199,18 +206,32 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
   assert.match(sidebar, /const GIT_OVERVIEW_KEY = "git:overview"/);
   assert.match(sidebar, /<GitBranch size=\{12\} \/>/);
   assert.match(sidebar, /t\("Beta13 experiment"\)/);
-  assert.match(sidebar, /import \{ GitCommitView, GitDiffView, GitOverview \} from "\.\/GitPanel"/);
-  assert.match(sidebar, /api\.getWorkspaceGitStatus\(conversation\.id\)/);
+  assert.match(
+    sidebar,
+    /import \{ GitCommitView, GitDiffView, GitOverview, GitTurnDiffView \} from "\.\/GitPanel"/,
+  );
+  assert.match(sidebar, /api\.getWorkspaceGitStatus\(conversation\.id/);
   assert.match(sidebar, /api\.getWorkspaceGitLog\(conversation\.id/);
   assert.match(sidebar, /api\.getWorkspaceGitCommit\(conversation\.id/);
   assert.match(sidebar, /api\.getWorkspaceGitDiff\(conversation\.id/);
   assert.match(sidebar, /onLoadMore=\{\(\) => void loadMoreGit\(\)\}/);
+  assert.match(sidebar, /api\.getWorkspaceGitRefs\(conversation\.id/);
+  assert.match(sidebar, /api\.getWorkspaceGitTurnDiff\(conversation\.id/);
+  assert.match(sidebar, /const changeGitRef = useCallback/);
+  assert.match(sidebar, /const autoRefreshGit = useCallback/);
+  assert.match(sidebar, /window\.addEventListener\("focus", onFocus\)/);
+  assert.match(sidebar, /refreshGit\(\{ fresh: true \}\)/);
+  assert.match(sidebar, /const openGitTurn = useCallback/);
+  assert.match(sidebar, /<GitTurnDiffView/);
 
   const panel = source("src/components/GitPanel.tsx");
   assert.match(panel, /layoutGitGraph\(commits\)/);
   assert.match(panel, /export function GitOverview/);
   assert.match(panel, /export function GitCommitView/);
   assert.match(panel, /export function GitDiffView/);
+  assert.match(panel, /export function GitTurnDiffView/);
+  assert.match(panel, /className="git-ref-filter"/);
+  assert.match(panel, /Filter history by ref/);
   assert.match(panel, /CodePreview text=\{diff\.text\} language="diff"/);
   assert.match(panel, /git-graph-svg/);
 
@@ -232,10 +253,22 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
   assert.match(preload, /getWorkspaceGitStatus/);
   assert.match(preload, /"workspace:gitLog"/);
   assert.match(preload, /"workspace:gitDiff"/);
+  assert.match(preload, /getWorkspaceGitRefs/);
+  assert.match(preload, /getWorkspaceGitTurnDiff/);
 
   const mainSource = source("electron/main.mjs");
   assert.match(mainSource, /handle\("workspace:gitStatus"/);
   assert.match(mainSource, /handle\("workspace:gitShow"/);
+  assert.match(mainSource, /handle\("workspace:gitRefs"/);
+  assert.match(mainSource, /handle\("workspace:gitTurnDiff"/);
+
+  const turnActions = source("src/components/TurnActions.tsx");
+  assert.match(turnActions, /View this turn's changes/);
+  assert.match(turnActions, /FileDiff/);
+  const app = source("src/App.tsx");
+  assert.match(app, /const openTurnChanges = useCallback/);
+  assert.match(app, /previewTurnRequest/);
+  assert.match(app, /onOpenTurnChanges=\{openTurnChanges\}/);
 
   const styles = source("src/styles.css");
   assert.match(styles, /--git-lane-1: var\(--info\)/);
@@ -245,4 +278,37 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
   const docs = source("docs/git-graph.md");
   assert.match(docs, /Beta13 实验/);
   assert.match(docs, /只读/);
+  assert.match(docs, /本轮改动/);
+  assert.match(docs, /自动刷新/);
+});
+
+test("turn grouping: assistant turnChanges summary is surfaced and malformed values are ignored", () => {
+  const at = "2027-01-01T00:00:00.000Z";
+  const turns = groupTranscriptTurns([
+    { id: "u1", role: "user", text: "edit", at },
+    {
+      id: "a1",
+      role: "assistant",
+      at,
+      turnStatus: "completed",
+      turnChanges: { turnId: "turn-1", fileCount: 3, additions: 5, deletions: 2 },
+      blocks: [{ type: "text", text: "done" }],
+    },
+    { id: "u2", role: "user", text: "broken summary", at },
+    {
+      id: "a2",
+      role: "assistant",
+      at,
+      turnStatus: "completed",
+      turnChanges: { turnId: "../bad", fileCount: 1, additions: 1, deletions: 0 },
+      blocks: [{ type: "text", text: "done" }],
+    },
+  ]);
+  assert.deepEqual(turns[0].turnChanges, {
+    turnId: "turn-1",
+    fileCount: 3,
+    additions: 5,
+    deletions: 2,
+  });
+  assert.equal(turns[1].turnChanges, null);
 });

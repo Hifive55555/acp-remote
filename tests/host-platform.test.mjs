@@ -308,6 +308,8 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     processTreeKill: true,
     mount: false,
     workspaceGit: true,
+    workspaceGitRefs: true,
+    workspaceGitTurns: true,
   });
   // sshfs on a Windows host does not make mounts available.
   assert.equal(hostCapabilities({ platform: "win32", hasSshfs: true }).mount, false);
@@ -321,6 +323,8 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     processTreeKill: true,
     mount: true,
     workspaceGit: true,
+    workspaceGitRefs: true,
+    workspaceGitTurns: true,
   });
   assert.equal(hostCapabilities({ platform: "linux", hasSshfs: false }).mount, false);
   assert.equal(hostCapabilities({ platform: "linux" }).mount, false);

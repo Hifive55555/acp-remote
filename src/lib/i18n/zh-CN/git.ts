@@ -61,6 +61,20 @@ const messages: Record<string, string> = {
   "No changes to show": "没有可显示的更改",
   "Binary file: no text diff to show": "二进制文件，无法显示文本差异",
   "Commit not found": "提交不存在",
+  "Turn changes": "本轮改动",
+  "Changes in this turn": "本轮改动",
+  "View this turn's changes": "查看本轮改动",
+  "View this turn's changes · {files} files, +{additions} -{deletions}":
+    "查看本轮改动 · {files} 个文件，+{additions} -{deletions}",
+  "Filter history by ref": "按引用过滤提交历史",
+  "All branches and tags": "全部分支和标签",
+  Branches: "分支",
+  "Remote branches": "远程分支",
+  Tags: "标签",
+  "Reading turn changes…": "正在读取本轮改动…",
+  "Failed to read turn changes": "读取本轮改动失败",
+  "{count} files": "{count} 个文件",
+  "This turn's changes are no longer available": "本轮改动记录已不可用",
 };
 
 export default messages;

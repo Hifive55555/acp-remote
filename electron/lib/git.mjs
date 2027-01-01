@@ -4,8 +4,11 @@
 // paths are validated before being passed as arguments.
 
 import { spawn } from "node:child_process";
-import { open, realpath, stat } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { mkdir, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
 import { isPathInside } from "./platform.mjs";
 import { t } from "./i18n.mjs";
 
@@ -19,6 +22,15 @@ export const GIT_DIFF_SCOPES = ["working", "staged", "untracked", "conflict", "c
 const GIT_COMMAND_TIMEOUT_MS = 20_000;
 const GIT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const GIT_MAX_STDERR_BYTES = 64 * 1024;
+const GIT_CONTEXT_TTL_MS = 5_000;
+const GIT_CONTEXT_MAX_ENTRIES = 32;
+const GIT_TURN_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+const GIT_TURN_SNAPSHOT_MAX = 64;
+
+/** key -> { pending?: Promise, value?: object, at: number } */
+const contextCache = new Map();
+/** token -> { dir, context, baselineTree, createdAt } */
+const turnSnapshots = new Map();
 
 function errorMessage(error) {
   return error?.message ? String(error.message) : String(error);
@@ -91,7 +103,7 @@ function runGit(cwd, args, options = {}) {
         "git",
         ["--no-pager", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "color.ui=false", ...args],
         {
-          env: gitEnvironment(),
+          env: { ...gitEnvironment(), ...(options.env || {}) },
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -177,7 +189,7 @@ async function runGitChecked(cwd, args, options) {
   return result;
 }
 
-async function resolveGitContext(root) {
+async function resolveGitContextUncached(root) {
   if (typeof root !== "string" || !root.trim()) {
     throw new Error(t("Invalid workspace directory"));
   }
@@ -231,12 +243,63 @@ async function resolveGitContext(root) {
   const shallowRes = await runGit(repoRoot, ["rev-parse", "--is-shallow-repository"], {
     timeoutMs: 10_000,
   });
+  let objectsDir = join(repoRoot, ".git", "objects");
+  const objectsRes = await runGit(repoRoot, ["rev-parse", "--git-path", "objects"], {
+    timeoutMs: 10_000,
+  });
+  if (objectsRes.code === 0 && objectsRes.stdout.trim()) {
+    objectsDir = resolve(repoRoot, objectsRes.stdout.replace(/\r?\n$/, "").trim());
+  }
+  try {
+    objectsDir = await realpath(objectsDir);
+  } catch {
+    /* keep the resolved path; snapshot calls will report a clear Git error */
+  }
   return {
     workspaceRoot,
     repoRoot,
     scopePath,
+    objectsDir,
     shallow: shallowRes.code === 0 && shallowRes.stdout.trim() === "true",
   };
+}
+
+async function resolveGitContext(root, options = {}) {
+  if (typeof root !== "string" || !root.trim()) {
+    throw new Error(t("Invalid workspace directory"));
+  }
+  const key = resolve(root);
+  const fresh = options.fresh === true;
+  if (!fresh) {
+    const cached = contextCache.get(key);
+    if (cached) {
+      if (cached.pending) return cached.pending;
+      if (Date.now() - cached.at < GIT_CONTEXT_TTL_MS) return cached.value;
+      contextCache.delete(key);
+    }
+  } else {
+    contextCache.delete(key);
+  }
+  const pending = resolveGitContextUncached(root).then(
+    (value) => {
+      if (contextCache.get(key)?.pending === pending) {
+        contextCache.delete(key);
+        contextCache.set(key, { value, at: Date.now() });
+        while (contextCache.size > GIT_CONTEXT_MAX_ENTRIES) {
+          const oldest = contextCache.keys().next().value;
+          if (oldest === undefined) break;
+          contextCache.delete(oldest);
+        }
+      }
+      return value;
+    },
+    (error) => {
+      if (contextCache.get(key)?.pending === pending) contextCache.delete(key);
+      throw error;
+    },
+  );
+  contextCache.set(key, { pending, at: Date.now() });
+  return pending;
 }
 
 function clampInteger(value, min, max, fallback) {
@@ -275,6 +338,25 @@ function normalizeGitScope(scope) {
     throw new Error(t("Invalid Git diff scope"));
   }
   return scope;
+}
+
+function normalizeGitRefFilter(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (
+    typeof value !== "string" ||
+    value.length > 512 ||
+    !/^refs\/(?:heads|tags|remotes)\//.test(value) ||
+    /[\0-\x20~^:?*[\\]/.test(value) ||
+    value.includes("..") ||
+    value.includes("@{") ||
+    value.endsWith("/") ||
+    value.endsWith(".") ||
+    value.endsWith(".lock") ||
+    value.split("/").some((part) => !part || part.startsWith("."))
+  ) {
+    throw new Error(t("Invalid Git ref filter"));
+  }
+  return value;
 }
 
 function parseRefs(raw) {
@@ -465,6 +547,28 @@ function parseNameStatus(output, limit = GIT_COMMIT_FILES_LIMIT) {
   };
 }
 
+function parseNumstat(output) {
+  const tokens = output.split("\0");
+  if (tokens.length && tokens[tokens.length - 1] === "") tokens.pop();
+  let additions = 0;
+  let deletions = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) continue;
+    const firstTab = token.indexOf("\t");
+    const secondTab = firstTab >= 0 ? token.indexOf("\t", firstTab + 1) : -1;
+    if (firstTab < 0 || secondTab < 0) continue;
+    const added = Number(token.slice(0, firstTab));
+    const deleted = Number(token.slice(firstTab + 1, secondTab));
+    if (Number.isFinite(added) && added > 0) additions += added;
+    if (Number.isFinite(deleted) && deleted > 0) deletions += deleted;
+    // In -z output, rename/copy records use an empty path followed by the old
+    // and new paths as separate NUL-delimited fields.
+    if (!token.slice(secondTab + 1)) index += 2;
+  }
+  return { additions, deletions };
+}
+
 function looksBinary(buffer) {
   const length = Math.min(buffer.length, 8192);
   for (let index = 0; index < length; index += 1) {
@@ -549,16 +653,75 @@ export async function getGitStatus(root) {
   return status;
 }
 
+/** List branches, remote branches and tags for filtering the history view. */
+export async function getGitRefs(root) {
+  const ctx = await resolveGitContext(root);
+  const result = await runGitChecked(
+    ctx.repoRoot,
+    [
+      "for-each-ref",
+      "--format=%(refname)%09%(HEAD)%09%(symref)",
+      "refs/heads",
+      "refs/remotes",
+      "refs/tags",
+    ],
+    { timeoutMs: 15_000 },
+  );
+  const refs = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const [fullName, headMarker = "", symref = ""] = line.split("\t");
+    if (!fullName || symref) continue;
+    if (fullName.startsWith("refs/heads/")) {
+      refs.push({
+        name: fullName.slice("refs/heads/".length),
+        fullName,
+        type: "branch",
+        ...(headMarker === "*" ? { current: true } : {}),
+      });
+    } else if (fullName.startsWith("refs/remotes/")) {
+      refs.push({
+        name: fullName.slice("refs/remotes/".length),
+        fullName,
+        type: "remote",
+      });
+    } else if (fullName.startsWith("refs/tags/")) {
+      refs.push({
+        name: fullName.slice("refs/tags/".length),
+        fullName,
+        type: "tag",
+      });
+    }
+  }
+  const order = { branch: 0, remote: 1, tag: 2 };
+  refs.sort((a, b) => {
+    if (a.type !== b.type) return (order[a.type] ?? 9) - (order[b.type] ?? 9);
+    if (Boolean(a.current) !== Boolean(b.current)) return a.current ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+  return { refs };
+}
+
 /** Read a page of structured commits (newest first, topological order). */
 export async function getGitLog(root, options = {}) {
   const ctx = await resolveGitContext(root);
   const skip = clampInteger(options.skip, 0, GIT_LOG_MAX_SKIP, 0);
   const limit = clampInteger(options.limit, 1, GIT_LOG_MAX_LIMIT, GIT_LOG_DEFAULT_LIMIT);
-  const head = await runGit(ctx.repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
-    timeoutMs: 10_000,
-  });
-  if (head.code !== 0) {
-    return { commits: [], hasMore: false, nextSkip: skip };
+  const refFilter = normalizeGitRefFilter(options.ref);
+  if (refFilter) {
+    const verify = await runGit(
+      ctx.repoRoot,
+      ["rev-parse", "--verify", "--quiet", `${refFilter}^{commit}`],
+      { timeoutMs: 10_000 },
+    );
+    if (verify.code !== 0) throw new Error(t("Git ref not found"));
+  } else {
+    const head = await runGit(ctx.repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+      timeoutMs: 10_000,
+    });
+    if (head.code !== 0) {
+      return { commits: [], hasMore: false, nextSkip: skip };
+    }
   }
   const format = "%H%x00%P%x00%an%x00%ae%x00%aI%x00%D%x00%s%x00%b";
   const result = await runGitChecked(
@@ -573,10 +736,7 @@ export async function getGitLog(root, options = {}) {
       "-z",
       `--skip=${skip}`,
       `--max-count=${limit + 1}`,
-      "--branches",
-      "--tags",
-      "--remotes",
-      "HEAD",
+      ...(refFilter ? [refFilter] : ["--branches", "--tags", "--remotes", "HEAD"]),
     ],
     { timeoutMs: 15_000 },
   );
@@ -755,4 +915,172 @@ export async function getGitDiff(root, request = {}) {
     truncated: result.truncated,
     binary: false,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Per-turn working-tree snapshots (Beta13 experiment, Phase 2). Snapshots
+// stage the workspace into a temporary index and temporary object directory,
+// using the real repository objects as an alternate. The repository's own
+// index and objects are never written.
+// ---------------------------------------------------------------------------
+
+function turnSnapshotEnv(ctx, dir, indexName) {
+  return {
+    GIT_OBJECT_DIRECTORY: join(dir, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: ctx.objectsDir,
+    GIT_INDEX_FILE: join(dir, indexName),
+  };
+}
+
+function turnSnapshotDiffEnv(ctx, dir) {
+  return {
+    GIT_OBJECT_DIRECTORY: join(dir, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: ctx.objectsDir,
+  };
+}
+
+async function snapshotWorkingTree(ctx, dir, label) {
+  const env = turnSnapshotEnv(ctx, dir, `index-${label}`);
+  await runGitChecked(ctx.workspaceRoot, ["add", "-A", "--", "."], {
+    env,
+    timeoutMs: 6_000,
+  });
+  const tree = await runGitChecked(ctx.repoRoot, ["write-tree"], {
+    env,
+    timeoutMs: 4_000,
+  });
+  const oid = tree.stdout.trim();
+  if (!/^[0-9a-f]{40,64}$/i.test(oid)) {
+    throw new Error(t("Git command failed: {detail}", { detail: "write-tree" }));
+  }
+  return oid;
+}
+
+function makeTurnUnavailableError() {
+  return new Error(t("This turn's changes are no longer available"));
+}
+
+function pruneTurnSnapshots(now = Date.now()) {
+  for (const [token, snapshot] of turnSnapshots) {
+    if (now - snapshot.createdAt > GIT_TURN_SNAPSHOT_TTL_MS) {
+      turnSnapshots.delete(token);
+      try {
+        rmSync(snapshot.dir, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup failures */
+      }
+    }
+  }
+  while (turnSnapshots.size >= GIT_TURN_SNAPSHOT_MAX) {
+    const oldest = turnSnapshots.keys().next().value;
+    if (oldest === undefined) break;
+    const snapshot = turnSnapshots.get(oldest);
+    turnSnapshots.delete(oldest);
+    if (snapshot) {
+      try {
+        rmSync(snapshot.dir, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup failures */
+      }
+    }
+  }
+}
+
+/** Capture the workspace working tree before a turn starts. */
+export async function beginGitTurnSnapshot(root) {
+  pruneTurnSnapshots();
+  const ctx = await resolveGitContext(root);
+  const dir = await mkdtemp(join(tmpdir(), "acp-remote-git-turn-"));
+  try {
+    await mkdir(join(dir, "objects"), { recursive: true });
+    const baselineTree = await snapshotWorkingTree(ctx, dir, "before");
+    const token = randomUUID();
+    turnSnapshots.set(token, {
+      dir,
+      context: ctx,
+      baselineTree,
+      createdAt: Date.now(),
+    });
+    return { token, tree: baselineTree };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+/** Compare the current workspace against a turn's baseline snapshot. */
+export async function finishGitTurnSnapshot(root, token) {
+  if (typeof token !== "string" || !token) throw makeTurnUnavailableError();
+  const snapshot = turnSnapshots.get(token);
+  if (!snapshot) throw makeTurnUnavailableError();
+  turnSnapshots.delete(token);
+  try {
+    const ctx = await resolveGitContext(root);
+    if (ctx.workspaceRoot !== snapshot.context.workspaceRoot) {
+      throw makeTurnUnavailableError();
+    }
+    const afterTree = await snapshotWorkingTree(snapshot.context, snapshot.dir, "after");
+    const baselineTree = snapshot.baselineTree;
+    if (afterTree === baselineTree) {
+      return {
+        files: [],
+        fileCount: 0,
+        filesTruncated: false,
+        additions: 0,
+        deletions: 0,
+        patch: "",
+        patchTruncated: false,
+      };
+    }
+    const diffEnv = turnSnapshotDiffEnv(snapshot.context, snapshot.dir);
+    const filesResult = await runGitChecked(
+      snapshot.context.repoRoot,
+      ["diff", "--name-status", "-z", "-M", baselineTree, afterTree],
+      { env: diffEnv, timeoutMs: 15_000 },
+    );
+    const numstatResult = await runGitChecked(
+      snapshot.context.repoRoot,
+      ["diff", "--numstat", "-z", "-M", baselineTree, afterTree],
+      { env: diffEnv, timeoutMs: 15_000 },
+    );
+    const patchResult = await runGit(
+      snapshot.context.repoRoot,
+      [
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        "-M",
+        baselineTree,
+        afterTree,
+      ],
+      {
+        env: diffEnv,
+        timeoutMs: GIT_COMMAND_TIMEOUT_MS,
+        maxBuffer: GIT_PATCH_MAX_BYTES,
+        killOnLimit: true,
+      },
+    );
+    if (!patchResult.truncated && patchResult.code !== 0) throw gitFailure(patchResult);
+    const parsedFiles = parseNameStatus(filesResult.stdout);
+    const stats = parseNumstat(numstatResult.stdout);
+    return {
+      ...parsedFiles,
+      ...stats,
+      patch: patchResult.stdout,
+      patchTruncated: patchResult.truncated,
+    };
+  } finally {
+    await rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Drop an unfinished turn snapshot and remove its temporary directory. */
+export async function discardGitTurnSnapshot(token) {
+  if (typeof token !== "string" || !token) return false;
+  const snapshot = turnSnapshots.get(token);
+  if (!snapshot) return false;
+  turnSnapshots.delete(token);
+  await rm(snapshot.dir, { recursive: true, force: true }).catch(() => {});
+  return true;
 }

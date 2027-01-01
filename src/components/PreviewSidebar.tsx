@@ -35,7 +35,9 @@ import type {
   GitCommitDetail,
   GitDiff,
   GitDiffRequest,
+  GitRefOption,
   GitStatus,
+  GitTurnDiff,
   MessageAttachment,
   SharedConversation,
   WorkspaceEntry,
@@ -58,7 +60,7 @@ import { PREVIEW_MIN_WIDTH } from "../lib/layout";
 import { intlLocaleFor, t, useLocale } from "../lib/i18n";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { formatGitDateTime, gitDiffScopeLabel } from "../lib/git";
-import { GitCommitView, GitDiffView, GitOverview } from "./GitPanel";
+import { GitCommitView, GitDiffView, GitOverview, GitTurnDiffView } from "./GitPanel";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -75,7 +77,8 @@ const GIT_PAGE_SIZE = 50;
 
 type GitTabTarget =
   | { kind: "commit"; hash: string }
-  | { kind: "diff"; request: GitDiffRequest };
+  | { kind: "diff"; request: GitDiffRequest }
+  | { kind: "turn"; turnId: string };
 
 type PreviewTab = {
   /** Stable identity: `file:<path>` for workspace files, `attachment:<id>` for message attachments. */
@@ -90,6 +93,7 @@ type PreviewTab = {
   file?: WorkspaceFilePreview;
   commit?: GitCommitDetail;
   diff?: GitDiff;
+  turnDiff?: GitTurnDiff;
   error?: string | null;
   markdownMode: "preview" | "source";
 };
@@ -103,6 +107,7 @@ function errorText(error: unknown): string {
 function previewTabName(tab: PreviewTab): string {
   if (tab.git?.kind === "commit") return tab.commit?.shortHash || tab.git.hash.slice(0, 7);
   if (tab.git?.kind === "diff") return fileNameOf(tab.git.request.path);
+  if (tab.git?.kind === "turn") return t("Turn changes");
   return tab.file?.name || tab.attachment?.name || fileNameOf(tab.path || "");
 }
 
@@ -114,6 +119,7 @@ function previewTabTitle(tab: PreviewTab): string {
       request.hash ? ` · ${request.hash.slice(0, 7)}` : ""
     }`;
   }
+  if (tab.git?.kind === "turn") return t("Changes in this turn");
   return tab.path || tab.attachment?.name || tab.key;
 }
 
@@ -244,6 +250,8 @@ export function PreviewSidebar({
   onOpenFileRequestHandled,
   openAttachmentRequest,
   onOpenAttachmentRequestHandled,
+  openTurnChangesRequest,
+  onOpenTurnChangesRequestHandled,
   onToast,
 }: {
   conversation: Conversation | SharedConversation;
@@ -261,6 +269,9 @@ export function PreviewSidebar({
   /** An attachment clicked on a sent message; opened once per request. */
   openAttachmentRequest?: { attachment: MessageAttachment; token: number } | null;
   onOpenAttachmentRequestHandled?: () => void;
+  /** A completed turn's "view changes" action; opened once per request. */
+  openTurnChangesRequest?: { turnId: string; token: number } | null;
+  onOpenTurnChangesRequestHandled?: () => void;
   onToast?: (text: string, error?: boolean) => void;
 }) {
   const localeTag = intlLocaleFor(useLocale());
@@ -298,11 +309,17 @@ export function PreviewSidebar({
   const [gitLogLoading, setGitLogLoading] = useState(false);
   const [gitLogLoadingMore, setGitLogLoadingMore] = useState(false);
   const [gitLoaded, setGitLoaded] = useState(false);
+  const [gitRefs, setGitRefs] = useState<GitRefOption[]>([]);
+  const [gitRefFilter, setGitRefFilter] = useState("");
 
   const treeGeneration = useRef(0);
   const fileGeneration = useRef(0);
   const gitGeneration = useRef(0);
+  const gitLogGeneration = useRef(0);
   const gitCommitsRef = useRef<GitCommit[]>([]);
+  const gitLoadedRef = useRef(false);
+  const gitRefFilterRef = useRef("");
+  const lastFocusRefreshRef = useRef(0);
   const fileRequests = useRef<Record<string, number>>({});
   const tabsRef = useRef<PreviewTab[]>([]);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -408,60 +425,120 @@ export function PreviewSidebar({
     [api, conversation.id],
   );
 
-  const refreshGit = useCallback(async () => {
+  const refreshGit = useCallback(async (options: { fresh?: boolean } = {}) => {
+    const fresh = options?.fresh === true;
     const generation = ++gitGeneration.current;
+    const logGeneration = ++gitLogGeneration.current;
     setGitStatusLoading(true);
     setGitLogLoading(true);
     setGitLogLoadingMore(false);
     setGitStatusError(null);
     setGitLogError(null);
+    const ref = gitRefFilterRef.current || undefined;
     try {
-      const [statusResult, logResult] = await Promise.all([
-        api.getWorkspaceGitStatus(conversation.id),
-        api.getWorkspaceGitLog(conversation.id, { skip: 0, limit: GIT_PAGE_SIZE }),
+      const [statusResult, logResult, refsResult] = await Promise.all([
+        api.getWorkspaceGitStatus(conversation.id, { fresh }),
+        api.getWorkspaceGitLog(conversation.id, {
+          skip: 0,
+          limit: GIT_PAGE_SIZE,
+          ...(ref ? { ref } : {}),
+          fresh,
+        }),
+        api.getWorkspaceGitRefs(conversation.id, { fresh }),
       ]);
-      if (generation !== gitGeneration.current) return;
-      if (statusResult.ok && statusResult.status) {
-        setGitStatus(statusResult.status);
-        setGitStatusError(null);
-      } else {
-        setGitStatusError(statusResult.error || t("Failed to load Git repository"));
-      }
-      if (logResult.ok) {
-        const commits = logResult.commits ?? [];
-        gitCommitsRef.current = commits;
-        setGitCommits(commits);
-        setGitHasMore(Boolean(logResult.hasMore));
-        setGitLogError(null);
-      } else {
-        setGitLogError(logResult.error || t("Failed to load Git history"));
-      }
-    } catch (error) {
-      if (generation !== gitGeneration.current) return;
-      const message = errorText(error) || t("Failed to load Git repository");
-      setGitStatusError(message);
-      setGitLogError(message);
-    } finally {
       if (generation === gitGeneration.current) {
+        if (statusResult.ok && statusResult.status) {
+          setGitStatus(statusResult.status);
+          setGitStatusError(null);
+        } else {
+          setGitStatusError(statusResult.error || t("Failed to load Git repository"));
+        }
+        if (refsResult.ok) setGitRefs(refsResult.refs ?? []);
         setGitStatusLoading(false);
-        setGitLogLoading(false);
+        gitLoadedRef.current = true;
         setGitLoaded(true);
       }
+      if (logGeneration === gitLogGeneration.current) {
+        if (logResult.ok) {
+          const commits = logResult.commits ?? [];
+          gitCommitsRef.current = commits;
+          setGitCommits(commits);
+          setGitHasMore(Boolean(logResult.hasMore));
+          setGitLogError(null);
+        } else {
+          setGitLogError(logResult.error || t("Failed to load Git history"));
+        }
+        setGitLogLoading(false);
+      }
+    } catch (error) {
+      const message = errorText(error) || t("Failed to load Git repository");
+      if (generation === gitGeneration.current) {
+        setGitStatusError(message);
+        setGitStatusLoading(false);
+        gitLoadedRef.current = true;
+        setGitLoaded(true);
+      }
+      if (logGeneration === gitLogGeneration.current) {
+        setGitLogError(message);
+        setGitLogLoading(false);
+      }
+    }
+  }, [api, conversation.id]);
+
+  const changeGitRef = useCallback(async (nextRefValue: string) => {
+    const nextRef = typeof nextRefValue === "string" ? nextRefValue : "";
+    if (nextRef === gitRefFilterRef.current) return;
+    gitRefFilterRef.current = nextRef;
+    setGitRefFilter(nextRef);
+    const logGeneration = ++gitLogGeneration.current;
+    setGitLogLoading(true);
+    setGitLogLoadingMore(false);
+    setGitLogError(null);
+    try {
+      const result = await api.getWorkspaceGitLog(conversation.id, {
+        skip: 0,
+        limit: GIT_PAGE_SIZE,
+        ...(nextRef ? { ref: nextRef } : {}),
+      });
+      if (logGeneration !== gitLogGeneration.current) return;
+      if (result.ok) {
+        const commits = result.commits ?? [];
+        gitCommitsRef.current = commits;
+        setGitCommits(commits);
+        setGitHasMore(Boolean(result.hasMore));
+        setGitLogError(null);
+      } else {
+        gitCommitsRef.current = [];
+        setGitCommits([]);
+        setGitHasMore(false);
+        setGitLogError(result.error || t("Failed to load Git history"));
+      }
+    } catch (error) {
+      if (logGeneration === gitLogGeneration.current) {
+        gitCommitsRef.current = [];
+        setGitCommits([]);
+        setGitHasMore(false);
+        setGitLogError(errorText(error) || t("Failed to load Git history"));
+      }
+    } finally {
+      if (logGeneration === gitLogGeneration.current) setGitLogLoading(false);
     }
   }, [api, conversation.id]);
 
   const loadMoreGit = useCallback(async () => {
     if (gitLogLoadingMore) return;
-    const generation = gitGeneration.current;
+    const generation = gitLogGeneration.current;
     const skip = gitCommitsRef.current.length;
+    const ref = gitRefFilterRef.current || undefined;
     setGitLogLoadingMore(true);
     setGitLogError(null);
     try {
       const result = await api.getWorkspaceGitLog(conversation.id, {
         skip,
         limit: GIT_PAGE_SIZE,
+        ...(ref ? { ref } : {}),
       });
-      if (generation !== gitGeneration.current) return;
+      if (generation !== gitLogGeneration.current) return;
       if (!result.ok) {
         setGitLogError(result.error || t("Failed to load Git history"));
         return;
@@ -500,15 +577,22 @@ export function PreviewSidebar({
     setGitLogLoading(false);
     setGitLogLoadingMore(false);
     setGitLoaded(false);
+    setGitRefs([]);
+    setGitRefFilter("");
     gitCommitsRef.current = [];
+    gitLoadedRef.current = false;
+    gitRefFilterRef.current = "";
     fileRequests.current = {};
     fileGeneration.current += 1;
     gitGeneration.current += 1;
+    gitLogGeneration.current += 1;
+    lastFocusRefreshRef.current = 0;
     void reloadTree([""]);
     return () => {
       treeGeneration.current += 1;
       fileGeneration.current += 1;
       gitGeneration.current += 1;
+      gitLogGeneration.current += 1;
     };
   }, [conversation.id, reloadTree, setTabsSynced]);
 
@@ -534,6 +618,7 @@ export function PreviewSidebar({
         let file: WorkspaceFilePreview | undefined;
         let commit: GitCommitDetail | undefined;
         let diff: GitDiff | undefined;
+        let turnDiff: GitTurnDiff | undefined;
         let failure: string | null = null;
         if (tab.git?.kind === "commit") {
           const result = await api.getWorkspaceGitCommit(conversation.id, tab.git.hash);
@@ -543,6 +628,10 @@ export function PreviewSidebar({
           const result = await api.getWorkspaceGitDiff(conversation.id, tab.git.request);
           if (result.ok && result.diff) diff = result.diff;
           else failure = result.error || t("Failed to read diff");
+        } else if (tab.git?.kind === "turn") {
+          const result = await api.getWorkspaceGitTurnDiff(conversation.id, tab.git.turnId);
+          if (result.ok && result.diff) turnDiff = result.diff;
+          else failure = result.error || t("Failed to read turn changes");
         } else {
           const result = tab.attachment
             ? await api.readMessageAttachment(conversation.id, tab.attachment.id)
@@ -556,7 +645,7 @@ export function PreviewSidebar({
           previous.map((tab) => {
             if (tab.key !== key) return tab;
             if (!failure) {
-              return { ...tab, loading: false, file, commit, diff, error: null };
+              return { ...tab, loading: false, file, commit, diff, turnDiff, error: null };
             }
             return {
               ...tab,
@@ -564,6 +653,7 @@ export function PreviewSidebar({
               file: undefined,
               commit: undefined,
               diff: undefined,
+              turnDiff: undefined,
               error: failure,
             };
           }),
@@ -576,7 +666,9 @@ export function PreviewSidebar({
             ? t("Failed to read commit")
             : tab.git?.kind === "diff"
               ? t("Failed to read diff")
-              : t("Failed to read file");
+              : tab.git?.kind === "turn"
+                ? t("Failed to read turn changes")
+                : t("Failed to read file");
         setTabsSynced((previous) =>
           previous.map((tab) =>
             tab.key === key
@@ -586,6 +678,7 @@ export function PreviewSidebar({
                   file: undefined,
                   commit: undefined,
                   diff: undefined,
+                  turnDiff: undefined,
                   error: errorText(error) || fallbackError,
                 }
               : tab,
@@ -682,6 +775,65 @@ export function PreviewSidebar({
     },
     [loadTabFile, setTabsSynced],
   );
+
+  const openGitTurn = useCallback(
+    (turnId: string) => {
+      if (!turnId) return;
+      const key = `git-turn:${turnId}`;
+      const existing = tabsRef.current.some((tab) => tab.key === key);
+      if (!existing) {
+        setTabsSynced((previous) => [
+          ...previous,
+          {
+            key,
+            git: { kind: "turn", turnId },
+            loading: true,
+            error: null,
+            markdownMode: "preview",
+          },
+        ]);
+      }
+      if (navigatorMode === "fill") setTreeOpen(false);
+      setActiveKey(key);
+      setCopied(false);
+      if (!existing) void loadTabFile(key);
+    },
+    [loadTabFile, navigatorMode, setTabsSynced],
+  );
+
+  const autoRefreshGit = useCallback(() => {
+    if (shared) return;
+    const gitActive =
+      activeKey === GIT_OVERVIEW_KEY ||
+      tabsRef.current.some((tab) => Boolean(tab.git));
+    if (!gitLoaded && !gitActive) return;
+    void refreshGit({ fresh: true });
+    for (const tab of tabsRef.current) {
+      if (tab.git?.kind === "diff" && tab.git.request.scope !== "commit") {
+        void loadTabFile(tab.key);
+      }
+    }
+  }, [activeKey, gitLoaded, loadTabFile, refreshGit, shared]);
+
+  const conversationRunning =
+    conversation.status === "running" || conversation.status === "starting";
+  const previousRunningRef = useRef(conversationRunning);
+  useEffect(() => {
+    const wasRunning = previousRunningRef.current;
+    previousRunningRef.current = conversationRunning;
+    if (wasRunning && !conversationRunning) autoRefreshGit();
+  }, [autoRefreshGit, conversationRunning]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 1500) return;
+      lastFocusRefreshRef.current = now;
+      autoRefreshGit();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [autoRefreshGit]);
 
   const activateTab = useCallback((key: string) => {
     setActiveKey(key);
@@ -810,11 +962,21 @@ export function PreviewSidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openAttachmentRequest?.token]);
 
+  const openTurnChangesRef = useRef(openGitTurn);
+  openTurnChangesRef.current = openGitTurn;
+  useEffect(() => {
+    if (!openTurnChangesRequest) return;
+    openTurnChangesRef.current(openTurnChangesRequest.turnId);
+    onOpenTurnChangesRequestHandled?.();
+    // Only a new request token should open the turn changes tab again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTurnChangesRequest?.token]);
+
   const refresh = () => {
     setLoadingDirs({});
     void reloadTree(["", ...Array.from(expanded)]);
     for (const tab of tabsRef.current) void loadTabFile(tab.key);
-    if (gitLoaded || activeKey === GIT_OVERVIEW_KEY) void refreshGit();
+    if (gitLoaded || activeKey === GIT_OVERVIEW_KEY) void refreshGit({ fresh: true });
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -895,6 +1057,7 @@ export function PreviewSidebar({
   const gitOverviewActive = activeKey === GIT_OVERVIEW_KEY;
   const activeGitCommitTab = activeTab?.git?.kind === "commit" ? activeTab : null;
   const activeGitDiffTab = activeTab?.git?.kind === "diff" ? activeTab : null;
+  const activeGitTurnTab = activeTab?.git?.kind === "turn" ? activeTab : null;
   const workspaceBusy =
     rootLoading ||
     gitStatusLoading ||
@@ -998,7 +1161,31 @@ export function PreviewSidebar({
       ) : null}
       <div className="preview-topbar">
         <div className="preview-topbar-info">
-          {activeGitCommitTab ? (
+          {activeGitTurnTab ? (
+            <>
+              <div className="preview-topbar-title">
+                <span className="preview-topbar-name">{t("Changes in this turn")}</span>
+                <span className="preview-kind-badge">{t("Turn changes")}</span>
+              </div>
+              <div className="preview-topbar-sub">
+                {activeGitTurnTab.turnDiff ? (
+                  <>
+                    <span className="git-summary-add">
+                      +{activeGitTurnTab.turnDiff.additions}
+                    </span>
+                    <span className="git-summary-del">
+                      -{activeGitTurnTab.turnDiff.deletions}
+                    </span>
+                    <span>
+                      {t("{count} files", { count: activeGitTurnTab.turnDiff.fileCount })}
+                    </span>
+                  </>
+                ) : activeGitTurnTab.git?.kind === "turn" ? (
+                  <code>{activeGitTurnTab.git.turnId.slice(0, 8)}</code>
+                ) : null}
+              </div>
+            </>
+          ) : activeGitCommitTab ? (
             <>
               <div className="preview-topbar-title">
                 <span
@@ -1289,6 +1476,13 @@ export function PreviewSidebar({
                     onOpenCommit={openGitCommit}
                     onOpenDiff={openGitDiff}
                   />
+                ) : activeTab.git.kind === "turn" ? (
+                  <GitTurnDiffView
+                    diff={activeTab.turnDiff ?? null}
+                    loading={activeTab.loading}
+                    error={activeTab.error ?? null}
+                    onRetry={() => void loadTabFile(activeTab.key)}
+                  />
                 ) : (
                   <GitDiffView
                     diff={activeTab.diff ?? null}
@@ -1391,7 +1585,10 @@ export function PreviewSidebar({
                 logLoadingMore={gitLogLoadingMore}
                 logError={gitLogError}
                 hasMore={gitHasMore}
-                onRetry={() => void refreshGit()}
+                refs={gitRefs}
+                refFilter={gitRefFilter}
+                onRefFilterChange={(nextRef) => void changeGitRef(nextRef)}
+                onRetry={() => void refreshGit({ fresh: true })}
                 onLoadMore={() => void loadMoreGit()}
                 onOpenCommit={openGitCommit}
                 onOpenDiff={openGitDiff}

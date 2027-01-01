@@ -69,6 +69,8 @@ export type HostInfo = {
     harnessInstall?: boolean;
     sessionContinue?: boolean;
     workspaceGit?: boolean;
+    workspaceGitRefs?: boolean;
+    workspaceGitTurns?: boolean;
   } | null;
 };
 
@@ -229,6 +231,14 @@ export type TurnTiming = {
 /** Terminal state of a prompt turn recorded on its assistant message. */
 export type TurnStatus = "completed" | "cancelled" | "error" | "interrupted";
 
+/** Compact summary of Git working-tree changes recorded for a turn. */
+export type TurnChangesSummary = {
+  turnId: string;
+  fileCount: number;
+  additions: number;
+  deletions: number;
+};
+
 export type Message = {
   id: string;
   role: "user" | "assistant" | "system";
@@ -242,6 +252,8 @@ export type Message = {
   turnTiming?: TurnTiming | null;
   /** Whether the turn completed normally; absent on legacy logs and while running. */
   turnStatus?: TurnStatus | null;
+  /** Working-tree changes captured between this turn's start and completion. */
+  turnChanges?: TurnChangesSummary | null;
   at: string;
 };
 
@@ -1152,6 +1164,13 @@ export type GitRef = {
   current?: boolean;
 };
 
+export type GitRefOption = {
+  name: string;
+  fullName: string;
+  type: "branch" | "tag" | "remote";
+  current?: boolean;
+};
+
 export type GitCommit = {
   hash: string;
   shortHash: string;
@@ -1225,6 +1244,12 @@ export type GitStatusResult = ActionResult & {
 export type GitLogOptions = {
   skip?: number;
   limit?: number;
+  ref?: string;
+  fresh?: boolean;
+};
+
+export type GitFreshOptions = {
+  fresh?: boolean;
 };
 
 export type GitLogResult = ActionResult & {
@@ -1239,6 +1264,25 @@ export type GitCommitResult = ActionResult & {
 
 export type GitDiffResult = ActionResult & {
   diff?: GitDiff;
+};
+
+export type GitRefsResult = ActionResult & {
+  refs?: GitRefOption[];
+};
+
+export type GitTurnDiff = {
+  turnId: string;
+  files: GitChangedFile[];
+  fileCount: number;
+  filesTruncated: boolean;
+  additions: number;
+  deletions: number;
+  patch: string;
+  patchTruncated: boolean;
+};
+
+export type GitTurnDiffResult = ActionResult & {
+  diff?: GitTurnDiff;
 };
 
 export const EMPTY_CONNECTION: Connection = {

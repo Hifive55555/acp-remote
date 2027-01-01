@@ -114,6 +114,8 @@ export function normalizeHostCapabilities(info) {
       harnessInstall: raw.harnessInstall === true,
       sessionContinue: raw.sessionContinue === true,
       workspaceGit: raw.workspaceGit === true,
+      workspaceGitRefs: raw.workspaceGitRefs === true,
+      workspaceGitTurns: raw.workspaceGitTurns === true,
     },
   };
 }

@@ -33,8 +33,13 @@ import type {
   GitDiffRequest,
   GitDiffResult,
   GitDiff,
+  GitFreshOptions,
   GitLogOptions,
   GitLogResult,
+  GitRefOption,
+  GitRefsResult,
+  GitTurnDiff,
+  GitTurnDiffResult,
   GitStatus,
   GitStatusResult,
 } from "./types";
@@ -104,13 +109,17 @@ export type AcpRemoteBridge = {
   listDraftWorkspaceFiles(scope: DraftWorkspaceScope, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
   /** Read-only Git status for the conversation workspace (Beta13 experiment). */
-  getWorkspaceGitStatus(conversationId: string): Promise<GitStatusResult>;
+  getWorkspaceGitStatus(conversationId: string, options?: GitFreshOptions): Promise<GitStatusResult>;
   /** Read one page of structured commit history (Beta13 experiment). */
   getWorkspaceGitLog(conversationId: string, options?: GitLogOptions): Promise<GitLogResult>;
+  /** List branches/remote branches/tags for history filtering (Beta13 experiment). */
+  getWorkspaceGitRefs(conversationId: string, options?: GitFreshOptions): Promise<GitRefsResult>;
   /** Read one commit's metadata, changed files and patch (Beta13 experiment). */
   getWorkspaceGitCommit(conversationId: string, hash: string): Promise<GitCommitResult>;
   /** Read a working-tree, staged, untracked, conflict or commit diff (Beta13 experiment). */
   getWorkspaceGitDiff(conversationId: string, request: GitDiffRequest): Promise<GitDiffResult>;
+  /** Read the recorded working-tree changes for a completed turn (Beta13 experiment). */
+  getWorkspaceGitTurnDiff(conversationId: string, turnId: string): Promise<GitTurnDiffResult>;
   /** Read a stored attachment of a sent user message for preview. */
   readMessageAttachment(conversationId: string, attachmentId: string): Promise<WorkspaceReadResult>;
   /** Reveal a local workspace file in the operating system's file manager. */
@@ -326,6 +335,8 @@ export function createDemoBridge(): AcpRemoteBridge {
           harnessInstall: true,
           sessionContinue: true,
           workspaceGit: true,
+          workspaceGitRefs: true,
+          workspaceGitTurns: true,
         },
         warnings: [],
         harnesses: [
@@ -439,6 +450,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             at: now,
             turnStatus: "completed",
             turnTiming: { completedAt: now, durationMs: 12400 },
+            turnChanges: { turnId: "demo-turn-1", fileCount: 2, additions: 1, deletions: 0 },
             turnUsage: {
               totalTokens: 12840,
               inputTokens: 2140,
@@ -948,6 +960,48 @@ export function createDemoBridge(): AcpRemoteBridge {
     truncated: false,
     binary: false,
   });
+  const demoGitRefs: GitRefOption[] = [
+    { name: "main", fullName: "refs/heads/main", type: "branch", current: true },
+    { name: "feature/git-graph", fullName: "refs/heads/feature/git-graph", type: "branch" },
+    { name: "origin/main", fullName: "refs/remotes/origin/main", type: "remote" },
+    { name: "v0.1.0-beta.12", fullName: "refs/tags/v0.1.0-beta.12", type: "tag" },
+  ];
+  const demoGitTurnDiffs: Record<string, GitTurnDiff> = {
+    "demo-turn-1": {
+      turnId: "demo-turn-1",
+      files: [
+        { path: "src/git.ts", status: "M" },
+        { path: "src/components/GitPanel.tsx", status: "A" },
+      ],
+      fileCount: 2,
+      filesTruncated: false,
+      additions: 1,
+      deletions: 0,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+  };
+  const demoCommitsForRef = (ref?: string) => {
+    if (!ref) return demoGitCommits;
+    if (ref === "refs/heads/feature/git-graph") {
+      return demoGitCommits.filter((commit) =>
+        new Set([
+          "4444444444444444444444444444444444444444",
+          "2222222222222222222222222222222222222222",
+          "1111111111111111111111111111111111111111",
+        ]).has(commit.hash),
+      );
+    }
+    if (ref === "refs/tags/v0.1.0-beta.12") {
+      return demoGitCommits.filter((commit) =>
+        new Set([
+          "2222222222222222222222222222222222222222",
+          "1111111111111111111111111111111111111111",
+        ]).has(commit.hash),
+      );
+    }
+    return demoGitCommits;
+  };
   let latestDemoVersion = "0.1.0-beta.5";
   let updateState: UpdateState = {
     currentVersion: "0.1.0-beta.1",
@@ -1332,15 +1386,17 @@ export function createDemoBridge(): AcpRemoteBridge {
       const limitValue =
         typeof rawLimit === "number" && Number.isInteger(rawLimit) ? rawLimit : 50;
       const limit = Math.min(100, Math.max(1, limitValue));
-      const commits = demoGitCommits.slice(skip, skip + limit);
+      const source = demoCommitsForRef(options?.ref);
+      const commits = source.slice(skip, skip + limit);
       const nextSkip = skip + commits.length;
       return {
         ok: true,
         commits,
-        hasMore: nextSkip < demoGitCommits.length,
+        hasMore: nextSkip < source.length,
         nextSkip,
       };
     },
+    getWorkspaceGitRefs: async () => ({ ok: true, refs: demoGitRefs }),
     getWorkspaceGitCommit: async (_conversationId, hash) => {
       const commit = demoGitCommits.find((item) => item.hash === hash || item.shortHash === hash);
       if (!commit) return { ok: false, error: t("Commit not found") };
@@ -1353,6 +1409,11 @@ export function createDemoBridge(): AcpRemoteBridge {
       ok: true,
       diff: demoGitDiff(request),
     }),
+    getWorkspaceGitTurnDiff: async (_conversationId, turnId) => {
+      const diff = demoGitTurnDiffs[turnId];
+      if (!diff) return { ok: false, error: t("This turn's changes are no longer available") };
+      return { ok: true, diff };
+    },
     readMessageAttachment: async () => ({ ok: false, error: t("Attachment not found") }),
     scanPeers: async () => {
       emit();

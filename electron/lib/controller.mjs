@@ -2,8 +2,16 @@
 // its harnesses, create a conversation whose workspace lives on A or B and
 // whose tools run on A, B, or both, and stream ACP events.
 
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { HistoryStore } from "./history-store.mjs";
 import { StateStore } from "./state-store.mjs";
 import { normalizeConversationMarker } from "./conversation-marker.mjs";
@@ -57,9 +65,13 @@ import {
   resolveWorkspaceFilePath,
 } from "./workspace-files.mjs";
 import {
+  beginGitTurnSnapshot,
+  discardGitTurnSnapshot,
+  finishGitTurnSnapshot,
   getGitCommit,
   getGitDiff,
   getGitLog,
+  getGitRefs,
   getGitStatus,
 } from "./git.mjs";
 import {
@@ -1013,6 +1025,25 @@ function clearConversationError(conv) {
   conv.errorInfo = null;
 }
 
+function normalizeTurnChanges(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const turnId =
+    typeof raw.turnId === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(raw.turnId)
+      ? raw.turnId
+      : null;
+  if (!turnId) return null;
+  const count = (value) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.floor(value)
+      : 0;
+  return {
+    turnId,
+    fileCount: count(raw.fileCount),
+    additions: count(raw.additions),
+    deletions: count(raw.deletions),
+  };
+}
+
 function normalizeImportedMessages(input) {
   if (!Array.isArray(input)) return [];
   const now = nowIso();
@@ -1104,11 +1135,13 @@ function normalizeImportedMessages(input) {
     const turnUsage = normalizeTurnUsage(raw.turnUsage);
     const turnTiming = normalizeTurnTiming(raw.turnTiming);
     const turnStatus = normalizeTurnStatus(raw.turnStatus);
+    const turnChanges = normalizeTurnChanges(raw.turnChanges);
     out.push({
       id, role, blocks, at,
       ...(turnUsage ? { turnUsage } : {}),
       ...(turnTiming ? { turnTiming } : {}),
       ...(turnStatus ? { turnStatus } : {}),
+      ...(turnChanges ? { turnChanges } : {}),
     });
   }
   return out;
@@ -1918,6 +1951,13 @@ function checkPromptCapabilities(caps, attachments) {
   }
 }
 
+const GIT_OVERVIEW_CACHE_TTL_MS = 5_000;
+const GIT_REFS_CACHE_TTL_MS = 15_000;
+const GIT_CACHE_MAX_WORKSPACES = 32;
+const GIT_CACHE_MAX_LOG_PAGES = 24;
+const GIT_TURN_DIFF_MEMORY_MAX = 100;
+const GIT_TURN_DIFF_FILES_KEPT = 50;
+
 export class Controller extends EventEmitter {
   constructor({
     statePath,
@@ -1941,6 +1981,8 @@ export class Controller extends EventEmitter {
     this.conversationsDir = join(this.stateDir, "conversations");
     /** Local copies of attachment bytes for message previews. */
     this.attachmentsDir = join(this.stateDir, "attachments");
+    /** Per-turn Git diff sidecars, stored outside conversation JSONL logs. */
+    this.gitTurnDiffDir = join(this.stateDir, "git-turn-diffs");
     this.pluginManager = new PluginManager({
       stateDir: this.stateDir,
       officialPluginsDir: officialPluginsDir || null,
@@ -1996,6 +2038,12 @@ export class Controller extends EventEmitter {
     /** Transient automatic Harness CLI dependency installations for the renderer. */
     this.harnessInstallProgress = new Map();
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
+    /** source+root -> short-lived Git overview cache. */
+    this.gitCache = new Map();
+    /** turnId -> active working-tree snapshot descriptor. */
+    this.gitTurnSnapshots = new Map();
+    /** `${conversationId}\0${turnId}` -> GitTurnDiff memory cache. */
+    this.gitTurnDiffs = new Map();
     /** profileId+hostSessionId -> temporary Harness session for plugin model calls. */
     this.modelSessions = new Map();
     this.deletingConversations = new WeakSet();
@@ -4524,6 +4572,7 @@ export class Controller extends EventEmitter {
     };
     this.runtime.set(conv.id, startClaim);
 
+    let pendingGitTurnId = null;
     try {
       const hostSessionId = await this.ensureSession(conv);
       const claimed = this.runtime.get(conv.id);
@@ -4550,14 +4599,35 @@ export class Controller extends EventEmitter {
       const continuationRequested = prompt.continuation === true;
       const continuationSupported =
         continuationRequested && rt.info?.capabilities?.sessionContinue === true;
+      const profileId = conv.profileId;
+      const baseCount = conv.messages.length;
+      const turnId = randomUUID();
+      await this.beginTurnGitSnapshot(conv, turnId);
+      pendingGitTurnId = turnId;
+      const stillClaimed =
+        claimed === this.runtime.get(conv.id) && !this.deletingConversations.has(conv);
+      if (claimed.cancelRequested || !stillClaimed) {
+        pendingGitTurnId = null;
+        await this.discardTurnGitSnapshot(turnId);
+        if (stillClaimed) {
+          claimed.starting = false;
+          delete claimed.cancelRequested;
+          conv.cancelling = false;
+          conv.statusText = null;
+          if (conv.status === "starting") conv.status = "idle";
+          this.flush();
+          this.emitState();
+        }
+        return {
+          ok: false,
+          error: t(claimed.cancelRequested ? "Startup cancelled" : "Conversation disconnected"),
+        };
+      }
       if (continuationSupported) {
         const instructionAlreadySent = conv.continuationInstructionSent === true;
         const continuationText = instructionAlreadySent
           ? null
           : this.buildContinuationPromptText(conv, claimed.nativeSessionFresh === true);
-        const profileId = conv.profileId;
-        const baseCount = conv.messages.length;
-        const turnId = randomUUID();
         if (conv.interrupted) {
           const previousAssistant = conv.messages.findLast((message) => message?.role === "assistant");
           if (previousAssistant && !previousAssistant.turnStatus) {
@@ -4626,6 +4696,7 @@ export class Controller extends EventEmitter {
             allowContinuationFallback: !instructionAlreadySent,
           },
         ).catch(() => {});
+        pendingGitTurnId = null;
         return { ok: true, turnId };
       }
       // Any interruption the Harness cannot continue upstream keeps the legacy
@@ -4641,9 +4712,7 @@ export class Controller extends EventEmitter {
           }),
         );
       }
-      const profileId = conv.profileId;
       checkPromptCapabilities(claimed?.promptCapabilities, attachments);
-      const baseCount = conv.messages.length;
       const watermark = currentProfileWatermark(conv);
       // Harness commands must stay at the start of the first ACP text block.
       // Delay any pending history until the next ordinary prompt.
@@ -4653,7 +4722,6 @@ export class Controller extends EventEmitter {
       ));
       const historyContext = slashCommand ? "" : buildContextInjection(conv.messages, watermark);
       const agentPrompt = historyContext ? `${historyContext}\n\n${text}` : text;
-      const turnId = randomUUID();
       const assistant = { id: randomUUID(), role: "assistant", blocks: [], at: nowIso() };
       const displayText = [text, ...attachments.map(({ name }) => "📎 " + name)].filter(Boolean).join("\n");
       const storedAttachments = attachments.length
@@ -4736,8 +4804,12 @@ export class Controller extends EventEmitter {
         { idle: true },
       );
       this.runTurn(conv.id, turnId, promptPromise, profile, agent, assistant.id).catch(() => {});
+      pendingGitTurnId = null;
       return { ok: true, turnId };
     } catch (error) {
+      if (pendingGitTurnId) {
+        await this.discardTurnGitSnapshot(pendingGitTurnId);
+      }
       // Release the startup claim so the conversation is not stuck "starting".
       const entry = this.runtime.get(conv.id);
       if (entry === startClaim) {
@@ -4769,6 +4841,7 @@ export class Controller extends EventEmitter {
     }
     const conv = this.findConversation(convId);
     if (!conv) {
+      await this.discardTurnGitSnapshot(turnId);
       this.runtime.delete(convId);
       this.resolvePeerTurnWaiters(convId, { turnId, stopReason, error: null });
       return;
@@ -4777,6 +4850,7 @@ export class Controller extends EventEmitter {
     if (entry && (entry.starting || (entry.turnId && entry.turnId !== turnId))) {
       // A newer turn now owns this conversation; the stale turn's result must
       // not overwrite its status/messages.
+      await this.discardTurnGitSnapshot(turnId);
       this.resolvePeerTurnWaiters(conv.id, { turnId, stopReason, error: promptError || null });
       return;
     }
@@ -4785,6 +4859,7 @@ export class Controller extends EventEmitter {
         // No continuation path was possible for this session (for example an
         // old Host or no replayable prompt); fall back to the legacy short
         // continuation prompt without leaving a blank assistant message behind.
+        await this.discardTurnGitSnapshot(turnId);
         if (entry && entry.turnId === turnId) {
           entry.running = false;
           entry.turnId = null;
@@ -4859,9 +4934,13 @@ export class Controller extends EventEmitter {
             ? Math.max(0, Math.round(endMs - startMs))
             : 0;
         assistant.turnTiming = { completedAt, durationMs };
+        await this.completeTurnGitChanges(conv, turnId, assistant);
       } else {
         delete assistant.turnTiming;
+        await this.discardTurnGitSnapshot(turnId);
       }
+    } else {
+      await this.discardTurnGitSnapshot(turnId);
     }
     this.persistLatestAssistant(conv);
     if (cancelled) {
@@ -5565,6 +5644,12 @@ export class Controller extends EventEmitter {
     if (rt?.agent && usesWorkspaceMount(conv)) {
       await rt.agent.request("mount.remove", { mountPoint: conv.workspaceRemote }, 15000).catch(() => {});
     }
+    for (const [turnId, snapshot] of [...this.gitTurnSnapshots]) {
+      if (snapshot.conversationId !== conv.id) continue;
+      this.gitTurnSnapshots.delete(turnId);
+      void this.discardGitSnapshotDescriptor(snapshot);
+    }
+    this.removeTurnDiffStore(conversationId);
     this.runtime.delete(conv.id);
     this.endedHostSessionIds.delete(conv.id);
     this.messageCache.delete(conv.id);
@@ -5767,6 +5852,11 @@ export class Controller extends EventEmitter {
     if (!conv) return { ok: false, error: t("Conversation not found") };
     try {
       const forkedMessages = messages.slice(0, endIndex).map((message) => structuredClone(message));
+      for (const message of forkedMessages) {
+        if (message && typeof message === "object" && "turnChanges" in message) {
+          delete message.turnChanges;
+        }
+      }
       const attachmentIds = [];
       for (const message of forkedMessages) {
         for (const attachment of message.attachments || []) {
@@ -5999,16 +6089,82 @@ export class Controller extends EventEmitter {
     return ctx;
   }
 
-  async getWorkspaceGitStatus(conversationId) {
+  workspaceGitCacheKey(conversationId, ctx) {
+    const conv = this.findConversation(conversationId);
+    return ctx.remote
+      ? `remote:${conv?.profileId || ""}:${ctx.root}`
+      : `local:${ctx.root}`;
+  }
+
+  workspaceGitCacheEntry(key) {
+    let entry = this.gitCache.get(key);
+    if (!entry) {
+      entry = { status: null, statusAt: 0, refs: null, refsAt: 0, log: new Map() };
+      this.gitCache.set(key, entry);
+      while (this.gitCache.size > GIT_CACHE_MAX_WORKSPACES) {
+        const oldest = this.gitCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.gitCache.delete(oldest);
+      }
+    }
+    return entry;
+  }
+
+  async getWorkspaceGitStatus(conversationId, options = {}) {
     const ctx = this.workspaceGitContext(conversationId);
     if (!ctx.ok) return ctx;
-    try {
-      if (ctx.remote) {
-        const status = await ctx.agent.request("workspace.gitStatus", { root: ctx.root }, 30000);
-        return { ok: true, status };
+    const fresh = options?.fresh === true;
+    const key = this.workspaceGitCacheKey(conversationId, ctx);
+    if (fresh) {
+      this.gitCache.delete(key);
+    } else {
+      const cached = this.gitCache.get(key);
+      if (cached?.status && Date.now() - cached.statusAt < GIT_OVERVIEW_CACHE_TTL_MS) {
+        return { ok: true, status: cached.status };
       }
-      const status = await getGitStatus(ctx.root);
+    }
+    try {
+      const status = ctx.remote
+        ? await ctx.agent.request("workspace.gitStatus", { root: ctx.root }, 30000)
+        : await getGitStatus(ctx.root);
+      const entry = this.workspaceGitCacheEntry(key);
+      entry.status = status;
+      entry.statusAt = Date.now();
       return { ok: true, status };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async getWorkspaceGitRefs(conversationId, options = {}) {
+    const ctx = this.workspaceGitContext(conversationId);
+    if (!ctx.ok) return ctx;
+    const conv = this.findConversation(conversationId);
+    if (ctx.remote) {
+      const rt = this.connectionFor(conv?.profileId);
+      if (rt?.info?.capabilities?.workspaceGitRefs !== true) {
+        return { ok: true, refs: [] };
+      }
+    }
+    const fresh = options?.fresh === true;
+    const key = this.workspaceGitCacheKey(conversationId, ctx);
+    if (fresh) {
+      this.gitCache.delete(key);
+    } else {
+      const cached = this.gitCache.get(key);
+      if (cached?.refs && Date.now() - cached.refsAt < GIT_REFS_CACHE_TTL_MS) {
+        return { ok: true, refs: cached.refs };
+      }
+    }
+    try {
+      const result = ctx.remote
+        ? await ctx.agent.request("workspace.gitRefs", { root: ctx.root }, 30000)
+        : await getGitRefs(ctx.root);
+      const refs = Array.isArray(result?.refs) ? result.refs : [];
+      const entry = this.workspaceGitCacheEntry(key);
+      entry.refs = refs;
+      entry.refsAt = Date.now();
+      return { ok: true, refs };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
@@ -6017,20 +6173,53 @@ export class Controller extends EventEmitter {
   async getWorkspaceGitLog(conversationId, options = {}) {
     const ctx = this.workspaceGitContext(conversationId);
     if (!ctx.ok) return ctx;
+    const conv = this.findConversation(conversationId);
+    const fresh = options?.fresh === true;
+    const ref = typeof options?.ref === "string" && options.ref ? options.ref : "";
+    if (ref && ctx.remote) {
+      const rt = this.connectionFor(conv?.profileId);
+      if (rt?.info?.capabilities?.workspaceGitRefs !== true) {
+        return {
+          ok: false,
+          error: t(
+            "This server's Host does not support Git view; reconnect to update the Host",
+          ),
+        };
+      }
+    }
+    const params = {
+      skip: options && Number.isFinite(Number(options.skip)) ? Math.trunc(Number(options.skip)) : 0,
+      limit: options && Number.isFinite(Number(options.limit)) ? Math.trunc(Number(options.limit)) : 50,
+    };
+    if (ref) params.ref = ref;
+    const key = this.workspaceGitCacheKey(conversationId, ctx);
+    const logCacheKey = `${ref}:${params.skip}:${params.limit}`;
+    if (fresh) {
+      this.gitCache.delete(key);
+    } else {
+      const cached = this.gitCache.get(key)?.log?.get(logCacheKey);
+      if (cached && Date.now() - cached.at < GIT_OVERVIEW_CACHE_TTL_MS) {
+        return cached.result;
+      }
+    }
     try {
-      const params = {
-        skip: options && Number.isFinite(Number(options.skip)) ? Math.trunc(Number(options.skip)) : 0,
-        limit: options && Number.isFinite(Number(options.limit)) ? Math.trunc(Number(options.limit)) : 50,
-      };
       const result = ctx.remote
         ? await ctx.agent.request("workspace.gitLog", { root: ctx.root, ...params }, 30000)
         : await getGitLog(ctx.root, params);
-      return {
+      const normalized = {
         ok: true,
         commits: Array.isArray(result?.commits) ? result.commits : [],
         hasMore: result?.hasMore === true,
         nextSkip: Number.isInteger(result?.nextSkip) ? result.nextSkip : params.skip,
       };
+      const entry = this.workspaceGitCacheEntry(key);
+      entry.log.set(logCacheKey, { result: normalized, at: Date.now() });
+      while (entry.log.size > GIT_CACHE_MAX_LOG_PAGES) {
+        const oldest = entry.log.keys().next().value;
+        if (oldest === undefined) break;
+        entry.log.delete(oldest);
+      }
+      return normalized;
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
@@ -6065,6 +6254,251 @@ export class Controller extends EventEmitter {
       return { ok: true, diff };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
+    }
+  }
+
+  async beginTurnGitSnapshot(conv, turnId) {
+    if (!conv || typeof turnId !== "string" || !turnId) return null;
+    if (this.gitTurnSnapshots.has(turnId)) return this.gitTurnSnapshots.get(turnId);
+    const ctx = this.workspaceGitContext(conv.id);
+    if (!ctx.ok) return null;
+    try {
+      if (ctx.remote) {
+        const rt = this.connectionFor(conv.profileId);
+        if (rt?.info?.capabilities?.workspaceGitTurns !== true) return null;
+        const result = await ctx.agent.request("workspace.gitTurnBegin", { root: ctx.root }, 15000);
+        if (!result || typeof result.token !== "string" || !result.token) return null;
+        const snapshot = {
+          conversationId: conv.id,
+          turnId,
+          source: "remote",
+          profileId: conv.profileId,
+          root: ctx.root,
+          token: result.token,
+        };
+        this.gitTurnSnapshots.set(turnId, snapshot);
+        return snapshot;
+      }
+      const result = await beginGitTurnSnapshot(ctx.root);
+      if (!result || typeof result.token !== "string" || !result.token) return null;
+      const snapshot = {
+        conversationId: conv.id,
+        turnId,
+        source: "local",
+        root: ctx.root,
+        token: result.token,
+      };
+      this.gitTurnSnapshots.set(turnId, snapshot);
+      return snapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  async discardGitSnapshotDescriptor(snapshot) {
+    if (!snapshot) return;
+    try {
+      if (snapshot.source === "remote") {
+        const rt = this.connectionFor(snapshot.profileId);
+        await rt?.agent?.request(
+          "workspace.gitTurnDiscard",
+          { root: snapshot.root, token: snapshot.token },
+          5000,
+        );
+      } else {
+        await discardGitTurnSnapshot(snapshot.token);
+      }
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+
+  async discardTurnGitSnapshot(turnId) {
+    if (typeof turnId !== "string" || !turnId) return;
+    const snapshot = this.gitTurnSnapshots.get(turnId);
+    if (!snapshot) return;
+    this.gitTurnSnapshots.delete(turnId);
+    await this.discardGitSnapshotDescriptor(snapshot);
+  }
+
+  async completeTurnGitChanges(conv, turnId, assistant) {
+    const snapshot = this.gitTurnSnapshots.get(turnId);
+    if (!snapshot) return null;
+    this.gitTurnSnapshots.delete(turnId);
+    if (!assistant || assistant.role !== "assistant") {
+      await this.discardGitSnapshotDescriptor(snapshot);
+      return null;
+    }
+    try {
+      let result;
+      if (snapshot.source === "remote") {
+        const rt = this.connectionFor(snapshot.profileId);
+        if (!rt?.agent || rt.info?.capabilities?.workspaceGitTurns !== true) {
+          return null;
+        }
+        result = await rt.agent.request(
+          "workspace.gitTurnFinish",
+          { root: snapshot.root, token: snapshot.token },
+          20000,
+        );
+      } else {
+        result = await finishGitTurnSnapshot(snapshot.root, snapshot.token);
+      }
+      const fileCount = Number.isInteger(result?.fileCount)
+        ? result.fileCount
+        : Array.isArray(result?.files)
+          ? result.files.length
+          : 0;
+      if (fileCount <= 0) return null;
+      const diff = {
+        turnId,
+        files: Array.isArray(result.files) ? result.files : [],
+        fileCount,
+        filesTruncated: result.filesTruncated === true,
+        additions:
+          typeof result.additions === "number" && Number.isFinite(result.additions)
+            ? Math.max(0, Math.floor(result.additions))
+            : 0,
+        deletions:
+          typeof result.deletions === "number" && Number.isFinite(result.deletions)
+            ? Math.max(0, Math.floor(result.deletions))
+            : 0,
+        patch: typeof result.patch === "string" ? result.patch : "",
+        patchTruncated: result.patchTruncated === true,
+      };
+      assistant.turnChanges = {
+        turnId,
+        fileCount: diff.fileCount,
+        additions: diff.additions,
+        deletions: diff.deletions,
+      };
+      this.storeTurnDiff(conv.id, turnId, diff);
+      return diff;
+    } catch {
+      await this.discardGitSnapshotDescriptor(snapshot);
+      return null;
+    }
+  }
+
+  turnDiffDirForConversation(conversationId) {
+    const hash = createHash("sha256")
+      .update(`conversation:${String(conversationId)}`)
+      .digest("hex");
+    return join(this.gitTurnDiffDir, hash);
+  }
+
+  turnDiffFileFor(conversationId, turnId) {
+    const hash = createHash("sha256").update(String(turnId)).digest("hex");
+    return join(this.turnDiffDirForConversation(conversationId), `${hash}.json`);
+  }
+
+  storeTurnDiff(conversationId, turnId, diff) {
+    const cacheKey = `${conversationId}\u0000${turnId}`;
+    this.gitTurnDiffs.set(cacheKey, diff);
+    while (this.gitTurnDiffs.size > GIT_TURN_DIFF_MEMORY_MAX) {
+      const oldest = this.gitTurnDiffs.keys().next().value;
+      if (oldest === undefined) break;
+      this.gitTurnDiffs.delete(oldest);
+    }
+    try {
+      const dir = this.turnDiffDirForConversation(conversationId);
+      mkdirSync(dir, { recursive: true });
+      const file = this.turnDiffFileFor(conversationId, turnId);
+      writeFileSync(file, JSON.stringify({ version: 1, conversationId, turnId, diff }));
+      const files = readdirSync(dir)
+        .filter((name) => name.endsWith(".json"))
+        .map((name) => {
+          const path = join(dir, name);
+          let mtime = 0;
+          try {
+            mtime = statSync(path).mtimeMs;
+          } catch {
+            /* ignore */
+          }
+          return { path, mtime };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const extra of files.slice(GIT_TURN_DIFF_FILES_KEPT)) {
+        try {
+          rmSync(extra.path, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* the in-memory cache still works when disk persistence fails */
+    }
+  }
+
+  removeTurnDiffStore(conversationId) {
+    const prefix = `${conversationId}\u0000`;
+    for (const key of [...this.gitTurnDiffs.keys()]) {
+      if (key.startsWith(prefix)) this.gitTurnDiffs.delete(key);
+    }
+    try {
+      rmSync(this.turnDiffDirForConversation(conversationId), { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async getWorkspaceGitTurnDiff(conversationId, turnId) {
+    if (typeof conversationId !== "string" || !conversationId) {
+      return { ok: false, error: t("Missing conversation") };
+    }
+    if (isPeerConversationId(conversationId)) {
+      return {
+        ok: false,
+        error: t("This Git view is not supported for shared workspaces yet"),
+      };
+    }
+    if (typeof turnId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(turnId)) {
+      return { ok: false, error: t("This turn's changes are no longer available") };
+    }
+    if (!this.findConversation(conversationId)) {
+      return { ok: false, error: t("Conversation not found") };
+    }
+    const cacheKey = `${conversationId}\u0000${turnId}`;
+    const cached = this.gitTurnDiffs.get(cacheKey);
+    if (cached) return { ok: true, diff: cached };
+    try {
+      const raw = readFileSync(this.turnDiffFileFor(conversationId, turnId), "utf8");
+      const parsed = JSON.parse(raw);
+      const source = parsed?.diff;
+      if (
+        parsed?.conversationId !== conversationId ||
+        parsed?.turnId !== turnId ||
+        !source ||
+        typeof source !== "object" ||
+        source.turnId !== turnId ||
+        !Array.isArray(source.files) ||
+        typeof source.patch !== "string"
+      ) {
+        throw new Error("invalid turn diff");
+      }
+      const count = (value) =>
+        typeof value === "number" && Number.isFinite(value) && value >= 0
+          ? Math.floor(value)
+          : 0;
+      const diff = {
+        turnId,
+        files: source.files,
+        fileCount: count(source.fileCount),
+        filesTruncated: source.filesTruncated === true,
+        additions: count(source.additions),
+        deletions: count(source.deletions),
+        patch: source.patch,
+        patchTruncated: source.patchTruncated === true,
+      };
+      this.gitTurnDiffs.set(cacheKey, diff);
+      while (this.gitTurnDiffs.size > GIT_TURN_DIFF_MEMORY_MAX) {
+        const oldest = this.gitTurnDiffs.keys().next().value;
+        if (oldest === undefined) break;
+        this.gitTurnDiffs.delete(oldest);
+      }
+      return { ok: true, diff };
+    } catch {
+      return { ok: false, error: t("This turn's changes are no longer available") };
     }
   }
 
@@ -6933,6 +7367,11 @@ export class Controller extends EventEmitter {
     for (const [key, pending] of [...this.pendingMessageEvents]) {
       if (pending.conversationId === conv.id) this.pendingMessageEvents.delete(key);
     }
+    for (const [turnId, snapshot] of [...this.gitTurnSnapshots]) {
+      if (snapshot.conversationId !== conv.id) continue;
+      this.gitTurnSnapshots.delete(turnId);
+      void this.discardGitSnapshotDescriptor(snapshot);
+    }
     this.state.conversations = this.state.conversations.filter((item) => item.id !== conv.id);
     try {
       this.history.remove(conv.id);
@@ -6940,6 +7379,7 @@ export class Controller extends EventEmitter {
       /* the log may not exist yet */
     }
     removeConversationAttachments(this.attachmentsDir, conv.id);
+    this.removeTurnDiffStore(conv.id);
   }
 
   /**
@@ -8352,6 +8792,10 @@ export class Controller extends EventEmitter {
   dispose() {
     this.disposed = true;
     clearTimeout(this.retryTimer);
+    for (const snapshot of this.gitTurnSnapshots.values()) {
+      if (snapshot.source === "local") void discardGitTurnSnapshot(snapshot.token);
+    }
+    this.gitTurnSnapshots.clear();
     this.disposePeer();
     try {
       this.network?.close();

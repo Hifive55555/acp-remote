@@ -11,6 +11,9 @@ export default {
   "Commit not found": "提交不存在",
   "Invalid Git diff scope": "无效的 Git 差异范围",
   "Invalid Git file path": "无效的 Git 文件路径",
+  "Invalid Git ref filter": "无效的 Git 引用过滤条件",
+  "Git ref not found": "Git 引用不存在",
+  "This turn's changes are no longer available": "本轮改动记录已不可用",
   "This Git view is not supported for shared workspaces yet": "共享工作区暂不支持 Git 视图",
   "This server's Host does not support Git view; reconnect to update the Host":
     "此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host",

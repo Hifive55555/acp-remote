@@ -66,14 +66,18 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("workspace:listDraft", { scope, path }),
   readWorkspaceFile: (conversationId, path) =>
     ipcRenderer.invoke("workspace:read", { conversationId, path }),
-  getWorkspaceGitStatus: (conversationId) =>
-    ipcRenderer.invoke("workspace:gitStatus", { conversationId }),
+  getWorkspaceGitStatus: (conversationId, options = {}) =>
+    ipcRenderer.invoke("workspace:gitStatus", { conversationId, ...options }),
   getWorkspaceGitLog: (conversationId, options = {}) =>
     ipcRenderer.invoke("workspace:gitLog", { conversationId, ...options }),
   getWorkspaceGitCommit: (conversationId, hash) =>
     ipcRenderer.invoke("workspace:gitShow", { conversationId, hash }),
   getWorkspaceGitDiff: (conversationId, request) =>
     ipcRenderer.invoke("workspace:gitDiff", { conversationId, ...request }),
+  getWorkspaceGitRefs: (conversationId, options = {}) =>
+    ipcRenderer.invoke("workspace:gitRefs", { conversationId, ...options }),
+  getWorkspaceGitTurnDiff: (conversationId, turnId) =>
+    ipcRenderer.invoke("workspace:gitTurnDiff", { conversationId, turnId }),
   revealWorkspaceFile: (conversationId, path) =>
     ipcRenderer.invoke("workspace:reveal", { conversationId, path }),
   readMessageAttachment: (conversationId, attachmentId) =>

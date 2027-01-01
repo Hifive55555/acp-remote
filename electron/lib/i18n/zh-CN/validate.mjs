@@ -107,4 +107,7 @@ export default {
   "Git diff arguments": "Git 差异参数",
   "Git diff scope": "Git 差异范围",
   "old file path": "原文件路径",
+  "Git ref filter": "Git 引用过滤条件",
+  "Git cache flag": "Git 缓存标记",
+  "turn ID": "回合 ID",
 };
