@@ -2,9 +2,13 @@ import { useSyncExternalStore } from "react";
 import type { AppSnapshot } from "../../lib/types";
 
 const SEEN_KEY = "acp-remote-tutorial-v2-seen";
+const PROGRESS_KEY = "acp-remote-tutorial-progress-v1";
 export type Guide = "intro" | "harness" | "servers" | "conversation" | "plugins";
+export const GUIDE_IDS: Guide[] = ["intro", "harness", "servers", "conversation", "plugins"];
+export type TutorialProgress = { run: Guide; index: number };
 type Run = Guide | "library" | null;
 let current: Run = null;
+let startIndex = 0;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -14,18 +18,92 @@ function subscribe(listener: () => void) {
 
 const getRun = () => current;
 
+function storage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 export function useTutorialRun() {
   return useSyncExternalStore(subscribe, getRun, getRun);
 }
 
-export function startTutorial(run: Run = "library") {
-  if (current === run) return;
+export function loadTutorialProgress(): TutorialProgress | null {
+  try {
+    const raw = storage()?.getItem(PROGRESS_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const run = (parsed as { run?: unknown }).run;
+    const index = (parsed as { index?: unknown }).index;
+    if (typeof run !== "string" || !GUIDE_IDS.includes(run as Guide)) return null;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0) return null;
+    return { run: run as Guide, index };
+  } catch {
+    return null;
+  }
+}
+
+export function saveTutorialProgress(run: Guide, index: number): void {
+  try {
+    const target = storage();
+    if (!target) return;
+    target.setItem(PROGRESS_KEY, JSON.stringify({ run, index: Math.max(0, Math.floor(index)) }));
+  } catch {
+    // Progress is best-effort when storage is unavailable.
+  }
+}
+
+export function clearTutorialProgress(): void {
+  try {
+    const target = storage();
+    if (!target) return;
+    if (typeof target.removeItem === "function") target.removeItem(PROGRESS_KEY);
+    else target.setItem(PROGRESS_KEY, "");
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
+function setRun(run: Run, index = 0) {
+  if (current === run && startIndex === index) return;
   current = run;
+  startIndex = run && run !== "library" ? index : 0;
   listeners.forEach(listener => listener());
 }
 
+export function startTutorial(run: Run = "library") {
+  if (run && run !== "library") clearTutorialProgress();
+  setRun(run, 0);
+}
+
+/** Resume the paused tutorial stored for this profile, if any. */
+export function resumeTutorial(): boolean {
+  const progress = loadTutorialProgress();
+  if (!progress) return false;
+  setRun(progress.run, progress.index);
+  return true;
+}
+
+export function getTutorialStartIndex(run: Guide): number {
+  return current === run ? startIndex : 0;
+}
+
 export function closeTutorial() {
-  startTutorial(null);
+  // Closing keeps the saved step so the tutorial library can offer Resume.
+  setRun(null, 0);
+}
+
+export function skipTutorial() {
+  clearTutorialProgress();
+  closeTutorial();
+}
+
+export function completeTutorial() {
+  clearTutorialProgress();
+  closeTutorial();
 }
 
 // Reuse the app's initial snapshot. The built-in local Host exists on fresh installs.

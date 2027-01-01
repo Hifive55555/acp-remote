@@ -939,6 +939,7 @@ export function Sidebar({
           <button
             type="button"
             className="icon-btn sidebar-expand-btn"
+            data-guide="sidebar-toggle"
             data-tooltip={
               !expandable
                 ? t("Window is too narrow to expand the sidebar")
@@ -958,6 +959,7 @@ export function Sidebar({
               type="button"
               data-guide="new"
               className="icon-btn sidebar-rail-new"
+              data-blocked-reason={onlineCount === 0 ? "host" : busy ? "busy" : undefined}
               data-tooltip={withShortcut(t("New conversation"), shortcutHints?.newConversation)}
               aria-label={t("New conversation")}
               disabled={onlineCount === 0 || busy}
@@ -1049,6 +1051,7 @@ export function Sidebar({
             <button
               type="button"
               className="icon-btn sidebar-collapse-btn"
+              data-guide="sidebar-close"
               data-tooltip={t("Collapse sidebar")}
               aria-label={t("Collapse sidebar")}
               aria-expanded={true}
@@ -1064,6 +1067,7 @@ export function Sidebar({
             <button
               data-guide="new"
               className="new-chat-btn"
+              data-blocked-reason={onlineCount === 0 ? "host" : busy ? "busy" : undefined}
               onClick={() => actions.newConversation()}
               disabled={onlineCount === 0 || busy}
             >

@@ -610,7 +610,41 @@ export type AppSnapshot = {
   harnessProfiles?: Record<string, { activeProfileId: string | null; profiles: HarnessProfile[] }>;
   /** Last explicit Harness health probes, keyed by Host/plugin/Harness. */
   harnessHealth?: Record<string, HarnessHealth>;
+  /** Transient automatic Harness CLI dependency installs (running or failed). */
+  harnessInstallProgress?: HarnessInstallProgress[];
   plugins?: PluginInfo[];
+};
+
+export type HarnessInstallProgress = {
+  id: string;
+  pluginId: string;
+  pluginName?: string;
+  harnessId: string;
+  componentId?: string;
+  label?: string;
+  packages: string[];
+  command?: string | null;
+  environment?: string | null;
+  profileId: string;
+  hostName?: string;
+  phase: string;
+  status: "installing" | "failed" | "succeeded";
+  startedAt: string;
+  phaseUpdatedAt?: string;
+  finishedAt?: string | null;
+  dir?: string | null;
+  error?: string | null;
+  log?: string | null;
+  canRetry?: boolean;
+};
+
+export type HarnessInstallResult = {
+  profileId: string;
+  pluginId: string;
+  harnessId: string;
+  componentId?: string;
+  ok: boolean;
+  error?: string;
 };
 
 export type UpdateStatus =
@@ -1108,5 +1142,6 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   pendingPeerPairings: [],
   peerSettings: EMPTY_PEER_SETTINGS,
   networkProxy: DEFAULT_NETWORK_PROXY,
+  harnessInstallProgress: [],
   plugins: [],
 };

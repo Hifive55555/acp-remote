@@ -1803,6 +1803,7 @@ function AppContent({
             onPickHarness={(profileId, harnessId) => openNewConversation(harnessId, profileId)}
             onRefresh={(profileId) => void refreshHarnesses(profileId)}
             busy={busy}
+            onOpenPluginMarket={() => openSettings("plugins")}
           />
         )}
       </main>
@@ -1954,6 +1955,10 @@ function AppContent({
             onOpenHarnessSettings={(pluginId) => {
               setNewConvOpen(false);
               openSettings("plugins", pluginId || null);
+            }}
+            onOpenPluginMarket={() => {
+              setNewConvOpen(false);
+              openSettings("plugins");
             }}
           />
         </Suspense>

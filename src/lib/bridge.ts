@@ -20,6 +20,7 @@ import type {
   PluginSidebarView,
   PromptAttachment,
   DraftWorkspaceScope,
+  HarnessInstallResult,
   ServerProfile,
   SystemFontsResult,
   UpdateState,
@@ -181,13 +182,24 @@ export type AcpRemoteBridge = {
   >;
   installPluginFromMarket(
     pluginId: string,
-  ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
+  ): Promise<
+    ActionResult & {
+      version?: string;
+      updated?: boolean;
+      message?: string;
+      cancelled?: boolean;
+      harnessInstalls?: HarnessInstallResult[];
+    }
+  >;
   updatePluginFromMarket(
     pluginId: string,
   ): Promise<ActionResult & { version?: string; updated?: boolean; message?: string; cancelled?: boolean }>;
   updatePluginsFromMarket(
     pluginIds: string[],
   ): Promise<ActionResult & { results?: PluginMarketUpdateResult[] }>;
+  retryHarnessInstall(
+    pluginId: string,
+  ): Promise<ActionResult & { harnessInstalls?: HarnessInstallResult[] }>;
   onPluginMarketUpdateProgress?(
     callback: (progress: PluginMarketUpdateProgress) => void,
   ): () => void;
@@ -1546,6 +1558,7 @@ export function createDemoBridge(): AcpRemoteBridge {
     installPluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
     updatePluginFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
     updatePluginsFromMarket: async () => ({ ok: false, error: t("Demo mode: plugin updates are unavailable") }),
+    retryHarnessInstall: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
     sharedContribution: async () => ({ ok: false, error: t("Operation failed") }),
     configureSharedConversation: async () => ({ ok: true, configOptions: [] }),
     createSharedConversation: async () => ({ ok: false, error: t("Demo mode: shared conversations cannot be created") }),

@@ -590,6 +590,8 @@ export function PluginPanelView({
               type="button"
               className={`btn sm ${action.primary ? "primary" : ""}`}
               data-guide={action.id === "health" ? "health" : undefined}
+              data-guide-running={busyAction === action.id ? "true" : undefined}
+              aria-busy={busyAction === action.id || undefined}
               key={`${action.id}:${actionIndex}`}
               disabled={Boolean(busyAction) || loading || formSubmitting}
               onClick={() =>

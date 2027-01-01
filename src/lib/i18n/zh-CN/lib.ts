@@ -90,6 +90,10 @@ const messages: Record<string, string> = {
   "Noto Sans CJK / Heiti": "思源黑体 / 黑体",
   "Serif": "衬线字体",
   "Monospace": "等宽字体",
+  "Tag name cannot be empty": "标签名称不能为空",
+  "{title} (fork)": "{title}（Fork）",
+  "The selected turn was not found": "未找到所选轮次",
+  "Unknown": "未知",
 };
 
 export default messages;

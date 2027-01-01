@@ -32,6 +32,7 @@ export function MobileTopBar({
       <button
         type="button"
         className="icon-btn mobile-menu-btn"
+        data-guide="sidebar-menu"
         onClick={onOpenSidebar}
         aria-label={t("Open conversations")}
         aria-expanded={sidebarOpen}
@@ -51,6 +52,8 @@ export function MobileTopBar({
         <button
           type="button"
           className="icon-btn mobile-new-btn"
+          data-guide="new"
+          data-blocked-reason={!canNewConversation ? "busy" : undefined}
           onClick={onNewConversation}
           disabled={!canNewConversation}
           aria-label={t("New conversation")}

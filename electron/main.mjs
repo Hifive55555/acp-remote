@@ -522,6 +522,9 @@ function registerIpc() {
   handle("plugin:marketUpdate", (payload) =>
     controller.updatePluginFromMarket(validatePluginMarketPayload(payload), { confirm: confirmMarketPlugin }),
   );
+  handle("plugin:retryHarnessInstall", (payload) =>
+    controller.retryPluginHarnessDependencies(validatePluginMarketPayload(payload)),
+  );
   handle("plugin:marketUpdateAll", (payload) =>
     controller.updatePluginsFromMarket(validatePluginMarketBatchPayload(payload), {
       confirm: confirmMarketPlugin,

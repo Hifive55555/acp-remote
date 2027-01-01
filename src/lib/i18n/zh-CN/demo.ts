@@ -189,6 +189,8 @@ const messages: Record<string, string> = {
   "Demo mode: plugin installation is unavailable": "演示模式：无法安装插件",
   "Demo mode: plugin updates are unavailable": "演示模式：无法更新插件",
   "Demo mode: shared conversations cannot be created": "演示模式：无法创建共享会话",
+  UI: "界面",
+  Design: "设计",
 };
 
 export default messages;

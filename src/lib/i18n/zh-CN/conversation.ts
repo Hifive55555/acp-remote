@@ -167,6 +167,8 @@ const messages: Record<string, string> = {
   "Conversation forked": "已 Fork 会话",
   "Failed to fork conversation": "Fork 会话失败",
   "Forking conversation…": "正在 Fork 会话…",
+  "The current turn is still running": "当前轮次仍在运行",
+  "The current conversation is starting; please wait": "当前会话正在启动，请稍候",
   "Shared conversations are managed by the other computer and cannot be forked here":
     "共享会话由对方电脑管理，不能在这里 Fork",
   "Turn usage": "本轮额度消耗",

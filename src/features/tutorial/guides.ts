@@ -1,7 +1,18 @@
 import { t } from "../../lib/i18n";
 import type { Guide } from "./store";
 
-export type Step = { selector: string; title: string; body: string; action?: string; actionKind?: "click" | "fillHello" | "waitForInstall" | "waitForCredential" | "waitForHealth"; optional?: boolean };
+export type Step = {
+  selector: string;
+  title: string;
+  body: string;
+  action?: string;
+  actionKind?: "click" | "fillHello" | "waitForInstall" | "waitForCredential" | "waitForHealth";
+  optional?: boolean;
+  /** Informational step that can be skipped when its view is not on screen. */
+  skipIfMissing?: boolean;
+  /** Advance when a Harness is already installed and no market choice remains. */
+  skipWhenInstalled?: boolean;
+};
 
 export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
   return {
@@ -39,6 +50,7 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           selector: "[data-guide=empty-workspace]",
           title: t("This is a new workspace"),
           body: t("No conversation has been created yet. We will prepare the Harness and its Profile first, then create the first conversation at the end of this guide."),
+          skipIfMissing: true,
         },
         {
           selector: "[data-guide=settings]",
@@ -63,6 +75,7 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           title: t("Choose and install a Harness"),
           body: t("Choose the Harness you want to use, then click its Install button. Review and trust that plugin when prompted. The tutorial will continue after the installation succeeds."),
           actionKind: "waitForInstall",
+          skipWhenInstalled: true,
         },
         {
           selector: "[data-guide=harness-settings]",

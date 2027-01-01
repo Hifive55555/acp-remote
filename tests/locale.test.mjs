@@ -176,3 +176,69 @@ test("renderer language preferences: follow the system, override it, and restore
     delete globalThis.document;
   }
 });
+
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { zhCN } from "../src/lib/i18n/zh-CN/index.ts";
+
+test("renderer literal t() keys stay aligned with the zh-CN catalogue", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const srcRoot = join(repoRoot, "src");
+  const files = [];
+  const collect = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name === "i18n") continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) collect(path);
+      else if (/\.(ts|tsx)$/.test(entry.name)) files.push(path);
+    }
+  };
+  collect(srcRoot);
+  const keys = new Set();
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(/\bt\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g)) {
+      const literal = match[1] !== undefined ? `"${match[1]}"` : `'${match[2]}'`;
+      let key;
+      try {
+        key = Function(`return ${literal}`)();
+      } catch {
+        continue;
+      }
+      if (typeof key === "string" && key) keys.add(key);
+    }
+  }
+  // Keys tracked by the sidebar/archive/tag localization issue (#11) live in
+  // the sidebar catalogue and are excluded here until that fix merges.
+  const trackedElsewhere = new Set([
+    "Conversation archived",
+    "Conversation restored",
+    "Enter comma-separated tags",
+    "Failed to update tags",
+    "Edit tags",
+    "Restore conversation",
+    "Archive conversation",
+    "Delete conversation permanently",
+    "Showing archived",
+    "Show archived",
+    "Untagged",
+  ]);
+  const missing = [...keys].filter((key) => !(key in zhCN) && !trackedElsewhere.has(key)).sort();
+  assert.deepEqual(missing, []);
+  // Explicitly pin the onboarding renderer keys from #18.
+  for (const key of [
+    "The current turn is still running",
+    "The current conversation is starting; please wait",
+    "Workspace path on server B must be absolute (starting with /)",
+    "Tag name cannot be empty",
+    "{title} (fork)",
+    "The selected turn was not found",
+    "Open conversations",
+    "UI",
+    "Design",
+  ]) {
+    assert.equal(typeof zhCN[key], "string", `${key} has a zh-CN translation`);
+    assert.ok(zhCN[key].length > 0, `${key} translation is non-empty`);
+  }
+});

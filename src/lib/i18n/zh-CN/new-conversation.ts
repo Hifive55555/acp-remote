@@ -81,6 +81,10 @@ const messages: Record<string, string> = {
   "Conversation Title": "会话标题",
   "(Optional)": "（可选）",
   "Defaults to the workspace directory name": "默认使用工作区目录名",
+  "Workspace path on server B must be absolute (starting with /)":
+    "服务器 B 上的工作区路径必须是绝对路径（以 / 开头）",
+  "Install Harness plugin": "安装 Harness 插件",
+  "Open plugin market": "打开插件市场",
 };
 
 export default messages;

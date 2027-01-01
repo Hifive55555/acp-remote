@@ -1,5 +1,6 @@
 export default {
   Confirm: "确认",
+  "Open conversations": "打开会话列表",
   Update: "更新",
   "Remove {name}?": "移除「{name}」？",
   "Allow {name} to run with this app’s permissions?": "允许「{name}」使用本应用的权限运行？",
