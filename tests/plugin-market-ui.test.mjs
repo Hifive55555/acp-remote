@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PluginManager } from "../electron/lib/plugins.mjs";
 import {
   batchPluginUpdateTargets,
   countInstalledPluginCategories,
@@ -15,6 +20,9 @@ import {
   pluginSourceBadge,
   resolveInstalledPlugins,
 } from "../src/lib/plugin-market.ts";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const hostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 
 function marketEntry(overrides = {}) {
   return {
@@ -451,6 +459,14 @@ test("installed plugins: source badge shows market publisher instead of local", 
     "官方市场 · ACP Remote",
   );
   assert.equal(pluginSourceBadge(legacy, null, "zh-CN").label, "插件市场");
+  assert.equal(
+    pluginSourceBadge({ ...legacy, origin: "local" }, null, "zh-CN").label,
+    "插件市场",
+  );
+  assert.equal(
+    pluginSourceBadge({ ...legacy, origin: "local" }, catalogEntry, "zh-CN").label,
+    "官方市场 · ACP Remote",
+  );
 
   // Local folders/archives, bundled official plugins, and development folders
   // keep their distinct labels.
@@ -473,5 +489,113 @@ test("installed plugins: source badge shows market publisher instead of local", 
       "en",
     ).label,
     "Development",
+  );
+});
+
+test("installed plugins: legacy plugin snapshot without installInfo resolves to market source", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-legacy-market-ui-"));
+  const pluginDir = join(stateDir, "plugins", "official.theme-dsh");
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(
+    join(pluginDir, "plugin.json"),
+    JSON.stringify({
+      id: "official.theme-dsh",
+      name: "DSH Default Theme",
+      version: "0.1.2",
+      description: "Legacy installed theme",
+      apiVersion: 1,
+      main: "index.mjs",
+    }),
+  );
+  writeFileSync(join(pluginDir, "index.mjs"), "export default function activate() {}\n");
+  // Old version state: enabled only, without installInfo provenance.
+  writeFileSync(
+    join(stateDir, "plugins.json"),
+    JSON.stringify({ version: 1, enabled: { "official.theme-dsh": true } }),
+  );
+  const marketUrl = "http://127.0.0.1:45527/index.json";
+  const marketDocument = {
+    version: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    plugins: [
+      {
+        id: "official.theme-dsh",
+        name: "DeepSeek Themes",
+        version: "0.1.2",
+        description: "DeepSeek theme",
+        apiVersion: 1,
+        permissions: [],
+        publisher: {
+          id: "acp-remote",
+          name: "ACP Remote",
+          url: "https://github.com/Hifive55555/acp-remote",
+        },
+        download: {
+          url: "packages/official.theme-dsh-0.1.2.tar.gz",
+          sha256: "a".repeat(64),
+          size: 1,
+        },
+      },
+    ],
+  };
+  const manager = new PluginManager({
+    stateDir,
+    hostScriptPath,
+    appVersion: "0.1.0-beta.13",
+    marketUrl,
+    locale: "zh-CN",
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => marketDocument,
+      headers: { get: () => null },
+    }),
+  });
+  t.after(() => manager.dispose());
+  manager.load();
+  await manager.waitReady();
+
+  // Even before the catalog is fetched, the legacy official.* plugin is a
+  // market install (not a local plugin).
+  let plugin = manager.list().find((item) => item.id === "official.theme-dsh");
+  assert.equal(plugin.origin, "market");
+  assert.equal(plugin.publisher, null);
+  assert.deepEqual(plugin.market, { url: marketUrl, official: false });
+  assert.equal(
+    pluginSourceBadge(plugin, null, "zh-CN").label,
+    "插件市场",
+  );
+
+  // The settings page fetches the catalog; the same real PluginManager.list()
+  // snapshot must then resolve publisher metadata from the matching entry.
+  const market = await manager.listPluginMarket();
+  assert.equal(market.ok, true, market.error);
+  plugin = manager.list().find((item) => item.id === "official.theme-dsh");
+  assert.equal(plugin.origin, "market");
+  assert.deepEqual(plugin.publisher, {
+    id: "acp-remote",
+    name: "ACP Remote",
+    url: "https://github.com/Hifive55555/acp-remote",
+  });
+  assert.deepEqual(plugin.market, { url: marketUrl, official: false });
+
+  const [listing] = resolveInstalledPlugins(manager.list(), market.plugins);
+  assert.equal(
+    pluginSourceBadge(listing.plugin, listing.market, "zh-CN").label,
+    "插件市场 · ACP Remote",
+  );
+  assert.equal(
+    pluginSourceBadge(listing.plugin, listing.market, "en").label,
+    "Plugin market · ACP Remote",
+  );
+  // A stale snapshot that still reports origin:"local" must also prefer the
+  // matching catalog entry over the local fallback.
+  assert.equal(
+    pluginSourceBadge(
+      { ...plugin, origin: "local", publisher: null, market: null },
+      listing.market,
+      "zh-CN",
+    ).label,
+    "插件市场 · ACP Remote",
   );
 });
