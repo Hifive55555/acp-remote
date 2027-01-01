@@ -1188,22 +1188,24 @@ export function Sidebar({
           </button>
         </div>
 
-        <div className="sidebar-label">
-          <span>{pluginScope ? pluginScope.label : android || sharedOnly ? t("Shared workspaces") : t("My workspaces")}</span>
-          {pluginScope ? (
-            <button
-              type="button"
-              className="sidebar-label-clear"
-              data-tooltip={t("Show all workspaces")}
-              onClick={() => {
-                setPluginScope(null);
-                setSidebarRefreshToken((token) => token + 1);
-              }}
-            >
-              {t("All")}
-            </button>
-          ) : null}
-        </div>
+        {pluginScope || android || sharedOnly ? (
+          <div className="sidebar-label">
+            <span>{pluginScope ? pluginScope.label : t("Shared workspaces")}</span>
+            {pluginScope ? (
+              <button
+                type="button"
+                className="sidebar-label-clear"
+                data-tooltip={t("Show all workspaces")}
+                onClick={() => {
+                  setPluginScope(null);
+                  setSidebarRefreshToken((token) => token + 1);
+                }}
+              >
+                {t("All")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         {searchOpen ? (
           <div className="sidebar-search">
