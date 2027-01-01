@@ -75,6 +75,19 @@ const messages: Record<string, string> = {
   "Failed to read turn changes": "读取本轮改动失败",
   "{count} files": "{count} 个文件",
   "This turn's changes are no longer available": "本轮改动记录已不可用",
+  "Git repositories": "Git 仓库",
+  "All repositories": "所有仓库",
+  "Switch repository": "切换仓库",
+  "Open repository {name}": "打开仓库 {name}",
+  Worktree: "工作树",
+  "Main repository: {name}": "主仓库：{name}",
+  "No Git repositories found in this workspace": "此工作区中未找到 Git 仓库",
+  "Loading repositories…": "正在加载仓库…",
+  "Failed to load Git repositories": "加载 Git 仓库失败",
+  "Some folders were skipped while scanning for Git repositories": "扫描 Git 仓库时跳过了部分文件夹",
+  "{count} changes": "{count} 处更改",
+  "{count} repositories": "{count} 个仓库",
+  "{count} commits": "{count} 个提交",
 };
 
 export default messages;

@@ -433,6 +433,7 @@ test("git phase 2: completed turn records exact changes, persists sidecar across
   const reloadedDiff = await restarted.getWorkspaceGitTurnDiff(created.id, sent.turnId);
   assert.equal(reloadedDiff.ok, true, reloadedDiff.error);
   assert.equal(reloadedDiff.diff.fileCount, 2);
+  assert.equal("locations" in reloadedDiff.diff, false);
   const missing = await restarted.getWorkspaceGitTurnDiff(created.id, "missing-turn");
   assert.equal(missing.ok, false);
   assert.match(missing.error, /本轮改动记录已不可用/);
@@ -615,6 +616,7 @@ test("git phase 2: host RPC supports refs and turn snapshots and reports new cap
   assert.equal(hello.capabilities.workspaceGit, true);
   assert.equal(hello.capabilities.workspaceGitRefs, true);
   assert.equal(hello.capabilities.workspaceGitTurns, true);
+  assert.equal(hello.capabilities.workspaceGitLocations, true);
   const refs = await request("workspace.gitRefs", { root });
   assert.ok(refs.refs.some((ref) => ref.fullName === "refs/heads/main" && ref.current));
   assert.ok(refs.refs.some((ref) => ref.fullName === "refs/tags/v1"));

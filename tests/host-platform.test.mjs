@@ -312,6 +312,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     workspaceGit: true,
     workspaceGitRefs: true,
     workspaceGitTurns: true,
+    workspaceGitLocations: true,
   });
   // sshfs on a Windows host does not make mounts available.
   assert.equal(hostCapabilities({ platform: "win32", hasSshfs: true }).mount, false);
@@ -329,6 +330,7 @@ test("hostCapabilities reports platform-specific capabilities", () => {
     workspaceGit: true,
     workspaceGitRefs: true,
     workspaceGitTurns: true,
+    workspaceGitLocations: true,
   });
   assert.equal(hostCapabilities({ platform: "linux", hasSshfs: false }).mount, false);
   assert.equal(hostCapabilities({ platform: "linux" }).mount, false);

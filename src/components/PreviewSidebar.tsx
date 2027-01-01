@@ -26,6 +26,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -35,6 +36,7 @@ import type {
   GitCommitDetail,
   GitDiff,
   GitDiffRequest,
+  GitLocation,
   GitRefOption,
   GitStatus,
   GitTurnDiff,
@@ -57,10 +59,18 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { ImagePreview } from "./ImagePreview";
 import { Spinner } from "./ui";
 import { PREVIEW_MIN_WIDTH } from "../lib/layout";
-import { intlLocaleFor, t, useLocale } from "../lib/i18n";
+import { t } from "../lib/i18n";
 import { copyTextToClipboard } from "../lib/clipboard";
-import { formatGitDateTime, gitDiffScopeLabel } from "../lib/git";
-import { GitCommitView, GitDiffView, GitOverview, GitTurnDiffView } from "./GitPanel";
+import { gitDiffScopeLabel } from "../lib/git";
+import {
+  GitCommitView,
+  GitDiffView,
+  GitLocationsOverview,
+  GitOverview,
+  GitTurnDiffView,
+  gitLocationLabel,
+  type GitLocationStatusEntry,
+} from "./GitPanel";
 
 const TREE_DEFAULT_WIDTH = 260;
 const TREE_MIN_WIDTH = 180;
@@ -74,10 +84,14 @@ const CodePreview = lazy(() => import("./CodePreview").then((module) => ({ defau
 const PdfPreview = lazy(() => import("./PdfPreview").then((module) => ({ default: module.PdfPreview })));
 const GIT_OVERVIEW_KEY = "git:overview";
 const GIT_PAGE_SIZE = 50;
+const GIT_LOCATION_STORAGE_PREFIX = "acp-remote-preview-git-location:";
+
+type GitLocationLike = Pick<GitLocation, "id" | "name" | "relativePath" | "kind">;
+type GitTabLocation = GitLocationLike;
 
 type GitTabTarget =
-  | { kind: "commit"; hash: string }
-  | { kind: "diff"; request: GitDiffRequest }
+  | { kind: "commit"; hash: string; locationId?: string; location?: GitTabLocation }
+  | { kind: "diff"; request: GitDiffRequest; locationId?: string; location?: GitTabLocation }
   | { kind: "turn"; turnId: string };
 
 type PreviewTab = {
@@ -104,18 +118,79 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function previewTabName(tab: PreviewTab): string {
-  if (tab.git?.kind === "commit") return tab.commit?.shortHash || tab.git.hash.slice(0, 7);
-  if (tab.git?.kind === "diff") return fileNameOf(tab.git.request.path);
+function toGitTabLocation(location: GitLocationLike): GitTabLocation {
+  return {
+    id: location.id,
+    name: location.name,
+    relativePath: location.relativePath,
+    kind: location.kind,
+  };
+}
+
+function gitLocationBreadcrumbLabel(
+  location: Pick<GitLocation, "name" | "relativePath">,
+): string {
+  return location.relativePath || location.name;
+}
+
+function resolveActiveGitLocation(
+  locations: GitLocation[],
+  selectedId: string | null,
+): GitLocation | null {
+  if (locations.length === 1) return locations[0];
+  if (!selectedId) return null;
+  return locations.find((location) => location.id === selectedId) ?? null;
+}
+
+function readStoredGitLocationId(conversationId: string): string | null {
+  try {
+    return localStorage.getItem(`${GIT_LOCATION_STORAGE_PREFIX}${conversationId}`);
+  } catch {
+    return null;
+  }
+}
+
+function persistGitLocationId(conversationId: string, locationId: string | null): void {
+  try {
+    const key = `${GIT_LOCATION_STORAGE_PREFIX}${conversationId}`;
+    if (locationId) localStorage.setItem(key, locationId);
+    else localStorage.removeItem(key);
+  } catch {
+    /* ignore */
+  }
+}
+
+function joinWorkspacePath(workspacePath: string, relativePath: string): string {
+  if (!workspacePath) return relativePath;
+  if (!relativePath) return workspacePath;
+  const separator = workspacePath.includes("\\") && !workspacePath.includes("/") ? "\\" : "/";
+  return `${workspacePath.replace(/[\\/]+$/, "")}${separator}${relativePath}`;
+}
+
+function previewTabName(tab: PreviewTab, includeRepo = false): string {
+  if (tab.git?.kind === "commit") {
+    const short = tab.commit?.shortHash || tab.git.hash.slice(0, 7);
+    const repo = includeRepo && tab.git.location ? gitLocationBreadcrumbLabel(tab.git.location) : "";
+    return repo ? `${repo} · ${short}` : short;
+  }
+  if (tab.git?.kind === "diff") {
+    const name = fileNameOf(tab.git.request.path);
+    const repo = includeRepo && tab.git.location ? gitLocationBreadcrumbLabel(tab.git.location) : "";
+    return repo ? `${repo} · ${name}` : name;
+  }
   if (tab.git?.kind === "turn") return t("Turn changes");
   return tab.file?.name || tab.attachment?.name || fileNameOf(tab.path || "");
 }
 
 function previewTabTitle(tab: PreviewTab): string {
-  if (tab.git?.kind === "commit") return tab.commit?.subject || tab.git.hash;
+  if (tab.git?.kind === "commit") {
+    const repo = tab.git.location ? `${gitLocationLabel(tab.git.location)} · ` : "";
+    return `${repo}${tab.commit?.subject || tab.git.hash}`;
+  }
   if (tab.git?.kind === "diff") {
     const { request } = tab.git;
-    return `${gitDiffScopeLabel(request.scope)} · ${request.path}${
+    const repo = tab.git.location ? `${gitLocationLabel(tab.git.location)} · ` : "";
+    return `${repo}${gitDiffScopeLabel(request.scope)} · ${request.path}${
       request.hash ? ` · ${request.hash.slice(0, 7)}` : ""
     }`;
   }
@@ -274,7 +349,6 @@ export function PreviewSidebar({
   onOpenTurnChangesRequestHandled?: () => void;
   onToast?: (text: string, error?: boolean) => void;
 }) {
-  const localeTag = intlLocaleFor(useLocale());
   const shared = "shared" in conversation ? conversation.shared : null;
   const workspacePath = shared ? shared.workspacePath : filesPathOf(conversation);
   const workspaceSource = shared
@@ -311,6 +385,16 @@ export function PreviewSidebar({
   const [gitLoaded, setGitLoaded] = useState(false);
   const [gitRefs, setGitRefs] = useState<GitRefOption[]>([]);
   const [gitRefFilter, setGitRefFilter] = useState("");
+  const [gitLocations, setGitLocations] = useState<GitLocation[]>([]);
+  const [gitLocationsTruncated, setGitLocationsTruncated] = useState(false);
+  const [gitLocationsLoading, setGitLocationsLoading] = useState(false);
+  const [gitLocationsError, setGitLocationsError] = useState<string | null>(null);
+  const [gitLocationStatuses, setGitLocationStatuses] = useState<
+    Record<string, GitLocationStatusEntry>
+  >({});
+  const [selectedGitLocationId, setSelectedGitLocationId] = useState<string | null>(() =>
+    readStoredGitLocationId(conversation.id),
+  );
 
   const treeGeneration = useRef(0);
   const fileGeneration = useRef(0);
@@ -319,6 +403,8 @@ export function PreviewSidebar({
   const gitCommitsRef = useRef<GitCommit[]>([]);
   const gitLoadedRef = useRef(false);
   const gitRefFilterRef = useRef("");
+  const selectedGitLocationRef = useRef<string | null>(selectedGitLocationId);
+  const activeGitLocationIdRef = useRef<string | null>(null);
   const lastFocusRefreshRef = useRef(0);
   const fileRequests = useRef<Record<string, number>>({});
   const tabsRef = useRef<PreviewTab[]>([]);
@@ -429,35 +515,145 @@ export function PreviewSidebar({
     const fresh = options?.fresh === true;
     const generation = ++gitGeneration.current;
     const logGeneration = ++gitLogGeneration.current;
+    setGitLocationsLoading(true);
+    setGitLocationsError(null);
     setGitStatusLoading(true);
     setGitLogLoading(true);
     setGitLogLoadingMore(false);
     setGitStatusError(null);
     setGitLogError(null);
-    const ref = gitRefFilterRef.current || undefined;
+    let ref = gitRefFilterRef.current || undefined;
     try {
-      const [statusResult, logResult, refsResult] = await Promise.all([
-        api.getWorkspaceGitStatus(conversation.id, { fresh }),
+      const locationsResult = await api.getWorkspaceGitLocations(conversation.id, { fresh });
+      if (generation !== gitGeneration.current) return;
+      if (!locationsResult.ok) {
+        const message = locationsResult.error || t("Failed to load Git repositories");
+        setGitLocationsError(message);
+        setGitLocations([]);
+        setGitLocationsTruncated(false);
+        setGitLocationStatuses({});
+        setGitStatus(null);
+        setGitStatusError(message);
+        setGitCommits([]);
+        gitCommitsRef.current = [];
+        setGitHasMore(false);
+        setGitRefs([]);
+        setGitLocationsLoading(false);
+        setGitStatusLoading(false);
+        setGitLogLoading(false);
+        gitLoadedRef.current = true;
+        setGitLoaded(true);
+        return;
+      }
+      const locations = locationsResult.locations ?? [];
+      setGitLocations(locations);
+      setGitLocationsTruncated(Boolean(locationsResult.truncated));
+      setGitLocationsLoading(false);
+
+      const storedSelected = selectedGitLocationRef.current;
+      let selected = storedSelected;
+      if (locations.length <= 1) {
+        selected = null;
+      } else if (selected && !locations.some((location) => location.id === selected)) {
+        selected = null;
+      }
+      if (selected !== storedSelected) {
+        selectedGitLocationRef.current = selected;
+        setSelectedGitLocationId(selected);
+        if (storedSelected) persistGitLocationId(conversation.id, null);
+      }
+      const activeId = locations.length === 1 ? locations[0].id : selected;
+      if (activeGitLocationIdRef.current !== activeId) {
+        activeGitLocationIdRef.current = activeId;
+        gitRefFilterRef.current = "";
+        ref = undefined;
+        setGitRefFilter("");
+      }
+
+      setGitLocationStatuses((previous) => {
+        const next: Record<string, GitLocationStatusEntry> = {};
+        for (const location of locations) {
+          const existing = previous[location.id];
+          next[location.id] = existing
+            ? { ...existing, loading: true, error: null }
+            : { status: null, loading: true, error: null };
+        }
+        return next;
+      });
+
+      const summaries = await Promise.all(
+        locations.map(async (location) => {
+          try {
+            const result = await api.getWorkspaceGitStatus(conversation.id, {
+              fresh,
+              locationId: location.id,
+            });
+            if (result.ok && result.status) {
+              return { id: location.id, status: result.status, error: null as string | null };
+            }
+            return {
+              id: location.id,
+              status: null,
+              error: result.error || t("Failed to load Git repository"),
+            };
+          } catch (error) {
+            return {
+              id: location.id,
+              status: null,
+              error: errorText(error) || t("Failed to load Git repository"),
+            };
+          }
+        }),
+      );
+      if (generation !== gitGeneration.current) return;
+      const nextStatuses: Record<string, GitLocationStatusEntry> = {};
+      for (const summary of summaries) {
+        nextStatuses[summary.id] = {
+          status: summary.status,
+          loading: false,
+          error: summary.error,
+        };
+      }
+      setGitLocationStatuses(nextStatuses);
+
+      if (!activeId) {
+        setGitStatus(null);
+        setGitStatusError(null);
+        setGitStatusLoading(false);
+        setGitCommits([]);
+        gitCommitsRef.current = [];
+        setGitHasMore(false);
+        setGitLogError(null);
+        setGitLogLoading(false);
+        setGitRefs([]);
+        gitLoadedRef.current = true;
+        setGitLoaded(true);
+        return;
+      }
+
+      const activeSummary = nextStatuses[activeId];
+      if (activeSummary?.status) {
+        setGitStatus(activeSummary.status);
+        setGitStatusError(null);
+      } else {
+        setGitStatus(null);
+        setGitStatusError(activeSummary?.error || t("Failed to load Git repository"));
+      }
+      setGitStatusLoading(false);
+      const [logResult, refsResult] = await Promise.all([
         api.getWorkspaceGitLog(conversation.id, {
           skip: 0,
           limit: GIT_PAGE_SIZE,
           ...(ref ? { ref } : {}),
           fresh,
+          locationId: activeId,
         }),
-        api.getWorkspaceGitRefs(conversation.id, { fresh }),
+        api.getWorkspaceGitRefs(conversation.id, { fresh, locationId: activeId }),
       ]);
-      if (generation === gitGeneration.current) {
-        if (statusResult.ok && statusResult.status) {
-          setGitStatus(statusResult.status);
-          setGitStatusError(null);
-        } else {
-          setGitStatusError(statusResult.error || t("Failed to load Git repository"));
-        }
-        if (refsResult.ok) setGitRefs(refsResult.refs ?? []);
-        setGitStatusLoading(false);
-        gitLoadedRef.current = true;
-        setGitLoaded(true);
-      }
+      if (generation !== gitGeneration.current) return;
+      if (refsResult.ok) setGitRefs(refsResult.refs ?? []);
+      gitLoadedRef.current = true;
+      setGitLoaded(true);
       if (logGeneration === gitLogGeneration.current) {
         if (logResult.ok) {
           const commits = logResult.commits ?? [];
@@ -471,19 +667,146 @@ export function PreviewSidebar({
         setGitLogLoading(false);
       }
     } catch (error) {
-      const message = errorText(error) || t("Failed to load Git repository");
-      if (generation === gitGeneration.current) {
-        setGitStatusError(message);
-        setGitStatusLoading(false);
-        gitLoadedRef.current = true;
-        setGitLoaded(true);
-      }
-      if (logGeneration === gitLogGeneration.current) {
-        setGitLogError(message);
-        setGitLogLoading(false);
-      }
+      if (generation !== gitGeneration.current) return;
+      const message = errorText(error) || t("Failed to load Git repositories");
+      setGitLocationsError(message);
+      setGitStatusError(message);
+      setGitLogError(message);
+      setGitLocationsLoading(false);
+      setGitStatusLoading(false);
+      setGitLogLoading(false);
+      setGitLocationStatuses((previous) => {
+        const next: Record<string, GitLocationStatusEntry> = {};
+        for (const [id, entry] of Object.entries(previous)) {
+          next[id] = { ...entry, loading: false, error: entry.error || message };
+        }
+        return next;
+      });
+      gitLoadedRef.current = true;
+      setGitLoaded(true);
     }
   }, [api, conversation.id]);
+
+  const loadGitRepo = useCallback(async (locationId: string) => {
+    const generation = ++gitGeneration.current;
+    const logGeneration = ++gitLogGeneration.current;
+    setGitStatusLoading(true);
+    setGitLogLoading(true);
+    setGitLogLoadingMore(false);
+    setGitStatusError(null);
+    setGitLogError(null);
+    setGitStatus(null);
+    setGitCommits([]);
+    gitCommitsRef.current = [];
+    setGitHasMore(false);
+    setGitRefs([]);
+    setGitLocationStatuses((previous) => ({
+      ...previous,
+      [locationId]: {
+        status: previous[locationId]?.status ?? null,
+        loading: true,
+        error: null,
+      },
+    }));
+    const ref = gitRefFilterRef.current || undefined;
+    try {
+      const [statusResult, logResult, refsResult] = await Promise.all([
+        api.getWorkspaceGitStatus(conversation.id, { fresh: false, locationId }),
+        api.getWorkspaceGitLog(conversation.id, {
+          skip: 0,
+          limit: GIT_PAGE_SIZE,
+          ...(ref ? { ref } : {}),
+          fresh: false,
+          locationId,
+        }),
+        api.getWorkspaceGitRefs(conversation.id, { fresh: false, locationId }),
+      ]);
+      if (generation !== gitGeneration.current) return;
+      if (statusResult.ok && statusResult.status) {
+        setGitStatus(statusResult.status);
+        setGitStatusError(null);
+        setGitLocationStatuses((previous) => ({
+          ...previous,
+          [locationId]: { status: statusResult.status ?? null, loading: false, error: null },
+        }));
+      } else {
+        const message = statusResult.error || t("Failed to load Git repository");
+        setGitStatus(null);
+        setGitStatusError(message);
+        setGitLocationStatuses((previous) => ({
+          ...previous,
+          [locationId]: {
+            status: previous[locationId]?.status ?? null,
+            loading: false,
+            error: message,
+          },
+        }));
+      }
+      if (refsResult.ok) setGitRefs(refsResult.refs ?? []);
+      setGitStatusLoading(false);
+      gitLoadedRef.current = true;
+      setGitLoaded(true);
+      if (logGeneration === gitLogGeneration.current) {
+        if (logResult.ok) {
+          const commits = logResult.commits ?? [];
+          gitCommitsRef.current = commits;
+          setGitCommits(commits);
+          setGitHasMore(Boolean(logResult.hasMore));
+          setGitLogError(null);
+        } else {
+          setGitLogError(logResult.error || t("Failed to load Git history"));
+        }
+        setGitLogLoading(false);
+      }
+    } catch (error) {
+      if (generation !== gitGeneration.current) return;
+      const message = errorText(error) || t("Failed to load Git repository");
+      setGitStatus(null);
+      setGitStatusError(message);
+      setGitLogError(message);
+      setGitStatusLoading(false);
+      setGitLogLoading(false);
+      setGitLocationStatuses((previous) => ({
+        ...previous,
+        [locationId]: {
+          status: previous[locationId]?.status ?? null,
+          loading: false,
+          error: message,
+        },
+      }));
+      gitLoadedRef.current = true;
+      setGitLoaded(true);
+    }
+  }, [api, conversation.id]);
+
+  const selectGitLocation = useCallback(
+    (location: GitLocation | null) => {
+      const nextId = location?.id ?? null;
+      selectedGitLocationRef.current = nextId;
+      activeGitLocationIdRef.current = nextId;
+      setSelectedGitLocationId(nextId);
+      persistGitLocationId(conversation.id, nextId);
+      gitRefFilterRef.current = "";
+      setGitRefFilter("");
+      if (!nextId) {
+        gitGeneration.current += 1;
+        gitLogGeneration.current += 1;
+        setGitStatus(null);
+        setGitStatusError(null);
+        setGitStatusLoading(false);
+        setGitCommits([]);
+        gitCommitsRef.current = [];
+        setGitHasMore(false);
+        setGitLogError(null);
+        setGitLogLoading(false);
+        setGitLogLoadingMore(false);
+        setGitRefs([]);
+        return;
+      }
+      void loadGitRepo(nextId);
+    },
+    [conversation.id, loadGitRepo],
+  );
 
   const changeGitRef = useCallback(async (nextRefValue: string) => {
     const nextRef = typeof nextRefValue === "string" ? nextRefValue : "";
@@ -491,6 +814,7 @@ export function PreviewSidebar({
     gitRefFilterRef.current = nextRef;
     setGitRefFilter(nextRef);
     const logGeneration = ++gitLogGeneration.current;
+    const locationId = activeGitLocationIdRef.current || undefined;
     setGitLogLoading(true);
     setGitLogLoadingMore(false);
     setGitLogError(null);
@@ -499,6 +823,7 @@ export function PreviewSidebar({
         skip: 0,
         limit: GIT_PAGE_SIZE,
         ...(nextRef ? { ref: nextRef } : {}),
+        ...(locationId ? { locationId } : {}),
       });
       if (logGeneration !== gitLogGeneration.current) return;
       if (result.ok) {
@@ -530,6 +855,7 @@ export function PreviewSidebar({
     const generation = gitLogGeneration.current;
     const skip = gitCommitsRef.current.length;
     const ref = gitRefFilterRef.current || undefined;
+    const locationId = activeGitLocationIdRef.current || undefined;
     setGitLogLoadingMore(true);
     setGitLogError(null);
     try {
@@ -537,6 +863,7 @@ export function PreviewSidebar({
         skip,
         limit: GIT_PAGE_SIZE,
         ...(ref ? { ref } : {}),
+        ...(locationId ? { locationId } : {}),
       });
       if (generation !== gitLogGeneration.current) return;
       if (!result.ok) {
@@ -550,7 +877,7 @@ export function PreviewSidebar({
       setGitCommits(merged);
       setGitHasMore(Boolean(result.hasMore));
     } catch (error) {
-      if (generation === gitGeneration.current) {
+      if (generation === gitLogGeneration.current) {
         setGitLogError(errorText(error) || t("Failed to load Git history"));
       }
     } finally {
@@ -579,6 +906,15 @@ export function PreviewSidebar({
     setGitLoaded(false);
     setGitRefs([]);
     setGitRefFilter("");
+    setGitLocations([]);
+    setGitLocationsTruncated(false);
+    setGitLocationsLoading(false);
+    setGitLocationsError(null);
+    setGitLocationStatuses({});
+    const storedLocation = readStoredGitLocationId(conversation.id);
+    selectedGitLocationRef.current = storedLocation;
+    activeGitLocationIdRef.current = null;
+    setSelectedGitLocationId(storedLocation);
     gitCommitsRef.current = [];
     gitLoadedRef.current = false;
     gitRefFilterRef.current = "";
@@ -621,11 +957,15 @@ export function PreviewSidebar({
         let turnDiff: GitTurnDiff | undefined;
         let failure: string | null = null;
         if (tab.git?.kind === "commit") {
-          const result = await api.getWorkspaceGitCommit(conversation.id, tab.git.hash);
+          const result = await api.getWorkspaceGitCommit(conversation.id, tab.git.hash, {
+            locationId: tab.git.locationId,
+          });
           if (result.ok && result.commit) commit = result.commit;
           else failure = result.error || t("Failed to read commit");
         } else if (tab.git?.kind === "diff") {
-          const result = await api.getWorkspaceGitDiff(conversation.id, tab.git.request);
+          const result = await api.getWorkspaceGitDiff(conversation.id, tab.git.request, {
+            locationId: tab.git.locationId,
+          });
           if (result.ok && result.diff) diff = result.diff;
           else failure = result.error || t("Failed to read diff");
         } else if (tab.git?.kind === "turn") {
@@ -731,15 +1071,22 @@ export function PreviewSidebar({
   }, [navigatorMode]);
 
   const openGitCommit = useCallback(
-    (hash: string) => {
-      const key = `git-commit:${hash}`;
+    (hash: string, location?: GitTabLocation | null) => {
+      const tabLocation = location ? toGitTabLocation(location) : undefined;
+      const locationId = tabLocation?.id;
+      const key = `git-commit:${locationId ?? "."}:${hash}`;
       const existing = tabsRef.current.some((tab) => tab.key === key);
       if (!existing) {
         setTabsSynced((previous) => [
           ...previous,
           {
             key,
-            git: { kind: "commit", hash },
+            git: {
+              kind: "commit",
+              hash,
+              locationId,
+              ...(tabLocation ? { location: tabLocation } : {}),
+            },
             loading: true,
             error: null,
             markdownMode: "preview",
@@ -754,15 +1101,22 @@ export function PreviewSidebar({
   );
 
   const openGitDiff = useCallback(
-    (request: GitDiffRequest) => {
-      const key = `git-diff:${request.scope}:${request.hash || ""}:${request.oldPath || ""}:${request.path}`;
+    (request: GitDiffRequest, location?: GitTabLocation | null) => {
+      const tabLocation = location ? toGitTabLocation(location) : undefined;
+      const locationId = tabLocation?.id;
+      const key = `git-diff:${locationId ?? "."}:${request.scope}:${request.hash || ""}:${request.oldPath || ""}:${request.path}`;
       const existing = tabsRef.current.some((tab) => tab.key === key);
       if (!existing) {
         setTabsSynced((previous) => [
           ...previous,
           {
             key,
-            git: { kind: "diff", request: { ...request } },
+            git: {
+              kind: "diff",
+              request: { ...request },
+              locationId,
+              ...(tabLocation ? { location: tabLocation } : {}),
+            },
             loading: true,
             error: null,
             markdownMode: "preview",
@@ -1055,11 +1409,18 @@ export function PreviewSidebar({
     ? tabs.find((tab) => tab.key === activeKey) ?? null
     : null;
   const gitOverviewActive = activeKey === GIT_OVERVIEW_KEY;
+  const activeGitLocation = useMemo(
+    () => resolveActiveGitLocation(gitLocations, selectedGitLocationId),
+    [gitLocations, selectedGitLocationId],
+  );
   const activeGitCommitTab = activeTab?.git?.kind === "commit" ? activeTab : null;
+  const activeCommitTabLocation =
+    activeGitCommitTab?.git?.kind === "commit" ? activeGitCommitTab.git.location : undefined;
   const activeGitDiffTab = activeTab?.git?.kind === "diff" ? activeTab : null;
   const activeGitTurnTab = activeTab?.git?.kind === "turn" ? activeTab : null;
   const workspaceBusy =
     rootLoading ||
+    gitLocationsLoading ||
     gitStatusLoading ||
     gitLogLoading ||
     gitLogLoadingMore ||
@@ -1070,10 +1431,27 @@ export function PreviewSidebar({
   const markdownMode = activeTab?.markdownMode ?? "preview";
   const isMarkdownPreview = showMarkdown && markdownMode === "preview";
   const currentPath = activeTab?.path || activeTab?.attachment?.name || file?.path || "";
-  const metadata = useMemo(() => {
-    if (!file) return "";
-    return `${file.path} · ${formatFileSize(file.size)}`;
-  }, [file]);
+  const currentFullPath = activeTab?.attachment
+    ? activeTab.attachment.name
+    : activeTab?.path
+      ? joinWorkspacePath(workspacePath, activeTab.path)
+      : file?.path
+        ? joinWorkspacePath(workspacePath, file.path)
+        : currentPath;
+  const showGitRepoLabel = gitLocations.length > 1;
+  const repoLabelForTab = (location?: GitTabLocation): ReactNode => {
+    if (!showGitRepoLabel || !location) return null;
+    return (
+      <>
+        <span className="preview-breadcrumb-repo">
+          {gitLocationBreadcrumbLabel(location)}
+        </span>
+        <span className="preview-breadcrumb-sep" aria-hidden="true">
+          /
+        </span>
+      </>
+    );
+  };
   const setActiveMarkdownMode = (mode: "preview" | "source") => {
     if (!activeKey) return;
     setTabsSynced((previous) =>
@@ -1083,6 +1461,175 @@ export function PreviewSidebar({
     );
   };
 
+  let breadcrumbContextTooltip = workspacePath;
+  let breadcrumbContext: ReactNode = (
+    <span className="preview-breadcrumb-path">{t("File Preview")}</span>
+  );
+  let breadcrumbMeta: ReactNode = null;
+
+  if (activeGitTurnTab && activeGitTurnTab.git?.kind === "turn") {
+    const turnId = activeGitTurnTab.git.turnId;
+    breadcrumbContextTooltip = `${t("Changes in this turn")} · ${turnId}`;
+    breadcrumbContext = (
+      <span className="preview-breadcrumb-path">{t("Changes in this turn")}</span>
+    );
+    if (activeGitTurnTab.turnDiff) {
+      const turnDiff = activeGitTurnTab.turnDiff;
+      breadcrumbMeta = (
+        <>
+          <span className="git-summary-add">+{turnDiff.additions}</span>
+          <span className="git-summary-del">-{turnDiff.deletions}</span>
+          <span className="git-turn-file-count">
+            {t("{count} files", { count: turnDiff.fileCount })}
+          </span>
+          {turnDiff.patchTruncated || turnDiff.filesTruncated ? (
+            <span className="git-meta-badge">{t("Truncated")}</span>
+          ) : null}
+        </>
+      );
+    } else {
+      breadcrumbMeta = <code className="preview-breadcrumb-hash">{turnId.slice(0, 8)}</code>;
+    }
+  } else if (activeGitCommitTab && activeGitCommitTab.git?.kind === "commit") {
+    const { hash, location } = activeGitCommitTab.git;
+    const shortHash = activeGitCommitTab.commit?.shortHash || hash.slice(0, 7);
+    const repoLabel =
+      showGitRepoLabel && location ? `${gitLocationBreadcrumbLabel(location)} · ` : "";
+    breadcrumbContextTooltip = `${repoLabel}${
+      activeGitCommitTab.commit?.subject || hash
+    }`;
+    breadcrumbContext = (
+      <>
+        {repoLabelForTab(location)}
+        <code className="preview-breadcrumb-hash">{shortHash}</code>
+      </>
+    );
+    breadcrumbMeta = <span className="preview-kind-badge">{t("Commit")}</span>;
+  } else if (activeGitDiffTab && activeGitDiffTab.git?.kind === "diff") {
+    const { request, location } = activeGitDiffTab.git;
+    const repoRelative = location?.relativePath || "";
+    const fullPath = joinWorkspacePath(
+      workspacePath,
+      repoRelative ? `${repoRelative}/${request.path}` : request.path,
+    );
+    const oldFullPath = request.oldPath
+      ? joinWorkspacePath(
+          workspacePath,
+          repoRelative ? `${repoRelative}/${request.oldPath}` : request.oldPath,
+        )
+      : "";
+    breadcrumbContextTooltip = fullPath;
+    breadcrumbContext = (
+      <>
+        {repoLabelForTab(location)}
+        <span className="preview-breadcrumb-path">{request.path}</span>
+      </>
+    );
+    breadcrumbMeta = (
+      <>
+        <span className="preview-kind-badge">{gitDiffScopeLabel(request.scope)}</span>
+        {request.oldPath && request.oldPath !== request.path ? (
+          <span className="preview-breadcrumb-old-path" data-tooltip={oldFullPath}>
+            ← {request.oldPath}
+          </span>
+        ) : null}
+        {request.hash ? (
+          <code className="preview-breadcrumb-hash" data-tooltip={request.hash}>
+            {request.hash.slice(0, 7)}
+          </code>
+        ) : null}
+        {activeGitDiffTab.diff?.truncated ? (
+          <span className="git-meta-badge">{t("Truncated")}</span>
+        ) : null}
+      </>
+    );
+  } else if (activeTab) {
+    breadcrumbContextTooltip = currentFullPath || currentPath;
+    breadcrumbContext = (
+      <span className="preview-breadcrumb-path">{currentPath}</span>
+    );
+    breadcrumbMeta = (
+      <>
+        {file ? (
+          <span className="preview-breadcrumb-meta-text">
+            {fileKindLabel(file)} · {formatFileSize(file.size)}
+          </span>
+        ) : null}
+        {showMarkdown ? (
+          <div
+            className="preview-mode-switch"
+            role="group"
+            aria-label={t("Markdown display mode")}
+          >
+            <button
+              type="button"
+              className={markdownMode === "preview" ? "active" : ""}
+              aria-pressed={markdownMode === "preview"}
+              onClick={() => setActiveMarkdownMode("preview")}
+            >
+              {t("Preview")}
+            </button>
+            <button
+              type="button"
+              className={markdownMode === "source" ? "active" : ""}
+              aria-pressed={markdownMode === "source"}
+              onClick={() => setActiveMarkdownMode("source")}
+            >
+              {t("Source")}
+            </button>
+          </div>
+        ) : null}
+        {file?.kind === "text" && !isMarkdownPreview ? (
+          <button
+            type="button"
+            className="icon-btn"
+            data-tooltip={copied ? t("Copied") : t("Copy contents")}
+            aria-label={copied ? t("Copied") : t("Copy contents")}
+            onClick={() => void copyFileText(file.text)}
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+        ) : null}
+      </>
+    );
+  } else if (gitOverviewActive) {
+    const showRepo = Boolean(activeGitLocation && gitLocations.length > 1);
+    breadcrumbContextTooltip =
+      showRepo && activeGitLocation
+        ? joinWorkspacePath(
+            workspacePath,
+            activeGitLocation.relativePath || activeGitLocation.name,
+          )
+        : workspacePath;
+    breadcrumbContext = (
+      <span className="preview-breadcrumb-path">
+        {showRepo && activeGitLocation
+          ? gitLocationBreadcrumbLabel(activeGitLocation)
+          : t("Git")}
+      </span>
+    );
+    if (activeGitLocation && gitStatus) {
+      const branch = gitStatus.detached
+        ? `HEAD ${gitStatus.head?.slice(0, 7) ?? ""}`.trim()
+        : gitStatus.branch || "HEAD";
+      breadcrumbMeta = (
+        <>
+          <span className="preview-breadcrumb-meta-text">{branch}</span>
+          {!gitLogLoading ? (
+            <span className="preview-breadcrumb-meta-text">
+              {t("{count} commits", { count: gitCommits.length })}
+            </span>
+          ) : null}
+        </>
+      );
+    } else if (!activeGitLocation && gitLocations.length > 0) {
+      breadcrumbMeta = (
+        <span className="preview-breadcrumb-meta-text">
+          {t("{count} repositories", { count: gitLocations.length })}
+        </span>
+      );
+    }
+  }
   const renderEntries = (dirPath: string, depth: number) =>
     (dirs[dirPath] || []).map((entry) => {
       const isDirectory = entry.type === "directory";
@@ -1159,177 +1706,78 @@ export function PreviewSidebar({
           onKeyDown={onResizerKeyDown}
         />
       ) : null}
-      <div className="preview-topbar">
-        <div className="preview-topbar-info">
-          {activeGitTurnTab ? (
-            <>
-              <div className="preview-topbar-title">
-                <span className="preview-topbar-name">{t("Changes in this turn")}</span>
-                <span className="preview-kind-badge">{t("Turn changes")}</span>
-              </div>
-              <div className="preview-topbar-sub">
-                {activeGitTurnTab.turnDiff ? (
-                  <>
-                    <span className="git-summary-add">
-                      +{activeGitTurnTab.turnDiff.additions}
-                    </span>
-                    <span className="git-summary-del">
-                      -{activeGitTurnTab.turnDiff.deletions}
-                    </span>
-                    <span>
-                      {t("{count} files", { count: activeGitTurnTab.turnDiff.fileCount })}
-                    </span>
-                  </>
-                ) : activeGitTurnTab.git?.kind === "turn" ? (
-                  <code>{activeGitTurnTab.git.turnId.slice(0, 8)}</code>
-                ) : null}
-              </div>
-            </>
-          ) : activeGitCommitTab ? (
-            <>
-              <div className="preview-topbar-title">
-                <span
-                  className="preview-topbar-name"
-                  data-tooltip={
-                    activeGitCommitTab.commit?.subject ||
-                    (activeGitCommitTab.git?.kind === "commit"
-                      ? activeGitCommitTab.git.hash
-                      : undefined)
-                  }
-                >
-                  {activeGitCommitTab.commit?.subject ||
-                    (activeGitCommitTab.git?.kind === "commit"
-                      ? activeGitCommitTab.git.hash.slice(0, 7)
-                      : "")}
-                </span>
-                <span className="preview-kind-badge">{t("Commit")}</span>
-              </div>
-              <div className="preview-topbar-sub">
-                {activeGitCommitTab.commit ? (
-                  <>
-                    <code>{activeGitCommitTab.commit.shortHash}</code>
-                    <span>{activeGitCommitTab.commit.author.name}</span>
-                    <span title={activeGitCommitTab.commit.date}>
-                      {formatGitDateTime(activeGitCommitTab.commit.date, localeTag)}
-                    </span>
-                  </>
-                ) : activeGitCommitTab.git?.kind === "commit" ? (
-                  <code>{activeGitCommitTab.git.hash.slice(0, 7)}</code>
-                ) : null}
-              </div>
-            </>
-          ) : activeGitDiffTab ? (
-            <>
-              <div className="preview-topbar-title">
-                <span
-                  className="preview-topbar-name"
-                  data-tooltip={
-                    activeGitDiffTab.git?.kind === "diff"
-                      ? activeGitDiffTab.git.request.path
-                      : undefined
-                  }
-                >
-                  {activeGitDiffTab.git?.kind === "diff"
-                    ? fileNameOf(activeGitDiffTab.git.request.path)
-                    : t("Diff")}
-                </span>
-                {activeGitDiffTab.git?.kind === "diff" ? (
-                  <span className="preview-kind-badge">
-                    {gitDiffScopeLabel(activeGitDiffTab.git.request.scope)}
-                  </span>
-                ) : null}
-              </div>
+      <div className="preview-tabbar">
+        <div
+          ref={tabBarRef}
+          className="preview-tabbar-scroll"
+          role="tablist"
+          aria-label={t("Open files")}
+        >
+          <button
+            type="button"
+            role="tab"
+            className={`preview-tab preview-tab-pinned ${gitOverviewActive ? "active" : ""}`}
+            aria-selected={gitOverviewActive}
+            data-tab-key={GIT_OVERVIEW_KEY}
+            data-tooltip={t("Git history (Beta13 experiment)")}
+            onClick={selectGitOverview}
+          >
+            <GitBranch size={12} />
+            <span className="preview-tab-name">{t("Git")}</span>
+            <span className="pin-dot" aria-hidden="true" />
+          </button>
+          {tabs.map((tab) => {
+            const active = tab.key === activeKey;
+            const name = previewTabName(tab, gitLocations.length > 1);
+            const title = previewTabTitle(tab);
+            return (
               <div
-                className="preview-topbar-sub"
-                data-tooltip={
-                  activeGitDiffTab.git?.kind === "diff"
-                    ? activeGitDiffTab.git.request.path
-                    : undefined
-                }
+                key={tab.key}
+                data-tab-key={tab.key}
+                role="presentation"
+                className={`preview-tab ${active ? "active" : ""}`}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setTabMenu({ key: tab.key, x: event.clientX, y: event.clientY });
+                }}
               >
-                {activeGitDiffTab.git?.kind === "diff" ? (
-                  <>
-                    <code>{activeGitDiffTab.git.request.path}</code>
-                    {activeGitDiffTab.git.request.oldPath &&
-                    activeGitDiffTab.git.request.oldPath !== activeGitDiffTab.git.request.path ? (
-                      <span>← {activeGitDiffTab.git.request.oldPath}</span>
-                    ) : null}
-                    {activeGitDiffTab.git.request.hash ? (
-                      <code>{activeGitDiffTab.git.request.hash.slice(0, 7)}</code>
-                    ) : null}
-                  </>
-                ) : null}
+                <button
+                  type="button"
+                  role="tab"
+                  className="preview-tab-main"
+                  aria-selected={active}
+                  aria-busy={tab.loading || undefined}
+                  data-tooltip={title}
+                  onClick={() => activateTab(tab.key)}
+                >
+                  {tab.git ? (
+                    <span className="preview-tab-icon">
+                      {tab.git.kind === "commit" ? (
+                        <GitCommitHorizontal size={11} />
+                      ) : (
+                        <FileDiff size={11} />
+                      )}
+                    </span>
+                  ) : null}
+                  <span className="preview-tab-name">{name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="preview-tab-close"
+                  data-tooltip={t("Close tab")}
+                  aria-label={t("Close {name}", { name })}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    closeTab(tab.key);
+                  }}
+                >
+                  <X size={11} />
+                </button>
               </div>
-            </>
-          ) : activeTab ? (
-            <>
-              <div className="preview-topbar-title">
-                <span className="preview-topbar-name" data-tooltip={currentPath}>
-                  {file?.name || fileNameOf(currentPath)}
-                </span>
-                {file ? <span className="preview-kind-badge">{fileKindLabel(file)}</span> : null}
-              </div>
-              <div className="preview-topbar-sub" data-tooltip={currentPath}>
-                {metadata || currentPath}
-              </div>
-            </>
-          ) : gitOverviewActive ? (
-            <>
-              <div className="preview-topbar-title">
-                <span className="preview-topbar-name">{t("Git")}</span>
-                <span className="preview-beta-badge">{t("Beta13 experiment")}</span>
-              </div>
-              <div className="preview-topbar-sub" data-tooltip={workspacePath}>
-                <span className="preview-source-badge">{workspaceSource}</span>
-                <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="preview-topbar-title">{t("File Preview")}</div>
-              <div className="preview-topbar-sub" data-tooltip={workspacePath}>
-                <span className="preview-source-badge">{workspaceSource}</span>
-                <span className="preview-workspace-path">{shortenPath(workspacePath, 40)}</span>
-              </div>
-            </>
-          )}
+            );
+          })}
         </div>
-        <div className="preview-topbar-actions">
-          {showMarkdown ? (
-            <div
-              className="preview-mode-switch"
-              role="group"
-              aria-label={t("Markdown display mode")}
-            >
-              <button
-                type="button"
-                className={markdownMode === "preview" ? "active" : ""}
-                aria-pressed={markdownMode === "preview"}
-                onClick={() => setActiveMarkdownMode("preview")}
-              >
-                {t("Preview")}
-              </button>
-              <button
-                type="button"
-                className={markdownMode === "source" ? "active" : ""}
-                aria-pressed={markdownMode === "source"}
-                onClick={() => setActiveMarkdownMode("source")}
-              >
-                {t("Source")}
-              </button>
-            </div>
-          ) : null}
-          {file?.kind === "text" && !isMarkdownPreview ? (
-            <button
-              type="button"
-              className="icon-btn"
-              data-tooltip={copied ? t("Copied") : t("Copy contents")}
-              aria-label={copied ? t("Copied") : t("Copy contents")}
-              onClick={() => void copyFileText(file.text)}
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-            </button>
-          ) : null}
+        <div className="preview-tabbar-actions">
           <button
             type="button"
             className="icon-btn"
@@ -1362,77 +1810,6 @@ export function PreviewSidebar({
         </div>
       </div>
 
-      <div
-        ref={tabBarRef}
-        className="preview-tabbar"
-        role="tablist"
-        aria-label={t("Open files")}
-      >
-        <button
-          type="button"
-          role="tab"
-          className={`preview-tab preview-tab-pinned ${gitOverviewActive ? "active" : ""}`}
-          aria-selected={gitOverviewActive}
-          data-tab-key={GIT_OVERVIEW_KEY}
-          data-tooltip={t("Git history (Beta13 experiment)")}
-          onClick={selectGitOverview}
-        >
-          <GitBranch size={12} />
-          <span className="preview-tab-name">{t("Git")}</span>
-          <span className="preview-beta-badge">{t("Beta13 experiment")}</span>
-        </button>
-        {tabs.map((tab) => {
-          const active = tab.key === activeKey;
-          const name = previewTabName(tab);
-          const title = previewTabTitle(tab);
-          return (
-            <div
-              key={tab.key}
-              data-tab-key={tab.key}
-              role="presentation"
-              className={`preview-tab ${active ? "active" : ""}`}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                setTabMenu({ key: tab.key, x: event.clientX, y: event.clientY });
-              }}
-            >
-              <button
-                type="button"
-                role="tab"
-                className="preview-tab-main"
-                aria-selected={active}
-                aria-busy={tab.loading || undefined}
-                data-tooltip={title}
-                onClick={() => activateTab(tab.key)}
-              >
-                {tab.git ? (
-                  <span className="preview-tab-icon">
-                    {tab.git.kind === "commit" ? (
-                      <GitCommitHorizontal size={11} />
-                    ) : (
-                      <FileDiff size={11} />
-                    )}
-                  </span>
-                ) : null}
-                <span className="preview-tab-name">{name}</span>
-              </button>
-              <button
-                type="button"
-                className="preview-tab-close"
-                data-tooltip={t("Close tab")}
-                aria-label={t("Close {name}", { name })}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeTab(tab.key);
-                }}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
       {tabMenu ? (
         <TabContextMenu
           x={tabMenu.x}
@@ -1458,6 +1835,22 @@ export function PreviewSidebar({
         />
       ) : null}
 
+      <nav className="preview-breadcrumb" aria-label={t("Preview breadcrumb")}>
+        <div className="preview-breadcrumb-main">
+          <span className="preview-source-badge">{workspaceSource}</span>
+          <span className="preview-breadcrumb-workspace" data-tooltip={workspacePath}>
+            {shortenPath(workspacePath, 28)}
+          </span>
+          <span className="preview-breadcrumb-sep" aria-hidden="true">
+            /
+          </span>
+          <span className="preview-breadcrumb-context" data-tooltip={breadcrumbContextTooltip}>
+            {breadcrumbContext}
+          </span>
+        </div>
+        {breadcrumbMeta ? <div className="preview-breadcrumb-meta">{breadcrumbMeta}</div> : null}
+      </nav>
+
       <div className="preview-content-row" ref={contentRowRef}>
         <div
           className={`preview-main ${treeOpen && navigatorMode === "fill" ? "covered" : ""}`}
@@ -1473,8 +1866,8 @@ export function PreviewSidebar({
                     loading={activeTab.loading}
                     error={activeTab.error ?? null}
                     onRetry={() => void loadTabFile(activeTab.key)}
-                    onOpenCommit={openGitCommit}
-                    onOpenDiff={openGitDiff}
+                    onOpenCommit={(hash) => openGitCommit(hash, activeCommitTabLocation)}
+                    onOpenDiff={(request) => openGitDiff(request, activeCommitTabLocation)}
                   />
                 ) : activeTab.git.kind === "turn" ? (
                   <GitTurnDiffView
@@ -1576,23 +1969,39 @@ export function PreviewSidebar({
             </div>
           ) : gitOverviewActive ? (
             <div className="preview-file-view" key="git-overview">
-              <GitOverview
-                status={gitStatus}
-                statusLoading={gitStatusLoading}
-                statusError={gitStatusError}
-                commits={gitCommits}
-                logLoading={gitLogLoading}
-                logLoadingMore={gitLogLoadingMore}
-                logError={gitLogError}
-                hasMore={gitHasMore}
-                refs={gitRefs}
-                refFilter={gitRefFilter}
-                onRefFilterChange={(nextRef) => void changeGitRef(nextRef)}
-                onRetry={() => void refreshGit({ fresh: true })}
-                onLoadMore={() => void loadMoreGit()}
-                onOpenCommit={openGitCommit}
-                onOpenDiff={openGitDiff}
-              />
+              {activeGitLocation ? (
+                <GitOverview
+                  status={gitStatus}
+                  statusLoading={gitStatusLoading}
+                  statusError={gitStatusError}
+                  commits={gitCommits}
+                  logLoading={gitLogLoading}
+                  logLoadingMore={gitLogLoadingMore}
+                  logError={gitLogError}
+                  hasMore={gitHasMore}
+                  refs={gitRefs}
+                  refFilter={gitRefFilter}
+                  location={activeGitLocation}
+                  locations={gitLocations}
+                  onSelectLocation={(location) => selectGitLocation(location)}
+                  onBackToLocations={() => selectGitLocation(null)}
+                  onRefFilterChange={(nextRef) => void changeGitRef(nextRef)}
+                  onRetry={() => void refreshGit({ fresh: true })}
+                  onLoadMore={() => void loadMoreGit()}
+                  onOpenCommit={(hash) => openGitCommit(hash, activeGitLocation)}
+                  onOpenDiff={(request) => openGitDiff(request, activeGitLocation)}
+                />
+              ) : (
+                <GitLocationsOverview
+                  locations={gitLocations}
+                  truncated={gitLocationsTruncated}
+                  loading={gitLocationsLoading || (!gitLoaded && !gitLocationsError)}
+                  error={gitLocationsError}
+                  statusById={gitLocationStatuses}
+                  onSelectLocation={(location) => selectGitLocation(location)}
+                  onRetry={() => void refreshGit({ fresh: true })}
+                />
+              )}
             </div>
           ) : (
             <div className="preview-placeholder">

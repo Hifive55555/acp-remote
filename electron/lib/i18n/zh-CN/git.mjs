@@ -17,4 +17,5 @@ export default {
   "This Git view is not supported for shared workspaces yet": "共享工作区暂不支持 Git 视图",
   "This server's Host does not support Git view; reconnect to update the Host":
     "此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host",
+  "Git repository location not found": "未找到 Git 仓库位置",
 };

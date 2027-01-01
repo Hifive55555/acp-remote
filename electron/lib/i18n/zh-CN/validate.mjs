@@ -109,5 +109,6 @@ export default {
   "old file path": "原文件路径",
   "Git ref filter": "Git 引用过滤条件",
   "Git cache flag": "Git 缓存标记",
+  "Git location": "Git 位置",
   "turn ID": "回合 ID",
 };

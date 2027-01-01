@@ -22,7 +22,7 @@
 4. `session.create` 启动 Harness（如 `dsh --profile acp`），并转发标准 ACP 的 `initialize`、`session/new`、`session/prompt`、`session/continue`（Host 按 Harness 原生继续能力发送空 `prompt: []` 或隐藏继续指令）、`session/update`、`session/request_permission`、`elicitation/create`（form）、`session/cancel`，以及 `$/cancel_request`。
 5. 文件在 A 时，客户端通过 SSH `-R` 把 B 的临时端口转发到 A 的 sshd，Host 在 B 上 `sshfs` 挂载 A 的工作区；文件不在 A 时不挂载。
 
-> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`、`harnessInstall`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）；Host `0.6.0` 新增 `harness.install`，用于按用户操作安装 npm 分发的 Harness 依赖；Host `0.7.0` 新增 `session.continue`，用于继续模型被打断的工作（不新增用户消息）并在客户端声明支持时转发 ACP 标准压缩通知；Host `0.8.0` 新增只读 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff`（Beta13 实验性 Git 视图）以及第二阶段的 `workspace.gitRefs` 与 `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（引用过滤与回合工作区快照）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](../docs/protocol.md)。
+> 本分支把协议升级到 **v2**：`hello` 结果新增 `protocol: 2` 和 `capabilities`（`localExec`、`clientBridge`、`processTreeKill`、`mount`、`harnessInstall`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns`、`workspaceGitLocations`）；Host `0.5.0` 提供 `harness.sync` 方法用于插件 Harness/适配器同步（控制器在 `hello` 后总是调用，不再通过 `capabilities.harnessSync` 门控；0.4.0 的 `harnessSync` 能力位已在 0.5.0 移除）；Host `0.6.0` 新增 `harness.install`，用于按用户操作安装 npm 分发的 Harness 依赖；Host `0.7.0` 新增 `session.continue`，用于继续模型被打断的工作（不新增用户消息）并在客户端声明支持时转发 ACP 标准压缩通知；Host `0.8.0` 新增只读 `workspace.gitLocations`（有界多仓库/链接工作树发现）与 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff`（Beta13 实验性 Git 视图），以及第二阶段的 `workspace.gitRefs` 与 `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（引用过滤与回合工作区快照）；多仓库回合对每个发现位置分别快照并聚合本轮改动（sidecar v2 保留逐仓库明细，单仓库与旧记录兼容）。客户端在 `hello` 里发送 `clientCapabilities`；旧 Host（无这些字段）按 legacy 兼容处理。完整的消息格式、方法清单、能力字段与兼容规则见 [docs/protocol.md](../docs/protocol.md)。
 
 上面这条纵向主线之外，还有局域网对等协同 MVP（见 [docs/peer-collaboration.md](../docs/peer-collaboration.md)）；但**没有公网中继、多主机 fabric、会话移交/接管、文件同步、mDNS 或 TLS 证书**，对等协同支持对称双工但只按单对 peer 场景设计（真机验证记录与未覆盖项见 [docs/peer-collaboration.md](../docs/peer-collaboration.md) §10.4）。除此之外，没有自研 FUSE、没有数据库。
 
@@ -37,7 +37,7 @@
 | `electron/lib/host-client.mjs` | 上传 Host 脚本并通过 SSH stdio 运行它 |
 | `electron/lib/sftp-key.mjs` | 生成/授权只允许 SFTP 的专用密钥（A 侧） |
 | `electron/lib/controller.mjs` | 连接、对话、回合、权限与提问、挂载的状态机 |
-| `electron/lib/workspace-files.mjs` / `electron/lib/git.mjs` | 工作区文件预览与 Beta13 实验性只读 Git 查询/回合工作区快照（固定 argv、无 shell、输出上限、路径/哈希/引用校验与临时索引/对象目录隔离） |
+| `electron/lib/workspace-files.mjs` / `electron/lib/git.mjs` | 工作区文件预览与 Beta13 实验性只读 Git 查询/多仓库位置发现/回合工作区快照（固定 argv、无 shell、输出上限、路径/哈希/引用/`locationId` 校验、发现扫描深度/数量/时间预算与真实路径包含、临时索引/对象目录隔离与多位置快照聚合） |
 | `electron/lib/issue-queue.mjs` / `scripts/issue-queue.mjs` | 本地内置 Issue 队列（Beta13 实验）：离线 JSON 存储与备份/审计日志、跨进程锁、智能体 actor ID、多对多指派、指纹去重、状态机与 CLI/导出；后续供迭代编排器复用 |
 | `electron/lib/plugins.mjs` / `plugin-host.mjs` / `plugin-protocol.mjs` / `theme-protocol.mjs` / `plugin-market.mjs` | 最小插件系统：插件发现、启停、扩展宿主进程、设置页/面板/侧栏与密钥调用、插件贡献 Harness 的归一化与密钥解析、主题贡献与 token 白名单、插件市场下载与更新 |
 | `electron/lib/peer/` | 局域网对等协同（对称双工）：设备身份/加密帧（`peer-protocol.mjs`）、UDP 发现（`peer-discovery.mjs`）、配对与加密监听（`peer-gateway.mjs`）、连接端（`peer-client.mjs`）、信任与设置存储（`peer-store.mjs`）、请求处理/镜像同步/两方向状态（`peer-controller.mjs`） |
@@ -54,7 +54,7 @@
 | `CONTRIBUTING.md` / `CLA.md` / `CLA-SIGNED.md` | PR 流程、贡献者许可协议与签署记录 |
 | `THIRD-PARTY-NOTICES.md` / `scripts/generate-third-party-notices.mjs` | 第三方组件许可与版权清单及其生成脚本 |
 | `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.8.0）：分帧、消息、方法、能力协商、插件 Harness 同步、`harness.install`、`session.continue`、压缩通知、只读 Git 方法与兼容规则 |
-| `docs/git-graph.md` | Git 图（Beta13 实验）：右侧预览侧栏入口、只读范围、A/B 数据源、数据格式、边界情况与验证 |
+| `docs/git-graph.md` | Git 图（Beta13 实验）：右侧预览侧栏标签栏/面包屑布局与表面 token、多仓库工作区发现与仓库视图、只读范围、A/B 数据源、数据格式、边界情况与验证 |
 | `docs/autonomous-iteration.md` | 自主迭代闭环（Beta13 实验阶段三设计草案）：任意 A 侧本地项目、本地 Issue/CR 队列与 GitHub 适配、独立 Fixer、自动合并/人工审批、测试与沙箱 QA、任务拆分 |
 | `docs/local-issue-queue.md` | 本地内置 Issue 队列（Beta13）：设计取舍、存储与并发、actor/工作流/去重、CLI 用法与 QA/迭代集成 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
@@ -63,7 +63,7 @@
 | `docs/plugins.md` | 插件系统设计、Harness 插件与适配器包、主题插件与 token、插件市场草案与统一供应商管理调研 |
 | `docs/qa-process.md` | 发布前用户视角验收流程：沙箱自动化、测试矩阵、并行子智能体、本地 Issue 队列上报（GitHub 可选镜像）、多对多修复委派与 CI 路线 |
 | `docs/smartrouter.md` | SmartRouter 接入：`cf2.` Key、会话接入、协议映射、使用步骤与限制 |
-| `src/` | React 界面（参考 Codeg 风格） |
+| `src/` | React 界面（参考 Codeg 风格）；预览侧栏采用单行标签栏与面包屑，表面层次由从主题派生的语义 token（`--preview-canvas` / `--preview-chrome` / `--preview-breadcrumb`）控制，兼容浅色/深色与主题插件 |
 | `tests/` | 回环 sshd + mock ACP 的纵向集成测试，以及单元测试（含 `platform`、`bridge-windows`、`host-platform`、`transport`） |
 
 ## 插件市场

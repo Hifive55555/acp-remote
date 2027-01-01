@@ -316,7 +316,7 @@
 }
 .android .sidebar .icon-btn:not(.conn-settings-btn),
 .android .modal-head .icon-btn,
-.android .preview-topbar .icon-btn,
+.android .preview-tabbar-actions .icon-btn,
 .android.narrow .composer-send {
   width: 44px;
   height: 44px;

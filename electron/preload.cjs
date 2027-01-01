@@ -77,12 +77,14 @@ contextBridge.exposeInMainWorld("acpRemote", {
     ipcRenderer.invoke("workspace:read", { conversationId, path }),
   getWorkspaceGitStatus: (conversationId, options = {}) =>
     ipcRenderer.invoke("workspace:gitStatus", { conversationId, ...options }),
+  getWorkspaceGitLocations: (conversationId, options = {}) =>
+    ipcRenderer.invoke("workspace:gitLocations", { conversationId, ...options }),
   getWorkspaceGitLog: (conversationId, options = {}) =>
     ipcRenderer.invoke("workspace:gitLog", { conversationId, ...options }),
-  getWorkspaceGitCommit: (conversationId, hash) =>
-    ipcRenderer.invoke("workspace:gitShow", { conversationId, hash }),
-  getWorkspaceGitDiff: (conversationId, request) =>
-    ipcRenderer.invoke("workspace:gitDiff", { conversationId, ...request }),
+  getWorkspaceGitCommit: (conversationId, hash, options = {}) =>
+    ipcRenderer.invoke("workspace:gitShow", { conversationId, hash, ...options }),
+  getWorkspaceGitDiff: (conversationId, request, options = {}) =>
+    ipcRenderer.invoke("workspace:gitDiff", { conversationId, ...request, ...options }),
   getWorkspaceGitRefs: (conversationId, options = {}) =>
     ipcRenderer.invoke("workspace:gitRefs", { conversationId, ...options }),
   getWorkspaceGitTurnDiff: (conversationId, turnId) =>

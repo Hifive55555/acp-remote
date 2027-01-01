@@ -189,6 +189,20 @@ test("git helpers: group changes, build diff requests, format dates and localize
   assert.equal(gitChangeStatusLabel("?"), "未跟踪");
   assert.equal(gitDiffScopeLabel("working"), "未暂存");
   assert.equal(gitDiffScopeLabel("commit"), "提交");
+  assert.equal(t("All repositories"), "所有仓库");
+  assert.equal(t("Switch repository"), "切换仓库");
+  assert.equal(t("Worktree"), "工作树");
+  assert.equal(t("Main repository: {name}", { name: "main-repo" }), "主仓库：main-repo");
+  assert.equal(t("No Git repositories found in this workspace"), "此工作区中未找到 Git 仓库");
+  assert.equal(t("Loading repositories…"), "正在加载仓库…");
+  assert.equal(t("Failed to load Git repositories"), "加载 Git 仓库失败");
+  assert.equal(
+    t("Some folders were skipped while scanning for Git repositories"),
+    "扫描 Git 仓库时跳过了部分文件夹",
+  );
+  assert.equal(t("{count} changes", { count: 3 }), "3 处更改");
+  assert.equal(t("{count} repositories", { count: 2 }), "2 个仓库");
+  assert.equal(t("{count} commits", { count: 5 }), "5 个提交");
   setLocale("en");
   assert.equal(t("Beta13 experiment"), "Beta13 experiment");
   assert.equal(gitChangeStatusLabel("M"), "Modified");
@@ -205,11 +219,22 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
   const sidebar = source("src/components/PreviewSidebar.tsx");
   assert.match(sidebar, /const GIT_OVERVIEW_KEY = "git:overview"/);
   assert.match(sidebar, /<GitBranch size=\{12\} \/>/);
-  assert.match(sidebar, /t\("Beta13 experiment"\)/);
   assert.match(
     sidebar,
-    /import \{ GitCommitView, GitDiffView, GitOverview, GitTurnDiffView \} from "\.\/GitPanel"/,
+    /import \{[\s\S]*?GitCommitView[\s\S]*?GitDiffView[\s\S]*?GitLocationsOverview[\s\S]*?GitOverview[\s\S]*?GitTurnDiffView[\s\S]*?\} from "\.\/GitPanel"/,
   );
+  assert.doesNotMatch(sidebar, /t\("Beta13 experiment"\)/);
+  assert.doesNotMatch(sidebar, /preview-beta-badge/);
+  assert.doesNotMatch(sidebar, /preview-topbar/);
+  assert.match(sidebar, /className="preview-tabbar"/);
+  assert.match(sidebar, /className="preview-tabbar-scroll"/);
+  assert.match(sidebar, /className="preview-tabbar-actions"/);
+  assert.match(sidebar, /className="preview-breadcrumb"/);
+  assert.match(sidebar, /className="pin-dot"/);
+  assert.match(sidebar, /function resolveActiveGitLocation\(/);
+  assert.match(sidebar, /if \(locations\.length === 1\) return locations\[0\]/);
+  assert.match(sidebar, /\[gitLocationsError, setGitLocationsError\]/);
+  assert.match(sidebar, /\[gitLocationStatuses, setGitLocationStatuses\]/);
   assert.match(sidebar, /api\.getWorkspaceGitStatus\(conversation\.id/);
   assert.match(sidebar, /api\.getWorkspaceGitLog\(conversation\.id/);
   assert.match(sidebar, /api\.getWorkspaceGitCommit\(conversation\.id/);
@@ -217,6 +242,22 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
   assert.match(sidebar, /onLoadMore=\{\(\) => void loadMoreGit\(\)\}/);
   assert.match(sidebar, /api\.getWorkspaceGitRefs\(conversation\.id/);
   assert.match(sidebar, /api\.getWorkspaceGitTurnDiff\(conversation\.id/);
+  assert.match(sidebar, /api\.getWorkspaceGitLocations\(conversation\.id, \{ fresh \}\)/);
+  assert.match(sidebar, /api\.getWorkspaceGitStatus\(conversation\.id, \{\s*fresh,\s*locationId: location\.id,?\s*\}\)/);
+  assert.match(sidebar, /api\.getWorkspaceGitCommit\(conversation\.id, tab\.git\.hash, \{\s*locationId: tab\.git\.locationId,?\s*\}\)/);
+  assert.match(sidebar, /api\.getWorkspaceGitDiff\(conversation\.id, tab\.git\.request, \{\s*locationId: tab\.git\.locationId,?\s*\}\)/);
+  assert.match(sidebar, /api\.getWorkspaceGitLog\(conversation\.id, \{[\s\S]*?locationId/);
+  assert.match(sidebar, /api\.getWorkspaceGitRefs\(conversation\.id, \{ fresh, locationId: activeId \}\)/);
+  assert.match(sidebar, /acp-remote-preview-git-location:/);
+  assert.match(sidebar, /localStorage\.getItem\(`\$\{GIT_LOCATION_STORAGE_PREFIX\}\$\{conversationId\}`\)/);
+  assert.match(sidebar, /localStorage\.setItem\(key, locationId\)/);
+  assert.match(sidebar, /localStorage\.removeItem\(key\)/);
+  assert.match(sidebar, /const selectGitLocation = useCallback/);
+  assert.match(sidebar, /`git-commit:\$\{locationId \?\? "\."\}:\$\{hash\}`/);
+  assert.match(sidebar, /`git-diff:\$\{locationId \?\? "\."\}/);
+  assert.match(sidebar, /<GitLocationsOverview/);
+  assert.match(sidebar, /location=\{activeGitLocation\}/);
+  assert.match(sidebar, /onBackToLocations=\{\(\) => selectGitLocation\(null\)\}/);
   assert.match(sidebar, /const changeGitRef = useCallback/);
   assert.match(sidebar, /const autoRefreshGit = useCallback/);
   assert.match(sidebar, /window\.addEventListener\("focus", onFocus\)/);
@@ -227,9 +268,35 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
   const panel = source("src/components/GitPanel.tsx");
   assert.match(panel, /layoutGitGraph\(commits\)/);
   assert.match(panel, /export function GitOverview/);
+  assert.match(panel, /export function GitLocationsOverview/);
   assert.match(panel, /export function GitCommitView/);
   assert.match(panel, /export function GitDiffView/);
   assert.match(panel, /export function GitTurnDiffView/);
+  assert.match(panel, /export function gitLocationLabel/);
+  assert.match(panel, /t\("Beta13 experiment"\)/);
+  assert.match(panel, /t\("Worktree"\)/);
+  assert.match(panel, /t\("All repositories"\)/);
+  assert.match(panel, /t\("Switch repository"\)/);
+  assert.match(panel, /t\("Main repository: \{name\}"/);
+  assert.match(panel, /t\("No Git repositories found in this workspace"\)/);
+  assert.match(panel, /t\("Some folders were skipped while scanning for Git repositories"\)/);
+  assert.match(panel, /className="git-location-row"/);
+  assert.match(panel, /className="git-location-path"/);
+  assert.match(panel, /className="git-repo-switcher"/);
+  assert.match(panel, /className="git-repo-select"/);
+  assert.match(panel, /className="git-worktree-badge"/);
+  assert.match(panel, /className="git-repo-identity"/);
+  assert.match(panel, /className="git-main-repo-hint"/);
+  assert.match(panel, /className="git-scan-truncated"/);
+  assert.match(panel, /location\.relativePath/);
+  assert.match(panel, /location\.kind === "worktree"/);
+  assert.match(panel, /diff\.locations\?\.length/);
+  assert.match(panel, /className="git-turn-locations"/);
+  assert.match(panel, /className="git-turn-location-head"/);
+  assert.match(panel, /className="git-turn-location-path"/);
+  assert.match(panel, /patch=\{location\.patch\}/);
+  assert.match(panel, /<CodePreview text=\{patch\} language="diff" \/>/);
+  assert.doesNotMatch(panel, /git-diff-info/);
   assert.match(panel, /className="git-ref-filter"/);
   assert.match(panel, /Filter history by ref/);
   assert.match(panel, /CodePreview text=\{diff\.text\} language="diff"/);
@@ -272,8 +339,47 @@ test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are p
 
   const styles = source("src/styles.css");
   assert.match(styles, /--git-lane-1: var\(--info\)/);
+  assert.match(styles, /--preview-canvas: var\(--background\)/);
+  assert.match(styles, /--preview-chrome: color-mix\(/);
+  assert.match(styles, /--preview-chrome-hover:/);
+  assert.match(styles, /--preview-chrome-strong:/);
+  assert.match(styles, /--preview-border: var\(--border\)/);
+  assert.match(styles, /--preview-border-strong: var\(--border-strong\)/);
+  assert.match(styles, /--preview-gutter:/);
+  assert.match(styles, /--preview-badge:/);
   assert.match(styles, /\.git-panel/);
   assert.match(styles, /\.preview-beta-badge/);
+  assert.match(styles, /\.preview-tabbar\s*\{/);
+  assert.match(styles, /\.preview-tabbar-scroll\s*\{/);
+  assert.match(styles, /\.preview-tabbar-actions\s*\{/);
+  assert.match(styles, /\.preview-breadcrumb\s*\{/);
+  assert.doesNotMatch(styles, /\.preview-topbar/);
+  assert.match(styles, /\.preview-tab\.active\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.preview-tab\.active\s*\{[^}]*margin-bottom:\s*-1px/);
+  assert.match(styles, /\.preview-tab\.active\s*\{[^}]*z-index:\s*2/);
+  assert.match(styles, /\.preview-tab\.active\s*\{[^}]*height:\s*33px/);
+  assert.match(styles, /\.preview-file-view\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.preview-placeholder\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.preview-markdown-scroll\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.code-scroll\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.preview-image-scroll\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.pdf-canvas-scroll\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(
+    styles,
+    /\.git-panel,\s*\.git-commit-view,\s*\.git-diff-view,\s*\.git-turn-view\s*\{[^}]*background:\s*var\(--preview-canvas\)/,
+  );
+  assert.match(styles, /\.git-repo-header\s*\{[^}]*background:\s*var\(--preview-canvas\)/);
+  assert.match(styles, /\.git-commit-patch \.git-detail-section-head\s*\{[^}]*background:\s*transparent/);
+  assert.doesNotMatch(styles, /\.git-diff-info/);
+  assert.match(styles, /\.git-locations-overview/);
+  assert.match(styles, /\.git-location-row/);
+  assert.match(styles, /\.git-repo-switcher/);
+  assert.match(styles, /\.git-worktree-badge/);
+  assert.match(styles, /\.git-main-repo-hint/);
+  assert.match(styles, /\.git-scan-truncated/);
+  assert.match(styles, /\.git-turn-location/);
+  assert.match(styles, /\.hljs-addition\s*\{[^}]*color-mix/);
+  assert.match(styles, /\.hljs-deletion\s*\{[^}]*color-mix/);
 
   const docs = source("docs/git-graph.md");
   assert.match(docs, /Beta13 实验/);

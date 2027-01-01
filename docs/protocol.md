@@ -1,6 +1,6 @@
 # 客户端 ↔ Host 协议（Protocol v2，Beta12）
 
-> Beta12 是破坏式更新。适用版本为 Beta12 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.8.0` 在 `0.7.0` 基础上新增引导式认证（`capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress`）、Codex/DSH 共享 Harness 凭据作用域（`capabilities.harnessCredentials`，`session.create` / `harness.auth` 可选 `credentialRef`）与只读 Git 能力 `capabilities.workspaceGit` 与 `workspace.git*` 方法（Beta13 实验，第二阶段补充 `workspaceGitRefs` / `workspaceGitTurns` 能力位与 `workspace.gitRefs` / `workspace.gitTurn*` 方法）；历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
+> Beta12 是破坏式更新。适用版本为 Beta12 客户端与 Host（`protocol: 2`），不再承诺旧客户端、旧 Host 或旧插件描述符兼容。Host `0.8.0` 在 `0.7.0` 基础上新增引导式认证（`capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress`）、Codex/DSH 共享 Harness 凭据作用域（`capabilities.harnessCredentials`，`session.create` / `harness.auth` 可选 `credentialRef`）与只读 Git 能力 `capabilities.workspaceGit` 与 `workspace.git*` 方法（Beta13 实验，第二阶段补充 `workspaceGitRefs` / `workspaceGitTurns` 能力位与 `workspace.gitRefs` / `workspace.gitTurn*` 方法，多仓库工作区补充 `workspaceGitLocations` 能力位与 `workspace.gitLocations` 方法）；历史字段仍在协议实现中保留，新的 Harness 运行时、Profile 与健康状态字段以当前实现为准。
 > 协议以 `host/host.mjs` 的实现为准；本文档把线上格式固定下来，方便以后用 Rust 重写 Host、做独立可执行 Host，或接入 Android / Web 客户端。
 
 客户端（电脑 A）与 Host（服务器 B，或本机 localhost 模式下由客户端拉起的 Host）之间只有一条 stdio 连接，上面跑的就是这份协议。以下所有方法名、通知名和 RPC 名都来自 `host/host.mjs`，未在代码中实现的名字不在本文档中。
@@ -211,7 +211,8 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
       "mount": true,
       "workspaceGit": true,
       "workspaceGitRefs": true,
-      "workspaceGitTurns": true
+      "workspaceGitTurns": true,
+      "workspaceGitLocations": true
     },
     "harnesses": [
       {
@@ -253,7 +254,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `home` | string | Host 用户主目录，客户端据此拼 `~/.acp-remote/workspaces/<会话id>`。 |
 | `hostVersion` | string | Host 版本；本版本为 `"0.8.0"`。 |
 | `protocol` | integer | 协议版本；本版本为 `2`。0.3.0 之前的 Host 没有这个字段。 |
-| `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除；0.6.0 增加 `harnessInstall`，0.7.0 增加 `sessionContinue`，0.8.0 增加 `harnessAuth`、`harnessCredentials`、`workspaceGit`、`workspaceGitRefs` 与 `workspaceGitTurns`（Beta13 实验）。字段见 3.4。 |
+| `capabilities` | object | Host 能力；0.3.0 之前的 Host 没有这个字段。0.4.0 的 Host 还带有已废弃的 `harnessSync`，0.5.0 已移除；0.6.0 增加 `harnessInstall`，0.7.0 增加 `sessionContinue`，0.8.0 增加 `harnessAuth`、`harnessCredentials`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 与 `workspaceGitLocations`（Beta13 实验）。字段见 3.4。 |
 | `nodeRuntime` | object | Host 当前可用的 Node/npm 运行时。`source` 为 `system` 或 `managed`，`available: false` 表示安装阶段会按需准备托管运行时。 |
 | `harnesses` | array | 发现的 Harness 实例，字段同 `harness.list`。Host 0.5.0 起所有条目都是插件贡献的 `source: "plugin"`。 |
 | `warnings` | array | 非致命提示（例如插件 Harness 注册表解析失败、条目无效或冲突被跳过）。 |
@@ -272,14 +273,15 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `workspaceGit` | boolean | Host 是否支持只读 `workspace.git*` 方法（Beta13 实验）。Host 0.8.0 起恒为 `true`；0.7.0 及更早没有该字段，客户端按“不支持”处理并提示重新连接以更新 Host，不发送 RPC。 |
 | `workspaceGitRefs` | boolean | Host 是否支持 `workspace.gitRefs` 与 `workspace.gitLog` 的 `ref` 过滤（Beta13 实验第二阶段）。缺失或 `false` 时客户端隐藏引用过滤入口并返回 `refs: []`，带 `ref` 的日志请求报错。 |
 | `workspaceGitTurns` | boolean | Host 是否支持 `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（Beta13 实验第二阶段的本轮改动快照）。缺失或 `false` 时客户端跳过本轮改动记录，不显示「查看本轮改动」。 |
+| `workspaceGitLocations` | boolean | Host 是否支持 `workspace.gitLocations`（Beta13 实验第二阶段的多仓库/链接工作树发现）。缺失或 `false`（例如只有 `workspaceGit` 的旧 Host）时客户端不发送发现 RPC，回退为工作区根的单仓库位置 `{id: ".", relativePath: "", root, kind: "repo"}`，单仓库流程保持可用。 |
 | `processTreeKill` | boolean | Host 是否能结束整棵进程树。本版本恒为 `true`：POSIX 上 Harness 以独立进程组启动，先对进程组发 `SIGTERM`、宽限期后 `SIGKILL`；Windows 上用 `taskkill /pid <pid> /T /F`（异步执行，不阻塞事件循环）。 |
 | `mount` | boolean | Host 是否能作为 B 端挂载 A 的工作区。**只有 `platform === "linux"` 且 `PATH` 上找到 `sshfs` 时为 `true`**；Windows / macOS 或缺少 `sshfs` 的 Linux 主机为 `false`。 |
 
-规范要求（v2 Host，0.8.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。`harnessInstall` 在 0.6.0 新增，用于门控 `harness.install`（见 §3.5、§4.4）；`sessionContinue` 在 0.7.0 新增，与 Harness 自身的 ACP 能力一起门控 `session.continue`；`harnessAuth` 在 0.8.0 新增，用于门控引导式登录（见 §4.4.1）；`harnessCredentials` 在 0.8.0 新增，用于门控共享凭据作用域与 `credentialRef` 参数（见 §3.5、§4.4.1、§4.9）；`workspaceGit` 在 0.8.0 新增，门控 Beta13 实验性的只读 Git 视图，`workspaceGitRefs` 与 `workspaceGitTurns` 门控该视图的引用过滤与本轮改动快照（见 §4.5.1）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
+规范要求（v2 Host，0.8.0）：`hello` 结果必须带 `protocol: 2` 和完整的 `capabilities` 对象（布尔字段为真正的布尔值）。`harnessSync` 已在 0.5.0 移除：插件 Harness 同步不再由能力位门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。`harnessInstall` 在 0.6.0 新增，用于门控 `harness.install`（见 §3.5、§4.4）；`sessionContinue` 在 0.7.0 新增，与 Harness 自身的 ACP 能力一起门控 `session.continue`；`harnessAuth` 在 0.8.0 新增，用于门控引导式登录（见 §4.4.1）；`harnessCredentials` 在 0.8.0 新增，用于门控共享凭据作用域与 `credentialRef` 参数（见 §3.5、§4.4.1、§4.9）；`workspaceGit` 在 0.8.0 新增，门控 Beta13 实验性的只读 Git 视图，`workspaceGitRefs`、`workspaceGitTurns` 与 `workspaceGitLocations` 分别门控该视图的引用过滤、本轮改动快照与多仓库位置发现（见 §4.5.1）。客户端对缺失/异常字段按兼容规则降级处理（见 §5）。
 
 ### 3.5 能力协商当前如何生效
 
-当前真正用于开关功能的有十处：**共享挂载（`mount`）**、**Harness 托管安装（`harnessInstall`）**、**引导式 Harness 登录（`harnessAuth`）**、**共享 Harness 凭据作用域（`harnessCredentials`）**、**上游继续（`sessionContinue`）**、**只读 Git 视图（`workspaceGit`，Beta13 实验）**、**Git 引用过滤（`workspaceGitRefs`）**、**本轮改动快照（`workspaceGitTurns`）**、**ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力），以及 **ACP 标准压缩通知转发**（Host 按 `hello` 的 `clientCapabilities.session.compaction` 决定是否向 Harness 声明 `session.compaction`）。**插件 Harness 同步（`harness.sync`）不再由能力位门控**：控制器在 `hello` 成功后总是调用它。
+当前真正用于开关功能的有十一处：**共享挂载（`mount`）**、**Harness 托管安装（`harnessInstall`）**、**引导式 Harness 登录（`harnessAuth`）**、**共享 Harness 凭据作用域（`harnessCredentials`）**、**上游继续（`sessionContinue`）**、**只读 Git 视图（`workspaceGit`，Beta13 实验）**、**Git 引用过滤（`workspaceGitRefs`）**、**本轮改动快照（`workspaceGitTurns`）**、**多仓库 Git 位置发现（`workspaceGitLocations`，Beta13 实验）**、**ACP 表单提问转发**（Host 按 `hello` 的 `clientCapabilities.elicitation.form` 决定是否向 Harness 声明该能力），以及 **ACP 标准压缩通知转发**（Host 按 `hello` 的 `clientCapabilities.session.compaction` 决定是否向 Harness 声明 `session.compaction`）。**插件 Harness 同步（`harness.sync`）不再由能力位门控**：控制器在 `hello` 成功后总是调用它。
 
 **共享挂载（`mount`）**
 
@@ -324,6 +326,12 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 - 通用继续：其他 Harness（以及原生继续被 Harness 以 `-32010` 拒绝的会话）由 Host 把 `text` 作为新的 ACP `session/prompt` 发送在中断历史之后。由于标准 ACP v1 没有通用的“继续上一轮”原语，这是让这些 Harness 的模型从停下的位置继续工作的方式；它不会重新发送原始用户提示词或附件，控制器也不在本地消息记录里新增用户消息。
 - 无法继续：旧 Host 没有 `sessionContinue` 时控制器不调用该方法；缺少 `text`、或原生继续不可用且没有 `text` 时 Host 返回 `EACP_UNSUPPORTED`。控制器在尚未发送过隐藏继续指令时退回旧行为，发送一条可见的简短“继续”提示；已经发送过指令的中断链保持在中断状态，不再重复追加“继续”消息。当前会话仍在运行或已有待处理输入时返回 `EBUSY`。
 
+**多仓库 Git 位置发现（`workspaceGitLocations`）**
+
+- 触发条件：Host 明确声明 `capabilities.workspaceGitLocations === true`（Host 0.8.0+）且工作区根不是 Git 仓库时，控制器调用 `workspace.gitLocations {root}` 发现工作区内的仓库与链接工作树，结果按「工作区来源 + 工作区根」缓存约 30 秒，`fresh: true` 时重新发现并更新缓存。工作区根自身位于 Git 工作树（仓库根、子目录或链接工作树）时 Host 只返回单个位置 `id: "."`，不会向下扫描。
+- 旧 Host 只有 `capabilities.workspaceGit` 而缺少 `workspaceGitLocations` 时，控制器不发送发现 RPC，按兼容回退返回工作区根单仓库位置 `{id: ".", name, relativePath: "", root, kind: "repo"}`；所有状态/日志/引用/提交/diff/回合快照继续以工作区根为查询根，单仓库流程保持可用。旧 Host 连 `workspaceGit` 都没有时仍提示重新连接以更新 Host。
+- 多仓库回合在开始/完成时由控制器逐个位置调用 `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（最多 16 个位置、并发 4）；单个位置失败或超时只跳过该位置。旧 Host 缺少 `workspaceGitTurns` 时跳过本轮改动记录。
+
 `localExec`、`clientBridge`、`processTreeKill` 目前是声明性信息，不参与开关判断；`protocol` 目前只做版本标记，不触发拒绝（见 §5.5）。
 
 **ACP 表单提问转发**
@@ -333,7 +341,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 
 ## 4. 方法清单
 
-`host/host.mjs` 的 `handleRequest` 共实现 29 个方法：
+`host/host.mjs` 的 `handleRequest` 共实现 30 个方法：
 
 | 方法 | 作用 | 常用客户端超时 |
 | --- | --- | --- |
@@ -346,6 +354,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | `harness.authCancel` | 结束运行中的登录任务进程树 | 10 s |
 | `workspace.list` | 只读列出工作区目录（右侧栏文件预览用） | 30 s |
 | `workspace.read` | 只读读取工作区文件（文本 / PDF / 二进制元数据） | 30 s |
+| `workspace.gitLocations` | 只读发现工作区内的 Git 仓库与链接工作树（有界扫描，Beta13 实验，需 `capabilities.workspaceGitLocations`） | 30 s |
 | `workspace.gitStatus` | 只读查询工作区 Git 分支与更改状态（Beta13 实验，需 `capabilities.workspaceGit`） | 30 s |
 | `workspace.gitLog` | 只读查询结构化提交历史（分页，Beta13 实验） | 30 s |
 | `workspace.gitShow` | 只读查询单个提交的元数据、变更文件与补丁（Beta13 实验） | 30 s |
@@ -488,9 +497,11 @@ Beta13 的引导式认证：插件在客户端 `setup.auth.methods` 中声明登
 `workspace.read` 的 params 为 `{root, path}`，result 为 `{file}`（`kind` 为 `text`/`pdf`/`binary`）。
 两个方法都只允许 `root` 内的路径（含符号链接检查），拒绝目录穿越与越界路径；文本上限 4 MB，PDF 上限 25 MB。
 
-### 4.5.1 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurn*`（Beta13 实验）
+### 4.5.1 `workspace.gitLocations` / `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurn*`（Beta13 实验）
 
-Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Host 0.8.0+）；引用过滤方法还要求 `workspaceGitRefs === true`，本轮改动快照方法还要求 `workspaceGitTurns === true`。这些方法不执行仓库写操作或网络操作；`host/host.mjs` 与 `electron/lib/git.mjs` 各自以固定 argv 直接启动系统 `git`（不经过 shell），设置 `GIT_OPTIONAL_LOCKS=0`、`GIT_TERMINAL_PROMPT=0`、`GIT_LITERAL_PATHSPECS=1`，并禁用 `core.fsmonitor`、外部 diff、textconv、颜色与分页器。本地/远程 Git 上下文（仓库根、子目录范围、浅克隆、真实对象目录）按路径缓存 5 秒并合并并发解析请求；控制器另按「来源 + 路径」缓存状态/日志（5 秒）与引用列表（15 秒），客户端刷新时通过 IPC `fresh: true` 绕过并更新缓存（`fresh` 不是 Host RPC 参数）。
+Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Host 0.8.0+）；引用过滤方法还要求 `workspaceGitRefs === true`，本轮改动快照方法还要求 `workspaceGitTurns === true`，多仓库位置发现方法还要求 `workspaceGitLocations === true`。这些方法不执行仓库写操作或网络操作；`host/host.mjs` 与 `electron/lib/git.mjs` 各自以固定 argv 直接启动系统 `git`（不经过 shell），设置 `GIT_OPTIONAL_LOCKS=0`、`GIT_TERMINAL_PROMPT=0`、`GIT_LITERAL_PATHSPECS=1`，并禁用 `core.fsmonitor`、外部 diff、textconv、颜色与分页器。本地/远程 Git 上下文（仓库根、子目录范围、浅克隆、真实对象目录）按路径缓存 5 秒并合并并发解析请求；控制器另按「来源 + 路径」缓存状态/日志（5 秒）与引用列表（15 秒），按「来源 + 工作区根」缓存位置发现结果（约 30 秒），状态/日志/引用的缓存路径在多仓库时使用解析后的有效位置根；客户端刷新时通过 IPC `fresh: true` 绕过并更新缓存（`fresh` 不是 Host RPC 参数）。
+
+- `workspace.gitLocations`：params `{root}`；result 为 `{locations, truncated}`，有界发现工作区内的 Git 仓库与链接工作树。工作区根自身位于 Git 工作树（仓库根、仓库子目录或链接工作树）时只返回单元素 `locations`（`id: "."`、`relativePath: ""`、`root` 为工作区真实路径、`repoRoot` 为 `--show-toplevel`、`kind` 为 `"worktree"` 或 `"repo"`，链接工作树可带 `mainRepoRoot`），不向下扫描；工作区根不是仓库时最多扫描深度 3 层、约 32 个位置、约 2000 个目录与约 5 秒截止时间，命中任一预算提前结束并置 `truncated: true`。扫描跳过隐藏目录与 `node_modules` / `dist` / `build` / `out` / `target` / `vendor` / `coverage` / `__pycache__` 等重型目录，不进入已发现仓库（嵌套仓库与子模块不单列），符号链接仅在真实路径仍位于真实工作区根内时跟随并去重防环；`locations` 按 `relativePath` 排序。每项字段为 `{id, name, relativePath, root, kind: "repo"|"worktree", mainRepoRoot?, repoRoot?}`；`id` 为 `"."`（单工作区根位置）或相对工作区根的 POSIX 路径（最多 3 段）。工作区根为裸仓库、无仓库普通目录或空目录时返回 `{locations: [], truncated: false}`，但非法工作区路径、缺少 `git` 等真实错误仍按可读错误返回。
 
 - `workspace.gitStatus`：params `{root}`；result 为 `{branch, detached, head, upstream, ahead, behind, dirty, shallow, changes}`。`changes` 来自 `git status --porcelain=v2 --branch -z`，每项为 `{path, oldPath?, indexStatus, worktreeStatus, untracked, conflicted}`；工作区是仓库子目录时只列出该子目录的更改。不是仓库、裸仓库、缺少 `git` 或路径越界会返回可读错误（`EINVAL` / `ENOENT` / `EIO`）。
 - `workspace.gitLog`：params `{root, skip?, limit?, ref?}`（`skip` 0–1000000 默认 0，`limit` 1–100 默认 50；`ref` 可选，必须是 `refs/heads/*`、`refs/remotes/*` 或 `refs/tags/*` 且通过 Git 引用字符校验）；result 为 `{commits, hasMore, nextSkip}`。未指定 `ref` 时按 `--topo-order` 从本地分支、远程分支、标签与 `HEAD` 枚举提交；指定 `ref` 时只枚举该引用可达的提交并保持分页在引用内，引用不存在返回 `ENOENT`。每项字段为 `hash`、`shortHash`、`parents[]`、`author {name, email}`、`date`（ISO 8601）、`refs [{name, type: "head"|"branch"|"tag"|"remote"|"other", current?}]`、`subject`、`body`。空仓库返回空数组。
@@ -499,8 +510,9 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 - `workspace.gitRefs`：params `{root}`；result 为 `{refs: [{name, fullName, type: "branch"|"remote"|"tag", current?}]}`，来自 `git for-each-ref`，跳过符号引用（如 `origin/HEAD`），按本地分支（当前分支优先）、远程分支、标签排序。
 - `workspace.gitTurnBegin`：params `{root}`；result 为 `{token, tree}`。在系统临时目录创建独立对象库与临时索引（`GIT_INDEX_FILE` / `GIT_OBJECT_DIRECTORY` / `GIT_ALTERNATE_OBJECT_DIRECTORIES`），执行 `git add -A -- .` 与 `git write-tree` 捕获当前工作区（含已跟踪与未忽略的未跟踪文件已存在的修改），不写入真实 `.git/index` 或 `.git/objects`。快照 token 保存在 Host 内存中，TTL 30 分钟，最多 64 个活动快照；Host 退出时清理临时目录。
 - `workspace.gitTurnFinish`：params `{root, token}`；再次捕获当前工作区树并与基线树做 `git diff`（`--name-status -z -M`、`--numstat -z -M` 与受限补丁输出），result 为 `{files, fileCount, filesTruncated, additions, deletions, patch, patchTruncated}`；无变化时返回空文件列表与零统计。完成后清理临时目录并删除 token；token 不存在/过期/工作区不匹配返回 `ENOENT`。
-- `workspace.gitTurnDiscard`：params `{token}`；result 为 `{ok: true, discarded}`，丢弃活动快照并清理临时目录。用于取消/失败回合或客户端清理。
-- **兼容性**：旧 Host 没有 `capabilities.workspaceGit` 时，客户端不调用这些方法并提示「此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host」；缺少 `workspaceGitRefs` 时客户端隐藏过滤入口、`workspace.gitRefs` 返回 `refs: []`，带 `ref` 的日志请求返回明确错误；缺少 `workspaceGitTurns` 时客户端跳过本轮改动快照，不发送 `workspace.gitTurn*`。对等共享工作区在客户端直接提示暂不支持，不发送 RPC。旧客户端不认识新能力位与新方法，会忽略它们。
+- `workspace.gitTurnDiscard`：params `{token}`（可附带 `root`，Host 忽略且按 token 清理）；result 为 `{ok: true, discarded}`，丢弃活动快照并清理临时目录。用于取消/失败回合或客户端清理。
+- **多仓库与位置选择**：Host 的既有 Git 方法仍以 `root` 为查询根；多仓库时控制器只在已发现的 `locations` 中解析渲染进程传入的 `locationId`（`"."` 或相对工作区根的路径），绝不把任意路径当作 `root` 传给 Host，未知/过期 id 返回明确错误；省略 `locationId` 时保持以工作区根为查询根。多仓库工作区每轮由控制器对最多 16 个位置（并发 4）分别调用 `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`，单个位置失败或超时只跳过该位置；回合完成时若发生过变化的只有单个位置则保持旧的扁平 `GitTurnDiff` 结构，多位置时聚合顶层 `files`/`fileCount`/`filesTruncated`/`additions`/`deletions`/`patch`/`patchTruncated` 并附加仅包含有变化位置的 `locations` 明细数组。客户端持久化的本轮改动 sidecar 在多仓库回合写 `version: 2`（带 `locations`），单仓库回合继续写 `version: 1` 扁平格式，旧版 `version: 1`（无 `locations`）仍可读取。
+- **兼容性**：旧 Host 没有 `capabilities.workspaceGit` 时，客户端不调用这些方法并提示「此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host」；缺少 `workspaceGitRefs` 时客户端隐藏过滤入口、`workspace.gitRefs` 返回 `refs: []`，带 `ref` 的日志请求返回明确错误；缺少 `workspaceGitTurns` 时客户端跳过本轮改动快照，不发送 `workspace.gitTurn*`；缺少 `workspaceGitLocations` 时不发送 `workspace.gitLocations`，回退为工作区根单仓库位置 `{id: ".", relativePath: "", root, kind: "repo"}`，既有的单仓库状态/日志/引用/提交/diff/回合快照流程保持可用。对等共享工作区在客户端直接提示暂不支持，不发送 RPC。旧客户端不认识新能力位与新方法，会忽略它们。
 
 ### 4.6 `sftp.installKey`
 
@@ -641,9 +653,9 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 | `0.5.0` | `2` | 移除 `capabilities.harnessSync`、内置 Harness 与 `harnesses.json` 自定义入口，所有 Harness 只来自插件贡献（`source: "plugin"`）；保留 `harness.sync`，但不再由能力位门控。方法、通知与载荷只增不改。 |
 | `0.6.0` | `2` | 在 0.5.0 基础上增加 `capabilities.harnessInstall` 与 `harness.install`，新增托管工具目录 `~/.acp-remote/harness-tools/` 及 PATH 前插，命令型 Harness 的 `command` 支持 `$HOME`/`${HOME}`/前导 `~/` 展开。`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
 | `0.7.0` | `2` | 在 0.6.0 基础上增加 `capabilities.sessionContinue` 与 `session.continue`（Harness 上游继续上一轮，不新增用户消息）；`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
-| `0.8.0` | `2` | 在 0.7.0 基础上增加 `capabilities.harnessAuth` 与 `harness.auth` / `harness.authInput` / `harness.authCancel`、`harness.authProgress` 通知；增加 `capabilities.harnessCredentials`、`session.create` / `harness.auth` 的可选 `credentialRef`，以及 Codex `auth.json` / DSH `.credentials.yaml` 的 Host 共享凭据作用域 `~/.acp-remote/credentials/<digest>/`（canonical 凭据、Profile 链接与回退、按 mtime 首次播种/迁移、原子替换重链、登录/provision/登出同步），并为 Codex/DSH 隔离 Profile 播种非凭据配置；同时增加 `capabilities.workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 与只读 `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（Beta13 实验性 Git 图及其第二阶段）；`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
+| `0.8.0` | `2` | 在 0.7.0 基础上增加 `capabilities.harnessAuth` 与 `harness.auth` / `harness.authInput` / `harness.authCancel`、`harness.authProgress` 通知；增加 `capabilities.harnessCredentials`、`session.create` / `harness.auth` 的可选 `credentialRef`，以及 Codex `auth.json` / DSH `.credentials.yaml` 的 Host 共享凭据作用域 `~/.acp-remote/credentials/<digest>/`（canonical 凭据、Profile 链接与回退、按 mtime 首次播种/迁移、原子替换重链、登录/provision/登出同步），并为 Codex/DSH 隔离 Profile 播种非凭据配置；同时增加 `capabilities.workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns`、`workspaceGitLocations` 与只读 `workspace.gitLocations` / `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard`（Beta13 实验性 Git 图、第二阶段与多仓库工作区发现）；`protocol` 仍为 2，方法、通知与既有字段只增不改。 |
 
-协议版本 2 是第一个在 `hello` 中显式带版本号的版本；此前的线上格式与 v2 的方法/通知基本一致，只是没有 `protocol`、`capabilities` 和 `clientCapabilities`。Host `0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`；Harness 同步不再通过 `capabilities.harnessSync` 门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5、§5.5）；`harness.install` 则由 `capabilities.harnessInstall` 门控，`harness.auth*` 由 `capabilities.harnessAuth` 门控，共享凭据作用域与 `credentialRef` 由 `capabilities.harnessCredentials` 门控，`session.continue` 由 `capabilities.sessionContinue` 与 Harness 能力共同门控，只读 Git 视图由 `capabilities.workspaceGit` 门控，其引用过滤与本轮改动快照再分别由 `workspaceGitRefs` 与 `workspaceGitTurns` 门控（Beta13 实验，见 §4.5.1）。
+协议版本 2 是第一个在 `hello` 中显式带版本号的版本；此前的线上格式与 v2 的方法/通知基本一致，只是没有 `protocol`、`capabilities` 和 `clientCapabilities`。Host `0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`；Harness 同步不再通过 `capabilities.harnessSync` 门控，控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5、§5.5）；`harness.install` 则由 `capabilities.harnessInstall` 门控，`harness.auth*` 由 `capabilities.harnessAuth` 门控，共享凭据作用域与 `credentialRef` 由 `capabilities.harnessCredentials` 门控，`session.continue` 由 `capabilities.sessionContinue` 与 Harness 能力共同门控，只读 Git 视图由 `capabilities.workspaceGit` 门控，其引用过滤、本轮改动快照与多仓库位置发现再分别由 `workspaceGitRefs`、`workspaceGitTurns` 与 `workspaceGitLocations` 门控（Beta13 实验，见 §4.5.1）。
 
 ### 5.2 新客户端 + 旧 Host（0.3.0 及更早 / legacy）
 
@@ -657,7 +669,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 - 上游继续不可用：旧 Host 没有 `capabilities.sessionContinue`，控制器不调用 `session.continue`，点「继续」时仍发送简短的“继续”用户消息。旧版 Harness 适配器未声明 `agentCapabilities._meta["acp-remote.continuation"]` 时，新 Host 仍会把客户端随 `session.continue` 发来的继续指令发送到中断历史之后；旧 Host 不认识 `session.continue` 的 `text` 字段时仍退回发送“继续”。
 - 引导式登录不可用：旧 Host（0.7.0 及更早）没有 `capabilities.harnessAuth`，控制器隐藏登录按钮或在点击时提示重新连接以更新 Host；API Key 加密保存、启动环境注入与复用 Host 已有登录（Claude 等不使用隔离 `CODEX_HOME`/`DSH_HOME` 的 Harness 天然共享 Host 配置）仍可用。旧客户端不认识 `harness.auth*`，不会调用它们。
 - 共享凭据作用域不可用：旧 Host（没有 `capabilities.harnessCredentials`）会忽略未知的可选 `credentialRef` 参数；控制器不依赖该能力位，各隔离 Profile 仍按旧 Host 的播种规则各自复制凭据文件，登录/登出不会在 Profile 间同步，既有会话创建与登录命令仍可使用。
-- 只读 Git 视图不可用：旧 Host 没有 `capabilities.workspaceGit`，控制器不调用 `workspace.git*`，右侧 Git 标签页显示「此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host」；A 侧本地工作区的 Git 视图不受影响。旧 Host 只有 `workspaceGit` 而缺少 `workspaceGitRefs` / `workspaceGitTurns` 时，只读总览与 diff 仍可用，引用过滤隐藏且本轮改动不记录。
+- 只读 Git 视图不可用：旧 Host 没有 `capabilities.workspaceGit`，控制器不调用 `workspace.git*`，右侧 Git 标签页显示「此服务器的 Host 暂不支持 Git 视图，请重新连接以更新 Host」；A 侧本地工作区的 Git 视图不受影响。旧 Host 只有 `workspaceGit` 而缺少 `workspaceGitRefs` / `workspaceGitTurns` / `workspaceGitLocations` 时，只读总览与 diff 仍可用，引用过滤隐藏、本轮改动不记录，工作区位置回退为工作区根单仓库位置 `id: "."`。
 - 旧 Host 的 `hello` 不返回 `protocol`/`capabilities`，客户端界面按 legacy 处理（不因能力字段缺失而额外禁用功能）。
 
 ### 5.3 旧客户端 + 新 Host
@@ -674,7 +686,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 
 - **客户端 → Host 的 `clientCapabilities`**：缺失、`null`、数组或非对象 → Host 忽略（`null`/数组/非对象会写一条 stderr 诊断），`hello` 仍成功；对象中的未知字段被静默忽略；Host 读取 `elicitation.form`（缺失/非对象按不支持提问处理）与 `session.compaction`（对象按支持 ACP 压缩更新处理）。
 - **Host → 客户端的 `protocol`**：缺失或不是整数 → 视为 `null`（按 legacy 处理）；任何整数（包括 `0`、`1`、`>2`）都原样保留，不报错。
-- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments`、`harnessInstall`、`harnessAuth`、`harnessCredentials`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns` 十二个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。
+- **Host → 客户端的 `capabilities`**：缺失、`null`、数组或非对象 → 视为 `null`（legacy/未知）；对象里缺失或类型不对的字段不会导致崩溃，缺失附件能力时只能发送文本。`host-client.mjs` 导出的 `normalizeHostCapabilities` 把 `protocol` 归一化为整数或 `null`、把 `capabilities` 归一化为 `localExec`、`clientBridge`、`processTreeKill`、`mount`、`promptAttachments`、`harnessInstall`、`harnessAuth`、`harnessCredentials`、`sessionContinue`、`workspaceGit`、`workspaceGitRefs`、`workspaceGitTurns`、`workspaceGitLocations` 十三个字段（布尔值只认严格的 `true`），供测试与后续使用；控制器当前对外暴露原始 `protocol`/`capabilities`（缺失即 `null`）。缺少 `workspaceGitLocations` 或值不为 `true` 时，多仓库发现按不支持处理并回退为工作区根单仓库位置。
 - **功能判定**：共享挂载以“明确否定”为准——只有 Host 明确返回 `capabilities.mount === false` 且平台不是 legacy 时，才禁用 Linux 客户端的共享挂载，字段缺失不会新增限制（Windows 客户端的共享挂载禁用始终生效）。插件 Harness 同步不再看能力字段：控制器在 `hello` 后总是调用 `harness.sync`（见 §3.5）。Harness 托管安装以“明确声明支持”为准：只有 `capabilities.harnessInstall === true` 才提供一键安装，字段缺失或非 `true` 按不支持处理。
 - **Harness 项的新增字段**：`source: "plugin"`、`pluginId`、`secrets`、`onlyA`、`versionArgs`、`adapterPath` 等对旧客户端是未知字段，按未知字段忽略（`onlyA` 由 Host 应用，不依赖客户端理解）；`secrets` 只有新客户端会解析并转为 `session.create.env`。
 - **`harness.sync` 的输入**：`params.harnesses` 缺失、非数组、超过 32 项，或任一条目/字段不合法 → 整次请求返回 `EINVAL`，Host 不修改任何文件；注册表本身损坏或某条注册表项无效时，发现阶段跳过该项并写入 `warnings`，不会导致 `hello`/`harness.list` 失败。
@@ -684,7 +696,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
 ### 5.5 协议版本不匹配
 
 - 本版本**没有硬性拒绝分支**：客户端不会因为 `protocol` 不等于 2 而拒绝连接；缺失/非整数按 legacy 处理，大整数原样接受。`mount`、`harnessInstall`、`harnessAuth`、`harnessCredentials` 等能力仍通过 `capabilities` 字段判断；插件 Harness 同步不再看能力字段，而是每次 `hello` 后直接调用 `harness.sync`。
-- Host `0.4.0`、`0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`：0.4.0 增加的 `capabilities.harnessSync` 与 `harness.sync` 是历史增量；0.5.0 移除 `harnessSync`、把 Harness 来源统一为插件并保留 `harness.sync`；0.6.0 增加 `capabilities.harnessInstall`、`harness.install` 与托管工具目录/PATH/命令 HOME 展开；0.7.0 增加 `capabilities.sessionContinue` 与 `session.continue`（原生继续或通用继续指令）；0.8.0 增加 `capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress`、`capabilities.harnessCredentials`、`session.create` / `harness.auth` 的可选 `credentialRef` 与 Codex/DSH 共享凭据作用域（canonical 凭据、Profile 链接、迁移与登录/登出同步）、非凭据配置播种，以及 `capabilities.workspaceGit` / `workspaceGitRefs` / `workspaceGitTurns` 与只读 `workspace.git*` / 快照方法（Beta13 实验性 Git 图及第二阶段），既有字段含义不变。不支持新 Harness 约定的旧 Host 不属于同步兼容目标；不支持 `harness.install` 的旧 Host 仍可手动安装。
+- Host `0.4.0`、`0.5.0`、`0.6.0`、`0.7.0` 与 `0.8.0` 都保持 `protocol: 2`：0.4.0 增加的 `capabilities.harnessSync` 与 `harness.sync` 是历史增量；0.5.0 移除 `harnessSync`、把 Harness 来源统一为插件并保留 `harness.sync`；0.6.0 增加 `capabilities.harnessInstall`、`harness.install` 与托管工具目录/PATH/命令 HOME 展开；0.7.0 增加 `capabilities.sessionContinue` 与 `session.continue`（原生继续或通用继续指令）；0.8.0 增加 `capabilities.harnessAuth`、`harness.auth*` / `harness.authProgress`、`capabilities.harnessCredentials`、`session.create` / `harness.auth` 的可选 `credentialRef` 与 Codex/DSH 共享凭据作用域（canonical 凭据、Profile 链接、迁移与登录/登出同步）、非凭据配置播种，以及 `capabilities.workspaceGit` / `workspaceGitRefs` / `workspaceGitTurns` / `workspaceGitLocations` 与只读 `workspace.git*` / 快照方法（Beta13 实验性 Git 图、第二阶段及多仓库工作区发现），既有字段含义不变。不支持新 Harness 约定的旧 Host 不属于同步兼容目标；不支持 `harness.install` 的旧 Host 仍可手动安装。
 - 因此：新 Host 连旧客户端、旧 Host 连新客户端都能完成 `hello` 与既有流程；两端有差异时，`capabilities` 描述的能力以“是否明确声明支持”为准，不支持的功能在操作时返回明确错误；Harness 同步是例外——旧 Host 不是兼容目标，同步失败会记录到 `harnessSyncError`，不会阻塞连接。
 - 给未来实现者的建议：如果未来协议 3 要改帧格式、删方法或改语义，必须提升 `protocol` 并保证 v2 端要么继续兼容、要么在 `hello` 阶段明确返回错误，而不是让旧端在后续方法上静默失败。
 
@@ -737,7 +749,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 
 ## 7. 给未来实现者
 
-- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + 完整 `capabilities`）、§4 的 29 个方法和 §2 的通知/RPC，客户端无需改动。其中 `harness.sync` 需要按 §4.3 实现严格校验、全量替换与 `~/.acp-remote/plugin-harnesses*` 落盘（含失败回滚），`hello`/`harness.list` 需合并插件注册表中的 Harness；`harness.install` 需要按 §4.4 实现包 spec 校验、无 shell 的 npm 本地前缀安装、托管目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`、PATH 前插与截断错误输出；`harness.auth` 需要按 §4.4.1 实现登录命令启动、流式脱敏输出、stdin 回填、进程树取消与超时清理，并与 `session.create` 共享隔离 Profile 环境、`credentialRef` 共享凭据作用域（`~/.acp-remote/credentials/<digest>/` 的 canonical 凭据、Profile 链接/回退/重链、按 mtime 首次播种与迁移、登录/provision 同步及登出清理）、非凭据配置播种与显式 `CODEX_HOME`/`DSH_HOME` 优先语义；`configOptions` 归一化需保留模型 choice 的 `inputModalities`/`promptCapabilities` 元数据，并在 `session.prompt` 与 `session.continue` 中按当前模型收窄有效附件能力；命令型 Harness 的 `command` 还需支持 `$HOME`/`${HOME}`/前导 `~/` 展开；`session.continue` 需要把空 `prompt: []` 转发给声明原生继续的 Harness（`-32010` 时按是否有继续指令 `text` 处理），否则把客户端提供的 `text` 继续指令构造为普通 `prompt` 发送，两者都没有时返回 `EACP_UNSUPPORTED`；客户端声明 `session.compaction` 时还需在 `initialize` 中转发该能力并透传/截断 `compaction_update`、`compaction_summary_chunk` 与 `_meta["acp-remote.compaction"]`；`workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard` 需要按 §4.5.1 实现只读、固定 argv、无 shell 的 Git 查询、引用校验、输出上限以及临时目录隔离的回合快照。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`refreshManagedHarnessPath`、`supportsFormElicitation`、`supportsCompactionUpdates`、`normalizeElicitationContent`、`stripTerminalControl`、`seedHarnessProfileEnvironment`、`applyHarnessProfileEnvironment`、`effectivePromptCapabilities`、`hostGitStatusRpc`、`hostGitLogRpc`、`hostGitCommitRpc`、`hostGitDiffRpc`、`hostGitRefsRpc`、`hostGitTurnBeginRpc`、`hostGitTurnFinishRpc`、`hostGitTurnDiscardRpc`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
+- **Rust / 独立可执行 Host**：只要通过 stdio 实现 §1 的分帧、§3 的 `hello`（`protocol: 2` + 完整 `capabilities`）、§4 的 30 个方法和 §2 的通知/RPC，客户端无需改动。其中 `harness.sync` 需要按 §4.3 实现严格校验、全量替换与 `~/.acp-remote/plugin-harnesses*` 落盘（含失败回滚），`hello`/`harness.list` 需合并插件注册表中的 Harness；`harness.install` 需要按 §4.4 实现包 spec 校验、无 shell 的 npm 本地前缀安装、托管目录 `~/.acp-remote/harness-tools/<pluginId>/<harnessId>/`、PATH 前插与截断错误输出；`harness.auth` 需要按 §4.4.1 实现登录命令启动、流式脱敏输出、stdin 回填、进程树取消与超时清理，并与 `session.create` 共享隔离 Profile 环境、`credentialRef` 共享凭据作用域（`~/.acp-remote/credentials/<digest>/` 的 canonical 凭据、Profile 链接/回退/重链、按 mtime 首次播种与迁移、登录/provision 同步及登出清理）、非凭据配置播种与显式 `CODEX_HOME`/`DSH_HOME` 优先语义；`configOptions` 归一化需保留模型 choice 的 `inputModalities`/`promptCapabilities` 元数据，并在 `session.prompt` 与 `session.continue` 中按当前模型收窄有效附件能力；命令型 Harness 的 `command` 还需支持 `$HOME`/`${HOME}`/前导 `~/` 展开；`session.continue` 需要把空 `prompt: []` 转发给声明原生继续的 Harness（`-32010` 时按是否有继续指令 `text` 处理），否则把客户端提供的 `text` 继续指令构造为普通 `prompt` 发送，两者都没有时返回 `EACP_UNSUPPORTED`；客户端声明 `session.compaction` 时还需在 `initialize` 中转发该能力并透传/截断 `compaction_update`、`compaction_summary_chunk` 与 `_meta["acp-remote.compaction"]`；`workspace.gitLocations` / `workspace.gitStatus` / `workspace.gitLog` / `workspace.gitShow` / `workspace.gitDiff` / `workspace.gitRefs` / `workspace.gitTurnBegin` / `workspace.gitTurnFinish` / `workspace.gitTurnDiscard` 需要按 §4.5.1 实现只读、固定 argv、无 shell 的 Git 查询、多仓库有界发现、引用校验、输出上限以及临时目录隔离的回合快照。`host/host.mjs` 保持零依赖单文件，是协议行为的参考实现；它导出的测试/复用辅助函数有 `HOST_PROTOCOL`、`HOST_VERSION`、`hostCapabilities`、`resolveCommandOnPath`、`buildSpawnSpec`、`killProcessTree`、`refreshManagedHarnessPath`、`supportsFormElicitation`、`supportsCompactionUpdates`、`normalizeElicitationContent`、`stripTerminalControl`、`seedHarnessProfileEnvironment`、`applyHarnessProfileEnvironment`、`effectivePromptCapabilities`、`hostGitLocationsRpc`、`hostGitStatusRpc`、`hostGitLogRpc`、`hostGitCommitRpc`、`hostGitDiffRpc`、`hostGitRefsRpc`、`hostGitTurnBeginRpc`、`hostGitTurnFinishRpc`、`hostGitTurnDiscardRpc`，以及原有的 `discoverHarnesses`、`normalizeConfigOptions`、`HOST_WORKSPACE_ROOT`。
 - **客户端传输替换**：`electron/lib/transport.mjs` 定义了 `OpenSshConnection`（系统 `ssh`）和 `InProcessConnection`（本机子进程），`createConnection(profile, options)` 按 profile 选择；`HostAgent` 通过该连接启动 Host。换成 SSH 库或网关时，从这两个实现入手。注意：目前的服务器探测、Host 上传（`electron/lib/host-client.mjs` 的 `ensureHostScript`）和 `electron/lib/ssh.mjs` 的 `probeServer` 仍直接使用系统 `ssh`，接 Android/Web 时还需要把这些路径收进连接接口。
 - **Android / Web 客户端**：`clientCapabilities` 的 `platform` 可填新平台名；`mount` 按该平台是否有能力提供文件访问填 `true/false`；本版本 `fileService` 固定 `false`，阶段 3 的客户端 SFTP 服务上线后才可能为 `true`。Web 网关可以在浏览器与 Host 之间转发同一份换行 JSON 帧。
 - **阶段 3 的 `fileService`**：计划用客户端自带的 SFTP 服务（只监听 `127.0.0.1`）经现有 SSH 反向隧道给 B 的 `sshfs` 使用，替代 `sftp.installKey` + A 的 sshd；届时可新增能力字段/方法（需要升 `protocol`），不要改现有字段含义。
