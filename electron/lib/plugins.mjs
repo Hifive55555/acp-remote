@@ -1692,6 +1692,8 @@ export class PluginManager {
     this.enabled = {};
     /** pluginId -> persisted provenance (market/package origin + publisher). */
     this.installInfo = {};
+    /** pluginId -> last fetched market catalog entry, used for legacy installs. */
+    this.marketCatalog = new Map();
     this.coreCall = null;
     this.generation = 0;
     this.requestSeq = 0;
@@ -1854,13 +1856,40 @@ export class PluginManager {
     if (plugin.development) return { origin: "development", official: false, publisher: null };
     if (plugin.source === "official") return { origin: "official", official: false, publisher: null };
     const info = this.installInfo[plugin.id];
-    if (!info) return { origin: "local", official: false, publisher: null };
-    return {
-      origin: info.origin,
-      official: info.origin === "market" && info.official === true,
-      publisher: info.publisher ? { ...info.publisher } : null,
-      ...(info.marketUrl ? { marketUrl: info.marketUrl } : {}),
-    };
+    if (info) {
+      return {
+        origin: info.origin,
+        official: info.origin === "market" && info.official === true,
+        publisher: info.publisher ? { ...info.publisher } : null,
+        ...(info.marketUrl ? { marketUrl: info.marketUrl } : {}),
+      };
+    }
+    // Legacy installs predate installInfo persistence. Prefer the current
+    // market catalog entry (same id), then the official.* market namespace,
+    // so old market plugins are not misreported as local user plugins.
+    const entry = this.marketCatalog.get(plugin.id) || null;
+    if (entry) {
+      return {
+        origin: "market",
+        official: this.isOfficialMarketPlugin(plugin.id),
+        publisher: entry.publisher ? { ...entry.publisher } : null,
+        marketUrl: this.marketUrl,
+      };
+    }
+    if (typeof plugin.id === "string" && plugin.id.startsWith("official.")) {
+      return {
+        origin: "market",
+        official: this.isOfficialMarketPlugin(plugin.id),
+        publisher: null,
+        marketUrl: this.marketUrl,
+      };
+    }
+    return { origin: "local", official: false, publisher: null };
+  }
+
+  rememberMarketIndex(index) {
+    if (!index || !Array.isArray(index.plugins)) return;
+    this.marketCatalog = new Map(index.plugins.map((entry) => [entry.id, entry]));
   }
 
   scan() {
@@ -2962,6 +2991,7 @@ export class PluginManager {
   async listPluginMarket() {
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      this.rememberMarketIndex(index);
       for (const item of index.revoked) {
         if (this.plugins.some(p => p.id === item.id && p.version === item.version)) {
           index.warnings.push(t("Market revoked {id} v{version}. Check the installed copy and disable it.", item));
@@ -3246,6 +3276,7 @@ export class PluginManager {
     let stagingDir = null;
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      this.rememberMarketIndex(index);
       const stagedResult = await this.stageMarketPlugin(pluginId, index, { enable, confirm });
       const staged = stagedResult.staging;
       if (!staged) {
@@ -3328,6 +3359,7 @@ export class PluginManager {
     let index;
     try {
       index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      this.rememberMarketIndex(index);
     } catch (error) {
       return { ok: false, error: error?.message ? String(error.message) : String(error) };
     }
@@ -3471,6 +3503,7 @@ export class PluginManager {
     if (!existing) return { ok: false, error: t("Plugin is not installed yet") };
     try {
       const index = await fetchMarketIndex(this.marketUrl, this.marketFetchOptions());
+      this.rememberMarketIndex(index);
       const entry = index.plugins.find((item) => item.id === pluginId);
       if (!entry) return { ok: false, error: t("Plugin not found in the plugin market") };
       if (index.revoked.some(r => r.id === entry.id && r.version === entry.version)) {

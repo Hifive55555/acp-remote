@@ -125,16 +125,21 @@ export function pluginSourceBadge(
   if (origin === "development") {
     return { kind: "development", label: translate(locale, "Development"), publisher };
   }
-  if (origin === "package" || origin === "local") {
+  if (origin === "package") {
     return { kind: "local", label: translate(locale, "Local source"), publisher };
   }
   const marketInfo = plugin.market ?? null;
+  // Older snapshots reported legacy market installs as origin:"local", so
+  // only treat that as final when neither the catalog entry nor the official.*
+  // namespace identifies the plugin as a market install.
   const legacyOfficialMarket =
-    !origin &&
+    (origin === null || origin === "local") &&
     !market &&
+    !marketInfo &&
     typeof plugin.id === "string" &&
     plugin.id.startsWith("official.");
-  if (origin === "market" || market || legacyOfficialMarket) {
+  const catalogMarket = origin !== "package" && Boolean(market || marketInfo);
+  if (origin === "market" || catalogMarket || legacyOfficialMarket) {
     const official =
       marketInfo && typeof marketInfo.official === "boolean"
         ? marketInfo.official

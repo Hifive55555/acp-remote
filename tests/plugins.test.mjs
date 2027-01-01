@@ -531,6 +531,133 @@ test("plugin installation provenance tolerates legacy state and malformed entrie
   });
 });
 
+test("legacy installed plugins without installInfo resolve market provenance from catalog or official namespace", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "acp-remote-legacy-market-provenance-"));
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-legacy-market-catalog-"));
+  writePlugin(join(root, "plugins"), "legacy-theme", {
+    id: "official.theme-dsh",
+    name: "DSH Default Theme",
+    version: "0.1.2",
+    apiVersion: 1,
+  });
+  writePlugin(join(root, "plugins"), "legacy-third-party", {
+    id: "third.party-demo",
+    name: "Third Party Demo",
+    version: "1.0.0",
+    apiVersion: 1,
+  });
+  writePlugin(join(root, "plugins"), "local-only", {
+    id: "user.local-only",
+    name: "Local Only",
+    version: "1.0.0",
+    apiVersion: 1,
+  });
+  // Old version state: enabled only, without installInfo provenance.
+  writeFileSync(
+    join(root, "plugins.json"),
+    JSON.stringify({ version: 1, enabled: { "official.theme-dsh": true } }),
+  );
+  const marketUrl = "http://127.0.0.1:45527/index.json";
+  const officialEntry = {
+    ...writeMarketPackage(
+      marketDir,
+      {
+        id: "official.theme-dsh",
+        name: "DeepSeek Themes",
+        version: "0.1.2",
+        description: "DeepSeek theme",
+        apiVersion: 1,
+        engines: { acpRemote: ">=0.1.0-beta.1" },
+        permissions: [],
+      },
+      "export default function activate() {}\n",
+    ),
+    publisher: { id: "acp-remote", name: "ACP Remote", url: null },
+  };
+  const thirdPartyEntry = {
+    ...writeMarketPackage(
+      marketDir,
+      {
+        id: "third.party-demo",
+        name: "Third Party Demo",
+        version: "1.0.0",
+        description: "Third party catalog plugin",
+        apiVersion: 1,
+        engines: { acpRemote: ">=0.1.0-beta.1" },
+        permissions: [],
+      },
+      "export default function activate() {}\n",
+    ),
+    publisher: { id: "quanta", name: "Quanta", url: null },
+  };
+  const marketDocument = {
+    version: 1,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    plugins: [officialEntry, thirdPartyEntry],
+  };
+  const manager = new PluginManager({
+    stateDir: root,
+    hostScriptPath,
+    appVersion: "0.1.0-beta.13",
+    marketUrl,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => marketDocument,
+      headers: { get: () => null },
+    }),
+  });
+  t.after(() => manager.dispose());
+  manager.load();
+  await manager.waitReady();
+
+  let byId = new Map(manager.list().map((plugin) => [plugin.id, plugin]));
+  for (const id of ["official.theme-dsh", "third.party-demo", "user.local-only"]) {
+    assert.equal(Object.hasOwn(manager.installInfo, id), false, `${id} has no installInfo`);
+  }
+  // Before any catalog fetch, the official.* namespace is already recognized
+  // as a market install; non-official legacy plugins stay local for now.
+  assert.equal(byId.get("official.theme-dsh").origin, "market");
+  assert.equal(byId.get("official.theme-dsh").publisher, null);
+  assert.deepEqual(byId.get("official.theme-dsh").market, {
+    url: marketUrl,
+    official: false,
+  });
+  assert.equal(byId.get("third.party-demo").origin, "local");
+  assert.equal(byId.get("third.party-demo").publisher, null);
+  assert.equal(byId.get("third.party-demo").market, null);
+  assert.equal(byId.get("user.local-only").origin, "local");
+
+  // Fetching the catalog identifies legacy market plugins by matching id and
+  // attaches their publisher/market metadata without touching local plugins.
+  const market = await manager.listPluginMarket();
+  assert.equal(market.ok, true, market.error);
+  byId = new Map(manager.list().map((plugin) => [plugin.id, plugin]));
+  assert.equal(byId.get("official.theme-dsh").origin, "market");
+  assert.deepEqual(byId.get("official.theme-dsh").publisher, {
+    id: "acp-remote",
+    name: "ACP Remote",
+    url: null,
+  });
+  assert.deepEqual(byId.get("official.theme-dsh").market, {
+    url: marketUrl,
+    official: false,
+  });
+  assert.equal(byId.get("third.party-demo").origin, "market");
+  assert.deepEqual(byId.get("third.party-demo").publisher, {
+    id: "quanta",
+    name: "Quanta",
+    url: null,
+  });
+  assert.deepEqual(byId.get("third.party-demo").market, {
+    url: marketUrl,
+    official: false,
+  });
+  assert.equal(byId.get("user.local-only").origin, "local");
+  assert.equal(byId.get("user.local-only").publisher, null);
+  assert.equal(byId.get("user.local-only").market, null);
+});
+
 test("plugin market installs, enables, and updates a plugin from a catalog", async (t) => {
   const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-plugin-market-"));
   const manifest = {
