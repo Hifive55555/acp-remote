@@ -72,6 +72,30 @@ test("markdown math: renders LaTeX bracket formulas through KaTeX", () => {
   assert.doesNotMatch(inline, /\(x\^2 \+ y\^2\)/);
 });
 
+test("markdown math: promotes standalone single-line $$...$$ to display math", () => {
+  assert.equal(normalizeLatexMathDelimiters("$$x^2$$"), "$$\nx^2\n$$");
+  assert.equal(
+    normalizeLatexMathDelimiters("前文\n  $$W_{t+1} = \\max(a,b)$$  \n后文"),
+    "前文\n  $$\n  W_{t+1} = \\max(a,b)\n  $$\n后文",
+  );
+  // Multi-line blocks and inline formulas keep their existing form.
+  assert.equal(normalizeLatexMathDelimiters("$$\ny^2\n$$"), "$$\ny^2\n$$");
+  assert.equal(normalizeLatexMathDelimiters("行内 $x^2$ 公式"), "行内 $x^2$ 公式");
+  assert.equal(normalizeLatexMathDelimiters("$$a$$ 和 $$b$$"), "$$a$$ 和 $$b$$");
+  const fenced = "```tex\n$$x^2$$\n```";
+  assert.equal(normalizeLatexMathDelimiters(fenced), fenced);
+  assert.equal(normalizeLatexMathDelimiters("查看 `$$x$$` 示例"), "查看 `$$x$$` 示例");
+  assert.equal(normalizeLatexMathDelimiters("\\$\\$x\\$\\$"), "\\$\\$x\\$\\$");
+
+  const single = render("单行：\n$$x^2$$\n多行：\n$$\ny^2\n$$");
+  assert.equal((single.match(/class="katex-display"/g) ?? []).length, 2);
+  assert.doesNotMatch(single, /<p>\s*<span class="katex">/);
+
+  const inline = render("行内 $x^2$ 公式");
+  assert.match(inline, /class="katex"/);
+  assert.doesNotMatch(inline, /katex-display/);
+});
+
 test("markdown math: rich markdown detection recognizes LaTeX delimiters", () => {
   assert.equal(hasRichMarkdown("普通的一段文字"), false);
   assert.equal(hasRichMarkdown("\\[ x^2 \\]"), true);

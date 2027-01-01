@@ -4,7 +4,7 @@
  * leaving code blocks, inline code, and escaped brackets untouched.
  */
 export function normalizeLatexMathDelimiters(source: string): string {
-  if (!source.includes("\\[") && !source.includes("\\(")) return source;
+  if (!source.includes("\\[") && !source.includes("\\(") && !source.includes("$$")) return source;
 
   let result = "";
   let index = 0;
@@ -38,6 +38,24 @@ export function normalizeLatexMathDelimiters(source: string): string {
       if (opening && !(opening[1][0] === "`" && opening[2].includes("`"))) {
         fence = { char: opening[1][0], length: opening[1].length };
         result += rawLine;
+        if (lineEnd !== -1) {
+          result += "\n";
+          index = lineEnd + 1;
+        } else {
+          index = source.length;
+        }
+        lineStart = true;
+        continue;
+      }
+
+      // remark-math treats a `$$...$$` line as inline math because the
+      // delimiters share a line. Promote standalone single-line display math
+      // to a fenced block so it renders as `.katex-display`.
+      const singleLineDisplay = /^( {0,3})\$\$((?:(?!\$\$)[^\r\n])+)\$\$[ \t]*$/.exec(line);
+      if (singleLineDisplay && singleLineDisplay[2].trim().length > 0) {
+        const indent = singleLineDisplay[1];
+        const inner = singleLineDisplay[2].trim();
+        result += `${indent}$$\n${indent}${inner}\n${indent}$$`;
         if (lineEnd !== -1) {
           result += "\n";
           index = lineEnd + 1;
