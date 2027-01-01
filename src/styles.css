@@ -1929,6 +1929,7 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: flex-end;
   gap: 8px;
   max-width: 100%;
 }
@@ -1969,6 +1970,7 @@ textarea {
 .message-attachment-chip {
   display: inline-flex;
   align-items: center;
+  align-self: flex-end;
   gap: 6px;
   max-width: 100%;
   min-height: 30px;
@@ -2136,6 +2138,13 @@ textarea {
 }
 .markdown .katex {
   word-break: normal;
+}
+.markdown .katex:not(.katex-display .katex) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
 }
 .markdown-flowchart {
   max-width: 100%;
@@ -4386,11 +4395,12 @@ textarea.input {
 /* Conversation notifications ----------------------------------------------- */
 .notification-center {
   position: fixed;
-  top: 16px;
+  /* Below the 58px conversation header so header actions stay clickable. */
+  top: 70px;
   right: 16px;
   z-index: 85;
   width: min(380px, calc(100vw - 24px));
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 86px);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4407,7 +4417,7 @@ textarea.input {
   margin: -2px;
 }
 .notification-list.expanded {
-  max-height: min(70dvh, calc(100dvh - 96px));
+  max-height: min(70dvh, calc(100dvh - 150px));
   padding-right: 4px;
 }
 .notification-card {

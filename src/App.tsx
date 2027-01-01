@@ -38,6 +38,7 @@ import { availablePluginUpdates } from "./lib/plugin-market";
 import {
   PREVIEW_DEFAULT_WIDTH,
   SIDEBAR_FULLSCREEN_BREAKPOINT,
+  computeNotificationPlacement,
   computeSidebarLayout,
   type FullscreenSidebar,
   type SidebarFocus,
@@ -1295,6 +1296,10 @@ function AppContent({
     [android, viewportWidth, leftOpen, previewOpen, effectiveSelectedId, rightWidth, sidebarFocus, fullscreenSidebar],
   );
   const activeSidebar = layout.fullscreenSidebar;
+  const notificationPlacement = useMemo(
+    () => computeNotificationPlacement(layout),
+    [layout],
+  );
   useEffect(() => {
     if (loaded && android) (window as Window & { acpBars?: { ready?: () => void } }).acpBars?.ready?.();
   }, [loaded, android]);
@@ -1956,6 +1961,7 @@ function AppContent({
       <NotificationCenter
         notifications={notifications}
         conversations={allConversations}
+        placement={notificationPlacement}
         onDismiss={dismissNotification}
         onClearFinished={clearFinishedNotifications}
         onOpenConversation={openNotificationConversation}

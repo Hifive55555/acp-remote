@@ -16,6 +16,32 @@ export type TurnPickerAnchor = {
   height: number;
 };
 
+/** Keep the browser's native menu when right-clicking links inside a message. */
+export function isTurnPickerLinkTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const closest = (target as { closest?: unknown }).closest;
+  return typeof closest === "function" && Boolean(closest.call(target, "a[href]"));
+}
+
+/** Build the floating panel anchor from a user message body rectangle. */
+export function turnPickerAnchorFromRect(rect: {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}): TurnPickerAnchor {
+  return {
+    left: rect.left,
+    right: rect.right,
+    top: rect.top,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
 /** Brightness weights for items around the focused turn. */
 const TURN_PICKER_BRIGHTNESS = [1, 0.74, 0.54, 0.38, 0.27, 0.18] as const;
 

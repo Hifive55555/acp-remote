@@ -1,13 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   COMPACT_MIN_CENTER_WIDTH,
   LEFT_RAIL_WIDTH,
   LEFT_SIDEBAR_WIDTH,
   MIN_CENTER_WIDTH,
+  NOTIFICATION_CENTER_MARGIN,
   PREVIEW_MIN_WIDTH,
   SIDEBAR_FULLSCREEN_BREAKPOINT,
   WIDE_LAYOUT_BREAKPOINT,
+  computeNotificationPlacement,
   computeSidebarLayout,
 } from "../src/lib/layout.ts";
 
@@ -195,4 +199,84 @@ test("Android keeps one full-width touch panel even after rotation", () => {
       assert.equal(layout.centerWidth, fullscreenSidebar ? 0 : viewportWidth);
     }
   }
+});
+
+test("layout: notification center stays clear of the right preview toolbar", () => {
+  const viewportWidth = 765;
+  const layout = computeSidebarLayout({
+    ...base,
+    viewportWidth,
+    focused: "right",
+    rightOpen: true,
+    rightWidth: 460,
+  });
+  assert.equal(layout.narrow, false);
+  assert.equal(layout.rightVisible, true);
+  const placement = computeNotificationPlacement(layout);
+  assert.equal(placement.fullscreenPreview, false);
+  assert.ok(placement.right !== null && placement.width !== null);
+  const notificationRight = viewportWidth - placement.right;
+  const previewLeft = viewportWidth - layout.rightWidth;
+  assert.ok(
+    notificationRight <= previewLeft - NOTIFICATION_CENTER_MARGIN,
+    "notification right edge stays left of the preview header",
+  );
+  assert.ok(
+    notificationRight - placement.width >= layout.leftWidth + NOTIFICATION_CENTER_MARGIN,
+    "notification fits inside the conversation column",
+  );
+
+  const wide = computeSidebarLayout({
+    ...base,
+    viewportWidth: 1280,
+    leftOpen: true,
+    rightOpen: true,
+    focused: "right",
+  });
+  const widePlacement = computeNotificationPlacement(wide);
+  assert.equal(widePlacement.right, wide.rightWidth + NOTIFICATION_CENTER_MARGIN);
+  assert.equal(widePlacement.width, 380);
+
+  const closed = computeNotificationPlacement(
+    computeSidebarLayout({ ...base, rightOpen: false }),
+  );
+  assert.deepEqual(closed, { right: null, width: null, fullscreenPreview: false });
+
+  const narrowPreview = computeNotificationPlacement(
+    computeSidebarLayout({
+      ...base,
+      viewportWidth: 390,
+      fullscreenSidebar: "right",
+    }),
+  );
+  assert.deepEqual(narrowPreview, { right: null, width: null, fullscreenPreview: true });
+  const narrowMain = computeNotificationPlacement(
+    computeSidebarLayout({ ...base, viewportWidth: 390, fullscreenSidebar: null }),
+  );
+  assert.deepEqual(narrowMain, { right: null, width: null, fullscreenPreview: false });
+});
+
+test("layout: notification CSS clears headers without blocking pointer events", () => {
+  const styles = readFileSync(
+    fileURLToPath(new URL("../src/styles.css", import.meta.url)),
+    "utf8",
+  );
+  const baseRule = /\.notification-center\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(baseRule, "missing .notification-center rule");
+  assert.match(baseRule[1], /top:\s*70px/);
+  assert.match(baseRule[1], /pointer-events:\s*none/);
+  const listRule = /\.notification-list\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(listRule, "missing .notification-list rule");
+  assert.match(listRule[1], /pointer-events:\s*auto/);
+
+  const mobile = readFileSync(
+    fileURLToPath(new URL("../src/mobile.css", import.meta.url)),
+    "utf8",
+  );
+  const fullscreenRule =
+    /\.app-shell\.narrow\s+\.notification-center\.preview-fullscreen\s*\{([^}]*)\}/.exec(
+      mobile,
+    );
+  assert.ok(fullscreenRule, "missing narrow fullscreen-preview notification rule");
+  assert.match(fullscreenRule[1], /top:\s*calc\(46px \+ 34px \+ 16px/);
 });

@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   readStoredAttachment,
   removeConversationAttachments,
@@ -90,4 +91,18 @@ test("message attachments: equality and image detection use metadata fields", ()
   assert.equal(messageAttachmentsEqual(undefined, undefined), true);
   assert.equal(isImageAttachment(left[0]), true);
   assert.equal(isImageAttachment({ ...left[0], mimeType: "text/plain" }), false);
+});
+
+test("message attachments: file chips keep their own height beside image thumbnails", () => {
+  const css = readFileSync(
+    fileURLToPath(new URL("../src/styles.css", import.meta.url)),
+    "utf8",
+  );
+  const container = /\.message-attachments\s*\{([^}]*)\}/.exec(css);
+  assert.ok(container, "missing .message-attachments rule");
+  assert.match(container[1], /align-items:\s*flex-end/);
+  const chip = /\.message-attachment-chip\s*\{([^}]*)\}/.exec(css);
+  assert.ok(chip, "missing .message-attachment-chip rule");
+  assert.match(chip[1], /align-self:\s*flex-end/);
+  assert.match(chip[1], /min-height:\s*30px/);
 });

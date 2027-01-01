@@ -277,6 +277,7 @@ export function TurnPicker({
     setFocusIndex(index);
     scrollItemIntoCenter(index, "smooth");
     onSelect(id);
+    onClose();
   };
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {

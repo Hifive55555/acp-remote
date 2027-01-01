@@ -234,3 +234,45 @@ export function computeSidebarLayout({
     centerWidth: viewport - leftWidth,
   };
 }
+
+export const NOTIFICATION_CENTER_MARGIN = 16;
+export const NOTIFICATION_CENTER_MAX_WIDTH = 380;
+
+export type NotificationPlacement = {
+  /** Inline `right` offset that keeps notices left of a docked preview. */
+  right: number | null;
+  /** Inline width constrained to the conversation column while preview is open. */
+  width: number | null;
+  /** A narrow layout shows the preview fullscreen over the conversation. */
+  fullscreenPreview: boolean;
+};
+
+/**
+ * Place the notification center inside the conversation column instead of
+ * over the right preview pane's header and toolbar. In the narrow layout the
+ * CSS rules (mobile.css) handle the top offset below the preview header.
+ */
+export function computeNotificationPlacement(
+  layout: SidebarLayout,
+  maxWidth = NOTIFICATION_CENTER_MAX_WIDTH,
+): NotificationPlacement {
+  if (layout.narrow) {
+    return {
+      right: null,
+      width: null,
+      fullscreenPreview: layout.rightVisible,
+    };
+  }
+  if (!layout.rightVisible) {
+    return { right: null, width: null, fullscreenPreview: false };
+  }
+  const margin = NOTIFICATION_CENTER_MARGIN;
+  return {
+    right: Math.max(0, layout.rightWidth) + margin,
+    width: Math.max(
+      0,
+      Math.min(maxWidth, layout.centerWidth - margin * 2),
+    ),
+    fullscreenPreview: false,
+  };
+}
