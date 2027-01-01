@@ -60,22 +60,20 @@ export function ErrorBanner({
   );
   const hasRecoveryAction = Boolean(onConfigureCredentials || showOpenHarnessSettings);
   const showDetail = Boolean(
-    resolved.detail && resolved.detail !== resolved.title,
+    (resolved.detail && resolved.detail !== resolved.title) || resolved.code,
   );
+  const detailText = resolved.code
+    ? `[${resolved.code}]\n${resolved.detail || ""}`.trim()
+    : resolved.detail;
   return (
     <div
       className={`error-card ${compact ? "compact" : ""}`}
       role={announce ? "alert" : undefined}
     >
       <div className="error-card-head">
-        <span className="error-kind-badge">
-          <AlertTriangle size={12} aria-hidden="true" />
-          {resolved.label}
-        </span>
+        <AlertTriangle size={13} aria-hidden="true" />
         <span className="error-card-title">{resolved.title}</span>
-        {resolved.code ? <span className="error-code-chip">{resolved.code}</span> : null}
       </div>
-      {!compact ? <p className="error-card-summary">{resolved.summary}</p> : null}
       {resolved.facts.length > 0 ? (
         <ul className="error-card-facts">
           {resolved.facts.map((fact) => (
@@ -83,7 +81,6 @@ export function ErrorBanner({
           ))}
         </ul>
       ) : null}
-      {resolved.hint ? <p className="error-card-hint">{resolved.hint}</p> : null}
       {showDetail || showActions ? (
         <div className="error-card-footer">
           {showDetail ? (
@@ -132,7 +129,7 @@ export function ErrorBanner({
         </div>
       ) : null}
       {showDetail && open ? (
-        <pre id={detailId} className="error-detail-pre">{resolved.detail}</pre>
+        <pre id={detailId} className="error-detail-pre">{detailText}</pre>
       ) : null}
     </div>
   );

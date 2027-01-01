@@ -2221,7 +2221,6 @@ function AppContent({
             toast.info.title ? (
               <>
                 <div className="toast-title">
-                  <span className="error-kind-badge">{toast.info.label}</span>
                   <span>{toast.info.title}</span>
                 </div>
                 {toast.info.hint ? <div className="toast-hint">{toast.info.hint}</div> : null}

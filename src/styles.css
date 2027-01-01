@@ -1897,9 +1897,9 @@ body:has(.app-frame.has-window-titlebar) {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex: none;
   color: var(--muted-foreground);
   font-size: calc(11.5px * var(--ui-font-scale, 1));
-  flex: none;
 }
 
 .hero-tip {
@@ -2770,15 +2770,6 @@ body:has(.app-frame.has-window-titlebar) {
   gap: 8px;
   flex-wrap: wrap;
 }
-.error-kind-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--destructive);
-  font-size: calc(11px * var(--ui-font-scale, 1));
-  font-weight: 650;
-  white-space: nowrap;
-}
 .error-card-title {
   font-weight: 600;
   min-width: 0;
@@ -2834,15 +2825,6 @@ body:has(.app-frame.has-window-titlebar) {
 .error-detail-toggle:hover {
   color: var(--foreground);
 }
-.error-code-chip {
-  margin-left: 4px;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--muted);
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--ui-font-scale, 1));
-}
 .error-detail-pre {
   margin: 0;
   padding: 8px 0 0;
@@ -2876,15 +2858,6 @@ body:has(.app-frame.has-window-titlebar) {
   gap: 8px;
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
-}
-.perm-head .perm-kind {
-  margin-left: auto;
-  font-weight: 500;
-  font-size: calc(11px * var(--ui-font-scale, 1));
-  color: var(--muted-foreground);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 1px 8px;
 }
 .perm-title {
   font-size: calc(13px * var(--ui-font-scale, 1));
@@ -2974,15 +2947,6 @@ body:has(.app-frame.has-window-titlebar) {
   gap: 8px;
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   font-weight: 600;
-}
-.question-head .question-kind {
-  margin-left: auto;
-  font-weight: 500;
-  font-size: calc(11px * var(--ui-font-scale, 1));
-  color: var(--muted-foreground);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 1px 8px;
 }
 .question-message {
   font-size: calc(13px * var(--ui-font-scale, 1));
@@ -3467,11 +3431,6 @@ body:has(.app-frame.has-window-titlebar) .modal.settings {
   font-size: calc(15px * var(--ui-font-scale, 1));
   font-weight: 650;
   letter-spacing: -0.01em;
-}
-.modal-sub {
-  font-size: calc(12px * var(--ui-font-scale, 1));
-  color: var(--muted-foreground);
-  margin-top: 2px;
 }
 .modal-body {
   padding: 14px 18px;
@@ -9013,20 +8972,6 @@ body.preview-tree-resizing {
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-.plugin-item-meta {
-  color: var(--muted-foreground);
-  font-size: calc(11px * var(--ui-font-scale, 1));
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.plugin-item-id {
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: calc(10px * var(--ui-font-scale, 1));
-  line-height: 1.35;
-  opacity: 0.85;
-  overflow-wrap: anywhere;
-}
 .plugin-item-desc {
   display: -webkit-box;
   margin: 1px 0 0;
@@ -9375,12 +9320,6 @@ body.preview-tree-resizing {
   gap: 12px;
   min-width: 0;
 }
-.plugin-panel-context {
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
-  font-weight: 500;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
 .plugin-panel-subnav {
   min-width: 0;
 }
@@ -9413,10 +9352,6 @@ body.preview-tree-resizing {
 }
 .plugin-panel-body {
   gap: 16px;
-}
-.plugin-panel-description {
-  margin-top: -4px;
-  line-height: 1.45;
 }
 .plugin-section {
   gap: 6px;
@@ -9453,9 +9388,6 @@ body.preview-tree-resizing {
 .plugin-item-name {
   font-size: calc(13px * var(--ui-font-scale, 1));
   font-weight: 650;
-}
-.plugin-item-meta {
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
 }
 .plugin-item-desc {
   line-height: 1.45;
@@ -9500,9 +9432,6 @@ body.preview-tree-resizing {
 }
 .error-card-actions {
   justify-content: flex-end;
-}
-.error-code-chip {
-  margin-left: 0;
 }
 .error-detail-toggle {
   min-height: 24px;
@@ -9734,14 +9663,6 @@ body.preview-tree-resizing {
   gap: 8px;
   width: 100%;
 }
-.new-conversation-foot-status {
-  flex: 1 1 180px;
-  min-width: 0;
-  color: var(--muted-foreground);
-  font-size: calc(11.5px * var(--ui-font-scale, 1));
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
 .new-conversation-foot-actions {
   display: flex;
   align-items: center;
@@ -9914,4 +9835,207 @@ body.preview-tree-resizing {
   .modal.wide {
     max-height: calc(100dvh - 24px);
   }
+}
+
+/* UI design redo: concise copy, flat surfaces, unified restrained radii ----- */
+:root {
+  --radius: 0.5rem;
+  --radius-lg: 0.625rem;
+}
+.modal,
+.pair-prompt,
+.guide-card {
+  border-color: color-mix(in oklab, var(--border) 80%, transparent);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+}
+.dropdown-menu {
+  border-color: color-mix(in oklab, var(--border) 80%, transparent);
+  border-radius: 8px;
+  box-shadow: var(--shadow-md);
+}
+.tooltip-layer {
+  border-color: color-mix(in oklab, var(--border) 80%, transparent);
+  border-radius: 6px;
+  box-shadow: var(--shadow-sm);
+}
+.toast {
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+}
+.toast.error {
+  background: color-mix(in oklab, var(--destructive) 7%, var(--card));
+}
+.notification-card {
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+}
+.notification-card.approval {
+  background: color-mix(in oklab, var(--warn) 5%, var(--card));
+}
+.notification-card.error {
+  background: color-mix(in oklab, var(--destructive) 5%, var(--card));
+}
+.banner {
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+}
+.banner.error {
+  background: color-mix(in oklab, var(--destructive) 8%, var(--card));
+}
+.banner.warn {
+  background: color-mix(in oklab, var(--warn) 9%, var(--card));
+}
+.banner.info {
+  background: color-mix(in oklab, var(--ok) 7%, var(--card));
+}
+.error-card {
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--destructive) 7%, var(--card));
+}
+.error-card-head {
+  align-items: flex-start;
+}
+.error-card-head > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--destructive);
+}
+.perm-card,
+.question-card {
+  border: 0;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.perm-input {
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 70%, var(--card));
+}
+.perm-note,
+.question-note {
+  border-radius: 6px;
+}
+.tag-chip {
+  border-radius: 5px;
+}
+.plugin-notice {
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 60%, transparent);
+}
+.plugin-notice.error {
+  background: color-mix(in oklab, var(--destructive) 8%, var(--card));
+}
+.plugin-notice.warn {
+  background: color-mix(in oklab, var(--warn) 9%, var(--card));
+}
+.plugin-metric {
+  padding: 3px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.plugin-metrics {
+  gap: 10px 16px;
+}
+.plugin-gauge {
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.plugin-bar {
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.plugin-bar-track,
+.plugin-bar-fill {
+  border-radius: 3px;
+}
+.plugin-donut {
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.plugin-rows,
+.plugin-list,
+.plugin-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.modal.settings .plugin-metric,
+.modal.settings .plugin-bar,
+.modal.settings .plugin-gauge:not(.compact),
+.modal.settings .plugin-donut,
+.modal.settings .plugin-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.sidebar-plugin-card {
+  border-radius: 8px;
+}
+.sidebar-plugin-card.expanded {
+  background: color-mix(in oklab, var(--sidebar-accent) 28%, transparent);
+}
+.harness-option {
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+.harness-option:hover:not(:disabled) {
+  border: 0;
+  background: color-mix(in oklab, var(--muted) 70%, transparent);
+}
+.harness-option.selected {
+  border: 0;
+  background: color-mix(in oklab, var(--foreground) 6%, var(--card));
+  box-shadow: inset 2px 0 0 var(--foreground);
+}
+.workspace-box {
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+.workspace-box.filled {
+  border: 0;
+}
+.hint-box {
+  border: 0;
+  border-radius: 6px;
+  background: var(--muted);
+}
+.modal.wide .plugin-notice {
+  border-radius: 6px;
+}
+.harness-card {
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+.harness-card:hover:not(:disabled) {
+  border: 0;
+  background: color-mix(in oklab, var(--muted) 70%, transparent);
+}
+.hero-mark {
+  border-radius: 10px;
+  box-shadow: none;
+}
+.flow-chip {
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--muted) 60%, transparent);
+}
+.plugin-update-progress-bar {
+  border-radius: 3px;
 }

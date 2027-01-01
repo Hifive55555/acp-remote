@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   ArrowRight,
-  FolderOpen,
   Laptop,
   Puzzle,
   RefreshCw,
@@ -53,9 +52,6 @@ export function EmptyState({
               ? t("Connecting to the server…")
               : t("Connect to a server to get started with remote Harness")}
           </h1>
-          <p>
-            {t("Your personal computer keeps the workspace while Harness (such as DSH) runs on the server. You can connect to multiple Hosts at once (local or SSH servers); each conversation stays on one Host, and you can choose freely when creating a new conversation.")}
-          </p>
           <div className="hero-flow">
             <span className="flow-chip">
               <Laptop size={13} />
@@ -182,9 +178,6 @@ export function EmptyState({
               </button>
             </div>
           </div>
-          <div className="hero-tip empty-tip">
-            {t("Connections use the local OpenSSH. You can pick an alias from ~/.ssh/config, or enter the address, port, username, and private key manually.")}
-          </div>
         </div>
       </div>
     );
@@ -197,15 +190,6 @@ export function EmptyState({
           <Sparkles size={22} />
         </div>
         <h1>{t("Select a Harness to start a conversation")}</h1>
-        <p>
-          {t(
-            onlineConnections.length === 1
-              ? "1 Host connected. Each Harness runs on its own Host; after you select a Harness, a new conversation is pinned to that Host and will not automatically switch servers."
-              : "{count} Hosts connected. Each Harness runs on its own Host; after you select a Harness, a new conversation is pinned to that Host and will not automatically switch servers.",
-            { count: onlineConnections.length },
-          )}
-        </p>
-
         <div className="empty-hosts">
           {onlineConnections.map((conn) => {
             const profileId = conn.profileId!;
@@ -241,7 +225,7 @@ export function EmptyState({
                   <div className="banner warn">
                     <AlertTriangle size={14} />
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      {t("No Harness instances were found on this Host. Install Harness plugins (DSH / Codex / Claude / Antigravity) in Settings → Plugins → Plugin market, make sure the corresponding command is installed and runnable on the Host (for example dsh, codex-acp), then click Refresh.")}
+                      {t("No available Harness on this Host")}
                       <div className="plugin-local-actions">
                         {onOpenPluginMarket ? (
                           <button
@@ -282,10 +266,6 @@ export function EmptyState({
           })}
         </div>
 
-        <div className="hero-tip empty-tip">
-          <FolderOpen size={12} />
-          {t("For each conversation, you can choose whether workspace files stay on Computer A or on the selected Host, and which machine is allowed to run commands.")}
-        </div>
       </div>
     </div>
   );
@@ -313,9 +293,6 @@ function HarnessCard({ harness, onPick }: { harness: HarnessInstance; onPick: ()
           {harness.available ? harness.version || t("Installed") : harness.error || t("Not installed")}
         </span>
       </span>
-      {harness.available ? (
-        <span className="harness-side">{harness.kind.toUpperCase()}</span>
-      ) : null}
     </button>
   );
 }

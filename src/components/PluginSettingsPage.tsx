@@ -35,7 +35,6 @@ import {
   getPluginMarketTags,
   organizePluginMarket,
   pluginUpdateBatchSummary,
-  pluginCategoryLabel,
   pluginSourceBadge,
   resolveInstalledPlugins,
   searchInstalledPlugins,
@@ -1130,9 +1129,6 @@ export function PluginSettingsPage({
                     <div className="plugin-item-body">
                       <div className="plugin-item-head">
                         <h4 className="plugin-item-name">{item.name}</h4>
-                        <span className="plugin-item-meta">
-                          {item.installedVersion} → {item.version}
-                        </span>
                       </div>
                       {item.changelog || item.description ? (
                         <p className="plugin-item-desc">{item.changelog || item.description}</p>
@@ -1271,22 +1267,20 @@ export function PluginSettingsPage({
                 const updating = isMarketBusy(plugin.id);
                 const Icon = CATEGORY_ICONS[category];
                 return (
-                  <article className={`plugin-item ${plugin.status}`} key={plugin.id}>
+                  <article
+                    className={`plugin-item ${plugin.status}`}
+                    key={plugin.id}
+                    data-source-kind={sourceBadge.kind}
+                  >
                     <span className="plugin-item-icon" aria-hidden="true">
                       <Icon size={16} />
                     </span>
                     <div className="plugin-item-body">
                       <div className="plugin-item-head">
-                        <h4 className="plugin-item-name">{plugin.name}</h4>
-                        <span className="plugin-item-meta">
-                          <span>v{plugin.version}</span>
-                          {" · "}
-                          <span data-source-kind={sourceBadge.kind}>{sourceBadge.label}</span>
-                          {" · "}
-                          <span>{pluginCategoryLabel(category, locale)}</span>
-                        </span>
+                        <h4 className="plugin-item-name" title={sourceBadge.label}>
+                          {plugin.name}
+                        </h4>
                       </div>
-                      <div className="plugin-item-id">{plugin.id}</div>
                       {plugin.description ? (
                         <p className="plugin-item-desc">{plugin.description}</p>
                       ) : null}
@@ -1558,9 +1552,6 @@ export function PluginSettingsPage({
                     <div className="plugin-item-body">
                       <div className="plugin-item-head">
                         <h4 className="plugin-item-name">{entry.name}</h4>
-                        <span className="plugin-item-meta">
-                          {[entry.publisher?.name, `v${entry.version}`].filter(Boolean).join(" · ")}
-                        </span>
                       </div>
                       {entry.description ? (
                         <p className="plugin-item-desc">{entry.description}</p>
@@ -1598,6 +1589,9 @@ export function PluginSettingsPage({
                         <summary>{t("Plugin details")}</summary>
                         <div className="plugin-details-body">
                           {entry.usage ? <p>{entry.usage}</p> : null}
+                          <div>
+                            {[entry.publisher?.name, `v${entry.version}`].filter(Boolean).join(" · ")}
+                          </div>
                           <div>
                             API {entry.apiVersion} · {entry.license || "—"}
                           </div>

@@ -223,7 +223,6 @@ export function AndroidPlugins({
               <div className="plugin-item-body">
                 <div className="plugin-item-head">
                   <h4 className="plugin-item-name">{p.name}</h4>
-                  <span className="plugin-item-meta">v{p.version}</span>
                 </div>
                 {p.description ? <p className="plugin-item-desc">{p.description}</p> : null}
                 {p.error ? <div className="plugin-error" role="alert">
@@ -300,7 +299,6 @@ export function AndroidPlugins({
               <div className="plugin-item-body">
                 <div className="plugin-item-head">
                   <h4 className="plugin-item-name">{p.name}</h4>
-                  <span className="plugin-item-meta">v{p.version}</span>
                 </div>
                 {p.description ? <p className="plugin-item-desc">{p.description}</p> : null}
                 {!p.compatible ? <div className="plugin-error" role="alert">

@@ -66,7 +66,6 @@ export function PeerFields({ api, input, status, onDone, onBusy }: {
   }
   const missingRequired = form.fields.some(f => f.required && !values[f.name]?.trim());
   return <>
-    {form.description && <div className="field-hint">{form.description}</div>}
     {error && <div role="alert" className="banner error">{error}</div>}
     {!status && form.fields.map(f => <label key={f.name} className="field">
       <span className="field-label">{f.label}</span>

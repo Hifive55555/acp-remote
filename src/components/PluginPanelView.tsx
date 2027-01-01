@@ -672,6 +672,13 @@ export function PluginPanelView({
 
   const sections = view?.sections ?? [];
   const chromeMode = embedded ? "none" : (chrome ?? "full");
+  const baseTitle = view?.title || title;
+  const displayTitle =
+    contextLabel && contextLabel.includes(baseTitle) ? contextLabel : baseTitle;
+  const showContext =
+    Boolean(contextLabel) &&
+    !displayTitle.includes(contextLabel ?? "") &&
+    !contextLabel!.includes(baseTitle);
   const refreshButton = (ghost: boolean) => (
     <button
       type="button"
@@ -698,10 +705,8 @@ export function PluginPanelView({
             {backLabel}
           </button>
           <div className="plugin-panel-title">
-            {view?.title || title}
-            {contextLabel ? (
-              <span className="plugin-panel-context"> · {contextLabel}</span>
-            ) : null}
+            {displayTitle}
+            {showContext ? ` · ${contextLabel}` : ""}
           </div>
           {refreshButton(false)}
         </div>
@@ -711,9 +716,6 @@ export function PluginPanelView({
         </div>
       ) : null}
       {subnav ? <div className="plugin-panel-subnav">{subnav}</div> : null}
-      {view?.description ? (
-        <div className="field-hint plugin-panel-description">{view.description}</div>
-      ) : null}
       {view?.actions?.length ? (
         <div className="plugin-panel-actions">
           {view.actions.map((action, actionIndex) => (

@@ -33,6 +33,7 @@ const messages: Record<string, string> = {
   "Updating Harness options…": "正在更新 Harness 选项…",
   "Could not load Harness options": "无法加载 Harness 选项",
   "Host (Server running Harness)": "Host（运行 Harness 的服务器）",
+  "Host": "Host",
   "Only connected Hosts are listed. The Conversation is tied to this Host; to use another Server, click the Server icon in the left connection bar or connect it in “Settings → Servers”.":
     "只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」里连接它。",
   "Harness Instance": "Harness 实例",

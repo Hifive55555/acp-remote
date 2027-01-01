@@ -68,12 +68,10 @@ export function RenameConversationModal({
       }
     >
       <div className="field">
-        <label className="field-label" htmlFor="rename-conversation-title">
-          {t("Conversation title")}
-        </label>
         <input
           id="rename-conversation-title"
           className="input"
+          aria-label={t("Conversation title")}
           value={title}
           onChange={(event) => {
             setTitle(event.target.value);

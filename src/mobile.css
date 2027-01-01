@@ -396,7 +396,8 @@
   background: var(--card);
   color: var(--foreground);
   padding: 18px;
-  box-shadow: var(--shadow-lg);
+  border-color: color-mix(in oklab, var(--border) 80%, transparent);
+  box-shadow: var(--shadow-md);
   overflow-wrap: anywhere;
 }
 .pair-prompt::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }

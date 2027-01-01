@@ -74,7 +74,6 @@ function restoreModalBackground() {
 
 export function Modal({
   title,
-  subtitle,
   onClose,
   children,
   footer,
@@ -84,7 +83,6 @@ export function Modal({
   returnFocusTo,
 }: {
   title: string;
-  subtitle?: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -205,10 +203,7 @@ export function Modal({
         aria-label={title}
       >
         <div className="modal-head">
-          <div>
-            <h2 className="modal-title">{title}</h2>
-            {subtitle ? <div className="modal-sub">{subtitle}</div> : null}
-          </div>
+          <h2 className="modal-title">{title}</h2>
           <button
             type="button"
             className="icon-btn"

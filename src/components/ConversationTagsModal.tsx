@@ -141,7 +141,6 @@ export function ConversationTagsModal({
       }
     >
       <div className="field">
-        <div className="field-label">{t("Conversation tags")}</div>
         {selectedTags.length > 0 ? (
           <div className="tag-chip-list">
             {selectedTags.map((tag) => {
@@ -166,11 +165,7 @@ export function ConversationTagsModal({
               );
             })}
           </div>
-        ) : (
-          <div className="field-hint">
-            {t("No tags yet. Type a tag and press Enter to add one.")}
-          </div>
-        )}
+        ) : null}
         <div className="tag-input-row">
           <input
             id="conversation-new-tag-name"

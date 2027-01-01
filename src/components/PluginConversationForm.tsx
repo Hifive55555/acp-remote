@@ -360,9 +360,6 @@ export function PluginConversationFormBody({
           {view ? t("Updating the form…") : t("Loading the form…")}
         </div>
       ) : null}
-      {view?.description ? (
-        <div className="field-hint plugin-form-description">{view.description}</div>
-      ) : null}
       {view?.notices?.map((notice, index) => (
         <div
           className={`plugin-notice ${notice.tone || "info"}`}

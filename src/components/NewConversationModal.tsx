@@ -245,36 +245,12 @@ export function NewConversationModal({
               ? t("No Harness instances were found on this computer.")
               : t("No Harness instances were found on the Server.")
           : t("No workspace directory selected yet");
-  const footerStatus =
-    sourceId === "host"
-      ? createBlockedMessage
-      : pluginSource?.form && !pluginForm.submitting && !pluginForm.loading
-        ? pluginForm.submitDisabledReason
-        : "";
   const pathValidationError = t("Workspace path on server B must be absolute (starting with /)");
   const workspaceLabelText = local
     ? t("Workspace Directory")
     : filesSide === "A"
       ? t("Local Workspace")
       : t("Workspace path on Server B");
-  const environmentHint = local
-    ? ""
-    : filesSide === "A" && envAllow === "A"
-      ? t(
-          "Only tools on Computer A are available (Server B's native tools are hidden). Files and commands stay on A.",
-        )
-      : filesSide === "A" && envAllow === "B"
-        ? t(
-            "Commands run only on Server B. Server B mounts Computer A's workspace via SSHFS (over a reverse tunnel through the existing SSH connection), so both sides see the same files without syncing. Computer A must run sshd and Server B must have sshfs installed.",
-          )
-        : filesSide === "A"
-          ? t(
-              "Shared environment: Harness can use B's native tools and the acp_remote_a tools to run commands and read/write files on A. B mounts A's workspace via SSHFS, so both sides see the same files without syncing.",
-            )
-          : t(
-              "Workspace files live directly on Server B and commands run on B; nothing is synced back locally, and Computer A's tools are unavailable.",
-            );
-
   const refreshHost = async () => {
     if (!connection?.profileId || refreshing) return;
     setRefreshing(true);
@@ -335,15 +311,6 @@ export function NewConversationModal({
       wide
       footer={
         <div className="new-conversation-foot">
-          {footerStatus ? (
-            <span
-              id={`${idPrefix}-status`}
-              className="new-conversation-foot-status"
-              role="status"
-            >
-              {footerStatus}
-            </span>
-          ) : null}
           <div className="new-conversation-foot-actions">
             {sourceId === "host" ? (
               <>
@@ -356,7 +323,6 @@ export function NewConversationModal({
                   data-guide="create"
                   data-blocked-reason={createBlockedReason}
                   data-tooltip={createBlockedMessage || undefined}
-                  aria-describedby={footerStatus ? `${idPrefix}-status` : undefined}
                   onClick={submit}
                   disabled={!canCreate || busy}
                 >
@@ -375,7 +341,6 @@ export function NewConversationModal({
                   onClick={() => void pluginForm.submit()}
                   disabled={!pluginForm.canSubmit || busy}
                   aria-busy={pluginForm.submitting || undefined}
-                  aria-describedby={footerStatus ? `${idPrefix}-status` : undefined}
                   data-tooltip={pluginForm.submitDisabledReason || undefined}
                 >
                   {pluginForm.submitting ? <Spinner size={13} /> : <Sparkles size={13} />}
@@ -449,14 +414,14 @@ export function NewConversationModal({
             >
               <div className="field">
                 <div data-guide="host" className="field-label" id={`${idPrefix}-host-label`}>
-                  {t("Host (Server running Harness)")}
+                  {t("Host")}
                 </div>
                 <Dropdown
                   className="select"
                   value={connection.profileId || ""}
                   onChange={selectHost}
                   disabled={creating}
-                  ariaLabel={t("Host (Server running Harness)")}
+                  ariaLabel={t("Host")}
                   options={onlineConnections.map((item) => ({
                     value: item.profileId!,
                     label: hostLabel(item),
@@ -594,7 +559,9 @@ export function NewConversationModal({
                     className="segmented three"
                     role="group"
                     aria-labelledby={`${idPrefix}-env-label`}
-                    aria-describedby={`${idPrefix}-env-hint`}
+                    aria-describedby={
+                      mountUnsupported || !supportsOnlyA ? `${idPrefix}-env-hint` : undefined
+                    }
                   >
                     <button
                       type="button"
@@ -638,22 +605,20 @@ export function NewConversationModal({
                       {t("A and B")}
                     </button>
                   </div>
-                  <div className="field-hint" id={`${idPrefix}-env-hint`}>
-                    {mountUnsupported ? (
-                      <div
-                        className="new-conversation-warn"
-                        role="status"
-                      >
-                        {t(MOUNT_UNSUPPORTED_HINT)}
-                      </div>
-                    ) : null}
-                    <span>{environmentHint}</span>
-                    {!supportsOnlyA ? (
-                      <div className="new-conversation-reason">
-                        {t("This Harness cannot hide Server B's native tools")}
-                      </div>
-                    ) : null}
-                  </div>
+                  {mountUnsupported || !supportsOnlyA ? (
+                    <div className="field-hint" id={`${idPrefix}-env-hint`}>
+                      {mountUnsupported ? (
+                        <div className="new-conversation-warn" role="status">
+                          {t(MOUNT_UNSUPPORTED_HINT)}
+                        </div>
+                      ) : null}
+                      {!supportsOnlyA ? (
+                        <div className="new-conversation-reason">
+                          {t("This Harness cannot hide Server B's native tools")}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             )}
@@ -731,30 +696,17 @@ export function NewConversationModal({
                       </button>
                     </div>
                   )}
-                  {local ? (
-                    <div className="field-hint" id={`${idPrefix}-workspace-hint`}>
-                      {t(
-                        "Harness runs directly in this directory; there is only one copy of the files — no copying, mounting, or syncing.",
-                      )}
-                    </div>
-                  ) : envAllow === "A" ? (
-                    <div className="field-hint" id={`${idPrefix}-workspace-hint`}>
-                      {t("Files stay on Computer A; no syncing is needed.")}
-                    </div>
-                  ) : (
+                  {!local && envAllow !== "A" ? (
                     <details className="plugin-details new-conversation-details">
                       <summary>{t("Details")}</summary>
-                      <div
-                        className="plugin-details-body field-hint"
-                        id={`${idPrefix}-workspace-hint`}
-                      >
+                      <div className="plugin-details-body field-hint">
                         {t(
                           "Server B mounts this directory at {home}/.acp-remote/workspaces/<conversation id> (SSHFS over a reverse tunnel); files are stored only on your computer. On first use, an SFTP-only public key is appended to ~/.ssh/authorized_keys.",
                           { home: connection.info?.home || "~" },
                         )}
                       </div>
                     </details>
-                  )}
+                  ) : null}
                 </>
               ) : (
                 <>
@@ -767,17 +719,11 @@ export function NewConversationModal({
                       if (error === pathValidationError) setError(null);
                     }}
                     aria-invalid={error === pathValidationError || undefined}
-                    aria-describedby={`${idPrefix}-workspace-hint${error ? ` ${idPrefix}-error` : ""}`}
+                    aria-describedby={error ? `${idPrefix}-error` : undefined}
                     disabled={creating}
                     spellCheck={false}
                     autoComplete="off"
                   />
-                  <div className="field-hint" id={`${idPrefix}-workspace-hint`}>
-                    {t(
-                      "Files are stored only on Server B (by default in {home}/.acp-remote/workspaces/<conversation id>, or an existing absolute path); no local copy is kept.",
-                      { home: connection.info?.home || "~" },
-                    )}
-                  </div>
                 </>
               )}
             </div>

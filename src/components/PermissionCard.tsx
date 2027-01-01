@@ -38,7 +38,6 @@ export function PermissionCard({
         <div className="perm-head">
           <ShieldAlert size={15} style={{ color: "var(--warn)" }} aria-hidden="true" />
           {disabled ? t("Tool request pending confirmation") : t("Your approval is needed")}
-          <span className="perm-kind">{tool.kind || "tool"}</span>
         </div>
       ) : null}
       <div className="perm-title">{tool.title || t("Harness requests to perform an action")}</div>
