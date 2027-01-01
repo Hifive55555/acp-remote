@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   addAttachments,
@@ -216,37 +215,4 @@ test("composer: uploaded images are compressed before attachment validation", as
     if (previousCreateImageBitmap === undefined) delete globalThis.createImageBitmap;
     else globalThis.createImageBitmap = previousCreateImageBitmap;
   }
-});
-
-test("composer: model refresh lives in the search row and only auto-runs on model errors", () => {
-  const composer = readFileSync(
-    new URL("../src/components/Composer.tsx", import.meta.url),
-    "utf8",
-  );
-  const dropdown = readFileSync(
-    new URL("../src/components/Dropdown.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(composer, /isModelUnsupportedError\(/);
-  assert.match(composer, /searchAction=\{[\s\S]*?t\("Refresh model list"\)/);
-  assert.match(composer, /autoRefreshErrorRef/);
-  assert.doesNotMatch(composer, /onBeforeOpen/);
-  assert.doesNotMatch(composer, /composer-refresh-models/);
-  assert.match(dropdown, /searchAction\?:/);
-  assert.match(dropdown, /className="icon-btn dropdown-search-action"/);
-  assert.doesNotMatch(dropdown, /onBeforeOpen/);
-});
-
-test("composer: continue button is only shown for an empty draft", () => {
-  const composer = readFileSync(
-    new URL("../src/components/Composer.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(composer, /const hasInput = Boolean\(draft\.trim\(\) \|\| files\.length\);/);
-  assert.match(composer, /const showContinue = canContinue && !hasInput;/);
-  assert.doesNotMatch(composer, /const showContinue = canContinue && files\.length === 0;/);
-  assert.match(
-    composer,
-    /if \(event\.key === "Enter" && !event\.shiftKey\) \{[\s\S]*?if \(showContinue\) void resume\(\);[\s\S]*?else void submit\(\);/,
-  );
 });

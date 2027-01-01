@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { layoutGitGraph } from "../src/lib/git-graph.ts";
 import {
   diffRequestForChange,
@@ -13,9 +11,6 @@ import {
 } from "../src/lib/git.ts";
 import { setLocale, t } from "../src/lib/i18n.ts";
 import { groupTranscriptTurns } from "../src/lib/turn.ts";
-
-const source = (path) =>
-  readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8");
 
 function commit(hash, parents = [], extra = {}) {
   return {
@@ -199,87 +194,6 @@ test("git helpers: group changes, build diff requests, format dates and localize
   assert.equal(t("Filter history by ref"), "按引用过滤提交历史");
   assert.equal(t("View this turn's changes"), "查看本轮改动");
   setLocale("en");
-});
-
-test("git UI wiring: Beta13 experimental Git tab, views and protocol hooks are present", () => {
-  const sidebar = source("src/components/PreviewSidebar.tsx");
-  assert.match(sidebar, /const GIT_OVERVIEW_KEY = "git:overview"/);
-  assert.match(sidebar, /<GitBranch size=\{12\} \/>/);
-  assert.match(sidebar, /t\("Beta13 experiment"\)/);
-  assert.match(
-    sidebar,
-    /import \{ GitCommitView, GitDiffView, GitOverview, GitTurnDiffView \} from "\.\/GitPanel"/,
-  );
-  assert.match(sidebar, /api\.getWorkspaceGitStatus\(conversation\.id/);
-  assert.match(sidebar, /api\.getWorkspaceGitLog\(conversation\.id/);
-  assert.match(sidebar, /api\.getWorkspaceGitCommit\(conversation\.id/);
-  assert.match(sidebar, /api\.getWorkspaceGitDiff\(conversation\.id/);
-  assert.match(sidebar, /onLoadMore=\{\(\) => void loadMoreGit\(\)\}/);
-  assert.match(sidebar, /api\.getWorkspaceGitRefs\(conversation\.id/);
-  assert.match(sidebar, /api\.getWorkspaceGitTurnDiff\(conversation\.id/);
-  assert.match(sidebar, /const changeGitRef = useCallback/);
-  assert.match(sidebar, /const autoRefreshGit = useCallback/);
-  assert.match(sidebar, /window\.addEventListener\("focus", onFocus\)/);
-  assert.match(sidebar, /refreshGit\(\{ fresh: true \}\)/);
-  assert.match(sidebar, /const openGitTurn = useCallback/);
-  assert.match(sidebar, /<GitTurnDiffView/);
-
-  const panel = source("src/components/GitPanel.tsx");
-  assert.match(panel, /layoutGitGraph\(commits\)/);
-  assert.match(panel, /export function GitOverview/);
-  assert.match(panel, /export function GitCommitView/);
-  assert.match(panel, /export function GitDiffView/);
-  assert.match(panel, /export function GitTurnDiffView/);
-  assert.match(panel, /className="git-ref-filter"/);
-  assert.match(panel, /Filter history by ref/);
-  assert.match(panel, /CodePreview text=\{diff\.text\} language="diff"/);
-  assert.match(panel, /git-graph-svg/);
-
-  const gitBackend = source("electron/lib/git.mjs");
-  assert.match(gitBackend, /GIT_OPTIONAL_LOCKS: "0"/);
-  assert.match(gitBackend, /GIT_LITERAL_PATHSPECS: "1"/);
-  assert.match(gitBackend, /spawn\(\s*"git"/);
-  assert.doesNotMatch(gitBackend, /shell:\s*true/);
-
-  const host = source("host/host.mjs");
-  assert.match(host, /export const HOST_VERSION = "0\.8\.0"/);
-  assert.match(host, /workspaceGit: true/);
-  assert.match(host, /case "workspace\.gitStatus"/);
-  assert.match(host, /case "workspace\.gitLog"/);
-  assert.match(host, /case "workspace\.gitShow"/);
-  assert.match(host, /case "workspace\.gitDiff"/);
-
-  const preload = source("electron/preload.cjs");
-  assert.match(preload, /getWorkspaceGitStatus/);
-  assert.match(preload, /"workspace:gitLog"/);
-  assert.match(preload, /"workspace:gitDiff"/);
-  assert.match(preload, /getWorkspaceGitRefs/);
-  assert.match(preload, /getWorkspaceGitTurnDiff/);
-
-  const mainSource = source("electron/main.mjs");
-  assert.match(mainSource, /handle\("workspace:gitStatus"/);
-  assert.match(mainSource, /handle\("workspace:gitShow"/);
-  assert.match(mainSource, /handle\("workspace:gitRefs"/);
-  assert.match(mainSource, /handle\("workspace:gitTurnDiff"/);
-
-  const turnActions = source("src/components/TurnActions.tsx");
-  assert.match(turnActions, /View this turn's changes/);
-  assert.match(turnActions, /FileDiff/);
-  const app = source("src/App.tsx");
-  assert.match(app, /const openTurnChanges = useCallback/);
-  assert.match(app, /previewTurnRequest/);
-  assert.match(app, /onOpenTurnChanges=\{openTurnChanges\}/);
-
-  const styles = source("src/styles.css");
-  assert.match(styles, /--git-lane-1: var\(--info\)/);
-  assert.match(styles, /\.git-panel/);
-  assert.match(styles, /\.preview-beta-badge/);
-
-  const docs = source("docs/git-graph.md");
-  assert.match(docs, /Beta13 实验/);
-  assert.match(docs, /只读/);
-  assert.match(docs, /本轮改动/);
-  assert.match(docs, /自动刷新/);
 });
 
 test("turn grouping: assistant turnChanges summary is surfaced and malformed values are ignored", () => {

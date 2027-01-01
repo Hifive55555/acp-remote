@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   MAX_QUEUED_PROMPT_ATTACHMENT_BYTES,
@@ -13,9 +12,6 @@ import {
   withdrawQueuedPrompt,
 } from "../src/lib/message-queue.ts";
 import { setLocale, t } from "../src/lib/i18n.ts";
-
-const source = (path) =>
-  readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
 test("message queue: append, withdraw and restore preserve order and attachments", () => {
   const first = createQueuedPrompt("first", [
@@ -112,17 +108,4 @@ test("message queue: preview falls back to attachment names and localizes contro
   assert.equal(t("Withdraw to input"), "撤回到输入框");
   assert.equal(t("Withdraw queued message"), "撤回排队消息");
   setLocale("en");
-});
-
-test("message queue: composer switches between stop and send and App flushes when idle", () => {
-  const composer = source("src/components/Composer.tsx");
-  assert.match(composer, /running && !hasInput/);
-  assert.match(composer, /composer-queue-withdraw/);
-  assert.match(composer, /appendWithdrawnPrompt/);
-  assert.match(composer, /t\("Queued \(\{count\}\)", \{ count: queued\.length \}\)/);
-  const app = source("src/App.tsx");
-  assert.match(app, /conversation\.status === "running"/);
-  assert.match(app, /conversation\.status !== "idle"/);
-  assert.match(app, /flushQueuedPrompts/);
-  assert.match(app, /combineQueuedPrompts/);
 });

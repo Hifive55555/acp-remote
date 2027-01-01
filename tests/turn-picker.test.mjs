@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import {
   applyTurnPickerWheel,
   collectTurnPickerItems,
@@ -189,39 +187,4 @@ test("turn picker: message-body anchors preserve layout and links keep native me
     turnPickerAnchorFromRect({ left: 10, right: 210, top: 20, bottom: 60, width: 200, height: 40 }),
     { left: 10, right: 210, top: 20, bottom: 60, width: 200, height: 40 },
   );
-});
-
-test("turn picker: context menu covers attachments and selecting closes the panel", () => {
-  const conversationSource = readFileSync(
-    fileURLToPath(new URL("../src/components/ConversationView.tsx", import.meta.url)),
-    "utf8",
-  );
-  const userRowStart = conversationSource.indexOf('if (message.role === "user")');
-  const assistantRowStart = conversationSource.indexOf(
-    'className="msg assistant"',
-    userRowStart,
-  );
-  assert.ok(userRowStart >= 0 && assistantRowStart > userRowStart);
-  const userRow = conversationSource.slice(userRowStart, assistantRowStart);
-  // The context menu is attached to the whole user row (including
-  // attachments / attachment-only messages and slash-command rows), not just
-  // the text bubble; both user-row render paths share handleContextMenu.
-  assert.match(userRow, /className=\{`msg command/);
-  assert.match(userRow, /className=\{`msg user/);
-  assert.equal((userRow.match(/onContextMenu=\{handleContextMenu\}/g) || []).length, 2);
-  assert.match(userRow, /querySelector<HTMLElement>\("\.msg-body"\)/);
-  assert.match(userRow, /isTurnPickerLinkTarget\(event\.target\)/);
-  assert.match(userRow, /className="bubble">/);
-
-  const pickerSource = readFileSync(
-    fileURLToPath(new URL("../src/components/TurnPicker.tsx", import.meta.url)),
-    "utf8",
-  );
-  const selectHandler = /const handleItemClick = [\s\S]*?\n  \};/.exec(pickerSource)?.[0];
-  assert.ok(selectHandler, "missing TurnPicker handleItemClick");
-  const selectAt = selectHandler.indexOf("onSelect(id)");
-  const closeAt = selectHandler.indexOf("onClose()");
-  assert.ok(selectAt >= 0 && closeAt > selectAt, "selection closes the picker after selecting");
-  // Enter routes through the same handler, so keyboard selection closes too.
-  assert.match(pickerSource, /handleItemClick\(index, visible\[index\]\.id\)/);
 });

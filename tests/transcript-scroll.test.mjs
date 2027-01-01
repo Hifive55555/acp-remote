@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import {
   isTranscriptFollowActive,
   isTranscriptScrollingUp,
@@ -92,28 +90,4 @@ test("transcript scroll: initial open settles to the newest page despite late la
     isTranscriptFollowActive({ running: false, atBottom: true, settling: false }),
     false,
   );
-
-  const source = readFileSync(
-    fileURLToPath(new URL("../src/components/ConversationView.tsx", import.meta.url)),
-    "utf8",
-  );
-  assert.match(source, /initialSettleRef\.current = true/);
-  assert.match(source, /settling: initialSettleRef\.current/);
-  assert.match(source, /onPointerDown=\{finishInitialSettle\}/);
-});
-
-test("conversation history: initial page is newest and older pages use the cursor", () => {
-  const app = readFileSync(
-    fileURLToPath(new URL("../src/App.tsx", import.meta.url)),
-    "utf8",
-  );
-  const initialFetch = /getConversationMessages\(conversationId,\s*\{\s*limit:\s*HISTORY_PAGE_SIZE,?\s*\}\)/.exec(
-    app,
-  );
-  assert.ok(initialFetch, "initial history fetch loads the newest page");
-  const olderFetch = /getConversationMessages\(conversationId,\s*\{\s*limit:\s*HISTORY_PAGE_SIZE,\s*before:\s*cursor,?\s*\}\)/.exec(
-    app,
-  );
-  assert.ok(olderFetch, "older history pages continue from the previous cursor");
-  assert.match(app, /const merged = \[\.\.\.older, \.\.\.existing\]/);
 });

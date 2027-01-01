@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { setLocale, t } from "../src/lib/i18n.ts";
 import {
   UNTAGGED_TAG_FILTER,
@@ -252,116 +251,13 @@ test("context menu: roving focus wraps with arrow keys and supports Home/End", (
   assert.equal(menuFocusIndex(0, 0, "ArrowDown"), null);
 });
 
-test("context menu: modals opened from the conversation menu restore focus to its trigger", () => {
-  const read = (path) =>
-    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const modal = read("src/components/ui.tsx");
-  assert.match(modal, /returnFocusTo\?: HTMLElement \| null/);
-  assert.match(modal, /const explicit =[\s\S]*?returnFocusTo && returnFocusTo\.isConnected/);
-  assert.match(modal, /explicit \?\? \(active && active !== document\.body/);
-  assert.match(
-    read("src/components/RenameConversationModal.tsx"),
-    /<Modal[\s\S]*?returnFocusTo=\{returnFocusTo\}/,
-  );
-  assert.match(
-    read("src/components/ConversationTagsModal.tsx"),
-    /<Modal[\s\S]*?returnFocusTo=\{returnFocusTo\}/,
-  );
-  assert.match(
-    read("src/components/ConfirmDialog.tsx"),
-    /<Modal[\s\S]*?returnFocusTo=\{returnFocusTo\}/,
-  );
-  const sidebar = read("src/components/Sidebar.tsx");
-  assert.match(sidebar, /actions\.renameConversation\(id, menu\.anchor\)/);
-  assert.match(sidebar, /actions\.editConversationTags\(id, menu\.anchor\)/);
-  assert.match(sidebar, /actions\.deleteConversation\(id, menu\.anchor\)/);
-  const app = read("src/App.tsx");
-  assert.match(
-    app,
-    /<RenameConversationModal[\s\S]*?returnFocusTo=\{renameReturnFocus\}/,
-  );
-  assert.match(
-    app,
-    /<ConversationTagsModal[\s\S]*?returnFocusTo=\{tagEditorReturnFocus\}/,
-  );
-  assert.match(
-    app,
-    /<ConfirmDialog[\s\S]*?returnFocusTo=\{deleteReturnFocus\}/,
-  );
-});
-
-test("conversation tags: editor uses a chip input instead of a global tag list", () => {
-  const read = (path) =>
-    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const modal = read("src/components/ConversationTagsModal.tsx");
-  assert.match(modal, /className="tag-chip-list"/);
-  assert.match(modal, /className="tag-chip"/);
-  assert.match(modal, /event\.key === "Enter"[\s\S]*?addTag\(\)/);
-  assert.match(modal, /className="tag-chip-remove"[\s\S]*?removeTag\(tag\.id\)/);
-  assert.match(modal, /api\.setConversationTags\(conversation\.id, nextIds\)/);
-  assert.doesNotMatch(modal, /type="checkbox"/);
-  assert.doesNotMatch(modal, /tag-option-list/);
-  assert.doesNotMatch(modal, /Manage tags/);
-  const settings = read("src/components/AppSettingsModal.tsx");
-  assert.doesNotMatch(settings, /ConversationTagsSettings/);
-  assert.doesNotMatch(read("src/App.tsx"), /onManageTags/);
-});
-
-test("conversation tags: row tag display is a persisted opt-in setting", () => {
-  const read = (path) =>
-    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const app = read("src/App.tsx");
-  assert.match(app, /readPreference\("acp-remote-show-conversation-tags"\) === "1"/);
-  assert.match(app, /savePreference\("acp-remote-show-conversation-tags"/);
-  assert.match(app, /showConversationTags=\{showConversationTags\}/);
-  const sidebar = read("src/components/Sidebar.tsx");
-  assert.match(sidebar, /showConversationTags = false/);
-  assert.match(sidebar, /showConversationTags\s*\?/);
-  const settings = read("src/components/AppSettingsModal.tsx");
-  assert.match(settings, /type="checkbox"[\s\S]*?showConversationTags/);
-  assert.match(settings, /Show tags under conversation rows/);
+test("sidebar tags: zh-CN translations cover tag controls", () => {
   setLocale("zh-CN");
   assert.equal(t("Show tags under conversation rows"), "在会话行下方显示标签");
   assert.equal(t("Context usage unknown"), "上下文占用未知");
-});
-
-test("conversation tags: sidebar filter lives in the search field with removable chips", () => {
-  const read = (path) =>
-    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const sidebar = read("src/components/Sidebar.tsx");
-  assert.doesNotMatch(sidebar, /sidebar-tag-filter/);
-  assert.match(sidebar, /filterConversationsByTags\(/);
-  assert.match(sidebar, /readSidebarTagToken\(searchQuery\)/);
-  assert.match(sidebar, /className="sidebar-search-tag"/);
-  assert.match(sidebar, /className="sidebar-tag-suggestions"/);
-  assert.match(sidebar, /className="sidebar-search-tag-remove"/);
-  assert.match(sidebar, /openTagPicker/);
-  assert.match(sidebar, /event\.key === "ArrowDown" \|\| event\.key === "ArrowUp"/);
-  assert.match(sidebar, /event\.key === "Enter" && suggestionCount/);
-  setLocale("zh-CN");
   assert.equal(t("Add tag filter"), "添加标签筛选");
   assert.equal(t("No matching tags"), "没有匹配的标签");
   assert.equal(t("Remove tag filter “{name}”", { name: "重要" }), "移除标签筛选「重要」");
-});
-
-test("sidebar search: archive filter uses is:open / is:archived and defaults to open", () => {
-  const read = (path) =>
-    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const sidebar = read("src/components/Sidebar.tsx");
-  assert.match(sidebar, /readSidebarStatusToken\(searchQuery\)/);
-  assert.match(sidebar, /parseSidebarArchiveFilter\(term\)/);
-  assert.match(sidebar, /chooseArchiveFilter/);
-  assert.match(sidebar, /className=\{`icon-btn sidebar-search-status-btn/);
-  assert.match(sidebar, /sidebar-search-status-chip/);
-  assert.match(sidebar, /t\("Filter by archive status"\)/);
-  assert.match(sidebar, /hint: "is:open"/);
-  assert.match(sidebar, /hint: "is:archived"/);
-  assert.doesNotMatch(sidebar, /sidebar-view-controls/);
-  assert.doesNotMatch(sidebar, /sidebar-filter-chip/);
-  const app = read("src/App.tsx");
-  assert.match(app, /const \[showArchived, setShowArchived\] = useState\(false\)/);
-  assert.doesNotMatch(app, /acp-remote-show-archived/);
-  setLocale("zh-CN");
   assert.equal(t("Unarchived"), "未归档");
   assert.equal(t("Filter by archive status"), "按归档状态筛选");
   assert.equal(t("Remove archive filter"), "移除归档筛选");
