@@ -175,6 +175,10 @@ test(
   "host probes the resolved system node --version and rejects prerelease runtimes below minNodeVersion",
   { skip: skipOnWindows, timeout: 60000 },
   async (t) => {
+    // Keep the minimum above the Host's own Node runtime so the fallback to
+    // process.execPath is also incompatible on every Node version.
+    const minimumNodeVersion = `${Number(process.versions.node.split(".")[0]) + 1}.0.0`;
+    const minimumNodePattern = new RegExp(minimumNodeVersion.replace(/\./g, "\\."));
     const home = mkdtempSync(join(tmpdir(), "acp-remote-runtime-probe-home-"));
     const binDir = join(home, "bin");
     mkdirSync(binDir, { recursive: true });
@@ -210,7 +214,7 @@ test(
         {
           pluginId: "test.runtime",
           pluginVersion: "0.6.1",
-          minNodeVersion: "24.22.3",
+          minNodeVersion: minimumNodeVersion,
           harness: {
             id: "dsh",
             kind: "dsh",
@@ -235,10 +239,10 @@ test(
     assert.equal(listed.nodeRuntime.available, false);
     assert.equal(listed.nodeRuntime.source, "system");
     assert.equal(listed.nodeRuntime.version, fakeVersion);
-    assert.match(listed.nodeRuntime.error || "", /24\.22\.3/);
+    assert.match(listed.nodeRuntime.error || "", minimumNodePattern);
     const listedDsh = listed.harnesses.find((harness) => harness.id === "dsh");
     assert.equal(listedDsh.runtime.compatible, false);
-    assert.match(listedDsh.runtime.error || "", /24\.22\.3/);
+    assert.match(listedDsh.runtime.error || "", minimumNodePattern);
 
     await assert.rejects(
       host.request("harness.install", {
@@ -246,12 +250,12 @@ test(
         harnessId: "dsh",
         packages: ["fake-pkg@1.0.0"],
         environment: "system",
-        minNodeVersion: "24.22.3",
+        minNodeVersion: minimumNodeVersion,
       }),
       (error) => {
         assert.equal(error.code, "EUNSUPPORTED");
         assert.match(error.message, /v27\.0\.0-alpha\.9\.9\.9/);
-        assert.match(error.message, /24\.22\.3/);
+        assert.match(error.message, minimumNodePattern);
         assert.match(error.message, /Node\.js/);
         return true;
       },

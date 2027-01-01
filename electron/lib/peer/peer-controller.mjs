@@ -311,6 +311,13 @@ const peerMethods = {
      * this set, so a peer cannot observe conversations it never pulled.
      */
     this.peerAttachments = new Map();
+    /**
+     * Guest-side per-conversation mutation sequence. A history request captures
+     * this before awaiting the response; if live events changed the mirror in
+     * the meantime, stale summary fields (running/pending interactions/status)
+     * must not overwrite the newer live state.
+     */
+    this.peerConversationLive = new Map();
     /** Guest-side operations waiting for a peer connection. Each operation
      * carries a stable id so replay after reconnect is idempotent. */
     this.peerActionQueues = new Map();
@@ -632,6 +639,49 @@ const peerMethods = {
     set.add(peerId);
   },
 
+  markPeerConversationLive(conversationId) {
+    if (!conversationId) return;
+    if (!this.peerConversationLive) this.peerConversationLive = new Map();
+    this.peerConversationLive.set(conversationId, (this.peerConversationLive.get(conversationId) || 0) + 1);
+  },
+
+  peerConversationLiveSeq(conversationId) {
+    return this.peerConversationLive?.get(conversationId) || 0;
+  },
+
+  /**
+   * Apply an owner history summary to a guest mirror without clobbering state
+   * that live peer events updated while the history request was in flight.
+   */
+  applyPeerHistorySummary(conv, summary, liveSeqBefore) {
+    if (!summary || typeof summary !== "object") return;
+    const liveChanged = this.peerConversationLiveSeq(conv.id) !== liveSeqBefore;
+    const preserved = liveChanged
+      ? {
+          status: conv.status,
+          statusText: conv.statusText,
+          running: conv.running,
+          error: conv.error,
+          errorCode: conv.errorCode,
+          errorInfo: conv.errorInfo,
+          cancelling: conv.cancelling,
+          pendingPermission: conv.pendingPermission,
+          pendingQuestions: conv.pendingQuestions,
+          updatedAt: conv.updatedAt,
+          unread: conv.unread,
+          pinned: conv.pinned,
+          messageCount: conv.messageCount,
+          configOptions: conv.configOptions,
+          availableCommands: conv.availableCommands,
+          promptCapabilities: conv.promptCapabilities,
+          peerActions: conv.peerActions,
+          hostSessionActive: conv.hostSessionActive,
+        }
+      : null;
+    Object.assign(conv, summary, { id: conv.id, messages: conv.messages });
+    if (preserved) Object.assign(conv, preserved);
+  },
+
   peerAttach(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { peerId: ctx?.peerId });
     this.attachPeerConversation(conv.id, ctx?.peerId);
@@ -706,6 +756,10 @@ const peerMethods = {
 
   async peerSessionPromptOnce(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
+    // A prompt can arrive before the guest's async conversation.attach
+    // request; subscribe the requesting peer here so permission/question
+    // prompts and streamed updates are not dropped while the turn runs.
+    if (ctx?.peerId) this.attachPeerConversation(conv.id, ctx.peerId);
     let attachments;
     try {
       attachments = validateAttachments(params.attachments);
@@ -2039,6 +2093,7 @@ const peerMethods = {
             if (live) this.applySharedCapabilities(live, attached?.capabilities);
             continue;
           }
+          const liveSeqBefore = this.peerConversationLiveSeq(`peer:${peerId}:${item.id}`);
           const result = await this.peerClient.request(
             peerId,
             "conversation.history",
@@ -2051,7 +2106,7 @@ const peerMethods = {
           const lastUserMessageAt = peerHistoryUserMessageAt(conv, result);
           let messagesReplaced = false;
           if (result?.conversation) {
-            Object.assign(conv, result.conversation, { id: conv.id, messages: conv.messages });
+            this.applyPeerHistorySummary(conv, result.conversation, liveSeqBefore);
           }
           conv.lastUserMessageAt = lastUserMessageAt;
           if (Array.isArray(result?.messages)) {
@@ -2084,6 +2139,7 @@ const peerMethods = {
     if (!this.peerStore.getPeer(peerId)) return;
     const id = `peer:${peerId}:${convId}`;
     if (!force && this.peerLazyHistory === true && !this.peerHistoryLoaded?.has(id)) return;
+    const liveSeqBefore = this.peerConversationLiveSeq(id);
     try {
       const result = await this.peerClient.request(peerId, "conversation.history", { conversationId: convId }, 15000);
       const conv = this.sharedConversations.get(id);
@@ -2093,7 +2149,7 @@ const peerMethods = {
       const previousStatus = conv.status;
       let messagesReplaced = false;
       if (result?.conversation) {
-        Object.assign(conv, result.conversation, { id, messages: conv.messages });
+        this.applyPeerHistorySummary(conv, result.conversation, liveSeqBefore);
       }
       if (previousStatus === "running" && conv.status === "idle") conv.unread = true;
       conv.lastUserMessageAt = lastUserMessageAt;
@@ -2135,6 +2191,7 @@ const peerMethods = {
         error: t("The other computer is offline; only cached history is available. Reconnect to continue."),
       };
     }
+    const liveSeqBefore = this.peerConversationLiveSeq(conversationId);
     try {
       const result = await this.peerClient.request(
         ids.peerId,
@@ -2147,7 +2204,7 @@ const peerMethods = {
       const lastUserMessageAt = peerHistoryUserMessageAt(live, result);
       let changed = false;
       if (result?.conversation) {
-        Object.assign(live, result.conversation, { id: live.id, messages: live.messages });
+        this.applyPeerHistorySummary(live, result.conversation, liveSeqBefore);
         changed = true;
       }
       live.lastUserMessageAt = lastUserMessageAt;
@@ -2229,6 +2286,7 @@ const peerMethods = {
       if (params.conversationId) {
         const conv = this.sharedConversations.get(`peer:${peerId}:${params.conversationId}`);
         if (conv) {
+          this.markPeerConversationLive(conv.id);
           const lastUserMessageAt = latestPeerUserMessageAt(conv.lastUserMessageAt, params.lastUserMessageAt);
           if (lastUserMessageAt !== conv.lastUserMessageAt) {
             conv.lastUserMessageAt = lastUserMessageAt;
@@ -2243,7 +2301,10 @@ const peerMethods = {
     }
     if (method === "session.capabilities") {
       const conv = this.sharedConversations.get(`peer:${peerId}:${params.conversationId}`);
-      if (conv) this.applySharedCapabilities(conv, params.capabilities);
+      if (conv) {
+        this.applySharedCapabilities(conv, params.capabilities);
+        this.markPeerConversationLive(conv.id);
+      }
       return;
     }
     if (method === "session.event") {
@@ -2253,6 +2314,7 @@ const peerMethods = {
       if (["config_option_update", "current_mode_update"].includes(params.update?.sessionUpdate)) {
         if (Array.isArray(params.update.configOptions)) conv.configOptions = params.update.configOptions;
         if (typeof params.update.currentModeId === "string") conv.currentModeId = params.update.currentModeId;
+        this.markPeerConversationLive(id);
         this.emitState();
         return;
       }
@@ -2277,6 +2339,7 @@ const peerMethods = {
       conv.status = "running";
       conv.statusText = t("Running…");
       this.applyUpdate(conv, params.turnId, params.update);
+      this.markPeerConversationLive(id);
       if (started) this.emitState();
       return;
     }
@@ -2289,6 +2352,7 @@ const peerMethods = {
         toolCall: params.toolCall || {},
         options: Array.isArray(params.options) ? params.options : [],
       };
+      this.markPeerConversationLive(conv.id);
       conv.updatedAt = nowIso();
       this.emitState();
       return;
@@ -2302,6 +2366,7 @@ const peerMethods = {
         (item) => item.requestId !== question.requestId,
       );
       conv.pendingQuestions.push(question);
+      this.markPeerConversationLive(conv.id);
       conv.updatedAt = nowIso();
       this.emitState();
       return;
@@ -2313,6 +2378,7 @@ const peerMethods = {
       if (Array.isArray(conv.pendingQuestions)) {
         conv.pendingQuestions = conv.pendingQuestions.filter((item) => item.requestId !== params.requestId);
       }
+      this.markPeerConversationLive(conv.id);
       conv.updatedAt = nowIso();
       this.emitState();
       return;
@@ -2329,6 +2395,7 @@ const peerMethods = {
       conv.pendingQuestions = [];
       if (conv.status === "running") conv.error = t("The Harness process has exited");
       else if (conv.status === "idle") conv.status = "disconnected";
+      this.markPeerConversationLive(conv.id);
       this.emitState();
       return;
     }
@@ -2532,6 +2599,7 @@ const peerMethods = {
               conv.running = true;
               conv.status = "running";
               conv.statusText = t("Running…");
+              this.markPeerConversationLive(conversationId);
               this.emitState();
               const result = await this.runSharedTurn(conversationId, ids, conv, action.text, action.attachments || [], action.opId);
               if (result?.retry) break;
@@ -2646,6 +2714,7 @@ const peerMethods = {
     conv.status = queued ? "disconnected" : "running";
     conv.statusText = queued ? t("Waiting for connection…") : t("Running…");
     conv.updatedAt = nowIso();
+    this.markPeerConversationLive(conversationId);
     this.runtime.set(conversationId, {
       hostSessionId: `peer:${ids.convId}`,
       turnId: null,
@@ -2713,6 +2782,7 @@ const peerMethods = {
       }
       conv.statusText = null;
       conv.updatedAt = nowIso();
+      this.markPeerConversationLive(conversationId);
       return { ok: true };
     } catch (error) {
       const entry = this.runtime.get(conversationId);
@@ -2726,6 +2796,7 @@ const peerMethods = {
         conv.status = "disconnected";
         conv.statusText = t("Waiting for connection…");
         conv.updatedAt = nowIso();
+        this.markPeerConversationLive(conversationId);
         this.emitState();
         return { retry: true };
       }
@@ -2736,6 +2807,7 @@ const peerMethods = {
         conv.statusText = null;
         conv.error = t("Offline action conflicted with a change on the other computer.");
         conv.updatedAt = nowIso();
+        this.markPeerConversationLive(conversationId);
         this.emitState();
         return { conflict: true };
       }
@@ -2752,6 +2824,7 @@ const peerMethods = {
       conv.pendingQuestions = [];
       conv.cancelling = false;
       conv.updatedAt = nowIso();
+      this.markPeerConversationLive(conversationId);
       this.emitState();
       return { failed: true };
     }

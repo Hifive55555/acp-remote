@@ -18,7 +18,7 @@ import { Controller } from "../electron/lib/controller.mjs";
 const hostScriptPath = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
 const PEER_DEFAULT_PORT = 45872;
 
-async function waitFor(fn, { timeoutMs = 25000, intervalMs = 80 } = {}) {
+async function waitFor(fn, { timeoutMs = 25000, intervalMs = 20 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let last;
   while (Date.now() < deadline) {
@@ -121,8 +121,9 @@ async function enableListening(controller, { port, name, shareMode = "continue",
 async function pairAndConnect({ a, c, discoveryPort, tcpPort, name = "C电脑" }) {
   await enableListening(c, { port: tcpPort, name, shareMode: "read", discoverable: true, discoveryPort });
 
-  // Loopback UDP probe + unicast announce; scan resolves after timeoutMs.
-  const scan = await a.scanPeers({ targets: ["127.0.0.1"], discoveryPort, timeoutMs: 2000 });
+  // Loopback UDP probe + unicast announce; scan resolves after timeoutMs
+  // (500ms leaves room for the 350ms second probe pass).
+  const scan = await a.scanPeers({ targets: ["127.0.0.1"], discoveryPort, timeoutMs: 500 });
   assert.equal(scan.ok, true, scan.error);
   assert.ok(scan.count >= 1, "A discovered C on loopback");
   const found = a.getSnapshot().discoveredPeers.find((entry) => entry.name === name);
@@ -468,26 +469,25 @@ test("peer: continue mode forwards prompts and permission replies after the owne
   const replied = await a.replyPermission(shared.id, requestId, allowOption.optionId);
   assert.equal(replied.ok, true, replied.error);
 
-  const aIdle = await waitFor(() => {
-    const conv = a.getSnapshot().sharedConversations[0];
-    const hasUser = conv?.messages?.some((m) => m.role === "user" && m.text === "hello from A");
-    const hasAssistantText = conv?.messages?.some(
-      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
-    );
-    return conv && conv.status === "idle" && !conv.running && !conv.pendingPermission && hasUser && hasAssistantText
-      ? conv
-      : null;
+  // The guest shows an optimistic prompt/placeholder pair until the owner's
+  // turn result is merged; wait for both sides to converge before comparing.
+  const synced = await waitFor(() => {
+    const aConv = a.getSnapshot().sharedConversations[0];
+    const cConv = c.getSnapshot().conversations.find((item) => item.id === cConvId);
+    const ready = (conv) =>
+      conv &&
+      conv.status === "idle" &&
+      !conv.running &&
+      !conv.pendingPermission &&
+      conv.messages.some((m) => m.role === "user" && m.text === "hello from A") &&
+      conv.messages.some((m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"));
+    if (!ready(aConv) || !ready(cConv)) return null;
+    if (JSON.stringify(aConv.messages.map((m) => m.role)) !== JSON.stringify(cConv.messages.map((m) => m.role))) return null;
+    if (JSON.stringify(assistantBlockTypes(aConv.messages)) !== JSON.stringify(assistantBlockTypes(cConv.messages))) return null;
+    if (sharedText(aConv.messages) !== sharedText(cConv.messages) || !sharedText(cConv.messages).length) return null;
+    return { aConv, cConv };
   });
-  const cIdle = await waitFor(() => {
-    const conv = c.getSnapshot().conversations.find((item) => item.id === cConvId);
-    const hasUser = conv?.messages?.some((m) => m.role === "user" && m.text === "hello from A");
-    const hasAssistantText = conv?.messages?.some(
-      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
-    );
-    return conv && conv.status === "idle" && !conv.running && !conv.pendingPermission && hasUser && hasAssistantText
-      ? conv
-      : null;
-  });
+  const { aConv: aIdle, cConv: cIdle } = synced;
 
   // The transcript is owned by C and mirrored identically on A.
   assert.deepEqual(
@@ -1306,7 +1306,11 @@ test("peer: shared conversations carry attachments and preview reads back throug
   const mirror = await waitFor(() => {
     const conv = sharedFor(a, bId);
     const message = conv?.messages.findLast((item) => item.role === "user" && item.text?.includes("附件测试"));
-    return conv && conv.status === "idle" && !conv.running && message?.attachments?.length === 2 ? { conv, message } : null;
+    if (!conv || conv.status !== "idle" || conv.running || message?.attachments?.length !== 2) return null;
+    // The guest shows optimistic pending-* attachments until the owner's
+    // authoritative message arrives; wait for the real attachment ids.
+    const ownerIds = new Set(owner.message.attachments.map((item) => item.id));
+    return message.attachments.every((item) => ownerIds.has(item.id)) ? { conv, message } : null;
   });
   const note = mirror.message.attachments.find((item) => item.name === "note.txt");
   const image = mirror.message.attachments.find((item) => item.name === "shot.png");

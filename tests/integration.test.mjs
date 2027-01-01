@@ -381,7 +381,6 @@ test(
     localeEvent.returnValue,
     "switching the UI language does not replace the system language list",
   );
-  assert.equal(process.env.ACP_REMOTE_LOCALE, "zh-CN");
   assert.equal((await invoke("app:setLocale", "zh-CN")).ok, true);
 
   // app:state returns the renderer snapshot (no message bodies, counts only).

@@ -3,7 +3,7 @@ const messages: Record<string, string> = {
   // App.tsx
   ", ": "、",
   "1 plugin update available: {names}. Update it in Settings → Plugins.":
-    "发现 {count} 个插件可更新：{names}。可在「设置 → 插件」中更新。",
+    "发现 1 个插件可更新：{names}。可在「设置 → 插件」中更新。",
   "{count} plugin updates available: {names}. Update them in Settings → Plugins.":
     "发现 {count} 个插件可更新：{names}。可在「设置 → 插件」中更新。",
   "Connected to {server}": "已连接到 {server}",
@@ -197,7 +197,7 @@ const messages: Record<string, string> = {
     "连接使用本机的 OpenSSH。你可以选择 ~/.ssh/config 中的别名，或手动填写地址、端口、用户名和私钥。",
   "Select a Harness to start a conversation": "选择一个 Harness 开始对话",
   "1 Host connected. Each Harness runs on its own Host; after you select a Harness, a new conversation is pinned to that Host and will not automatically switch servers.":
-    "已连接 {count} 个 Host。Harness 在各自 Host 上运行；选择某个 Harness 后，新建对话会固定在该 Host 上，不会自动换服务器。",
+    "已连接 1 个 Host。Harness 在各自 Host 上运行；选择某个 Harness 后，新建对话会固定在该 Host 上，不会自动换服务器。",
   "{count} Hosts connected. Each Harness runs on its own Host; after you select a Harness, a new conversation is pinned to that Host and will not automatically switch servers.":
     "已连接 {count} 个 Host。Harness 在各自 Host 上运行；选择某个 Harness 后，新建对话会固定在该 Host 上，不会自动换服务器。",
   "{available}/{total} Harness available": "{available}/{total} 个 Harness 可用",
@@ -219,7 +219,7 @@ const messages: Record<string, string> = {
   "Loading system fonts…": "正在读取系统字体…",
   "Could not read system fonts; showing presets only.": "无法读取系统字体，仅显示预设选项",
   "System fonts ({count})": "系统字体（{count}）",
-  "1 more font; type to narrow the list": "还有 {count} 个字体，输入关键字可缩小范围",
+  "1 more font; type to narrow the list": "还有 1 个字体，输入关键字可缩小范围",
   "{count} more fonts; type to narrow the list": "还有 {count} 个字体，输入关键字可缩小范围",
   "No system fonts were found; showing presets only.": "没有读取到系统字体，仅显示预设选项",
   "No matching fonts": "没有匹配的字体",

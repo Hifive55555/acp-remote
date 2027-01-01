@@ -67,6 +67,8 @@ export default {
     "此工作区位于远程服务器，无法在本机文件管理器中显示",
   "This workspace is on the other computer and cannot be shown in the local file manager":
     "此工作区位于另一台电脑，无法在本机文件管理器中显示",
+  "Reveal in file manager is not available through the web gateway test.":
+    "网页网关测试中无法在文件管理器中显示",
   "Preview is not supported for this file type": "不支持预览此类型的文件",
   "Attachment not found": "找不到附件",
   "Attachment file not found": "附件文件不存在",

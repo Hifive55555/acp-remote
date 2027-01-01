@@ -7,6 +7,7 @@
 //        (the directory that contains app.asar, e.g. release/linux-unpacked/resources)
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const IMPORT_RE = /(?:^|[^\w$.])(?:import|export)\s+(?:[^"'()]*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']|import\s*\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
 const REQUIRED_RESOURCES = [
@@ -96,7 +97,12 @@ async function findResources() {
   return join(releaseDir, unpacked.name, "resources");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+export function isDirectRun(importMetaUrl, scriptPath = process.argv[1]) {
+  if (!scriptPath) return false;
+  return importMetaUrl === pathToFileURL(scriptPath).href;
+}
+
+if (isDirectRun(import.meta.url)) {
   const target = await findResources();
   const errors = await checkResources(target);
   if (errors.length > 0) {

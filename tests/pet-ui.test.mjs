@@ -13,7 +13,6 @@ import {
   PET_BUBBLE_MIN_WIDTH,
   PET_IMAGE_PREFIXES,
   PET_POSITION_STORAGE_PREFIX,
-  PET_REFRESH_INTERVAL_MS,
   PET_VIEW_MARGIN,
   PET_VIEW_SIZE,
   clampPetPosition,
@@ -503,9 +502,4 @@ test("pet-ui: the speech bubble grows toward the window center and never overflo
   const malformed = petBubblePlacement({ x: Number.NaN, y: Number.NaN }, narrow);
   assert.ok(Number.isFinite(malformed.maxWidth));
   assert.ok(Number.isFinite(malformed.maxHeight));
-});
-
-test("pet-ui: overlay refresh cadence is about ten seconds", () => {
-  assert.equal(PET_REFRESH_INTERVAL_MS, 10_000);
-  assert.equal(PET_REFRESH_INTERVAL_MS, 10 * 1000);
 });

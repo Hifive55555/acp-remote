@@ -9,6 +9,7 @@ export default {
     'Harness "{id}" 使用 adapter 时不能同时提供 command',
   'Harness "{id}" must provide adapter or a non-empty command':
     'Harness "{id}" 必须提供 adapter 或非空 command',
+  'Harness "{id}" has an invalid environment': 'Harness "{id}" 的 environment 无效',
   'Harness "{id}" must provide non-empty onlyA.args or onlyA.env when supportsOnlyA is true':
     'Harness "{id}" 声明 supportsOnlyA 为 true 时必须提供非空的 onlyA.args 或 onlyA.env',
   "Duplicate harness id: {id}": "Harness id 重复：{id}",
@@ -23,13 +24,17 @@ export default {
   "Message content must be a string": "消息内容必须是字符串",
   "Model must be a string": "模型必须是字符串",
   "Harness must be a string": "Harness 必须是字符串",
+  "ctx.{kind}.register requires an object": "ctx.{kind}.register 需要一个对象",
   "ctx.{kind}.register requires a {label} object": "ctx.{kind}.register 需要一个{label}对象",
+  "ctx.{kind}.register requires a {method} function": "ctx.{kind}.register 必须提供 {method} 函数",
+  "Invalid {kind} id: {id}": "{kind} id 无效：{id}",
   "ctx.newConversations.registerForm requires a plain object":
     "ctx.newConversations.registerForm 需要一个普通对象",
   "ctx.newConversations.registerForm requires a renderForm function":
     "ctx.newConversations.registerForm 必须提供 renderForm 函数",
   "ctx.newConversations.registerForm requires an action function":
     "ctx.newConversations.registerForm 必须提供 action 函数",
+  "Duplicate {kind} id: {id}": "{kind} id 重复：{id}",
   "Duplicate {label} id: {id}": "{label} id 重复：{id}",
   "{label} must provide a render function": "{label}必须提供 render 函数",
   "Unknown plugin event: {event}": "未知的插件事件：{event}",

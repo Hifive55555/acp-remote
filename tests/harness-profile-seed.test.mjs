@@ -5,13 +5,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   renameSync,
   statSync,
@@ -19,42 +17,21 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   applyHarnessProfileEnvironment,
   credentialScopeDigest,
   managedHarnessCredentialDir,
   seedHarnessProfileEnvironment,
 } from "../host/host.mjs";
+import {
+  expectedCredentialDir,
+  expectedProfileDir,
+  isolateHome,
+} from "./helpers.mjs";
 
 function withIsolatedHome(t) {
-  const home = mkdtempSync(join(tmpdir(), "acp-remote-profile-seed-home-"));
-  const previousHome = process.env.HOME;
-  const previousUserProfile = process.env.USERPROFILE;
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousUserProfile;
-  });
-  return home;
-}
-
-function expectedProfileDir(home, profileId) {
-  const digest = createHash("sha256").update(profileId).digest("hex").slice(0, 32);
-  return join(home, ".acp-remote", "profiles", digest);
-}
-
-function expectedCredentialDir(home, kind, credentialRef) {
-  const scopeKey =
-    typeof credentialRef === "string" && credentialRef.trim()
-      ? `ref:${credentialRef.trim()}`
-      : `kind:${kind}`;
-  const digest = createHash("sha256").update(scopeKey).digest("hex").slice(0, 32);
-  return join(home, ".acp-remote", "credentials", digest);
+  return isolateHome(t, { prefix: "acp-remote-profile-seed-home-" });
 }
 
 function atomicReplace(file, content) {
@@ -85,7 +62,7 @@ test("Codex Profiles with one credentialRef share one canonical auth.json and st
 
   const credentialRef = "  openai-main  ";
   const scopeDigest = credentialScopeDigest("codex", credentialRef);
-  assert.equal(scopeDigest, expectedCredentialDir(home, "codex", "openai-main").split("/").pop());
+  assert.equal(scopeDigest, basename(expectedCredentialDir(home, "codex", "openai-main")));
   const canonicalDir = managedHarnessCredentialDir("codex", credentialRef);
   assert.equal(canonicalDir, expectedCredentialDir(home, "codex", "openai-main"));
   const canonicalPath = join(canonicalDir, "auth.json");

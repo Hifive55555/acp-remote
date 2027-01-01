@@ -198,6 +198,9 @@ export default {
   "version cannot exceed {max} characters (currently {current})":
     "version 不能超过 {max} 个字符（当前 {current}）",
   "version must not contain NUL, CR, or LF characters": "version 不能包含 NUL、CR 或 LF 字符",
+  "environment must be auto, system, or managed": "environment 必须是 auto、system 或 managed",
+  "minNodeVersion must be a string": "minNodeVersion 必须是字符串",
+  "minNodeVersion must be a valid semantic version": "minNodeVersion 必须是有效的语义化版本",
   "supportsOnlyA must be a boolean": "supportsOnlyA 必须是布尔值",
   "creatable must be a boolean": "creatable 必须是布尔值",
   "onlyA must be an object": "onlyA 必须是对象",
@@ -238,6 +241,10 @@ export default {
   "main must be a path relative to the plugin directory": "main 必须是相对插件目录的路径",
   "main must be inside the plugin directory": "main 必须位于插件目录内",
   "Entry file does not exist: {main}": "入口文件不存在：{main}",
+  "transportMain must be a path relative to the plugin directory":
+    "transportMain 必须是相对插件目录的路径",
+  "transportMain must be inside the plugin directory": "transportMain 必须位于插件目录内",
+  "Transport entry file does not exist: {main}": "Transport 入口文件不存在：{main}",
   "engines must be an object": "engines 必须是对象",
   "engines.acpRemote must be a non-empty string": "engines.acpRemote 必须是非空字符串",
   "Requires acpRemote {required}, currently {version}": "需要 acpRemote {required}，当前为 {version}",
