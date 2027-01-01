@@ -131,7 +131,14 @@ test("harness and plugin zh-CN translations cover the new UI strings", () => {
       "zh-CN",
       "Use the template in the field as a starting point. One KEY=value per line; lines starting with # are ignored. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
     ),
-    "可以字段中的模板作为起点。每行一个 KEY=value；以 # 开头的行为注释。这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+    "可以以字段中的模板作为起点。每行一个 KEY=value；以 # 开头的行为注释。这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
+  );
+  assert.equal(
+    translateBackend(
+      "zh-CN",
+      "Use the template in the field as a starting point. Values are stored in plaintext; do not put API keys or tokens here. Environment values are passed as-is; shell variables such as $HOME are not expanded.",
+    ),
+    "可以以字段中的模板作为起点。这些值会明文保存，请不要填写 API Key 或 Token。环境变量的值会原样传给 Harness，不会展开 $HOME 等 shell 变量。",
   );
   assert.equal(translate("zh-CN", "Open conversations"), "打开会话列表");
   assert.equal(translate("zh-CN", "Saved"), "已保存");
@@ -159,4 +166,26 @@ test("every static controller message key has a zh-CN translation", () => {
     if (!(key in zhBackend)) missing.push(key);
   }
   assert.deepEqual([...new Set(missing)], []);
+});
+
+test("plugin panel notifies sidebar views after failed settings and panel actions", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/components/PluginPanelView.tsx", import.meta.url)),
+    "utf8",
+  );
+  for (const [start, end] of [
+    ["const submitForm = useCallback", "const runPanelAction = useCallback"],
+    ["const runPanelAction = useCallback", "const runListAction = useCallback"],
+  ]) {
+    const body = source.slice(source.indexOf(start), source.indexOf(end));
+    const failureStart = body.indexOf("if (!result.ok) {");
+    assert.ok(failureStart >= 0, `${start}: failure branch exists`);
+    const failureBlock = body.slice(failureStart, body.indexOf("return", failureStart));
+    assert.match(failureBlock, /announcePluginAction\(/, `${start}: announces failure`);
+    assert.match(
+      failureBlock,
+      /onActionComplete\?\.\(\);/,
+      `${start}: refreshes sidebar/plugin views even when the action fails`,
+    );
+  }
 });

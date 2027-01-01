@@ -13,6 +13,7 @@ export function ConfirmDialog({
   danger = false,
   onClose,
   onConfirm,
+  returnFocusTo,
 }: {
   title: string;
   message: string;
@@ -21,6 +22,7 @@ export function ConfirmDialog({
   onClose: () => void;
   /** Return false to keep the dialog open (for example after a failed action). */
   onConfirm: () => Promise<boolean | void> | boolean | void;
+  returnFocusTo?: HTMLElement | null;
 }) {
   useLocale();
   const [busy, setBusy] = useState(false);
@@ -43,6 +45,7 @@ export function ConfirmDialog({
     <Modal
       title={title}
       onClose={busy ? () => {} : onClose}
+      returnFocusTo={returnFocusTo}
       footer={
         <>
           <button

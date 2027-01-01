@@ -56,6 +56,7 @@ export function Modal({
   footer,
   wide,
   settings,
+  returnFocusTo,
 }: {
   title: string;
   subtitle?: string;
@@ -64,6 +65,12 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
   settings?: boolean;
+  /**
+   * Element that should regain focus when the modal closes. Use this when the
+   * original opener may be unmounted before the modal mounts (for example a
+   * context menuitem that closes its menu).
+   */
+  returnFocusTo?: HTMLElement | null;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
@@ -72,7 +79,11 @@ export function Modal({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const explicit =
+      returnFocusTo && returnFocusTo.isConnected ? returnFocusTo : null;
+    const opener =
+      explicit ?? (active && active !== document.body ? active : null);
     const focusableSelector =
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const focusableIn = (container: ParentNode) =>

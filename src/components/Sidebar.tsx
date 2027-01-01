@@ -116,10 +116,10 @@ type SidebarActions = {
   select: (id: string) => void;
   newConversation: (target?: NewConversationTarget) => void;
   openSettings: (tab?: SettingsTab, pluginId?: string) => void;
-  deleteConversation: (id: string) => void;
+  deleteConversation: (id: string, returnFocusTo?: HTMLElement | null) => void;
   archiveConversation: (id: string, archived: boolean) => void;
-  editConversationTags: (id: string) => void;
-  renameConversation: (id: string) => void;
+  editConversationTags: (id: string, returnFocusTo?: HTMLElement | null) => void;
+  renameConversation: (id: string, returnFocusTo?: HTMLElement | null) => void;
   pinConversation: (id: string, pinned: boolean) => void;
   toggleConversationMenu: (id: string, anchor: HTMLElement) => void;
   closeConversationMenu: () => void;
@@ -467,7 +467,7 @@ const ConversationRow = memo(
               className="dropdown-option context-menu-item"
               onClick={() => {
                 actions.closeConversationMenu();
-                actions.renameConversation(id);
+                actions.renameConversation(id, menu.anchor);
               }}
             >
               <Pencil size={12} aria-hidden="true" />
@@ -479,7 +479,7 @@ const ConversationRow = memo(
               className="dropdown-option context-menu-item"
               onClick={() => {
                 actions.closeConversationMenu();
-                actions.editConversationTags(id);
+                actions.editConversationTags(id, menu.anchor);
               }}
             >
               <MessageSquare size={12} aria-hidden="true" />
@@ -504,7 +504,7 @@ const ConversationRow = memo(
                 className="dropdown-option context-menu-item danger"
                 onClick={() => {
                   actions.closeConversationMenu();
-                  actions.deleteConversation(id);
+                  actions.deleteConversation(id, menu.anchor);
                 }}
               >
                 <Trash2 size={12} aria-hidden="true" />
@@ -590,10 +590,10 @@ export function Sidebar({
   onSelect: (id: string) => void;
   onNew: (target?: NewConversationTarget) => void;
   onOpenSettings: (tab?: SettingsTab, pluginId?: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, returnFocusTo?: HTMLElement | null) => void;
   onArchive: (id: string, archived: boolean) => void;
-  onEditTags: (id: string) => void;
-  onRename: (id: string) => void;
+  onEditTags: (id: string, returnFocusTo?: HTMLElement | null) => void;
+  onRename: (id: string, returnFocusTo?: HTMLElement | null) => void;
   onPin: (id: string, pinned: boolean) => void;
   onReconnect: (profileId: string) => void;
   onDisconnect: (profileId: string) => void;
@@ -690,10 +690,13 @@ export function Sidebar({
       select: (id) => latestHandlers.current.onSelect(id),
       newConversation: (target) => latestHandlers.current.onNew(target),
       openSettings: (tab, pluginId) => latestHandlers.current.onOpenSettings(tab, pluginId),
-      deleteConversation: (id) => latestHandlers.current.onDelete(id),
+      deleteConversation: (id, returnFocusTo) =>
+        latestHandlers.current.onDelete(id, returnFocusTo),
       archiveConversation: (id, archived) => latestHandlers.current.onArchive(id, archived),
-      editConversationTags: (id) => latestHandlers.current.onEditTags(id),
-      renameConversation: (id) => latestHandlers.current.onRename(id),
+      editConversationTags: (id, returnFocusTo) =>
+        latestHandlers.current.onEditTags(id, returnFocusTo),
+      renameConversation: (id, returnFocusTo) =>
+        latestHandlers.current.onRename(id, returnFocusTo),
       pinConversation: (id, pinned) => latestHandlers.current.onPin(id, pinned),
       toggleConversationMenu: (id, anchor) => {
         const rect = anchor.getBoundingClientRect();

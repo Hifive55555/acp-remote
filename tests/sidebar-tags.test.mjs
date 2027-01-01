@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { setLocale, t } from "../src/lib/i18n.ts";
 import {
   UNTAGGED_TAG_FILTER,
@@ -165,4 +166,42 @@ test("context menu: roving focus wraps with arrow keys and supports Home/End", (
   assert.equal(menuFocusIndex(0, 4, "Enter"), null);
   assert.equal(menuFocusIndex(0, 4, "Tab"), null);
   assert.equal(menuFocusIndex(0, 0, "ArrowDown"), null);
+});
+
+test("context menu: modals opened from the conversation menu restore focus to its trigger", () => {
+  const read = (path) =>
+    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const modal = read("src/components/ui.tsx");
+  assert.match(modal, /returnFocusTo\?: HTMLElement \| null/);
+  assert.match(modal, /const explicit =[\s\S]*?returnFocusTo && returnFocusTo\.isConnected/);
+  assert.match(modal, /explicit \?\? \(active && active !== document\.body/);
+  assert.match(
+    read("src/components/RenameConversationModal.tsx"),
+    /<Modal[\s\S]*?returnFocusTo=\{returnFocusTo\}/,
+  );
+  assert.match(
+    read("src/components/ConversationTagsModal.tsx"),
+    /<Modal[\s\S]*?returnFocusTo=\{returnFocusTo\}/,
+  );
+  assert.match(
+    read("src/components/ConfirmDialog.tsx"),
+    /<Modal[\s\S]*?returnFocusTo=\{returnFocusTo\}/,
+  );
+  const sidebar = read("src/components/Sidebar.tsx");
+  assert.match(sidebar, /actions\.renameConversation\(id, menu\.anchor\)/);
+  assert.match(sidebar, /actions\.editConversationTags\(id, menu\.anchor\)/);
+  assert.match(sidebar, /actions\.deleteConversation\(id, menu\.anchor\)/);
+  const app = read("src/App.tsx");
+  assert.match(
+    app,
+    /<RenameConversationModal[\s\S]*?returnFocusTo=\{renameReturnFocus\}/,
+  );
+  assert.match(
+    app,
+    /<ConversationTagsModal[\s\S]*?returnFocusTo=\{tagEditorReturnFocus\}/,
+  );
+  assert.match(
+    app,
+    /<ConfirmDialog[\s\S]*?returnFocusTo=\{deleteReturnFocus\}/,
+  );
 });
