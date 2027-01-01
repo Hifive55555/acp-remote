@@ -17,6 +17,7 @@ import { intlLocaleFor, t, useLocale } from "../lib/i18n";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { ReplyImageBlock } from "./ReplyImage";
 import type { AcpRemoteBridge } from "../lib/bridge";
+import { thoughtPreview } from "../lib/thought-preview";
 
 /**
  * Content comparison for blocks. IPC snapshots (and streamed updates) create
@@ -277,8 +278,9 @@ export const BlockView = memo(
     useLocale();
     if (block.type === "text") return <MarkdownBlock text={block.text} />;
     if (block.type === "thought") {
+      const title = thoughtPreview(block.text) || t("Thinking");
       return (
-        <Disclosure icon={<Brain size={14} />} title={t("Thinking")}>
+        <Disclosure icon={<Brain size={14} />} title={title}>
           <div className="thought-body">{block.text}</div>
         </Disclosure>
       );
@@ -294,11 +296,17 @@ export const BlockView = memo(
 type ActivityBlock = Exclude<Block, { type: "text" } | { type: "compaction" }>;
 
 function activitySummary(blocks: ActivityBlock[]): string {
-  const thoughts = blocks.filter((block) => block.type === "thought").length;
+  const thoughtBlocks = blocks.filter(
+    (block): block is ThoughtBlock => block.type === "thought",
+  );
+  const thoughts = thoughtBlocks.length;
   const tools = blocks.filter((block) => block.type === "tool").length;
   const plans = blocks.filter((block) => block.type === "plan").length;
   const parts: string[] = [];
-  if (thoughts > 0) parts.push(t("Thinking"));
+  if (thoughts > 0) {
+    const latestThought = thoughtBlocks[thoughts - 1];
+    parts.push(thoughtPreview(latestThought.text) || t("Thinking"));
+  }
   if (tools > 0) {
     parts.push(t(tools === 1 ? "1 tool call" : "{count} tool calls", { count: tools }));
   }
