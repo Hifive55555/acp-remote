@@ -307,6 +307,10 @@ test(
       home,
       pathDir: binDir,
       env: {
+        // Keep the fake npm first on PATH while retaining the basic POSIX
+        // utilities that a login shell's /etc/profile and installer scripts
+        // expect on CI runners.
+        PATH: `${binDir}:/usr/bin:/bin`,
         NPM_CONFIG_FAKE_LOG: npmLog,
         NPM_CONFIG_FAKE_TOKEN: "npm-config-secret-456",
         FAKE_HARNESS_SECRET: "host-secret-value-123",
