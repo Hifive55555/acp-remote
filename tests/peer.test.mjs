@@ -1307,7 +1307,11 @@ test("peer: shared conversations carry attachments and preview reads back throug
   const mirror = await waitFor(() => {
     const conv = sharedFor(a, bId);
     const message = conv?.messages.findLast((item) => item.role === "user" && item.text?.includes("附件测试"));
-    return conv && conv.status === "idle" && !conv.running && message?.attachments?.length === 2 ? { conv, message } : null;
+    if (!conv || conv.status !== "idle" || conv.running || message?.attachments?.length !== 2) return null;
+    // The guest shows optimistic pending-* attachments until the owner's
+    // authoritative message arrives; wait for the real attachment ids.
+    const ownerIds = new Set(owner.message.attachments.map((item) => item.id));
+    return message.attachments.every((item) => ownerIds.has(item.id)) ? { conv, message } : null;
   });
   const note = mirror.message.attachments.find((item) => item.name === "note.txt");
   const image = mirror.message.attachments.find((item) => item.name === "shot.png");

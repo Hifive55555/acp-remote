@@ -706,6 +706,10 @@ const peerMethods = {
 
   async peerSessionPromptOnce(params = {}, ctx = {}) {
     const conv = this.peerSharedConversation(params, { write: true, peerId: ctx?.peerId });
+    // A prompt can arrive before the guest's async conversation.attach
+    // request; subscribe the requesting peer here so permission/question
+    // prompts and streamed updates are not dropped while the turn runs.
+    if (ctx?.peerId) this.attachPeerConversation(conv.id, ctx.peerId);
     let attachments;
     try {
       attachments = validateAttachments(params.attachments);
