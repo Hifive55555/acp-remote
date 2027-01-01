@@ -5,8 +5,10 @@ import { t, useLocale } from "../../lib/i18n";
 import { Spinner } from "../../components/ui";
 import { harnessInstallTitle, type HarnessInstallLike } from "../../lib/harness-install-progress";
 import {
+  clearTutorialResumeRequest,
   closeTutorial,
   completeTutorial,
+  getTutorialResumeRequest,
   getTutorialStartIndex,
   loadTutorialProgress,
   resumeTutorial,
@@ -25,6 +27,7 @@ import {
   TUTORIAL_PLUGIN_LIST_SELECTORS,
   TUTORIAL_SETTINGS_NAV_SELECTORS,
   TUTORIAL_SIDEBAR_SELECTORS,
+  tutorialCredentialActionMatches,
   tutorialFallbackSelector,
 } from "./logic";
 import "./tutorial.css";
@@ -58,7 +61,16 @@ function isVisibleNode(node: Element | null): node is HTMLElement {
 }
 
 function visibleMatch(selector: string, root: ParentNode = document): HTMLElement | null {
-  return Array.from(root.querySelectorAll<HTMLElement>(selector)).find(isVisibleNode) ?? null;
+  // Honor selector-list order so prioritized anchors (for example the guided
+  // auth API-key form before the legacy credential forms) win regardless of
+  // where they appear in the DOM.
+  for (const candidate of selector.split(",")) {
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    const match = Array.from(root.querySelectorAll<HTMLElement>(trimmed)).find(isVisibleNode);
+    if (match) return match;
+  }
+  return null;
 }
 
 function targetSignature(node: HTMLElement): string {
@@ -85,12 +97,17 @@ function resolveTutorialTarget(
   root: Document = document,
   seen = new Set<string>(),
   depth = 0,
+  origin: string = selector,
+  revealFallback = false,
 ): ResolvedTarget | null {
-  if (!selector || depth > 8 || seen.has(selector)) return null;
+  if (!selector || depth > 10 || seen.has(selector)) return null;
   seen.add(selector);
 
+  const fallbackTo = (next: string) =>
+    resolveTutorialTarget(next, root, seen, depth + 1, origin, true);
+
   const direct = visibleMatch(selector, root);
-  if (direct) return resolved(selector, direct, false);
+  if (direct) return resolved(origin, direct, revealFallback);
 
   const app = root.querySelector(".app-shell");
   const narrow = Boolean(app?.classList.contains("narrow"));
@@ -99,7 +116,7 @@ function resolveTutorialTarget(
   const mainInert = Boolean(root.querySelector("main[inert]"));
   if (narrow && sidebarOpen && mainInert && TUTORIAL_MAIN_SELECTORS.has(selector)) {
     const closeSidebar = visibleMatch(SIDEBAR_CLOSE_SELECTOR, root);
-    if (closeSidebar) return resolved(selector, closeSidebar, true);
+    if (closeSidebar) return resolved(origin, closeSidebar, true);
   }
   if (narrow && mobileMenu && !sidebarOpen) {
     const hiddenInSidebar = Boolean(
@@ -107,45 +124,63 @@ function resolveTutorialTarget(
     );
     const sidebarTarget = TUTORIAL_SIDEBAR_SELECTORS.has(selector);
     if (sidebarTarget || hiddenInSidebar) {
-      return resolved(selector, mobileMenu, true);
+      return resolved(origin, mobileMenu, true);
     }
   }
 
   if (TUTORIAL_SIDEBAR_SELECTORS.has(selector)) {
     const toggle = visibleMatch(SIDEBAR_TOGGLE_SELECTOR, root);
-    return toggle ? resolved(selector, toggle, true) : null;
+    return toggle ? resolved(origin, toggle, true) : null;
   }
   if (TUTORIAL_MAIN_SELECTORS.has(selector)) return null;
 
   const settingsOpen = Boolean(root.querySelector(".modal.settings"));
   if (TUTORIAL_SETTINGS_NAV_SELECTORS.has(selector)) {
-    if (!settingsOpen) return resolveTutorialTarget("[data-guide=settings]", root, seen, depth + 1);
+    if (!settingsOpen) return fallbackTo("[data-guide=settings]");
     return null;
   }
   if (TUTORIAL_PLUGIN_LIST_SELECTORS.has(selector)) {
-    if (!settingsOpen) return resolveTutorialTarget("[data-guide=settings]", root, seen, depth + 1);
+    if (!settingsOpen) return fallbackTo("[data-guide=settings]");
+    const pluginsPageOpen = Boolean(
+      visibleMatch("[data-guide=market]", root) || visibleMatch("[data-guide=installed]", root),
+    );
+    if (!pluginsPageOpen) {
+      const pluginsNav = visibleMatch("[data-guide=plugins]", root);
+      return pluginsNav ? resolved(origin, pluginsNav, true) : null;
+    }
+    const marketTab = visibleMatch("[data-guide=market]", root);
     if (selector === "[data-guide=market-harness]" || selector === "[data-guide=harness-choice]") {
-      const marketTab = visibleMatch("[data-guide=market]", root);
-      if (marketTab) return resolved(selector, marketTab, true);
+      if (marketTab && marketTab.getAttribute("aria-pressed") !== "true") {
+        return resolved(origin, marketTab, true);
+      }
+      if (selector === "[data-guide=harness-choice]") {
+        const harnessCategory = visibleMatch("[data-guide=market-harness]", root);
+        if (harnessCategory && harnessCategory.getAttribute("aria-pressed") !== "true") {
+          return resolved(origin, harnessCategory, true);
+        }
+      }
+      return null;
     }
     if (selector === "[data-guide=harness-settings]") {
       const installedTab = visibleMatch("[data-guide=installed]", root);
-      if (installedTab) return resolved(selector, installedTab, true);
+      if (installedTab && installedTab.getAttribute("aria-pressed") !== "true") {
+        return resolved(origin, installedTab, true);
+      }
     }
     return null;
   }
   if (TUTORIAL_PLUGIN_DETAIL_SELECTORS.has(selector)) {
-    if (!settingsOpen) return resolveTutorialTarget("[data-guide=settings]", root, seen, depth + 1);
+    if (!settingsOpen) return fallbackTo("[data-guide=settings]");
     // If the detail page is already open and this optional/conditional section
     // has no anchor, let the step timeout decide instead of pointing back to a
     // tab that would close the detail page.
     if (root.querySelector(".plugin-settings-detail")) return null;
-    return resolveTutorialTarget("[data-guide=harness-settings]", root, seen, depth + 1);
+    return fallbackTo("[data-guide=harness-settings]");
   }
   if (TUTORIAL_NEW_CONVERSATION_SELECTORS.has(selector)) {
     if (!root.querySelector(".modal.wide")) {
       const fallback = tutorialFallbackSelector(selector);
-      if (fallback) return resolveTutorialTarget(fallback, root, seen, depth + 1);
+      if (fallback) return fallbackTo(fallback);
     }
     return null;
   }
@@ -188,7 +223,8 @@ function revealButtonLabel(node: HTMLElement): string {
   if (node.matches("[data-guide=new]")) return t("New conversation");
   if (node.matches("[data-guide=settings]")) return t("Open settings");
   if (node.matches("[data-guide=installed]")) return t("Installed extensions");
-  if (node.matches("[data-guide=market]")) return t("Discover plugins");
+  if (node.matches("[data-guide=plugins]")) return t("Open plugin market");
+  if (node.matches("[data-guide=market]")) return t("Open plugin market");
   if (node.matches("[data-guide=market-harness]")) return t("Show Harness plugins");
   if (node.matches("[data-guide=harness-settings]")) return t("Open Harness setup");
   return node.getAttribute("aria-label") || node.textContent?.trim() || t("Continue");
@@ -214,6 +250,11 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     const count = guides[run].steps.length;
     return Math.min(Math.max(0, start), Math.max(0, count - 1));
   });
+  const [restorePending, setRestorePending] = useState(() => {
+    if (run === "library") return false;
+    const request = getTutorialResumeRequest();
+    return Boolean(request && request.run === run && request.index === index);
+  });
   const guide = run === "library" ? null : guides[run];
   const step = guide?.steps[index];
   const selector = step?.selector ?? "[data-guide=settings]";
@@ -221,6 +262,8 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
   const [target, setTarget] = useState<ResolvedTarget | null>(null);
   const [installNotice, setInstallNotice] = useState<InstallNotice | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const autoClickedRef = useRef(new WeakSet<HTMLElement>());
   const stepActionKind = step?.actionKind;
   const stepAction = step?.action;
   const stepOptional = Boolean(step?.optional);
@@ -236,10 +279,24 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     else setIndex(position);
   }, [guide, index]);
 
+  const closeWithFocus = useCallback((focusNode: HTMLElement | null) => {
+    closeTutorial();
+    window.setTimeout(() => {
+      if (focusNode && focusNode.isConnected && !focusNode.closest("[inert]")) {
+        focusNode.focus({ preventScroll: true });
+      }
+    }, 0);
+  }, []);
+
   useEffect(() => {
     if (!guide) return;
     saveTutorialProgress(run as Guide, index);
   }, [guide, run, index]);
+
+  useEffect(() => {
+    if (run === "library") return;
+    clearTutorialResumeRequest();
+  }, [run]);
 
   // Locate the step target and keep it updated as dialogs, tabs, disabled
   // states and the narrow sidebar/menu state change.
@@ -347,6 +404,42 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
 
   const activeTarget = target && target.selector === selector ? target : null;
 
+  // Resuming a guide from the library restores the screen context it needs by
+  // following the same reveal anchors the user would click (Settings, Plugins,
+  // market tab, Harness category, ...). Once the real target is visible the
+  // guide highlights it normally; a pointer/key interaction cancels recovery
+  // so the user can navigate manually or use the reveal action.
+  useEffect(() => {
+    if (!restorePending || run === "library" || !guide) return;
+    if (!activeTarget) return;
+    if (!activeTarget.reveal) {
+      setRestorePending(false);
+      return;
+    }
+    if (autoClickedRef.current.has(activeTarget.node)) return;
+    const timer = window.setTimeout(() => {
+      const node = activeTarget.node;
+      if (!node.isConnected || node.closest("[inert]") || node.matches(":disabled")) return;
+      if (autoClickedRef.current.has(node)) return;
+      autoClickedRef.current.add(node);
+      node.click();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [restorePending, run, guide, activeTarget]);
+
+  useEffect(() => {
+    if (!restorePending) return;
+    const timer = window.setTimeout(() => setRestorePending(false), 10000);
+    const cancel = () => setRestorePending(false);
+    window.addEventListener("pointerdown", cancel, true);
+    window.addEventListener("keydown", cancel, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", cancel, true);
+      window.removeEventListener("keydown", cancel, true);
+    };
+  }, [restorePending]);
+
   // Optional steps wait for lazy UI, then advance automatically when the
   // control does not exist for this Host/Harness. Informational steps that are
   // not applicable to the current view advance immediately.
@@ -410,16 +503,16 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     };
     const actionCompleted = (event: Event) => {
       const detail = (event as CustomEvent<{ actionId?: string; ok?: boolean }>).detail;
-      let expected: string[] | null = null;
       if (stepActionKind === "waitForCredential") {
-        expected = [];
-        if (stepSelector?.includes("[data-guide=credential-save]")) expected.push("credential-save");
-        if (stepSelector?.includes("[data-guide=profile-save]")) expected.push("profile-save");
-      } else if (stepActionKind === "waitForHealth") {
-        expected = ["health"];
+        if (
+          detail?.ok === true &&
+          tutorialCredentialActionMatches(stepSelector ?? "", detail.actionId)
+        ) {
+          finishOrAdvance();
+        }
+        return;
       }
-      const canAdvance = stepActionKind === "waitForHealth" || detail?.ok === true;
-      if (expected && detail?.actionId && expected.includes(detail.actionId) && canAdvance) {
+      if (stepActionKind === "waitForHealth" && detail?.actionId === "health") {
         finishOrAdvance();
       }
     };
@@ -446,13 +539,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       if (event.key !== "Escape") return;
       event.stopPropagation();
       event.preventDefault();
-      const focusNode = activeTarget.node;
-      closeTutorial();
-      window.setTimeout(() => {
-        if (focusNode.isConnected && !focusNode.closest("[inert]")) {
-          focusNode.focus({ preventScroll: true });
-        }
-      }, 0);
+      closeWithFocus(activeTarget.node);
     };
     if (normalAction && !activeTarget.reveal) node.addEventListener("click", advance);
     if (stepActionKind === "waitForInstall") {
@@ -484,7 +571,37 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     stepAction,
     stepActionKind,
     stepSelector,
+    closeWithFocus,
   ]);
+
+  // The guide library is a standalone panel: Escape closes it just like the
+  // step card and returns focus to the control that opened it. This listener
+  // only exists while run === "library", so step mode keeps its own Escape
+  // handling and never double-closes a modal.
+  useLayoutEffect(() => {
+    if (run !== "library") return;
+    const active = document.activeElement;
+    const opener =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active.isConnected &&
+      !active.closest(".guide-card")
+        ? active
+        : null;
+    returnFocusRef.current =
+      opener ??
+      visibleMatch("[data-guide=settings]") ??
+      visibleMatch(MOBILE_MENU_SELECTOR);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector(".dropdown-menu")) return;
+      event.stopPropagation();
+      event.preventDefault();
+      closeWithFocus(returnFocusRef.current);
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [run, closeWithFocus]);
 
   const portalContainer =
     run === "library"
@@ -526,7 +643,13 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
       <div className="guide-card" ref={cardRef} tabIndex={-1} role="region" aria-label={t("Choose a guide")}>
         <div className="guide-heading">
           <BookOpen size={15} /> {t("Choose a guide")}
-          <button className="icon-btn" aria-label={t("Close")} onClick={closeTutorial}><X size={15} /></button>
+          <button
+            className="icon-btn"
+            aria-label={t("Close")}
+            onClick={() => closeWithFocus(returnFocusRef.current)}
+          >
+            <X size={15} />
+          </button>
         </div>
         {progress && resumeGuide ? (
           <button
@@ -622,13 +745,24 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
         }
       }
     } else if (activeTarget) {
-      if (specialAction) {
+      if (specialAction && !activeTarget.reveal) {
         if (stepActionKind === "waitForInstall" && activeInstall) {
           hint = (
             <div className="guide-wait" role="status">
               <Spinner size={12} /> {harnessInstallTitle(activeInstall)}
             </div>
           );
+        } else if (stepActionKind === "waitForCredential") {
+          if (activeTarget.node.matches("[data-guide=auth-status]")) {
+            primaryLabel = last ? t("End guide") : t("Next step");
+            primaryAction = last ? completeTutorial : () => setIndex(index + 1);
+          } else {
+            hint = (
+              <div className="guide-hint" role="note">
+                {t("Save an API key or finish sign-in above. This step continues after the credential is saved.")}
+              </div>
+            );
+          }
         }
       } else {
         primaryLabel = activeTarget.reveal

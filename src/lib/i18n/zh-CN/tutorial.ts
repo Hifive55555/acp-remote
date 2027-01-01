@@ -72,6 +72,10 @@ export default {
     "打开已安装 Harness 的设置。创建会话前，我们会检查它的托管运行时、凭据、Profile 和健康状态。",
   "Enter the API key or sign-in credential required by this Harness, then save it. Secret values stay in the plugin secret store and are injected only when the Harness starts.":
     "输入该 Harness 所需的 API 密钥或登录凭据并保存。密钥值保存在插件的密钥存储中，只会在 Harness 启动时注入。",
+  "Sign in with the account required by this Harness or enter its API key, then save it. The guide continues after the credential is saved. Secret values stay in the plugin secret store and are injected only when the Harness starts.":
+    "登录该 Harness 所需的账号或输入 API 密钥并保存，保存后引导会继续下一步。密钥值保存在插件的密钥存储中，只会在 Harness 启动时注入。",
+  "Save an API key or finish sign-in above. This step continues after the credential is saved.":
+    "请在上方保存 API 密钥或完成登录，保存凭据后本步骤会自动继续。",
   "Run a health check": "运行健康检查",
   "Check health": "检查健康状态",
   "Return to the workspace": "返回工作区",

@@ -84,9 +84,9 @@ export function getGuides(): Record<Guide, { title: string; steps: Step[] }> {
           action: t("Open Harness setup"),
         },
         {
-          selector: "[data-guide=credential-save], [data-guide=profile-save]",
+          selector: '[data-guide^="auth-save:"], [data-guide=credential-save], [data-guide=profile-save], [data-guide=auth-status]',
           title: t("Configure the credential"),
-          body: t("Enter the API key or sign-in credential required by this Harness, then save it. Secret values stay in the plugin secret store and are injected only when the Harness starts."),
+          body: t("Sign in with the account required by this Harness or enter its API key, then save it. The guide continues after the credential is saved. Secret values stay in the plugin secret store and are injected only when the Harness starts."),
           actionKind: "waitForCredential",
           optional: true,
         },
