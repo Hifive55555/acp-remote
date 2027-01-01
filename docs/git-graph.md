@@ -78,4 +78,4 @@ node --env-file=tests/test.env --test tests/git-workspace.test.mjs tests/git-pha
 
 - `tests/git-workspace.test.mjs`：本地 `electron/lib/git.mjs` 与 Host 实现、Host JSON-RPC 进程、Controller 本地/离线/共享/远程 B（经回环 sshd）流程、旧 Host 降级、IPC 参数校验，以及状态分组、分页、根提交/合并提交、重命名、未跟踪/二进制/截断与冲突 diff。
 - `tests/git-phase2.test.mjs`：第二阶段——`workspace.gitRefs` 与按分支/远程/标签过滤、分页保持在所选引用内、非法引用拒绝；回合前后工作区快照（含既有未提交改动作为基线、新增/修改/删除、不改写真实 index/对象库、无变化/丢弃/跨工作区 token 拒绝）；Controller 按来源+路径缓存与 `fresh` 绕过、多会话共享；本地与远程 B 的回合完成 `turnChanges`、`git-turn-diffs` 持久化、重启后读取、删除会话清理、旧 Host 能力降级；Host RPC 与 IPC 校验。
-- `tests/git-graph.test.mjs`：lane 布局（线性、分支合并、octopus、分页前缀稳定性）、更改分组/diff 请求/日期与中文标签、本轮改动汇总提取、Beta13 实验 UI 接线与文档标记。
+- `tests/git-graph.test.mjs`：lane 布局（线性、分支合并、octopus、分页前缀稳定性）、更改分组/diff 请求/日期与中文标签、本轮改动汇总提取。
