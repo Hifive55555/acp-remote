@@ -54,6 +54,7 @@
 | `THIRD-PARTY-NOTICES.md` / `scripts/generate-third-party-notices.mjs` | 第三方组件许可与版权清单及其生成脚本 |
 | `docs/protocol.md` | 客户端 ↔ Host 协议（v2，Host 0.8.0）：分帧、消息、方法、能力协商、插件 Harness 同步、`harness.install`、`session.continue`、压缩通知、只读 Git 方法与兼容规则 |
 | `docs/git-graph.md` | Git 图（Beta13 实验）：右侧预览侧栏入口、只读范围、A/B 数据源、数据格式、边界情况与验证 |
+| `docs/autonomous-iteration.md` | 自主迭代闭环（Beta13 实验阶段三设计草案）：任意 A 侧本地项目、本地 Issue/CR 队列与 GitHub 适配、独立 Fixer、自动合并/人工审批、测试与沙箱 QA、任务拆分 |
 | `docs/windows.md` | Windows 客户端安装/使用/限制/排错/验证清单 |
 | `docs/peer-collaboration.md` | 局域网对等协同（对称双工）：架构、工作区/会话与两方向视图、配对与发现、`peerProtocol: 1`、权限与安全模型、限制、测试与后续路线 |
 | `docs/windows-support-plan.md` | Windows 支持计划与本分支实施状态 |

@@ -15,6 +15,7 @@
 - [选择工作区、执行环境与 SSHFS 授权](workspaces.md)
 - [发送附件、预览文件、审批工具和恢复会话](sessions.md)
 - [Git 图（Beta13 实验，只读）](git-graph.md)
+- [自主迭代闭环（Beta13 实验，阶段三设计草案）](autonomous-iteration.md)
 - [快捷键与自定义管理](shortcuts.md)
 - [在附近电脑之间共享会话](peer-collaboration.md)
 - [跨设备会话能力、安卓插件与 Beta10 验收](peer-capabilities.md)
