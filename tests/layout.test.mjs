@@ -348,3 +348,20 @@ test("layout: modal overlays leave the desktop titlebar interactive", () => {
   assert.match(targets[0], /window-titlebar/);
   assert.match(targets[0], /child\.contains\(titlebar\)/);
 });
+
+test("layout: the hidden skip link is fully above the viewport below the titlebar", () => {
+  const styles = readFileSync(
+    fileURLToPath(new URL("../src/styles.css", import.meta.url)),
+    "utf8",
+  );
+  const skipLink = /\.skip-link\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(skipLink, "missing .skip-link rule");
+  assert.match(skipLink[1], /top:\s*calc\(8px \+ var\(--window-titlebar-height, 0px\)\)/);
+  assert.match(
+    skipLink[1],
+    /transform:\s*translateY\(calc\(-100% - 16px - var\(--window-titlebar-height, 0px\)\)\)/,
+  );
+  const focus = /\.skip-link:focus\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(focus, "missing .skip-link:focus rule");
+  assert.match(focus[1], /transform:\s*translateY\(0\)/);
+});
