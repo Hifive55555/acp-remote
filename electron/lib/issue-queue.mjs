@@ -148,7 +148,7 @@ export function defaultIssueQueueDir(env = process.env, platform = process.platf
   } else {
     stateDir = join(env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config"), "acp-remote");
   }
-  return join(stateDir, "issue-queue");
+  return resolve(join(stateDir, "issue-queue"));
 }
 
 /** Derive a stable fingerprint from area/kind/title when none is supplied. */
