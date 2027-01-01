@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   isTranscriptFollowActive,
   isTranscriptScrollingUp,
@@ -71,4 +73,47 @@ test("transcript scroll: follow-bottom is disabled after streaming ends", () => 
     isTranscriptFollowActive({ running: true, atBottom: false }),
     false,
   );
+});
+
+test("transcript scroll: initial open settles to the newest page despite late layout", () => {
+  // A freshly opened conversation pins to the bottom while content-visibility,
+  // fonts and images adjust the layout, as long as the user has not scrolled away.
+  assert.equal(
+    isTranscriptFollowActive({ running: false, atBottom: true, settling: true }),
+    true,
+  );
+  assert.equal(
+    isTranscriptFollowActive({ running: false, atBottom: false, settling: true }),
+    false,
+  );
+  // Once the short settle finishes, an idle session still ignores later
+  // layout changes so expanding content cannot snap the reader away.
+  assert.equal(
+    isTranscriptFollowActive({ running: false, atBottom: true, settling: false }),
+    false,
+  );
+
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/components/ConversationView.tsx", import.meta.url)),
+    "utf8",
+  );
+  assert.match(source, /initialSettleRef\.current = true/);
+  assert.match(source, /settling: initialSettleRef\.current/);
+  assert.match(source, /onPointerDown=\{finishInitialSettle\}/);
+});
+
+test("conversation history: initial page is newest and older pages use the cursor", () => {
+  const app = readFileSync(
+    fileURLToPath(new URL("../src/App.tsx", import.meta.url)),
+    "utf8",
+  );
+  const initialFetch = /getConversationMessages\(conversationId,\s*\{\s*limit:\s*HISTORY_PAGE_SIZE,?\s*\}\)/.exec(
+    app,
+  );
+  assert.ok(initialFetch, "initial history fetch loads the newest page");
+  const olderFetch = /getConversationMessages\(conversationId,\s*\{\s*limit:\s*HISTORY_PAGE_SIZE,\s*before:\s*cursor,?\s*\}\)/.exec(
+    app,
+  );
+  assert.ok(olderFetch, "older history pages continue from the previous cursor");
+  assert.match(app, /const merged = \[\.\.\.older, \.\.\.existing\]/);
 });

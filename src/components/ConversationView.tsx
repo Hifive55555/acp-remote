@@ -52,6 +52,8 @@ import {
 import { groupTranscriptTurns, type TranscriptTurn } from "../lib/turn";
 import { latestSessionTodoItems } from "../lib/session-todo";
 import {
+  INITIAL_SCROLL_SETTLE_MS,
+  INITIAL_SCROLL_SETTLE_QUIET_MS,
   LOAD_OLDER_THRESHOLD,
   PROGRAMMATIC_SCROLL_GRACE_MS,
   SCROLL_FOLLOW_THRESHOLD,
@@ -374,6 +376,11 @@ export function ConversationView({
   const atBottomRef = useRef(true);
   const followFrameRef = useRef<number | null>(null);
   const runningRef = useRef(false);
+  const wasRunningRef = useRef(false);
+  const initialSettleRef = useRef(false);
+  const initialSettleDeadlineRef = useRef(0);
+  const initialSettleQuietUntilRef = useRef(0);
+  const initialSettleTimerRef = useRef<number | null>(null);
   const turnPickerSettleTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
@@ -526,28 +533,90 @@ export function ConversationView({
     [conversation.messages],
   );
 
-  // Entering a conversation always starts at the newest message before the
-  // first paint (the viewer is keyed by conversation id in App).
+  const finishInitialSettle = useCallback(() => {
+    initialSettleRef.current = false;
+    if (initialSettleTimerRef.current !== null) {
+      window.clearTimeout(initialSettleTimerRef.current);
+      initialSettleTimerRef.current = null;
+    }
+  }, []);
+
+  const pinToBottomInstant = useCallback(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
+    el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    lastScrollTopRef.current = el.scrollTop;
+  }, []);
+
+  const extendInitialSettle = useCallback(() => {
+    if (!initialSettleRef.current) return;
+    initialSettleQuietUntilRef.current =
+      performance.now() + INITIAL_SCROLL_SETTLE_QUIET_MS;
+    if (initialSettleTimerRef.current !== null) return;
+    const tick = () => {
+      initialSettleTimerRef.current = null;
+      if (!initialSettleRef.current) return;
+      const now = performance.now();
+      const until = Math.max(
+        initialSettleDeadlineRef.current,
+        initialSettleQuietUntilRef.current,
+      );
+      if (now < until) {
+        initialSettleTimerRef.current = window.setTimeout(tick, until - now);
+        return;
+      }
+      finishInitialSettle();
+    };
+    const until = Math.max(
+      initialSettleDeadlineRef.current,
+      initialSettleQuietUntilRef.current,
+    );
+    initialSettleTimerRef.current = window.setTimeout(
+      tick,
+      Math.max(0, until - performance.now()),
+    );
+  }, [finishInitialSettle]);
+
+  // Entering a conversation starts at the newest message before the first
+  // paint (the viewer is keyed by conversation id in App). Keep it pinned
+  // briefly afterwards so late layout changes (content-visibility row
+  // estimates, fonts, images) do not leave the viewport above the latest page.
   useLayoutEffect(() => {
     const el = transcriptRef.current;
     if (!el) return;
     atBottomRef.current = true;
+    initialSettleRef.current = true;
+    initialSettleDeadlineRef.current =
+      performance.now() + INITIAL_SCROLL_SETTLE_MS;
     setShowScrollButton(false);
     setHasNewContent(false);
-    programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
-    el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
-    lastScrollTopRef.current = el.scrollTop;
+    pinToBottomInstant();
     lastSignatureRef.current = newestMessageSignature(conversation.messages);
-  }, []);
+    extendInitialSettle();
+    const frame = requestAnimationFrame(() => {
+      if (!initialSettleRef.current || !atBottomRef.current) return;
+      pinToBottomInstant();
+    });
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!initialSettleRef.current || !atBottomRef.current) return;
+        pinToBottomInstant();
+        extendInitialSettle();
+      });
+    }
+    return () => cancelAnimationFrame(frame);
+  }, [extendInitialSettle, pinToBottomInstant]);
 
   const stopFollowing = useCallback(() => {
+    finishInitialSettle();
     if (followFrameRef.current !== null) {
       cancelAnimationFrame(followFrameRef.current);
       followFrameRef.current = null;
     }
     atBottomRef.current = false;
     setShowScrollButton(true);
-  }, []);
+  }, [finishInitialSettle]);
 
   const closeTurnPicker = useCallback(() => {
     setTurnPicker((current) =>
@@ -639,6 +708,7 @@ export function ConversationView({
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = transcriptRef.current;
     if (!el) return;
+    finishInitialSettle();
     atBottomRef.current = true;
     setShowScrollButton(false);
     setHasNewContent(false);
@@ -646,7 +716,7 @@ export function ConversationView({
       performance.now() +
       (behavior === "smooth" ? SMOOTH_SCROLL_GRACE_MS : PROGRAMMATIC_SCROLL_GRACE_MS);
     el.scrollTo({ top: el.scrollHeight, behavior });
-  }, []);
+  }, [finishInitialSettle]);
 
   const handleTranscriptScroll = useCallback(() => {
     const el = transcriptRef.current;
@@ -670,21 +740,23 @@ export function ConversationView({
       return;
     }
     atBottomRef.current = nearBottom;
+    if (!nearBottom) finishInitialSettle();
     setShowScrollButton((previous) => (previous === !nearBottom ? previous : !nearBottom));
     if (nearBottom) setHasNewContent((previous) => (previous ? false : previous));
     if (scrollTop <= LOAD_OLDER_THRESHOLD) {
       void loadOlderRef.current?.();
     }
-  }, []);
+  }, [finishInitialSettle]);
 
   const handleTranscriptWheel = useCallback(
     (event: WheelEvent<HTMLDivElement>) => {
       if (event.deltaY >= 0) return;
+      finishInitialSettle();
       const el = transcriptRef.current;
       if (!el || el.scrollTop <= 0) return;
       stopFollowing();
     },
-    [stopFollowing],
+    [finishInitialSettle, stopFollowing],
   );
 
   const handleTranscriptTouchStart = useCallback((event: TouchEvent<HTMLDivElement>) => {
@@ -697,17 +769,26 @@ export function ConversationView({
       const currentY = event.touches[0]?.clientY;
       if (startY === null || currentY === undefined) return;
       const el = transcriptRef.current;
-      if (!el || el.scrollTop <= 0) return;
+      if (!el) return;
       // Pulling the finger down reveals older content; stop following so the
       // next streamed chunk does not snap the transcript back to the bottom.
-      if (currentY - startY > 4) stopFollowing();
+      if (currentY - startY > 4) {
+        finishInitialSettle();
+        if (el.scrollTop > 0) stopFollowing();
+      }
     },
-    [stopFollowing],
+    [finishInitialSettle, stopFollowing],
   );
 
   const scheduleFollowBottom = useCallback(() => {
     // Coalesce many streamed updates into one layout read per frame.
-    if (!isTranscriptFollowActive({ running: runningRef.current, atBottom: atBottomRef.current })) {
+    if (
+      !isTranscriptFollowActive({
+        running: runningRef.current,
+        atBottom: atBottomRef.current,
+        settling: initialSettleRef.current,
+      })
+    ) {
       return;
     }
     if (followFrameRef.current !== null) return;
@@ -716,7 +797,11 @@ export function ConversationView({
       const el = transcriptRef.current;
       if (
         !el ||
-        !isTranscriptFollowActive({ running: runningRef.current, atBottom: atBottomRef.current })
+        !isTranscriptFollowActive({
+          running: runningRef.current,
+          atBottom: atBottomRef.current,
+          settling: initialSettleRef.current,
+        })
       ) {
         return;
       }
@@ -725,14 +810,23 @@ export function ConversationView({
     });
   }, []);
 
-  // Drop any queued follow-scroll frame as soon as streaming ends.
+  // Drop any queued follow-scroll frame as soon as streaming ends. The
+  // initial-open settle also ends so later layout changes cannot pull a
+  // just-finished session back to the bottom.
   useEffect(() => {
-    if (running) return;
+    if (running) {
+      wasRunningRef.current = true;
+      return;
+    }
+    if (wasRunningRef.current) {
+      wasRunningRef.current = false;
+      finishInitialSettle();
+    }
     if (followFrameRef.current !== null) {
       cancelAnimationFrame(followFrameRef.current);
       followFrameRef.current = null;
     }
-  }, [running]);
+  }, [running, finishInitialSettle]);
 
   useEffect(() => {
     const anchor = prependAnchorRef.current;
@@ -779,32 +873,39 @@ export function ConversationView({
     }
   }, [conversation.pendingPermission, conversation.status, pendingQuestions, scheduleFollowBottom]);
 
-  // Keep the transcript pinned to the newest message while streaming when
-  // async content above it changes height (images, syntax highlighting, font
-  // fallback). Disable once the turn ends so later layout changes do not snap
-  // the session back to the bottom.
+  // Keep the transcript pinned while streaming or during the brief initial
+  // settle after opening a conversation when async content above it changes
+  // height (images, syntax highlighting, font fallback, content-visibility
+  // row estimates). Once the turn ends and the initial settle expires, later
+  // layout changes do not snap the session back to the bottom.
   useEffect(() => {
-    if (!running) return;
     const el = transcriptRef.current;
     const inner = el?.firstElementChild;
     if (!el || !inner || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (!isTranscriptFollowActive({ running: runningRef.current, atBottom: atBottomRef.current })) {
-        return;
-      }
-      programmaticScrollUntilRef.current = performance.now() + PROGRAMMATIC_SCROLL_GRACE_MS;
-      el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+      if (!atBottomRef.current) return;
+      const active = isTranscriptFollowActive({
+        running: runningRef.current,
+        atBottom: atBottomRef.current,
+        settling: initialSettleRef.current,
+      });
+      if (!active) return;
+      pinToBottomInstant();
+      extendInitialSettle();
     });
     observer.observe(inner);
     return () => observer.disconnect();
-  }, [running]);
+  }, [pinToBottomInstant, extendInitialSettle]);
 
   useEffect(
     () => () => {
-      if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current);
-      followFrameRef.current = null;
+      finishInitialSettle();
+      if (followFrameRef.current !== null) {
+        cancelAnimationFrame(followFrameRef.current);
+        followFrameRef.current = null;
+      }
     },
-    [],
+    [finishInitialSettle],
   );
 
   const handleSend = useCallback(async (text: string, attachments?: PromptAttachment[]): Promise<boolean> => {
@@ -986,6 +1087,8 @@ export function ConversationView({
           onWheel={handleTranscriptWheel}
           onTouchStart={handleTranscriptTouchStart}
           onTouchMove={handleTranscriptTouchMove}
+          onPointerDown={finishInitialSettle}
+          onKeyDown={finishInitialSettle}
         >
           <div className="transcript-inner">
           {hasOlderMessages && onLoadOlder ? (
