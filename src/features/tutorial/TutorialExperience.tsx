@@ -73,6 +73,39 @@ function visibleMatch(selector: string, root: ParentNode = document): HTMLElemen
   return null;
 }
 
+const MODAL_INERT_SELECTOR = ".app-shell, #root";
+
+/**
+ * Controls that can take focus back when the guide library closes. The
+ * Settings modal marks .app-shell/#root inert while it is open; during its
+ * passive cleanup that inert flag can still be present for a tick, so keep
+ * those candidates and let the caller wait for the inert state to clear
+ * instead of discarding the fallback as invisible.
+ */
+function libraryReturnFocusCandidates(root: Document = document): HTMLElement[] {
+  const nodes = [
+    ...Array.from(root.querySelectorAll<HTMLElement>("[data-guide=settings]")),
+    ...Array.from(root.querySelectorAll<HTMLElement>(MOBILE_MENU_SELECTOR)),
+  ];
+  const seen = new Set<HTMLElement>();
+  return nodes.filter(node => {
+    if (seen.has(node) || node.closest(".guide-card")) return false;
+    seen.add(node);
+    if (node.getClientRects().length === 0) return false;
+    const inertAncestor = node.closest("[inert]");
+    return !inertAncestor || inertAncestor.matches(MODAL_INERT_SELECTOR);
+  });
+}
+
+function isUsableFocusTarget(node: HTMLElement | null): node is HTMLElement {
+  return Boolean(
+    node &&
+      node.isConnected &&
+      node.getClientRects().length > 0 &&
+      !node.closest("[inert]"),
+  );
+}
+
 function targetSignature(node: HTMLElement): string {
   return [
     node.matches(":disabled") ? "disabled" : "enabled",
@@ -286,6 +319,27 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
         focusNode.focus({ preventScroll: true });
       }
     }, 0);
+  }, []);
+
+  const closeLibraryWithFocus = useCallback(() => {
+    const remembered = returnFocusRef.current;
+    closeTutorial();
+    let attempts = 0;
+    const attempt = () => {
+      const candidates = [
+        ...(remembered ? [remembered] : []),
+        ...libraryReturnFocusCandidates(),
+      ];
+      const target = candidates.find(isUsableFocusTarget);
+      if (target) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) return;
+      }
+      if (attempts >= 30) return;
+      attempts += 1;
+      window.setTimeout(attempt, attempts < 4 ? 0 : 16);
+    };
+    window.setTimeout(attempt, 0);
   }, []);
 
   useEffect(() => {
@@ -590,18 +644,18 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
         : null;
     returnFocusRef.current =
       opener ??
-      visibleMatch("[data-guide=settings]") ??
-      visibleMatch(MOBILE_MENU_SELECTOR);
+      libraryReturnFocusCandidates()[0] ??
+      null;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector(".dropdown-menu")) return;
       event.stopPropagation();
       event.preventDefault();
-      closeWithFocus(returnFocusRef.current);
+      closeLibraryWithFocus();
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, [run, closeWithFocus]);
+  }, [run, closeLibraryWithFocus]);
 
   const portalContainer =
     run === "library"
@@ -636,6 +690,35 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
     else card.focus({ preventScroll: true });
   }, [index, run, portalContainer]);
 
+  // The Settings modal's passive cleanup runs after this layout focus and may
+  // call opener.focus() after clearing inert. Re-assert the initial library
+  // focus on the first row once the modal background is interactive again.
+  useLayoutEffect(() => {
+    if (run !== "library") return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer = 0;
+    const ensureRowFocus = () => {
+      if (cancelled) return;
+      const card = cardRef.current;
+      if (!card) return;
+      if (document.querySelector(".app-shell[inert], #root[inert]") && attempts < 20) {
+        attempts += 1;
+        timer = window.setTimeout(ensureRowFocus, 16);
+        return;
+      }
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !card.contains(active)) {
+        card.querySelector<HTMLElement>(".guide-row")?.focus({ preventScroll: true });
+      }
+    };
+    timer = window.setTimeout(ensureRowFocus, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [run]);
+
   if (run === "library") {
     const progress = loadTutorialProgress();
     const resumeGuide = progress ? guides[progress.run] : null;
@@ -646,7 +729,7 @@ export default function TutorialExperience({ run }: { run: Guide | "library" }) 
           <button
             className="icon-btn"
             aria-label={t("Close")}
-            onClick={() => closeWithFocus(returnFocusRef.current)}
+            onClick={closeLibraryWithFocus}
           >
             <X size={15} />
           </button>
