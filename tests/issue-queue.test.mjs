@@ -59,14 +59,18 @@ test("local issue queue: actor ids, default directory and fingerprints", () => {
   assert.throws(() => normalizeActor("agent:" + "x".repeat(80)), IssueQueueError);
 
   const base = { ACP_REMOTE_STATE_DIR: "/tmp/state" };
-  assert.equal(defaultIssueQueueDir(base, "linux"), "/tmp/state/issue-queue");
+  assert.equal(
+    defaultIssueQueueDir(base, "linux"),
+    join(resolve("/tmp/state"), "issue-queue"),
+    "state-dir queue path resolves against the host path style",
+  );
   assert.equal(
     defaultIssueQueueDir({ ...base, ACP_REMOTE_ISSUE_QUEUE_DIR: "/tmp/custom" }, "linux"),
-    "/tmp/custom",
+    resolve("/tmp/custom"),
   );
-  assert.match(
+  assert.equal(
     defaultIssueQueueDir({ XDG_CONFIG_HOME: "/tmp/xdg" }, "linux"),
-    /\/tmp\/xdg\/acp-remote\/issue-queue$/,
+    join(resolve("/tmp/xdg"), "acp-remote", "issue-queue"),
   );
 
   const fp1 = deriveFingerprint({ area: "chat", kind: "bug", title: "  Settings   page  crashes " });
