@@ -19,6 +19,7 @@ import {
   Settings,
   Smartphone,
   Sun,
+  Tag,
   Tablet,
   Trash2,
   Unplug,
@@ -40,10 +41,11 @@ import type {
 import {
   WORKSPACE_SESSION_PAGE_SIZE,
   UNTAGGED_TAG_FILTER,
-  filterConversationsByTag,
   filterConversationsByQuery,
+  filterConversationsByTags,
   groupSharedConversations,
   groupConversationsForSidebar,
+  readSidebarTagToken,
   tagDisplayName,
   type ConversationGroupMode,
   statusLabel,
@@ -65,7 +67,6 @@ import type { SettingsTab } from "./AppSettingsModal";
 import { PluginConnectionEntries, type PluginConnectionScope } from "./PluginConnectionEntries";
 import { FloatingConnectionMenu } from "./FloatingConnectionMenu";
 import { ContextMenu } from "./ContextMenu";
-import { Dropdown } from "./Dropdown";
 import { SidebarPluginWidgets } from "./SidebarPluginWidgets";
 import { BrandMark, Spinner } from "./ui";
 
@@ -74,6 +75,16 @@ const PeerConnectionMenu = lazy(() =>
 );
 
 const CONNECTION_TONES = 4;
+
+function addSelectedTag(current: string[], tagId: string): string[] {
+  if (tagId === UNTAGGED_TAG_FILTER) {
+    return current.length === 1 && current[0] === UNTAGGED_TAG_FILTER
+      ? current
+      : [UNTAGGED_TAG_FILTER];
+  }
+  const next = current.filter((id) => id !== UNTAGGED_TAG_FILTER);
+  return next.includes(tagId) ? next : [...next, tagId];
+}
 
 function connectionTone(profileId: string): number {
   let hash = 0;
@@ -795,10 +806,14 @@ export function Sidebar({
   }, [sessionWatermarks]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [tagSearchFocused, setTagSearchFocused] = useState(false);
+  const [activeTagIndex, setActiveTagIndex] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchToggleRef = useRef<HTMLButtonElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const tagSuggestionsRef = useRef<HTMLDivElement>(null);
   const searchOpenerRef = useRef<HTMLElement | null>(null);
   const restoreSearchFocusRef = useRef(false);
   const pendingSearchFocus = useRef(false);
@@ -843,6 +858,9 @@ export function Sidebar({
     pendingSearchFocus.current = false;
     restoreSearchFocusRef.current = true;
     setSearchQuery("");
+    setSelectedTagIds([]);
+    setTagSearchFocused(false);
+    setActiveTagIndex(0);
     setSearchOpen(false);
   }, []);
 
@@ -861,21 +879,6 @@ export function Sidebar({
     (usableOpener ?? searchToggleRef.current)?.focus({ preventScroll: true });
   }, [searchOpen]);
 
-  const searching = searchQuery.trim().length > 0;
-  const filtering = searching || tagFilter !== null;
-  const visibleScopedConversations = useMemo(
-    () => scopedConversations.filter((conv) => showArchived ? Boolean(conv.archivedAt) : !conv.archivedAt),
-    [scopedConversations, showArchived],
-  );
-  const filteredConversations = useMemo(
-    () =>
-      filterConversationsByTag(
-        filterConversationsByQuery(visibleScopedConversations, searchQuery, tags),
-        tagFilter,
-        tags,
-      ),
-    [visibleScopedConversations, searchQuery, tags, tagFilter],
-  );
   const filterableTags = useMemo(() => {
     const used = new Set<string>();
     for (const conv of [...conversations, ...sharedConversations]) {
@@ -886,16 +889,161 @@ export function Sidebar({
     );
   }, [conversations, sharedConversations, tags]);
   useEffect(() => {
-    if (!tagFilter || tagFilter === UNTAGGED_TAG_FILTER) return;
-    if (!filterableTags.some((tag) => tag.id === tagFilter)) setTagFilter(null);
-  }, [filterableTags, tagFilter]);
+    setSelectedTagIds((current) => {
+      const next = current.filter(
+        (id) => id === UNTAGGED_TAG_FILTER || filterableTags.some((tag) => tag.id === id),
+      );
+      return next.length === current.length ? current : next;
+    });
+  }, [filterableTags]);
   const tagFilterOptions = useMemo(
     () => [
-      { value: "", label: t("All tags") },
-      ...filterableTags.map((tag) => ({ value: tag.id, label: tagDisplayName(tag) })),
-      { value: UNTAGGED_TAG_FILTER, label: t("Untagged") },
+      ...filterableTags.map((tag) => ({
+        id: tag.id,
+        name: tagDisplayName(tag),
+        color: tag.color || "",
+      })),
+      { id: UNTAGGED_TAG_FILTER, name: t("Untagged"), color: "" },
     ],
     [filterableTags, locale],
+  );
+  const selectedTags = useMemo(
+    () =>
+      selectedTagIds.map((id) => {
+        if (id === UNTAGGED_TAG_FILTER) {
+          return { id, name: t("Untagged"), color: "" };
+        }
+        const tag = tags.find((item) => item.id === id);
+        return {
+          id,
+          name: tag ? tagDisplayName(tag) : id,
+          color: tag?.color || "",
+        };
+      }),
+    [selectedTagIds, tags, locale],
+  );
+  const tagToken = useMemo(() => readSidebarTagToken(searchQuery), [searchQuery]);
+  const freeTextQuery = tagToken ? tagToken.before : searchQuery;
+  const searching = freeTextQuery.trim().length > 0;
+  const filtering = searching || selectedTagIds.length > 0;
+  const tagSuggestionsOpen = searchOpen && tagSearchFocused && tagToken !== null;
+  const tagSuggestions = useMemo(() => {
+    if (!tagSuggestionsOpen || !tagToken) return [];
+    const terms = tagToken.term
+      .toLocaleLowerCase()
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    return tagFilterOptions.filter((option) => {
+      if (selectedTagIds.includes(option.id)) return false;
+      const haystack = `${option.name}\n${option.id}`.toLocaleLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }, [tagFilterOptions, tagSuggestionsOpen, tagToken, selectedTagIds]);
+  const activeTagSuggestion = tagSuggestions.length
+    ? Math.min(activeTagIndex, tagSuggestions.length - 1)
+    : 0;
+  useEffect(() => {
+    setActiveTagIndex(0);
+  }, [tagToken?.term, tagSuggestionsOpen, selectedTagIds.length]);
+  useEffect(() => {
+    if (!tagSuggestionsOpen) return;
+    const node = tagSuggestionsRef.current?.querySelector<HTMLElement>(
+      `[data-tag-index="${activeTagSuggestion}"]`,
+    );
+    node?.scrollIntoView({ block: "nearest" });
+  }, [activeTagSuggestion, tagSuggestionsOpen, tagSuggestions.length]);
+  useEffect(() => {
+    if (!tagSuggestionsOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (target && searchContainerRef.current?.contains(target)) return;
+      setTagSearchFocused(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [tagSuggestionsOpen]);
+
+  const addTagFilter = useCallback((tagId: string) => {
+    setSelectedTagIds((current) => addSelectedTag(current, tagId));
+    setSearchQuery((current) => {
+      const token = readSidebarTagToken(current);
+      return token ? token.before.trimEnd() : current;
+    });
+    setActiveTagIndex(0);
+    searchInputRef.current?.focus();
+  }, []);
+  const removeTagFilter = useCallback((tagId: string) => {
+    setSelectedTagIds((current) => current.filter((id) => id !== tagId));
+    searchInputRef.current?.focus();
+  }, []);
+  const handleSearchChange = useCallback(
+    (next: string, composing = false) => {
+      if (!composing && /\s$/.test(next)) {
+        const token = readSidebarTagToken(next.replace(/\s+$/, ""));
+        if (token) {
+          const term = token.term.toLocaleLowerCase();
+          if (!term) {
+            setSearchQuery(token.before.trimEnd());
+            return;
+          }
+          const matches = tagFilterOptions.filter((option) => {
+            if (selectedTagIds.includes(option.id)) return false;
+            const name = option.name.toLocaleLowerCase();
+            const id = option.id.toLocaleLowerCase();
+            return name === term || id === term || name.startsWith(term);
+          });
+          const exact = matches.filter(
+            (option) =>
+              option.name.toLocaleLowerCase() === term ||
+              option.id.toLocaleLowerCase() === term,
+          );
+          const picked =
+            exact.length === 1 ? exact[0] : matches.length === 1 ? matches[0] : null;
+          if (picked) {
+            setSelectedTagIds((current) => addSelectedTag(current, picked.id));
+            setSearchQuery(token.before.trimEnd());
+            setActiveTagIndex(0);
+            return;
+          }
+          // Keep the trailing tag token active while the user is still
+          // narrowing the suggestion list (e.g. a partial or shared prefix).
+          setSearchQuery(token.before + token.prefix + token.term);
+          return;
+        }
+      }
+      setSearchQuery(next);
+    },
+    [tagFilterOptions, selectedTagIds],
+  );
+  const openTagPicker = useCallback(() => {
+    if (readSidebarTagToken(searchQuery)) {
+      searchInputRef.current?.focus();
+      return;
+    }
+    const needsSpace = searchQuery.length > 0 && !/\s$/.test(searchQuery);
+    const next = `${searchQuery}${needsSpace ? " " : ""}#`;
+    setSearchQuery(next);
+    window.requestAnimationFrame(() => {
+      const input = searchInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(next.length, next.length);
+    });
+  }, [searchQuery]);
+
+  const visibleScopedConversations = useMemo(
+    () => scopedConversations.filter((conv) => showArchived ? Boolean(conv.archivedAt) : !conv.archivedAt),
+    [scopedConversations, showArchived],
+  );
+  const filteredConversations = useMemo(
+    () =>
+      filterConversationsByTags(
+        filterConversationsByQuery(visibleScopedConversations, freeTextQuery, tags),
+        selectedTagIds,
+        tags,
+      ),
+    [visibleScopedConversations, freeTextQuery, tags, selectedTagIds],
   );
   const localGroups = useMemo(
     () => groupConversationsForSidebar(filteredConversations, profiles, tags, conversationGroupMode),
@@ -906,13 +1054,13 @@ export function Sidebar({
       pluginScope
         ? []
         : groupSharedConversations(
-            filterConversationsByTag(
-              filterConversationsByQuery(sharedConversations, searchQuery, tags),
-              tagFilter,
+            filterConversationsByTags(
+              filterConversationsByQuery(sharedConversations, freeTextQuery, tags),
+              selectedTagIds,
               tags,
             ),
           ),
-    [pluginScope, sharedConversations, searchQuery, tags, tagFilter, locale],
+    [pluginScope, sharedConversations, freeTextQuery, tags, selectedTagIds, locale],
   );
   const groups = [...localGroups, ...sharedGroups];
   const visiblePending = !filtering ? pendingConversation : null;
@@ -1216,40 +1364,163 @@ export function Sidebar({
         ) : null}
 
         {searchOpen ? (
-          <div className="sidebar-search">
-            <Search size={13} aria-hidden="true" />
-            <input
-              id="sidebar-search-input"
-              ref={searchInputRef}
-              type="search"
-              className="sidebar-search-input"
-              placeholder={t("Search conversations…")}
-              aria-label={t("Search conversations")}
-              value={searchQuery}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape") return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (searchQuery) setSearchQuery("");
-                else closeSearch();
-              }}
-            />
-            {searchQuery ? (
+          <div className="sidebar-search" ref={searchContainerRef}>
+            <div className="sidebar-search-box">
+              <Search size={13} className="sidebar-search-icon" aria-hidden="true" />
+              <div className="sidebar-search-entry">
+                {selectedTags.map((tag) => (
+                  <span
+                    key={tag.id}
+                    className="sidebar-search-tag"
+                    style={
+                      tag.color
+                        ? {
+                            borderColor: `color-mix(in oklab, ${tag.color} 45%, var(--border))`,
+                            background: `color-mix(in oklab, ${tag.color} 12%, transparent)`,
+                          }
+                        : undefined
+                    }
+                  >
+                    <span
+                      className="sidebar-search-tag-dot"
+                      style={{ background: tag.color || "var(--muted-foreground)" }}
+                      aria-hidden="true"
+                    />
+                    <span className="sidebar-search-tag-name">{tag.name}</span>
+                    <button
+                      type="button"
+                      className="sidebar-search-tag-remove"
+                      aria-label={t("Remove tag filter “{name}”", { name: tag.name })}
+                      data-tooltip={t("Remove tag filter “{name}”", { name: tag.name })}
+                      onClick={() => removeTagFilter(tag.id)}
+                    >
+                      <X size={10} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+                <input
+                  id="sidebar-search-input"
+                  ref={searchInputRef}
+                  type="search"
+                  className="sidebar-search-input"
+                  placeholder={t("Search conversations…")}
+                  aria-label={t("Search conversations")}
+                  value={searchQuery}
+                  autoComplete="off"
+                  spellCheck={false}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={tagSuggestionsOpen}
+                  aria-controls={tagSuggestionsOpen ? "sidebar-tag-suggestions" : undefined}
+                  aria-activedescendant={
+                    tagSuggestionsOpen && tagSuggestions.length
+                      ? `sidebar-tag-option-${activeTagSuggestion}`
+                      : undefined
+                  }
+                  onFocus={() => setTagSearchFocused(true)}
+                  onBlur={(event) => {
+                    const next = event.relatedTarget as Node | null;
+                    if (next && searchContainerRef.current?.contains(next)) return;
+                    if (next) setTagSearchFocused(false);
+                  }}
+                  onChange={(event) => {
+                    const native = event.nativeEvent as InputEvent;
+                    handleSearchChange(event.target.value, native.isComposing === true);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (
+                      tagSuggestionsOpen &&
+                      (event.key === "ArrowDown" || event.key === "ArrowUp")
+                    ) {
+                      event.preventDefault();
+                      if (tagSuggestions.length) {
+                        setActiveTagIndex((current) => {
+                          const index = Math.min(current, tagSuggestions.length - 1);
+                          return event.key === "ArrowDown"
+                            ? (index + 1) % tagSuggestions.length
+                            : (index - 1 + tagSuggestions.length) % tagSuggestions.length;
+                        });
+                      }
+                      return;
+                    }
+                    if (tagSuggestionsOpen && event.key === "Enter" && tagSuggestions.length) {
+                      event.preventDefault();
+                      const picked = tagSuggestions[activeTagSuggestion];
+                      if (picked) addTagFilter(picked.id);
+                      return;
+                    }
+                    if (event.key !== "Escape") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (searchQuery) setSearchQuery("");
+                    else if (selectedTagIds.length) setSelectedTagIds([]);
+                    else closeSearch();
+                  }}
+                />
+              </div>
               <button
                 type="button"
-                className="icon-btn"
-                data-tooltip={t("Clear search")}
-                aria-label={t("Clear search")}
-                onClick={() => {
-                  setSearchQuery("");
-                  searchInputRef.current?.focus();
-                }}
+                className="icon-btn sidebar-search-tag-btn"
+                data-tooltip={t("Add tag filter")}
+                aria-label={t("Add tag filter")}
+                aria-haspopup="listbox"
+                aria-expanded={tagSuggestionsOpen}
+                onClick={openTagPicker}
               >
-                <X size={13} />
+                <Tag size={13} />
               </button>
+              {searchQuery || selectedTagIds.length > 0 ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-tooltip={t("Clear search")}
+                  aria-label={t("Clear search")}
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSelectedTagIds([]);
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              ) : null}
+            </div>
+            {tagSuggestionsOpen ? (
+              <div
+                id="sidebar-tag-suggestions"
+                ref={tagSuggestionsRef}
+                className="sidebar-tag-suggestions"
+                role="listbox"
+                aria-label={t("Filter by tag")}
+              >
+                <div className="sidebar-tag-suggestions-head">{t("Filter by tag")}</div>
+                {tagSuggestions.length ? (
+                  tagSuggestions.map((option, index) => (
+                    <button
+                      key={option.id}
+                      id={`sidebar-tag-option-${index}`}
+                      type="button"
+                      role="option"
+                      aria-selected={index === activeTagSuggestion}
+                      className={`sidebar-tag-option ${index === activeTagSuggestion ? "active" : ""}`}
+                      data-tag-index={index}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setActiveTagIndex(index)}
+                      onClick={() => addTagFilter(option.id)}
+                    >
+                      <span
+                        className="sidebar-tag-option-dot"
+                        style={{ background: option.color || "var(--muted-foreground)" }}
+                        aria-hidden="true"
+                      />
+                      <span className="sidebar-tag-option-name">{option.name}</span>
+                    </button>
+                  ))
+                ) : (
+                  <div className="sidebar-tag-suggestions-empty">{t("No matching tags")}</div>
+                )}
+              </div>
             ) : null}
           </div>
         ) : null}
@@ -1262,14 +1533,6 @@ export function Sidebar({
           >
             <Archive size={12} /> {showArchived ? t("Showing archived") : t("Show archived")}
           </button>
-          <Dropdown
-            className="select sidebar-tag-filter"
-            style={{ flex: "1 1 88px", minWidth: 0 }}
-            value={tagFilter ?? ""}
-            onChange={(value) => setTagFilter(value || null)}
-            ariaLabel={t("Filter by tag")}
-            options={tagFilterOptions}
-          />
         </div>
 
         <div className="chat-list">

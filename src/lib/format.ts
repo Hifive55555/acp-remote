@@ -296,6 +296,26 @@ export function tagDisplayName(tag: { id: string; name: string; system?: boolean
 }
 
 /**
+ * Read a trailing `#tag` or `tag:tag` token from the sidebar search box.
+ * Returns the free-text query before the token and the partial tag term.
+ */
+export function readSidebarTagToken(query: string): {
+  before: string;
+  term: string;
+  prefix: string;
+} | null {
+  if (typeof query !== "string" || !query) return null;
+  const match = /(^|\s)(#|tag:)([^\s]*)$/i.exec(query);
+  if (!match) return null;
+  const tokenStart = match.index + match[1].length;
+  return {
+    before: query.slice(0, tokenStart),
+    term: match[3] || "",
+    prefix: match[2],
+  };
+}
+
+/**
  * Filter the sidebar's conversation list by a user-entered query. Matching is
  * case-insensitive and every whitespace-separated term must appear in the
  * title, workspace path/name, host, or Harness label.
@@ -307,6 +327,7 @@ export function filterConversationsByQuery<T extends Conversation & { shared?: S
 ): T[] {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return conversations;
+  const tagNames = new Map(tags.map((tag) => [tag.id, tagDisplayName(tag)]));
   return conversations.filter((conv) => {
     const workspacePath = conv.local ? conv.workspaceLocal || "" : filesPathOf(conv);
     const shared = conv.shared;
@@ -320,10 +341,7 @@ export function filterConversationsByQuery<T extends Conversation & { shared?: S
       conv.hostName,
       conv.harnessLabel,
       conv.harnessKind,
-      ...(conv.tagIds || []).map((id) => {
-        const tag = tags.find((item) => item.id === id);
-        return tag ? tagDisplayName(tag) : id;
-      }),
+      ...(conv.tagIds || []).map((id) => tagNames.get(id) ?? id),
     ]
       .join("\n")
       .toLowerCase();
@@ -353,6 +371,34 @@ export function filterConversationsByTag<T extends Pick<Conversation, "tagIds">>
     );
   }
   return conversations.filter((conv) => (conv.tagIds || []).includes(tagId));
+}
+
+/**
+ * Filter conversations by multiple selected tags (AND). UNTAGGED_TAG_FILTER
+ * matches conversations without user/plugin tags and cannot be combined with
+ * real tags.
+ */
+export function filterConversationsByTags<T extends Pick<Conversation, "tagIds">>(
+  conversations: T[],
+  tagIds: readonly string[] | null | undefined,
+  tags: ConversationTagLike[] = [],
+): T[] {
+  const wanted = Array.from(
+    new Set(
+      (tagIds || []).filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      ),
+    ),
+  );
+  if (wanted.length === 0) return conversations;
+  if (wanted.includes(UNTAGGED_TAG_FILTER)) {
+    if (wanted.length > 1) return [];
+    return filterConversationsByTag(conversations, UNTAGGED_TAG_FILTER, tags);
+  }
+  return conversations.filter((conv) => {
+    const convTags = conv.tagIds || [];
+    return wanted.every((id) => convTags.includes(id));
+  });
 }
 
 export type ConversationGroupMode = "workspace" | "workspace-tag" | "tag-workspace";

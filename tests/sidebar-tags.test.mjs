@@ -6,11 +6,13 @@ import {
   UNTAGGED_TAG_FILTER,
   filterConversationsByQuery,
   filterConversationsByTag,
+  filterConversationsByTags,
   findVisibleConversation,
   firstVisibleConversationId,
   groupConversationsForSidebar,
   isConversationVisibleInView,
   nextVisibleConversationId,
+  readSidebarTagToken,
   tagDisplayName,
   workspaceSessionWatermark,
 } from "../src/lib/format.ts";
@@ -82,6 +84,57 @@ test("conversation tags: rows can filter by tag, untagged, and search tag names"
     filterConversationsByQuery(items, "已归档", tags).map((item) => item.id),
     ["archived"],
   );
+});
+
+test("conversation tags: search supports multiple tags and #/tag: tokens", () => {
+  const both = conversation("both", { tagIds: ["tag-important", "tag-plugin"] });
+  const onlyImportant = conversation("important", { tagIds: ["tag-important"] });
+  const untagged = conversation("untagged", { tagIds: [] });
+  const items = [both, onlyImportant, untagged];
+
+  assert.deepEqual(
+    filterConversationsByTags(items, ["tag-important", "tag-plugin"], tags).map((item) => item.id),
+    ["both"],
+    "multiple selected tags require every tag",
+  );
+  assert.deepEqual(
+    filterConversationsByTags(items, ["tag-important"], tags).map((item) => item.id),
+    ["both", "important"],
+  );
+  assert.deepEqual(
+    filterConversationsByTags(items, [UNTAGGED_TAG_FILTER], tags).map((item) => item.id),
+    ["untagged"],
+  );
+  assert.deepEqual(
+    filterConversationsByTags(items, [UNTAGGED_TAG_FILTER, "tag-important"], tags),
+    [],
+    "untagged cannot be combined with a real tag",
+  );
+  assert.equal(filterConversationsByTags(items, [], tags), items);
+
+  assert.deepEqual(readSidebarTagToken("#重"), {
+    before: "",
+    term: "重",
+    prefix: "#",
+  });
+  assert.deepEqual(readSidebarTagToken("release #Plug"), {
+    before: "release ",
+    term: "Plug",
+    prefix: "#",
+  });
+  assert.deepEqual(readSidebarTagToken("foo tag:重要"), {
+    before: "foo ",
+    term: "重要",
+    prefix: "tag:",
+  });
+  assert.deepEqual(readSidebarTagToken("TAG:"), {
+    before: "",
+    term: "",
+    prefix: "TAG:",
+  });
+  assert.equal(readSidebarTagToken("foo#bar"), null);
+  assert.equal(readSidebarTagToken("#tag "), null);
+  assert.equal(readSidebarTagToken("plain search"), null);
 });
 
 test("conversation tags: grouping labels localize tags and the untagged bucket", () => {
@@ -239,4 +292,23 @@ test("conversation tags: row tag display is a persisted opt-in setting", () => {
   setLocale("zh-CN");
   assert.equal(t("Show tags under conversation rows"), "在会话行下方显示标签");
   assert.equal(t("Context usage unknown"), "上下文占用未知");
+});
+
+test("conversation tags: sidebar filter lives in the search field with removable chips", () => {
+  const read = (path) =>
+    readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const sidebar = read("src/components/Sidebar.tsx");
+  assert.doesNotMatch(sidebar, /sidebar-tag-filter/);
+  assert.match(sidebar, /filterConversationsByTags\(/);
+  assert.match(sidebar, /readSidebarTagToken\(searchQuery\)/);
+  assert.match(sidebar, /className="sidebar-search-tag"/);
+  assert.match(sidebar, /className="sidebar-tag-suggestions"/);
+  assert.match(sidebar, /className="sidebar-search-tag-remove"/);
+  assert.match(sidebar, /openTagPicker/);
+  assert.match(sidebar, /event\.key === "ArrowDown" \|\| event\.key === "ArrowUp"/);
+  assert.match(sidebar, /event\.key === "Enter" && tagSuggestions\.length/);
+  setLocale("zh-CN");
+  assert.equal(t("Add tag filter"), "添加标签筛选");
+  assert.equal(t("No matching tags"), "没有匹配的标签");
+  assert.equal(t("Remove tag filter “{name}”", { name: "重要" }), "移除标签筛选「重要」");
 });
