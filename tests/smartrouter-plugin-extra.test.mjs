@@ -1248,13 +1248,33 @@ test("SmartRouter removes a saved connection and cleans up secrets, harnesses an
     values: { connectionId: secondId },
   });
 
-  const removedSecond = await controller.pluginSettingsAction(
+  // First submit only asks for confirmation; the key and harness stay intact.
+  const pendingSecond = await controller.pluginSettingsAction(
     "official.smartrouter",
     "config",
     { type: "submit", id: "delete-connection", values: { connectionId: secondId } },
     {},
   );
+  assert.equal(pendingSecond.ok, true, pendingSecond.error);
+  assert.equal(pendingSecond.pending, true);
+  assert.ok(pluginSecrets(stateDir)[`ticket:${secondId}`], "pending removal keeps the connection ticket");
+  const confirmSecondView = await controller.renderPluginSettings("official.smartrouter", "config", {});
+  assert.ok(
+    confirmSecondView.view.actions.some(
+      (action) =>
+        action.id === "confirm-delete-connection" &&
+        action.values?.connectionId === secondId,
+    ),
+    "pending removal exposes an explicit confirm action",
+  );
+  const removedSecond = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "config",
+    { type: "submit", id: "confirm-delete-connection", values: { connectionId: secondId } },
+    {},
+  );
   assert.equal(removedSecond.ok, true, removedSecond.error);
+  assert.match(removedSecond.message || "", /连接已移除/);
   assert.equal(removedSecond.activeId, firstId, "active falls back to the remaining connection");
   const secretsAfterSecond = pluginSecrets(stateDir);
   assert.equal(secretsAfterSecond[`ticket:${secondId}`], undefined, "removed connection ticket secret is deleted");
@@ -1295,10 +1315,18 @@ test("SmartRouter removes a saved connection and cleans up secrets, harnesses an
   assert.ok(afterRemovalQuota.view.description.includes(first.origin));
 
   // Removing the last connection deletes the connection list and active key.
-  const removedFirst = await controller.pluginSettingsAction(
+  const pendingFirst = await controller.pluginSettingsAction(
     "official.smartrouter",
     "config",
     { type: "submit", id: "delete-connection", values: { connectionId: firstId } },
+    {},
+  );
+  assert.equal(pendingFirst.ok, true, pendingFirst.error);
+  assert.equal(pendingFirst.pending, true);
+  const removedFirst = await controller.pluginSettingsAction(
+    "official.smartrouter",
+    "config",
+    { type: "submit", id: "confirm-delete-connection", values: { connectionId: firstId } },
     {},
   );
   assert.equal(removedFirst.ok, true, removedFirst.error);
