@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +20,7 @@ import {
 import { Controller } from "../electron/lib/controller.mjs";
 import { PluginManager } from "../electron/lib/plugins.mjs";
 import { InProcessConnection } from "../electron/lib/transport.mjs";
+import { cleanupDir, waitForChildExit } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -170,9 +170,11 @@ test("the plugin host receives the host proxy opt-in", async (t) => {
     hostScriptPath: pluginHostScriptPath,
     appVersion: "0.1.0",
   });
-  t.after(() => {
+  t.after(async () => {
+    const hostExit = waitForChildExit(manager.child);
     manager.dispose();
-    rmSync(root, { recursive: true, force: true });
+    await hostExit;
+    await cleanupDir(root);
   });
   setEnv(t, {
     NODE_USE_ENV_PROXY: undefined,
@@ -256,13 +258,15 @@ test("a saved manual proxy becomes part of the environment before the plugin hos
     pluginHostScriptPath,
     appVersion: "0.1.0",
   });
-  t.after(() => {
+  t.after(async () => {
+    const hostExit = waitForChildExit(controller.pluginManager.child);
     controller.dispose();
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    rmSync(root, { recursive: true, force: true });
+    await hostExit;
+    await cleanupDir(root);
   });
   delete process.env.NODE_USE_ENV_PROXY;
   process.env.HTTP_PROXY = "http://system-proxy:7891";
@@ -285,9 +289,11 @@ test("network proxy settings persist and are exposed in snapshots", async (t) =>
     pluginHostScriptPath,
     appVersion: "0.1.0",
   });
-  t.after(() => {
+  t.after(async () => {
+    const hostExit = waitForChildExit(controller.pluginManager.child);
     controller.dispose();
-    rmSync(root, { recursive: true, force: true });
+    await hostExit;
+    await cleanupDir(root);
   });
   controller.load();
   await controller.pluginManager.waitReady();

@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarnessPlugin } from "./helpers.mjs";
+import { cleanupDir, waitForChildExit, writeMockHarnessPlugin } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 
 const ARCHIVED_TAG_ID = "system:archived";
@@ -59,15 +59,17 @@ function createHarness(t) {
   process.env.USERPROFILE = home;
   const statePath = join(stateDir, "state.json");
 
-  t.after(() => {
+  t.after(async () => {
+    const exits = controllers.map((controller) =>
+      waitForChildExit(controller.pluginManager.child),
+    );
     while (controllers.length) controllers.pop().dispose();
+    await Promise.all(exits);
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     if (previousUserProfile === undefined) delete process.env.USERPROFILE;
     else process.env.USERPROFILE = previousUserProfile;
-    for (const dir of cleanupDirs.reverse()) {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-    }
+    for (const dir of cleanupDirs.reverse()) await cleanupDir(dir);
   });
 
   return {

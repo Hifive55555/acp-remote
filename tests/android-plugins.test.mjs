@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename, resolve } from "node:path";
 import { PluginManager } from "../electron/lib/plugins.mjs";
+import { cleanupDir, waitForChildExit } from "./helpers.mjs";
 
 test("Android filters and runs a compatible market package in a Worker", async t => {
   const root = process.env.ACP_REMOTE_EXTENSIONS_DIR
@@ -17,7 +18,12 @@ test("Android filters and runs a compatible market package in a Worker", async t
     fetchImpl: async url => new Response(readFileSync(new URL(
       url.endsWith("index.json") ? "index.json" : "packages/" + basename(url), root))),
   });
-  t.after(() => { manager.dispose(); rmSync(stateDir, { recursive: true, force: true }); });
+  t.after(async () => {
+    const hostExit = waitForChildExit(manager.child);
+    manager.dispose();
+    await hostExit;
+    await cleanupDir(stateDir);
+  });
   manager.load();
   await manager.waitReady();
   const list = await manager.listPluginMarket();

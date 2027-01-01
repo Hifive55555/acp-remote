@@ -5,15 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Controller, readConversationLog, serializeConversationLog } from "../electron/lib/controller.mjs";
 import { applyDelta, trimCache } from "../src/lib/message-cache.ts";
+import { cleanupDir, waitForChildExit } from "./helpers.mjs";
 
 function fixture(t, conversations = [], raw = null) {
   const root = mkdtempSync(join(tmpdir(), "acp-history-perf-"));
   const statePath = join(root, "state.json");
   writeFileSync(statePath, raw ?? JSON.stringify({ version: 3, conversations, profiles: [], connectedProfileIds: [] }));
   const c = new Controller({ statePath, hostScriptPath: "host/host.mjs" });
-  t.after(() => {
+  t.after(async () => {
+    const hostExit = waitForChildExit(c.pluginManager.child);
     c.dispose();
-    rmSync(root, { force: true, recursive: true });
+    await hostExit;
+    await cleanupDir(root);
   });
   c.load();
   return c;

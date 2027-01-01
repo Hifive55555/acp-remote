@@ -17,11 +17,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeMockHarnessPlugin } from "./helpers.mjs";
+import { writeMockHarnessPlugin, cleanupDir, waitForChildExit } from "./helpers.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
 import { t as tr } from "../electron/lib/i18n.mjs";
 
@@ -71,14 +71,15 @@ async function setupScenario(t, scenario) {
   };
   t.after(async () => {
     try {
+      const hostExit = waitForChildExit(controller.pluginManager.child);
       dispose();
-      await delay(30);
+      await hostExit;
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       if (previousUserProfile === undefined) delete process.env.USERPROFILE;
       else process.env.USERPROFILE = previousUserProfile;
-      rmSync(base, { recursive: true, force: true });
+      await cleanupDir(base);
     }
   });
 
