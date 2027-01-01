@@ -315,8 +315,8 @@
   height: 44px;
   flex: none;
 }
-.app-shell.android .modal-overlay:has(> .modal.settings) { padding: 0; }
-.android .modal-overlay { padding: 0; grid-template-columns: minmax(0, 1fr); }
+.modal-overlay.android:has(> .modal.settings) { padding: 0; }
+.modal-overlay.android { padding: 0; grid-template-columns: minmax(0, 1fr); }
 .android .modal {
   width: 100%;
   max-height: 100dvh;

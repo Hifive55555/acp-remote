@@ -1,6 +1,7 @@
 import { KeyRound, Server, Wifi } from "lucide-react";
 import { useEffect, useState } from "react";
 import { t } from "../lib/i18n";
+import { profileDisplayName } from "../lib/profiles";
 import type { ActionResult, AppSnapshot, ServerProfile } from "../lib/types";
 import { Spinner } from "./ui";
 import { ErrorBanner } from "./ErrorBanner";
@@ -83,7 +84,7 @@ export function ServerSettingsPage({
                     <Server size={14} />
                   </span>
                   <div className="profile-item-info">
-                    <div className="profile-item-name">{profile.name || profile.alias || profile.host}</div>
+                    <div className="profile-item-name">{profileDisplayName(profile)}</div>
                     <div className="profile-item-sub">
                       {profile.mode === "local"
                         ? t("Runs locally (no SSH needed; workspace and environment are shared)")

@@ -19,7 +19,8 @@ import {
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, posix as pathPosix, win32 as pathWin32 } from "node:path";
 import { resolveCommand } from "./platform.mjs";
-import { t } from "./i18n.mjs";
+import { t, translate } from "./i18n.mjs";
+import { SUPPORTED_LOCALES } from "./locale.mjs";
 
 /**
  * Legacy Chinese hint kept for callers that compare against the exported
@@ -316,6 +317,16 @@ export function localProfile() {
     user: "",
     identityFile: "",
   };
+}
+
+/** True for the generated localhost display name in any shipped locale. */
+export function isDefaultLocalProfileName(name) {
+  const value = typeof name === "string" ? name.trim() : "";
+  if (!value) return true;
+  if (value.toLowerCase() === "localhost") return true;
+  return SUPPORTED_LOCALES.some(
+    (locale) => translate(locale, "Local (localhost)") === value,
+  );
 }
 
 export function isLocalProfile(profile) {

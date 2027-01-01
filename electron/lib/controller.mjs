@@ -19,6 +19,7 @@ import {
   WINDOWS_SYSTEM_SSH_HINT_KEY,
   findSshBinary,
   isWindowsSystemSsh,
+  isDefaultLocalProfileName,
   isLocalProfile,
   listSshAliases,
   localProfile,
@@ -30,7 +31,7 @@ import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError } from "./error-info.mjs";
-import { getLocale, t } from "./i18n.mjs";
+import { getLocale, t, translate } from "./i18n.mjs";
 import { matchLocale } from "./locale.mjs";
 import { PluginManager } from "./plugins.mjs";
 import { NetworkService } from "./node-network/service.mjs";
@@ -2263,14 +2264,30 @@ export class Controller extends EventEmitter {
   /** The client always offers itself as a localhost server (mode "local"). */
   ensureLocalProfile() {
     let entry = this.state.profiles.find((p) => p.id === LOCAL_PROFILE_ID || p.mode === "local");
+    const existingName = entry && typeof entry.name === "string" ? entry.name : "";
+    const customName =
+      existingName.trim() && !isDefaultLocalProfileName(existingName) ? existingName : null;
     if (!entry) {
       this.state.profiles.unshift(localProfile());
     } else {
       Object.assign(entry, localProfile(), { id: LOCAL_PROFILE_ID });
+      if (customName) entry.name = customName;
     }
+    this.refreshLocalProfileName(this.locale);
     if (!this.state.activeProfileId || !this.state.profiles.some((p) => p.id === this.state.activeProfileId)) {
       this.state.activeProfileId = LOCAL_PROFILE_ID;
     }
+  }
+
+  /** Keep the generated localhost display name in sync with the UI locale. */
+  refreshLocalProfileName(locale = this.locale) {
+    const entry = this.state.profiles.find((p) => isLocalProfile(p));
+    if (!entry) return false;
+    if (entry.name && !isDefaultLocalProfileName(entry.name)) return false;
+    const nextName = translate(locale, "Local (localhost)");
+    if (entry.name === nextName) return false;
+    entry.name = nextName;
+    return true;
   }
 
   saveNow() {
@@ -2350,7 +2367,13 @@ export class Controller extends EventEmitter {
     return {
       status: rt?.status || "offline",
       profileId,
-      label: rt?.profile ? profileLabel(rt.profile) : profile ? profile.name || profileLabel(profile) : null,
+      label: rt?.profile
+        ? isLocalProfile(rt.profile)
+          ? rt.profile.name || t("Local (localhost)")
+          : profileLabel(rt.profile)
+        : profile
+          ? profile.name || profileLabel(profile)
+          : null,
       local: isLocalProfile(rt?.profile || profile),
       error: rt?.error || null,
       errorInfo: rt?.error ? classifyError(rt.error, rt.errorCode || null, this.locale) : null,
@@ -2944,6 +2967,8 @@ export class Controller extends EventEmitter {
     let profile;
     if (local) {
       profile = localProfile();
+      const existing = this.state.profiles.find((p) => isLocalProfile(p));
+      if (existing?.name && !isDefaultLocalProfileName(existing.name)) profile.name = existing.name;
     } else {
       profile = publicProfile(input);
       profile.mode = input.mode === "manual" ? "manual" : "alias";
@@ -6748,6 +6773,7 @@ export class Controller extends EventEmitter {
     const next = matchLocale(locale);
     if (!next) return { ok: false, error: t("Unsupported interface language") };
     this.locale = next;
+    if (this.refreshLocalProfileName(next)) this.save();
     const result = await this.pluginManager.setLocale(next);
     await this.syncPluginHarnesses();
     this.emitState();

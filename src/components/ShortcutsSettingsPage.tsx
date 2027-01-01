@@ -4,6 +4,7 @@ import {
   SHORTCUT_GROUPS,
   comboFromEvent,
   formatCombo,
+  isModifierOnlyKey,
   validateRecordedBinding,
   type ResolvedShortcuts,
 } from "../lib/shortcuts";
@@ -101,6 +102,7 @@ export function ShortcutsSettingsPage({
         setStatus(t("Shortcut cleared"));
         return;
       }
+      if (isModifierOnlyKey(event)) return;
       const binding = comboFromEvent(event, platform);
       if (!binding) {
         setError({ actionId, reason: "modifier-required" });

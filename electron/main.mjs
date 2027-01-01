@@ -70,6 +70,8 @@ let updateManager = null;
 let draftStore = null;
 /** Interface locale resolved from the system language list at startup. */
 let appLocale = "en";
+/** Launch-time ACP_REMOTE_LOCALE override; never overwritten by UI switches. */
+const launchLocaleOverride = matchLocale(process.env.ACP_REMOTE_LOCALE);
 let dialogBridge = dialog;
 let shellBridge = shell;
 let automation = null;
@@ -77,9 +79,10 @@ let automation = null;
 /** System display languages in preference order (Electron, best effort). */
 function systemLanguages() {
   const languages = [];
-  // ACP_REMOTE_LOCALE is an explicit development/testing override; it wins
-  // over the system list when it names a supported language.
-  if (process.env.ACP_REMOTE_LOCALE) languages.push(process.env.ACP_REMOTE_LOCALE);
+  // Only the launch-time override is part of the system language list. The
+  // current UI locale must not leak in, otherwise a renderer reload would make
+  // "Follow system" resolve to the previously selected language.
+  if (launchLocaleOverride) languages.push(launchLocaleOverride);
   try {
     const preferred = app.getPreferredSystemLanguages();
     if (Array.isArray(preferred)) languages.push(...preferred);
@@ -313,7 +316,6 @@ function registerIpc() {
     if (!next) return { ok: false, error: t("Unsupported interface language") };
     appLocale = next;
     setLocale(next);
-    process.env.ACP_REMOTE_LOCALE = next;
     return controller.setLocale(next);
   });
   handle("app:setNetworkProxy", (settings) =>

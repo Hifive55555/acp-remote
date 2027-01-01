@@ -1,7 +1,52 @@
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../lib/i18n";
+
+/**
+ * The application root is marked inert/aria-hidden while any Modal is open so
+ * the background cannot be reached by keyboard, pointer or screen readers.
+ * Modals render in a body portal, so this safely excludes the dialog itself.
+ */
+let openModalCount = 0;
+let hiddenBackground: Array<{
+  element: HTMLElement;
+  inert: boolean;
+  ariaHidden: string | null;
+}> = [];
+
+function hideModalBackground() {
+  if (openModalCount === 0) {
+    hiddenBackground = [];
+    const targets = new Set<HTMLElement>();
+    const root = document.getElementById("root");
+    if (root) targets.add(root);
+    const shell = document.querySelector<HTMLElement>(".app-shell");
+    if (shell) targets.add(shell);
+    for (const element of targets) {
+      hiddenBackground.push({
+        element,
+        inert: element.inert,
+        ariaHidden: element.getAttribute("aria-hidden"),
+      });
+      element.inert = true;
+      element.setAttribute("aria-hidden", "true");
+    }
+  }
+  openModalCount += 1;
+}
+
+function restoreModalBackground() {
+  openModalCount = Math.max(0, openModalCount - 1);
+  if (openModalCount > 0) return;
+  for (const { element, inert, ariaHidden } of hiddenBackground) {
+    element.inert = inert;
+    if (ariaHidden === null) element.removeAttribute("aria-hidden");
+    else element.setAttribute("aria-hidden", ariaHidden);
+  }
+  hiddenBackground = [];
+}
 
 export function Modal({
   title,
@@ -28,12 +73,21 @@ export function Modal({
     const dialog = dialogRef.current;
     if (!dialog) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const getFocusable = () =>
-      Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((element) => element.getClientRects().length > 0);
+    const focusableSelector =
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const focusableIn = (container: ParentNode) =>
+      Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+        (element) => element.getClientRects().length > 0,
+      );
+    // Dropdown menus render in their own body portals. Treat an open menu as
+    // part of the dialog's focus scope so Tab/Shift+Tab cannot escape it.
+    const getMenuFocusable = () =>
+      Array.from(document.querySelectorAll<HTMLElement>(".dropdown-menu"))
+        .filter((menu) => menu.getClientRects().length > 0)
+        .flatMap((menu) => focusableIn(menu));
+    const getFocusable = () => [...focusableIn(dialog), ...getMenuFocusable()];
+
+    hideModalBackground();
 
     if (!dialog.contains(document.activeElement)) {
       const preferred =
@@ -54,36 +108,45 @@ export function Modal({
         return;
       }
       if (event.key !== "Tab") return;
-      if (document.querySelector(".dropdown-menu")?.contains(document.activeElement)) return;
       const items = getFocusable();
       if (items.length === 0) {
         event.preventDefault();
         dialog.focus({ preventScroll: true });
         return;
       }
-      const first = items[0];
-      const last = items[items.length - 1];
       const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || active === dialog) {
-          event.preventDefault();
-          last.focus({ preventScroll: true });
-        }
-      } else if (active === last) {
+      const inDialog = active instanceof HTMLElement && dialog.contains(active);
+      const inMenu =
+        active instanceof HTMLElement && Boolean(active.closest(".dropdown-menu"));
+      if (!inDialog && !inMenu) {
         event.preventDefault();
-        first.focus({ preventScroll: true });
+        const target = event.shiftKey ? items[items.length - 1] : items[0];
+        target.focus({ preventScroll: true });
+        return;
       }
+      event.preventDefault();
+      const index = active instanceof HTMLElement ? items.indexOf(active) : -1;
+      let nextIndex: number;
+      if (index === -1) nextIndex = event.shiftKey ? items.length - 1 : 0;
+      else if (event.shiftKey) nextIndex = (index - 1 + items.length) % items.length;
+      else nextIndex = (index + 1) % items.length;
+      items[nextIndex].focus({ preventScroll: true });
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
+      restoreModalBackground();
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
 
-  return (
+  const android =
+    Boolean(document.querySelector(".app-shell.android")) ||
+    window.acpRemote?.platform === "android";
+
+  return createPortal(
     <div
-      className="modal-overlay"
+      className={`modal-overlay${android ? " android" : ""}`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -108,7 +171,8 @@ export function Modal({
         <div className="modal-body">{children}</div>
         {footer ? <div className="modal-foot">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
