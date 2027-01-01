@@ -2518,15 +2518,15 @@ textarea {
   width: 100%;
   max-width: 800px;
   margin: 0 auto;
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 11px 13px;
+  border-radius: 11px;
   border: 1px solid color-mix(in oklab, var(--destructive) 40%, var(--border));
   background: color-mix(in oklab, var(--destructive) 6%, var(--card));
   color: var(--foreground);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 .error-card.compact {
   padding: 8px 10px;
@@ -2542,10 +2542,6 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in oklab, var(--destructive) 45%, var(--border));
-  background: color-mix(in oklab, var(--destructive) 10%, var(--card));
   color: var(--destructive);
   font-size: calc(11px * var(--ui-font-scale, 1));
   font-weight: 650;
@@ -2557,6 +2553,7 @@ textarea {
   word-break: break-word;
 }
 .error-card-summary {
+  margin: 0;
   color: var(--muted-foreground);
   line-height: 1.5;
   word-break: break-word;
@@ -2572,15 +2569,25 @@ textarea {
   word-break: break-word;
 }
 .error-card-hint {
-  padding: 6px 8px;
-  border-radius: 7px;
-  background: color-mix(in oklab, var(--warn) 10%, var(--card));
-  border: 1px solid color-mix(in oklab, var(--warn) 30%, var(--border));
+  margin: 0;
+  color: color-mix(in oklab, var(--foreground) 82%, var(--muted-foreground));
   line-height: 1.5;
   word-break: break-word;
 }
-.error-card-detail {
-  margin-top: 1px;
+.error-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+}
+.error-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
 }
 .error-detail-toggle {
   display: inline-flex;
@@ -2605,11 +2612,10 @@ textarea {
   font-size: calc(10.5px * var(--ui-font-scale, 1));
 }
 .error-detail-pre {
-  margin: 6px 0 0;
-  padding: 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--background);
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px dashed var(--border);
+  background: transparent;
   color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: calc(11px * var(--ui-font-scale, 1));
@@ -7120,6 +7126,19 @@ body.preview-tree-resizing {
    default bottom breathing room instead of letting it touch the window edge. */
 .pending-conversation-composer > .composer-wrap {
   padding-bottom: 18px;
+}
+.pending-conversation-notice {
+  padding: 10px 20px 0;
+}
+.pending-conversation-notice .composer-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pending-conversation-notice-status {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 .conversation-metrics-wrap {
   padding: 6px 20px 12px;

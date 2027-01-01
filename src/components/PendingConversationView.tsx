@@ -15,7 +15,6 @@ import type {
 import { Composer } from "./Composer";
 import { ImageGalleryProvider } from "./ConversationImage";
 import { ErrorBanner, isHarnessCredentialError } from "./ErrorBanner";
-import { isHarnessRuntimeError } from "../../electron/lib/error-info.mjs";
 
 const noAction = () => {};
 const cannotContinue = async () => false;
@@ -139,34 +138,30 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
         </div>
       </div>
       <div className="conversation-composer pending-conversation-composer">
-        {(loading || changing) && (
-          <p className="composer-hint" role="status">{t(changing ? "Updating Harness options…" : "Loading Harness options…")}</p>
-        )}
-        {optionError ? (
-          <div className="composer-hint">
-            <ErrorBanner error={optionError} />
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-              {onOpenHarnessSettings && isHarnessCredentialError(optionError) ? (
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => onOpenHarnessSettings(pending.pluginId)}
-                >
-                  {t("Configure Harness credentials")}
-                </button>
+        {loading || changing || optionError ? (
+          <div className="pending-conversation-notice">
+            <div className="composer-inner">
+              {loading || changing ? (
+                <p className="pending-conversation-notice-status" role="status">
+                  {t(changing ? "Updating Harness options…" : "Loading Harness options…")}
+                </p>
               ) : null}
-              {onOpenHarnessSettings && isHarnessRuntimeError(optionError) ? (
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={() => onOpenHarnessSettings(pending.pluginId)}
-                >
-                  {t("Open Harness settings")}
-                </button>
+              {optionError ? (
+                <ErrorBanner
+                  error={optionError}
+                  onConfigureCredentials={
+                    onOpenHarnessSettings && isHarnessCredentialError(optionError)
+                      ? () => onOpenHarnessSettings(pending.pluginId)
+                      : undefined
+                  }
+                  onOpenHarnessSettings={
+                    onOpenHarnessSettings
+                      ? () => onOpenHarnessSettings(pending.pluginId)
+                      : undefined
+                  }
+                  onRetry={() => setRefresh((value) => value + 1)}
+                />
               ) : null}
-              <button type="button" className="btn sm" onClick={() => setRefresh((value) => value + 1)}>
-                {t("Retry")}
-              </button>
             </div>
           </div>
         ) : null}
