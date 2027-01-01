@@ -32,6 +32,7 @@ pnpm test
 - `tests/plugin-sidebar-refresh.test.mjs`：插件侧栏卡片刷新逻辑——会话运行状态识别（`starting`/`running`）、回合结束时触发刷新、流式期间不重复触发与空输入安全。
 - `tests/plugins.test.mjs` 的模型调用用例：插件通过 `ctx.models.complete` 启动临时 Harness 会话生成文本（默认使用会话当前模型，可指定模型），验证临时会话不进入会话列表、不向原会话追加消息，以及模型调用失败回落本地规则。
 - `tests/plugins.test.mjs` 的插件市场批量更新用例：一键更新多个插件只重载扩展宿主一次，取消个别插件不触发额外重载，激活失败会回滚旧版本并统一再重载一次。
+- `tests/issue-queue.test.mjs`：本地内置 Issue 队列——actor ID 规范化与默认目录、持久化/备份恢复/损坏报错、状态机与时间戳/历史/审计日志、多对多指派与 claim、指纹去重、筛选/统计/导出，以及 CLI 并发写入与死进程锁回收。
 - `tests/git-workspace.test.mjs`：Beta13 实验性只读 Git 视图的后端与 Controller——`electron/lib/git.mjs` 与 Host 内联实现的固定 argv Git 查询、状态解析（分支跟踪/暂存/未暂存/重命名/未跟踪/冲突/分离 HEAD/空仓库/浅克隆/子目录工作区）、结构化提交图数据与分页、根提交/合并提交详情、各 scope diff、未跟踪合成 diff/二进制/补丁截断、路径与哈希注入拒绝、Host JSON-RPC `workspace.git*`、A 侧本地与 B 侧回环 sshd 远程 Controller、旧 Host `capabilities.workspaceGit` 降级、共享工作区提示及 IPC 校验。`tests/git-graph.test.mjs` 覆盖 lane 布局（线性/分支合并/octopus/分页前缀稳定）、更改分组与 diff 请求、日期与中英文标签、Beta13 实验界面接线和文档标记。详见 [docs/git-graph.md](../docs/git-graph.md)。
 - `tests/git-phase2.test.mjs`：Git 图第二阶段——`workspace.gitRefs` 与按分支/远程/标签过滤、所选引用内分页、非法引用拒绝；回合基线/结束工作区快照（既有未提交改动作为基线、新增/修改/删除、`additions/deletions`、不写入真实 index/对象库、无变化/丢弃/跨工作区 token 拒绝）；Controller 按来源+路径缓存状态/引用/日志并用 `fresh` 绕过、同工作区多会话共享；本地与远程 B 的回合完成 `turnChanges`、`git-turn-diffs` 持久化与重启恢复、删除会话清理、旧 Host `workspaceGitRefs`/`workspaceGitTurns` 能力降级；Host RPC 与 IPC 校验。`tests/git-graph.test.mjs` 另外覆盖 `groupTranscriptTurns` 对 `turnChanges` 的提取与过滤、第二阶段 UI 接线和文档标记。
 
@@ -50,11 +51,11 @@ node --test tests/harness-market.test.mjs
 
 ## 发布前用户视角验收
 
-推送 Beta12 及之后版本前，先用当前提交构建打包产物，再在隔离沙箱中从用户视角验收，而不是只依赖无界面单元测试。完整的验收矩阵、Issue 上报规范、多智能体多对多修复委派与 CI 固化路线见 [docs/qa-process.md](../docs/qa-process.md)。
+推送 Beta13 及之后版本前，先用当前提交构建打包产物，再在隔离沙箱中从用户视角验收，而不是只依赖无界面单元测试。完整的验收矩阵、Issue 上报规范、多智能体多对多修复委派与 CI 固化路线见 [docs/qa-process.md](../docs/qa-process.md)。
 
 - 沙箱入口：`node scripts/sandbox-ctl.mjs start --session <name> --artifact release/linux-unpacked/acp-remote --locale zh-CN`（无法直接运行 AppImage 的 NixOS/受限环境使用解包可执行文件；普通桌面可直接运行 `pnpm sandbox`）。
 - 命令接口：`text`、`state`、`eval`、`click`、`click-text`、`fill`、`type`、`key`、`dialogs`、`respond`、`clipboard-read/write`、`window`、`shell` 等；原生选择器/确认弹窗通过待处理队列由命令应答，不需要截图点击。
-- 并行验收：按用户旅程拆分子智能体，每个智能体使用独立会话名称；发现的问题必须用 `gh issue create` 创建 GitHub Issue，标题带 `[Beta12][agent:<代号>]` 并附复现步骤、预期/实际、证据与改进建议。
+- 并行验收：按用户旅程拆分子智能体，每个智能体使用独立会话名称与 `--actor agent:<代号>`；Beta13 起发现的问题默认用 `scripts/issue-queue.mjs create` 写入本地内置 Issue 队列（见 [docs/local-issue-queue.md](../docs/local-issue-queue.md)），需要对外协作时再镜像到 GitHub（标题带 `[Beta13][agent:<代号>]`）。
 - 修复与发布门禁：负责人按模块/根因把一组 Issue 委派给新的修复子智能体（多对多），修复后重新构建并复验；全部审批无误后才推送标签、发布 Release、同步下载站并更新社区插件市场。
 
 ## 发布版本

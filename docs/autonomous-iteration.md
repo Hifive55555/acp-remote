@@ -1,6 +1,6 @@
 # 自主迭代闭环（Beta13 实验，阶段三设计草案）
 
-> **状态：设计草案，尚未实现。** 本文把 Git 图第一、二阶段之后的“AI 自行迭代产品功能 + 测试 → 发现问题 → 提交 → 指派修复 → 合并”闭环拆成可实现的架构、边界和任务清单，先对齐方案，再进入编码。
+> **状态：阶段三设计草案；Beta13 已落地首个可运行切片——本地内置 Issue 队列**（`electron/lib/issue-queue.mjs`、`scripts/issue-queue.mjs`，设计见 [docs/local-issue-queue.md](local-issue-queue.md)）。本文把 Git 图第一、二阶段之后的“AI 自行迭代产品功能 + 测试 → 发现问题 → 提交 → 指派修复 → 合并”闭环拆成可实现的架构、边界和任务清单，先对齐方案，再进入编码。
 
 ## 1. 背景与已确认决策
 
@@ -132,6 +132,8 @@ Renderer「迭代」页面：任务列表、时间线、diff、测试/QA 证据�
 - `issueIds`、`verdict`、`errors`
 
 ### 3.3 TaskIssue（本地 Issue 队列）
+
+> Beta13 实验已实现本地队列第一版（`electron/lib/issue-queue.mjs` + `scripts/issue-queue.mjs`），字段与流程见 [docs/local-issue-queue.md](local-issue-queue.md)。当前实现使用 `id: "local-<四位序号>"`、`assignees: []` 多对多指派、`links`、`history` 与 `events.jsonl` 审计；`taskId`/`external` 等编排器字段在后续阶段接入。
 
 ```json
 {

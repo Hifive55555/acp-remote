@@ -1,6 +1,6 @@
 # 发布前用户视角验收流程（沙箱 + 并行子智能体）
 
-本文记录 Beta12 起采用的发布前验收策略。目标是在推送版本与更新社区插件市场之前，从真实用户路径发现体验问题，并用可复现的命令行/脚本操作而不是“截图后再猜测点击坐标”完成验收。后续会逐步把这套流程固化为 CI 流水线。
+本文记录 Beta12 起采用的发布前验收策略。目标是在推送版本与更新社区插件市场之前，从真实用户路径发现体验问题，并用可复现的命令行/脚本操作而不是“截图后再猜测点击坐标”完成验收。Beta13 起问题默认进入[本地内置 Issue 队列](local-issue-queue.md)，GitHub Issues 作为可选的同步渠道保留；后续会逐步把这套流程固化为 CI 流水线。
 
 ## 核心原则
 
@@ -9,7 +9,7 @@
 3. **命令优先、脚本可复用**：AI 和开发者通过 `scripts/sandbox-ctl.mjs` 的命令行接口或脚本驱动应用，直接读取 DOM、应用状态、剪贴板与原生事件，不依赖人工截图定位。
 4. **原生能力可控**：测试沙箱中的打开文件/目录选择器、确认对话框与错误弹窗进入待处理队列，由命令或脚本给出响应；`openExternal`、`showItemInFolder` 等原生外壳操作也会被记录而不是真的弹出外部应用。
 5. **并行体验验收**：推送前按用户旅程拆分多个验收方向，启动并行子智能体分别验收，每个智能体使用独立的会话名称。
-6. **问题必须进入 GitHub Issues**：所有缺陷、体验问题和改进建议由发现问题的一方创建 GitHub Issue，写明复现步骤、预期/实际、证据与改进意见。Issue 标题使用 `[Beta12][agent:<代号>]`，正文标注 `Reporter: agent:<代号>`；无法用子智能体代号单独创建 GitHub 账号时，使用认证账号创建并在标题/正文保留智能体代号。
+6. **问题必须进入本地 Issue 队列（可选镜像 GitHub）**：所有缺陷、体验问题和改进建议由发现问题的一方以 `--actor agent:<代号>` 写入本地队列，写明复现步骤、预期/实际、证据与改进意见；队列按指纹自动去重，并记录每个操作者的智能体 ID。需要对外协作时再用 `export --format github` 或 `gh issue create` 镜像到 GitHub；无法用子智能体代号单独创建 GitHub 账号时，使用认证账号创建并在标题/正文保留智能体代号。
 7. **多对多修复委派**：负责人验收 Issue 后，不按“一个 Issue 一个智能体”机械拆分，而是按模块、根因和依赖关系把一组 Issue 委派给新的修复子智能体；合并后必须重新验收并关闭。
 8. **审批无误后才发布**：全部验收通过且没有阻塞性问题后，才推送代码和标签、等待 Release、同步下载站并更新社区插件市场。
 
@@ -30,7 +30,7 @@ node scripts/sandbox-ctl.mjs --session qa-<agent> status
 node scripts/sandbox-ctl.mjs --session qa-<agent> stop
 ```
 
-如果环境允许直接运行 AppImage，可以省略 `--artifact`（默认使用 `release/acp-remote-0.1.0-beta.12-linux-x86_64.AppImage`）；也可以显式指定 `--artifact`。`--keep` 保留沙箱现场，`--locale en` 用于英文界面验收。`test-sandbox.mjs` 会为每个会话分配随机 CDP 端口和自动化端口，并把本地扩展市场挂到 `ACP_REMOTE_PLUGIN_MARKET_URL`。
+如果环境允许直接运行 AppImage，可以省略 `--artifact`（默认使用当前版本的 `release/acp-remote-<version>-linux-x86_64.AppImage`）；也可以显式指定 `--artifact`。`--keep` 保留沙箱现场，`--locale en` 用于英文界面验收。`test-sandbox.mjs` 会为每个会话分配随机 CDP 端口和自动化端口，并把本地扩展市场挂到 `ACP_REMOTE_PLUGIN_MARKET_URL`。
 
 每个验收智能体必须使用自己的 `--session` 名称（例如 `qa-chat`、`qa-plugins`），避免状态文件、端口和窗口互相覆盖。
 
@@ -100,35 +100,60 @@ $Q logs 80
 7. **原生交互与弹性**：目录/文件选择器、插件确认弹窗、删除确认、复制到剪贴板、外链拦截记录、窗口缩放/最小尺寸、重启后状态保持、SIGINT 后沙箱清理。
 8. **协同与移动端（按改动范围）**：配对弹窗、共享工作区与会话镜像、Android/移动布局与网关场景；可用双沙箱和回环地址验证，必要时配合 `scripts/android-smoke.mjs`。
 
+## 本地 Issue 队列（Beta13 起）
+
+发布前验收统一使用本地队列，无需账号、可离线、并发安全。队列的存储格式、状态机、去重和 CLI 详见 [docs/local-issue-queue.md](local-issue-queue.md)。
+
+```sh
+# 所有验收智能体共享同一个队列目录，各自声明自己的代号
+export ACP_REMOTE_ISSUE_QUEUE_DIR=/path/to/beta13-qa/issue-queue
+cd /home/hifive/Projects/acp-remote-workspace/acp-remote-integration-beta10/acp-remote
+
+# 验收智能体上报问题（--actor 或 ACP_REMOTE_AGENT_ID 只需二选一）
+node scripts/issue-queue.mjs --actor agent:qa-chat create \
+  --title "会话流式输出时切换会话会闪烁" \
+  --severity major --area chat --kind bug \
+  --body "Steps: ...\nActual: ...\nExpected: ...\nSuggested fix: ..." \
+  --label beta13-qa \
+  --evidence "command:node scripts/sandbox-ctl.mjs --session qa-chat text" \
+  --fingerprint "qa:chat:switch-streaming-flicker"
+
+node scripts/issue-queue.mjs list --status open
+node scripts/issue-queue.mjs stats
+node scripts/issue-queue.mjs show local-0001
+```
+
+每个智能体使用独立的 `--actor agent:<代号>`（或设置 `ACP_REMOTE_AGENT_ID=<代号>`），队列会把上报者、指派对象、评论者、每次状态变化写入 Issue 历史和 `events.jsonl`。同一问题重复上报由指纹合并到已有 Issue（追加证据/评论），不会产生重复条目。
+
 ## 问题上报模板
 
-子智能体发现可复现问题时，使用 `gh issue create --repo Hifive55555/acp-remote` 创建 Issue：
+子智能体发现可复现问题时，使用 `scripts/issue-queue.mjs create` 写入本地队列（需要公开协作时再用 `export --format github` 或 `gh issue create --repo Hifive55555/acp-remote` 镜像到 GitHub）：
 
-- 标题：`[Beta12][agent:<代号>] <简短问题描述>`
-- 标签：`bug`（缺陷）/ `enhancement`（体验改进）/ `accessibility`（无障碍）
+- 标题：`--title "<简短问题描述>"`（GitHub 镜像标题为 `[Beta13][agent:<代号>] <简短问题描述>`）
+- 严重级别：`--severity blocker|major|minor|polish`
+- 模块与类型：`--area <用户旅程或模块> --kind bug|enhancement|question`
+- 标签：`--label beta13-qa`；缺陷可另加 `bug`，体验改进加 `enhancement`，无障碍问题加 `accessibility`
 - 正文：
-  - `Reporter: agent:<代号>`
-  - `Area:` 用户旅程或模块
-  - `Severity:` blocker / major / minor / polish
+  - `Reporter: agent:<代号>`（CLI 自动记录，建议正文也写明）
   - `Steps:` 可复现的命令或操作步骤
   - `Actual:` 实际结果（附文本/状态/日志路径）
   - `Expected:` 预期结果
-  - `Evidence:` 关键命令输出、日志行、截图路径（如有）
+  - `Evidence:` 关键命令输出、日志行、截图路径（如有），用 `--evidence log:<内容>` / `--evidence command:<命令>` 记录
   - `Suggested fix:` 改进意见
 
 同一次验收会话中无法稳定复现但值得记录的问题标为 `question`/`enhancement`，并在正文注明复现条件。不要直接修改仓库源码或提交修复；只负责发现、复现和上报。
 
 ## 多对多修复与复验
 
-1. 负责人先合并去重并确认每个 Issue 的根因。
-2. 按模块与根因把多个 Issue 组成修复包，指派新的修复子智能体；一个智能体可以修多个 Issue，一个跨模块 Issue 也可以拆给多个智能体协作。
-3. 修复提交后重新构建沙箱产物；原验收智能体或新的复验智能体使用同一份复现步骤回归，并在 Issue 中留下复验结果。
-4. 阻塞性 Issue 必须全部关闭；轻微体验建议可带Issue 跟踪进入后续版本，并在发布说明中注明。
-5. 所有验收审批通过后，执行最终推送/Release/下载站同步/社区市场更新。
+1. 负责人先用 `issue-queue.mjs list`/`stats` 查看队列，合并重复项并确认每个 Issue 的根因。
+2. 按模块与根因把多个 Issue 组成修复包，用 `assign <id> --assignee agent:fixer-<模块>` 指派新的修复子智能体（多对多，一个智能体可以负责多个 Issue，一个跨模块 Issue 也可以由多个智能体协作）；修复智能体用 `claim <id>` 认领，提交修复后用 `fix <id> --note "<说明>"` 标记。
+3. 修复提交后重新构建沙箱产物；原验收智能体或新的复验智能体使用同一份复现步骤回归，用 `verify <id> --note "<复验结果>"` 记录，再 `close <id>` 关闭；未通过则 `reopen` 或 `transition <id> in_progress`。
+4. 阻塞性 Issue 必须全部关闭；轻微体验建议可保留在队列中跟踪进入后续版本，并在发布说明中注明。用 `export --format markdown` 归档验收报告。
+5. 所有验收审批通过后，执行最终推送/Release/下载站同步/社区市场更新（Beta13 起社区市场中的 Harness 插件要求 `>=0.1.0-beta.13`）。
 
 ## 后续固化为 CI 的路线
 
-- **阶段 1（当前）**：人工/子智能体按本文流程使用沙箱 CLI 与脚本验收，Issue 作为质量门禁记录。
+- **阶段 1（当前）**：人工/子智能体按本文流程使用沙箱 CLI 与脚本验收，本地 Issue 队列作为质量门禁记录（GitHub 可选镜像）。
 - **阶段 2**：把稳定的用户旅程脚本化，放入 `scripts/qa-*.mjs` 或 `tests/`，由 CI 在打包后对 `release/linux-unpacked` 运行无头沙箱验收；产物日志与失败截图归档。
 - **阶段 3**：把原生弹窗协议、应用状态断言的稳定子集接入 GitHub Actions，按模块并行拆分 job；Windows/macOS 复用同一自动化桥。
-- **阶段 4**：将 Issue 状态、发布门禁和社区插件市场部署纳入自动化发布流水线，形成“构建 → 并行体验验收 → 修复复验 → 发布 → 市场同步”的完整 CI/CD 流程。
+- **阶段 4**：将本地 Issue 队列状态、发布门禁和社区插件市场部署纳入自动化发布流水线，形成“构建 → 并行体验验收 → 修复复验 → 发布 → 市场同步”的完整 CI/CD 流程。

@@ -7,7 +7,7 @@
 - [安装包、APT 和签名校验](install.md)
 - [Windows 使用与排错](windows.md)
 - [本机与远程连接、服务器要求、助手启动命令](remote.md)
-- [本地 Beta12 沙箱测试](test-sandbox.md)
+- [本地 Beta13 沙箱测试](test-sandbox.md)
 - [发布前用户视角验收流程（沙箱 + 并行子智能体）](qa-process.md)
 
 ## 使用助手
@@ -16,6 +16,7 @@
 - [发送附件、预览文件、审批工具和恢复会话](sessions.md)
 - [Git 图（Beta13 实验，只读）](git-graph.md)
 - [自主迭代闭环（Beta13 实验，阶段三设计草案）](autonomous-iteration.md)
+- [本地内置 Issue 队列（Beta13 设计 + 实验）](local-issue-queue.md)
 - [快捷键与自定义管理](shortcuts.md)
 - [在附近电脑之间共享会话](peer-collaboration.md)
 - [跨设备会话能力、安卓插件与 Beta10 验收](peer-capabilities.md)
