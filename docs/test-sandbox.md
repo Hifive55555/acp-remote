@@ -28,7 +28,7 @@ pnpm sandbox --keep
 
 ```sh
 pnpm sandbox \
-  --artifact release/acp-remote-0.1.0-beta.13-linux-x86_64.AppImage \
+  --artifact release/acp-remote-0.1.0-beta.13.1-linux-x86_64.AppImage \
   --market ../acp-remote-extensions/public
 ```
 
