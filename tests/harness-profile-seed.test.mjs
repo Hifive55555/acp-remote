@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -176,4 +177,45 @@ test("Profile seeding handles unreadable or missing Host configuration gracefull
   assert.equal(other.env.CODEX_HOME, undefined);
   assert.equal(other.env.DSH_HOME, undefined);
   assert.equal(existsSync(join(home, ".dsh", "profiles", "acp", "cordis.patch.yml")), false);
+});
+
+test("Codex Profile seeding prefers the newest isolated Profile login over a stale Host auth.json", (t) => {
+  const home = withIsolatedHome(t);
+  const hostCodex = join(home, ".codex");
+  mkdirSync(hostCodex, { recursive: true });
+  writeFileSync(join(hostCodex, "config.toml"), 'model = "stale-host"\n');
+  writeFileSync(
+    join(hostCodex, "auth.json"),
+    '{"tokens":{"refresh_token":"revoked-host-token"}}\n',
+  );
+
+  // Simulate a Profile where the user completed guided sign-in (the newer
+  // credentials live only in that isolated CODEX_HOME).
+  const loginProfileDir = expectedProfileDir(home, "codex-login-profile");
+  mkdirSync(loginProfileDir, { recursive: true });
+  writeFileSync(join(loginProfileDir, "config.toml"), 'model = "fresh-profile"\n');
+  writeFileSync(
+    join(loginProfileDir, "auth.json"),
+    '{"tokens":{"refresh_token":"fresh-profile-token"}}\n',
+  );
+  const hostTime = new Date(Date.now() - 60_000);
+  const profileTime = new Date(Date.now() - 10_000);
+  utimesSync(join(hostCodex, "config.toml"), hostTime, hostTime);
+  utimesSync(join(hostCodex, "auth.json"), hostTime, hostTime);
+  utimesSync(join(loginProfileDir, "config.toml"), profileTime, profileTime);
+  utimesSync(join(loginProfileDir, "auth.json"), profileTime, profileTime);
+
+  const routeHarness = { kind: "codex" };
+  const routeDir = applyHarnessProfileEnvironment(routeHarness, "codex-route-profile", "rev-1");
+  assert.equal(routeHarness.env.CODEX_HOME, routeDir);
+  assert.match(readFileSync(join(routeDir, "config.toml"), "utf8"), /fresh-profile/);
+  assert.match(readFileSync(join(routeDir, "auth.json"), "utf8"), /fresh-profile-token/);
+
+  // A newer Host login still wins over an older isolated Profile copy.
+  writeFileSync(join(hostCodex, "auth.json"), '{"tokens":{"refresh_token":"newer-host-token"}}\n');
+  const hostNewer = new Date(Date.now() + 10_000);
+  utimesSync(join(hostCodex, "auth.json"), hostNewer, hostNewer);
+  const hostWinsHarness = { kind: "codex" };
+  const hostWinsDir = applyHarnessProfileEnvironment(hostWinsHarness, "codex-host-newer", null);
+  assert.match(readFileSync(join(hostWinsDir, "auth.json"), "utf8"), /newer-host-token/);
 });

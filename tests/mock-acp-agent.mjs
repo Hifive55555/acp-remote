@@ -44,6 +44,7 @@
 //                      $/cancel_request instead of waiting for an answer
 //   cancelable         basic + 40ms prompt delay so session/cancel can arrive
 //   auth-required      initialize ok; session/new -> -32000 "Authentication required"
+//   auth-token-revoked initialize ok; session/new -> -32603 "Internal error" with data detail
 //   crash-on-prompt    exit non-zero immediately on session/prompt (no response)
 //   disconnect-on-prompt  emit one session/update then exit without response
 //   error-on-prompt    session/prompt -> JSON-RPC error -32000 "mock prompt failure"
@@ -104,6 +105,7 @@ export const SCENARIOS = [
   "question-cancel",
   "cancelable",
   "auth-required",
+  "auth-token-revoked",
   "crash-on-prompt",
   "disconnect-on-prompt",
   "error-on-prompt",
@@ -598,6 +600,14 @@ export class MockAcpAgent {
   handleSessionNew(id, params) {
     if (this.options.scenario === "auth-required") {
       return this.sendError(id, -32000, "Authentication required");
+    }
+    if (this.options.scenario === "auth-token-revoked") {
+      return this.sendError(
+        id,
+        -32603,
+        "Internal error",
+        "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.\n\nYou have been logged out. Please try again.",
+      );
     }
     if (!params || typeof params.cwd !== "string" || !isAbsolute(params.cwd)) {
       return this.sendError(id, -32602, "cwd must be an absolute path");
@@ -1224,6 +1234,7 @@ Scenarios (--scenario):
   question-cancel        ask, then withdraw with $/cancel_request
   cancelable             basic + 40ms prompt delay (use with session/cancel)
   auth-required          initialize ok; session/new -> -32000 "Authentication required"
+  auth-token-revoked     session/new -> -32603 Internal error with auth data detail
   crash-on-prompt        exit non-zero immediately on session/prompt (unknown result)
   disconnect-on-prompt   emit one session/update, then exit without response (unknown result)
   error-on-prompt        session/prompt -> JSON-RPC error -32000

@@ -69,7 +69,7 @@
 | `EACP_DISCONNECTED` | Harness 进程已退出 / 管道已关闭 |
 | `EACP_TIMEOUT` | 等 Harness 响应超时 |
 | `EACP_BRIDGE` | Harness 自带的 ACP 桥接入口未激活（如 DSH 桥接插件导入失败），Host 已从 stderr 捕获诊断并提前结束挂起请求 |
-| `EACP_RPC` | Harness 返回了 JSON-RPC 错误 |
+| `EACP_RPC` | Harness 返回了 JSON-RPC 错误；Host 会保留 `error.message` 并合并可读的 `error.data` 细节（如 codex-acp 放在 `data` 中的凭据失效说明） |
 | `EACP_PROTOCOL` | Harness 返回缺少 `sessionId` 等协议错误 |
 | `EACP_UNSUPPORTED` | Harness 不支持所请求的 ACP 能力（如恢复会话），或当前会话无法继续上一轮请求 |
 

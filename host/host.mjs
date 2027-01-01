@@ -1540,6 +1540,37 @@ function acpError(code, message) {
   return error;
 }
 
+const MAX_HARNESS_RPC_DETAIL_CHARS = 4000;
+
+/**
+ * Keep a JSON-RPC error's actionable data detail (for example codex-acp's
+ * "refresh token was revoked" text carried in `error.data` while the message
+ * is only "Internal error") so the client can classify and show it.
+ */
+function harnessRpcErrorMessage(error) {
+  const rawMessage = typeof error?.message === "string" ? error.message.trim() : "";
+  const message = rawMessage || "harness RPC error";
+  const data = error?.data;
+  let detail = "";
+  if (typeof data === "string") {
+    detail = data.trim();
+  } else if (data && typeof data === "object" && !Array.isArray(data)) {
+    for (const key of ["message", "detail", "details"]) {
+      if (typeof data[key] === "string" && data[key].trim()) {
+        detail = data[key].trim();
+        break;
+      }
+    }
+  }
+  if (!detail) return message;
+  const bounded =
+    detail.length > MAX_HARNESS_RPC_DETAIL_CHARS
+      ? `${detail.slice(0, MAX_HARNESS_RPC_DETAIL_CHARS)}…`
+      : detail;
+  if (message.includes(bounded)) return message;
+  return `${message}: ${bounded}`;
+}
+
 // ---------------------------------------------------------------------------
 // harness.sync: strict validation and atomic-ish deployment
 // ---------------------------------------------------------------------------
@@ -2068,6 +2099,44 @@ function seedProfileFile(source, target) {
   }
 }
 
+/**
+ * Copy the newest existing file from a list of candidate sources into a
+ * managed Profile without replacing an existing target file. Sources are
+ * checked in order, so an earlier source wins mtime ties.
+ */
+function seedProfileFileFromNewest(sources, target) {
+  if (existsSync(target)) return false;
+  let newest = null;
+  for (const source of sources) {
+    let mtimeMs;
+    try {
+      const stat = statSync(source);
+      if (!stat.isFile()) continue;
+      mtimeMs = stat.mtimeMs;
+    } catch {
+      continue;
+    }
+    if (!newest || mtimeMs > newest.mtimeMs) newest = { source, mtimeMs };
+  }
+  return newest ? seedProfileFile(newest.source, target) : false;
+}
+
+/**
+ * Seed sources for one Codex file: the Host's ~/.codex file plus the same
+ * file from every other isolated Codex Profile. The guided login/sign-in flow
+ * writes credentials to the active Profile directory, so a newly created
+ * route Profile must prefer that newer login over a stale Host auth.json.
+ */
+function codexProfileSeedSources(name, targetDir) {
+  const sources = [join(homedir(), ".codex", name)];
+  const resolvedTarget = resolve(targetDir);
+  for (const profile of listManagedHarnessProfiles()) {
+    if (resolve(profile.directory) === resolvedTarget) continue;
+    sources.push(join(profile.directory, name));
+  }
+  return sources;
+}
+
 /** DSH scaffold writes only comments and `[]` to an untouched profile patch. */
 function isEmptyDshProfilePatch(content) {
   if (typeof content !== "string") return false;
@@ -2090,9 +2159,8 @@ function isEmptyDshProfilePatch(content) {
  */
 export function seedHarnessProfileEnvironment(sessionHarness, dir) {
   if (sessionHarness.kind === "codex") {
-    const source = join(homedir(), ".codex");
     for (const name of ["config.toml", "auth.json"]) {
-      seedProfileFile(join(source, name), join(dir, name));
+      seedProfileFileFromNewest(codexProfileSeedSources(name, dir), join(dir, name));
     }
     return;
   }
@@ -4269,7 +4337,7 @@ class AcpSession {
       clearTimeout(entry.timer);
       if (entry.timedOut) entry.late?.();
       if (msg.error) {
-        const error = acpError("EACP_RPC", msg.error.message || "harness RPC error");
+        const error = acpError("EACP_RPC", harnessRpcErrorMessage(msg.error));
         if (typeof msg.error.code === "number") error.harnessCode = msg.error.code;
         entry.reject(error);
       } else {

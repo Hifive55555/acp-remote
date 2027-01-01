@@ -220,6 +220,28 @@ test("error-info: classifies Authentication required as a localized auth error",
   assert.equal(classifyError("invalid api key", null, "zh-CN").kind, "provider");
 });
 
+test("error-info: classifies revoked or expired Codex login tokens as auth errors", () => {
+  const revoked =
+    "Internal error: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.\n\nYou have been logged out. Please try again.";
+  for (const code of [null, "EACP_RPC"]) {
+    const zh = classifyError(revoked, code, "zh-CN");
+    assert.equal(zh.kind, "auth", `code=${code}`);
+    assert.equal(zh.label, "认证错误");
+    assert.equal(zh.title, "需要认证");
+    assert.match(zh.hint || "", /Harness 设置/);
+    assert.equal(zh.detail, revoked);
+    assert.equal(zh.code, code);
+  }
+  const expired = classifyError(
+    "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+    "EACP_RPC",
+    "en",
+  );
+  assert.equal(expired.kind, "auth");
+  assert.equal(expired.title, "Authentication is required");
+  assert.match(expired.hint || "", /sign in/i);
+});
+
 test("error-info: distinguishes continuation-unavailable from Harness unavailable", () => {
   const zhMessage = "当前会话无法继续上次请求";
   const zh = classifyError(zhMessage, "EACP_UNSUPPORTED", "zh-CN");

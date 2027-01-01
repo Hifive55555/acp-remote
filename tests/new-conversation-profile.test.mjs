@@ -138,3 +138,21 @@ test("conversation refresh probe keeps the conversation's bound Profile", { time
   assert.equal(probeCreate[1].profileId, boundProfileId);
   assert.equal(probeCreate[1].profileRevision, boundRevision || undefined);
 });
+
+test("Codex-style session/new Internal error keeps the RPC data detail and classifies as auth", { timeout: 120000 }, async (t) => {
+  const { home, controller } = await localController(t, "auth-token-revoked");
+  assert.ok((await controller.connectProfile({ mode: "local" })).ok);
+  const draft = await controller.configureNewConversation({
+    harnessId: "mock",
+    profileId: "localhost",
+    localWorkspace: home,
+    filesSide: "A",
+    envAllow: "A",
+  });
+  assert.equal(draft.ok, false);
+  assert.match(draft.error, /^Internal error: Your access token could not be refreshed because your refresh token was revoked\./);
+  assert.match(draft.error, /You have been logged out\. Please try again\./);
+  assert.equal(draft.errorInfo?.code, "EACP_RPC");
+  assert.equal(draft.errorInfo?.kind, "auth");
+  assert.match(draft.errorInfo?.title || "", /Authentication|需要认证/);
+});
