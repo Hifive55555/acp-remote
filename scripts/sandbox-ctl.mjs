@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -234,8 +234,15 @@ export async function stopSession(name = process.env.ACP_QA_SESSION || "default"
   }
   rmSync(stateFile, { force: true });
   let removedSandbox = false;
-  if (!state.keep && state.sandboxRoot?.startsWith(join(tmpdir(), "acp-remote-beta12-sandbox-"))) {
-    rmSync(state.sandboxRoot, { recursive: true, force: true });
+  const sandboxBase = state.sandboxRoot ? basename(resolve(state.sandboxRoot)) : "";
+  if (
+    !state.keep &&
+    state.sandboxRoot &&
+    dirname(resolve(state.sandboxRoot)) === tmpdir() &&
+    sandboxBase.startsWith("acp-remote-") &&
+    sandboxBase.includes("-sandbox-")
+  ) {
+    rmSync(resolve(state.sandboxRoot), { recursive: true, force: true });
     removedSandbox = true;
   }
   return { stopped: true, removedSandbox, sandboxRoot: state.keep ? state.sandboxRoot : undefined };

@@ -1,6 +1,6 @@
-# 本地 Beta12 沙箱测试
+# 本地 Beta13 沙箱测试
 
-`pnpm sandbox` 用于启动一个干净的桌面测试环境。它默认使用当前仓库的 Beta12 AppImage 和相邻的 `acp-remote-extensions/public` 市场目录。
+`pnpm sandbox` 用于启动一个干净的桌面测试环境。它默认使用与 `package.json` 版本匹配的 AppImage 和相邻的 `acp-remote-extensions/public` 市场目录。
 
 ```sh
 cd /home/hifive/Projects/acp-remote-workspace/acp-remote
@@ -28,7 +28,7 @@ pnpm sandbox --keep
 
 ```sh
 pnpm sandbox \
-  --artifact release/acp-remote-0.1.0-beta.12-linux-x86_64.AppImage \
+  --artifact release/acp-remote-0.1.0-beta.13-linux-x86_64.AppImage \
   --market ../acp-remote-extensions/public
 ```
 
@@ -59,6 +59,6 @@ ACP_REMOTE_EXTENSIONS_MARKET_DIR=../acp-remote-extensions/public \
   ACP_REMOTE_LOCALE=zh-CN pnpm test
 ```
 
-`tests/harness-market.test.mjs` 会从 `ACP_REMOTE_EXTENSIONS_MARKET_DIR` 读取市场，并验证 16 个官方 Harness 的安装、托管路径发现、启动参数、远程 Host 和 Beta12 版本门禁。这样手动沙箱与自动测试使用同一份索引和归档包。
+`tests/harness-market.test.mjs` 会从 `ACP_REMOTE_EXTENSIONS_MARKET_DIR` 读取市场，并验证 16 个官方 Harness 的安装、托管路径发现、启动参数、远程 Host 和 Beta13 版本门禁。这样手动沙箱与自动测试使用同一份索引和归档包。
 
-沙箱不会写入开发者现有的 Electron 配置、插件目录或真实 Profile。系统被强制终止时无法执行清理，这种情况只需要删除启动日志中打印的 `/tmp/acp-remote-beta12-sandbox-*` 目录。
+沙箱不会写入开发者现有的 Electron 配置、插件目录或真实 Profile。系统被强制终止时无法执行清理，这种情况只需要删除启动日志中打印的 `/tmp/acp-remote-sandbox-*` 目录。

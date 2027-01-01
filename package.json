@@ -1,7 +1,7 @@
 {
   "name": "acp-remote",
   "productName": "ACP Remote",
-  "version": "0.1.0-beta.12",
+  "version": "0.1.0-beta.13",
   "private": true,
   "type": "module",
   "description": "Run ACP harnesses on a remote server over SSH while keeping your workspace on your own computer.",
@@ -32,7 +32,8 @@
     "generate:notices": "node scripts/generate-third-party-notices.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.mjs",
-    "test": "node --env-file=tests/test.env --test --test-concurrency=1 tests/*.test.mjs"
+    "test": "node --env-file=tests/test.env --test --test-concurrency=1 tests/*.test.mjs",
+    "issues": "node scripts/issue-queue.mjs"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.3.2",

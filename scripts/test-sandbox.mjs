@@ -6,7 +6,7 @@
 
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -15,7 +15,8 @@ import { fileURLToPath } from "node:url";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
-const defaultArtifact = join(repoRoot, "release", "acp-remote-0.1.0-beta.12-linux-x86_64.AppImage");
+const packageVersion = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
+const defaultArtifact = join(repoRoot, "release", `acp-remote-${packageVersion}-linux-x86_64.AppImage`);
 const defaultMarket = resolve(repoRoot, "..", "acp-remote-extensions", "public");
 
 function parseArgs(argv) {
@@ -143,7 +144,7 @@ if (process.platform !== "win32" && (artifactInfo.mode & 0o111) === 0) {
   throw new Error(`Electron executable is not runnable: ${options.artifact}`);
 }
 const market = await assertMarket(options.market);
-const sandboxRoot = await mkdtemp(join(tmpdir(), "acp-remote-beta12-sandbox-"));
+const sandboxRoot = await mkdtemp(join(tmpdir(), "acp-remote-sandbox-"));
 const home = join(sandboxRoot, "home");
 const userData = join(sandboxRoot, "electron-user-data");
 const config = join(home, ".config");
@@ -168,7 +169,7 @@ const environment = {
 };
 delete environment.ELECTRON_RUN_AS_NODE;
 
-console.log(`ACP Remote Beta12 sandbox`);
+console.log(`ACP Remote ${packageVersion} sandbox`);
 console.log(`AppImage       ${options.artifact}`);
 console.log(`Local market   ${market.indexPath}`);
 console.log(`Market URL     ${marketUrl}`);
