@@ -252,7 +252,7 @@ export function AppSettingsModal({
           <div className="settings-pane-head">
             <div className="settings-pane-title">{t(SETTINGS_TITLES[tab])}</div>
           </div>
-          <div className="settings-pane-body" key={android ? tab : "desktop"}>
+          <div className="settings-pane-body" key={tab}>
             {tab === "conversations" ? (
               <>
                 <div className="field">

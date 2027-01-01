@@ -5,9 +5,11 @@ import { createPortal } from "react-dom";
 import { t } from "../lib/i18n";
 
 /**
- * The application root is marked inert/aria-hidden while any Modal is open so
- * the background cannot be reached by keyboard, pointer or screen readers.
- * Modals render in a body portal, so this safely excludes the dialog itself.
+ * The application background is marked inert/aria-hidden while any Modal is
+ * open so it cannot be reached by keyboard, pointer or screen readers. Modals
+ * render in a body portal, so this safely excludes the dialog itself.
+ * The desktop window titlebar stays live so the frameless window can still be
+ * dragged, minimized, maximized or closed while a modal is open.
  */
 let openModalCount = 0;
 let hiddenBackground: Array<{
@@ -16,15 +18,37 @@ let hiddenBackground: Array<{
   ariaHidden: string | null;
 }> = [];
 
+function modalBackgroundTargets() {
+  const targets = new Set<HTMLElement>();
+  const root = document.getElementById("root");
+  const shell = document.querySelector<HTMLElement>(".app-shell");
+  const titlebar = document.querySelector<HTMLElement>(".window-titlebar");
+  if (!titlebar) {
+    if (root) targets.add(root);
+    if (shell) targets.add(shell);
+    return targets;
+  }
+  // Inert the app content around the titlebar instead of the whole root, which
+  // contains the titlebar itself and would swallow its pointer events.
+  if (root) {
+    const collect = (container: HTMLElement) => {
+      for (const child of Array.from(container.children)) {
+        if (!(child instanceof HTMLElement)) continue;
+        if (child === titlebar) continue;
+        if (child.contains(titlebar)) collect(child);
+        else targets.add(child);
+      }
+    };
+    collect(root);
+  }
+  if (shell && !targets.has(shell)) targets.add(shell);
+  return targets;
+}
+
 function hideModalBackground() {
   if (openModalCount === 0) {
     hiddenBackground = [];
-    const targets = new Set<HTMLElement>();
-    const root = document.getElementById("root");
-    if (root) targets.add(root);
-    const shell = document.querySelector<HTMLElement>(".app-shell");
-    if (shell) targets.add(shell);
-    for (const element of targets) {
+    for (const element of modalBackgroundTargets()) {
       hiddenBackground.push({
         element,
         inert: element.inert,

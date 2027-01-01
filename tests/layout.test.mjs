@@ -280,3 +280,71 @@ test("layout: notification CSS clears headers without blocking pointer events", 
   assert.ok(fullscreenRule, "missing narrow fullscreen-preview notification rule");
   assert.match(fullscreenRule[1], /top:\s*calc\(46px \+ 34px \+ 16px/);
 });
+
+test("settings: switching tabs resets the settings pane scroll position", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/components/AppSettingsModal.tsx", import.meta.url)),
+    "utf8",
+  );
+  const paneBody = /<div className="settings-pane-body"[^>]*>/.exec(source);
+  assert.ok(paneBody, "missing .settings-pane-body");
+  assert.match(paneBody[0], /key=\{tab\}/);
+  assert.doesNotMatch(
+    source,
+    /key=\{android \? tab : "desktop"\}/,
+    "desktop tabs must not share one persistent scrolled pane body",
+  );
+});
+
+test("layout: modal overlays leave the desktop titlebar interactive", () => {
+  const styles = readFileSync(
+    fileURLToPath(new URL("../src/styles.css", import.meta.url)),
+    "utf8",
+  );
+  const titlebarRule = /\.window-titlebar\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(titlebarRule, "missing .window-titlebar rule");
+  const overlayRule = /\.modal-overlay\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(overlayRule, "missing .modal-overlay rule");
+  const titlebarZ = Number(/z-index:\s*(\d+)/.exec(titlebarRule[1])?.[1]);
+  const overlayZ = Number(/z-index:\s*(\d+)/.exec(overlayRule[1])?.[1]);
+  assert.ok(titlebarZ > overlayZ, "titlebar stacks above the modal overlay");
+
+  const bodyRule = /body:has\(\.app-frame\.has-window-titlebar\)\s*\{([^}]*)\}/.exec(
+    styles,
+  );
+  assert.ok(bodyRule, "missing body titlebar-height variable rule");
+  assert.match(bodyRule[1], /--window-titlebar-height:\s*38px/);
+
+  const overlayOffsetRule =
+    /body:has\(\.app-frame\.has-window-titlebar\)\s+\.modal-overlay\s*\{([^}]*)\}/.exec(
+      styles,
+    );
+  assert.ok(overlayOffsetRule, "modal overlay must start below the titlebar");
+  assert.match(overlayOffsetRule[1], /top:\s*var\(--window-titlebar-height/);
+
+  const modalRule =
+    /body:has\(\.app-frame\.has-window-titlebar\)\s+\.modal\s*\{([^}]*)\}/.exec(styles);
+  assert.ok(modalRule, "missing modal max-height adjustment for the titlebar");
+  assert.match(
+    modalRule[1],
+    /max-height:\s*calc\(100vh - 48px - var\(--window-titlebar-height/,
+  );
+  const settingsRule =
+    /body:has\(\.app-frame\.has-window-titlebar\)\s+\.modal\.settings\s*\{([^}]*)\}/.exec(
+      styles,
+    );
+  assert.ok(settingsRule, "missing settings modal height adjustment for the titlebar");
+  assert.match(
+    settingsRule[1],
+    /max-height:\s*calc\(100vh - 48px - var\(--window-titlebar-height/,
+  );
+
+  const ui = readFileSync(
+    fileURLToPath(new URL("../src/components/ui.tsx", import.meta.url)),
+    "utf8",
+  );
+  const targets = /function modalBackgroundTargets\(\)[\s\S]*?\n\}/.exec(ui);
+  assert.ok(targets, "missing modalBackgroundTargets");
+  assert.match(targets[0], /window-titlebar/);
+  assert.match(targets[0], /child\.contains\(titlebar\)/);
+});
