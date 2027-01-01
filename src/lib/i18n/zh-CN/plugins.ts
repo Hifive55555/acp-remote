@@ -59,6 +59,8 @@ const messages: Record<string, string> = {
   Plugins: "插件",
   "Plugins are trusted local code that runs in a separate extension host process. Make sure the source is trustworthy before enabling one; disabling a plugin immediately unregisters its event listeners and cleanup hooks.":
     "插件是可信的本地代码，运行在独立的扩展宿主进程中。启用前请确认来源可信；禁用插件会立即卸载它注册的事件监听和清理钩子。",
+  "Plugins run with your account permissions. Only install trusted sources.":
+    "插件以当前账号权限运行，请仅安装可信来源。",
   "Reload plugins": "重新加载插件",
   "Open a folder to reload on save until you quit, or install a .tar.gz package permanently.":
     "打开插件目录后，保存改动会自动重载，退出应用后停止。安装 .tar.gz 插件包则会在重启后保留。",
@@ -102,6 +104,7 @@ const messages: Record<string, string> = {
     "搜索插件名称、ID、描述、标签或分类",
   "Search by plugin name, ID, or description": "搜索插件名称、ID 或描述",
   "Search the plugin market": "搜索插件市场",
+  "Search plugins": "搜索插件",
   "Search installed plugins": "搜索已安装的插件",
   "Clear search": "清空搜索",
   "Clear filters": "清除筛选",
@@ -161,9 +164,22 @@ const messages: Record<string, string> = {
   "Harness CLI dependency installation failed: {label}":
     "Harness CLI 依赖安装失败：{label}",
   "Installation failed": "安装失败",
+  "Update failed": "更新失败",
   "Installation log": "安装日志",
   "Retry installation": "重试安装",
   "Installing {name}…": "正在安装 {name}…",
+  "Installing…": "正在安装…",
+  "Updating…": "正在更新…",
+  "Preparing…": "正在准备…",
+  "Waiting for confirmation…": "等待确认…",
+  "Downloading plugin…": "正在下载插件…",
+  "Downloading update…": "正在下载更新…",
+  "Verifying package…": "正在校验插件包…",
+  "Extracting package…": "正在解压插件包…",
+  "Activating plugin…": "正在激活插件…",
+  "Installed": "已安装",
+  "Updated": "已更新",
+  "Dismiss": "关闭",
   "Other plugin actions are temporarily paused until this installation finishes.":
     "安装完成前，其它插件操作会暂时停用。",
   "Market is busy while another installation is running.":

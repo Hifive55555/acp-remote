@@ -15,8 +15,12 @@ export function TurnUsageModal({
   return (
     <Modal
       title={t("Turn usage")}
-      subtitle={t("Detailed token consumption reported for this turn")}
       onClose={onClose}
+      footer={
+        <button type="button" className="btn" onClick={onClose}>
+          {t("Close")}
+        </button>
+      }
     >
       {rows.length > 0 ? (
         <div className="turn-usage-list">
@@ -31,7 +35,7 @@ export function TurnUsageModal({
           ))}
         </div>
       ) : (
-        <div className="turn-usage-empty">
+        <div className="turn-usage-empty" role="status">
           {running ? <Spinner size={14} /> : null}
           <span>
             {running

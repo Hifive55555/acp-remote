@@ -662,6 +662,9 @@ function registerIpc() {
   handle("plugin:retryHarnessInstall", (payload) =>
     controller.retryPluginHarnessDependencies(validatePluginMarketPayload(payload)),
   );
+  handle("plugin:marketDismiss", (payload) =>
+    controller.dismissPluginOperation(validatePluginMarketPayload(payload)),
+  );
   handle("plugin:marketUpdateAll", (payload) =>
     controller.updatePluginsFromMarket(validatePluginMarketBatchPayload(payload), {
       confirm: confirmMarketPlugin,

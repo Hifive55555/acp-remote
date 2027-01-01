@@ -146,7 +146,11 @@ export function PluginDonutChart({
       <div className="plugin-donut-legend">
         {rows.map((row, index) => (
           <div className="plugin-donut-legend-row" key={`${row.label}-${index}`}>
-            <span className="plugin-donut-swatch" style={{ background: row.color }} />
+            <span
+              className="plugin-donut-swatch"
+              style={{ background: row.color }}
+              aria-hidden="true"
+            />
             <span className="plugin-donut-legend-label" data-tooltip={row.label}>
               {row.label}
             </span>

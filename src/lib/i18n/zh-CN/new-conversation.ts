@@ -33,6 +33,7 @@ const messages: Record<string, string> = {
   "Updating Harness options…": "正在更新 Harness 选项…",
   "Could not load Harness options": "无法加载 Harness 选项",
   "Host (Server running Harness)": "Host（运行 Harness 的服务器）",
+  "Host": "Host",
   "Only connected Hosts are listed. The Conversation is tied to this Host; to use another Server, click the Server icon in the left connection bar or connect it in “Settings → Servers”.":
     "只列出当前已连接的 Host。对话会固定在这个 Host 上；要使用其他服务器，请先点击左侧连接栏的服务器图标，或在「设置 → 服务器」里连接它。",
   "Harness Instance": "Harness 实例",
@@ -40,6 +41,7 @@ const messages: Record<string, string> = {
   "Not installed": "未安装",
   "No Harness instances were found on this computer.": "本机上没有发现可用的 Harness 实例。",
   "No Harness instances were found on the Server.": "服务器上没有发现可用的 Harness 实例。",
+  "No available Harness on this Host": "此 Host 上没有可用的 Harness",
   "Local service: workspace files, the Harness process, and Harness commands all run on this computer; no SSH, SSHFS, or bridge is required.":
     "本机服务：工作区文件、Harness 进程和 Harness 的命令都在这一台电脑上，不需要 SSH、SSHFS 或桥接。",
   "Where workspace files are stored": "工作区文件放在哪里",

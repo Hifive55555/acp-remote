@@ -1,5 +1,5 @@
 import { AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { classifyError, type ErrorInfo } from "../../electron/lib/error-info.mjs";
 import { t, useLocale } from "../lib/i18n";
 
@@ -33,6 +33,7 @@ export function ErrorBanner({
   onConfigureCredentials,
   onOpenHarnessSettings,
   onRetry,
+  announce = true,
 }: {
   error?: string | null;
   errorCode?: string | null;
@@ -41,8 +42,11 @@ export function ErrorBanner({
   onConfigureCredentials?: () => void;
   onOpenHarnessSettings?: () => void;
   onRetry?: () => void;
+  /** Set false when an ancestor already announces this error (role="alert"). */
+  announce?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const detailId = useId();
   const locale = useLocale();
   const resolved = useMemo(() => {
     const detail = info?.detail || error;
@@ -55,19 +59,22 @@ export function ErrorBanner({
   const showActions = Boolean(
     onConfigureCredentials || showOpenHarnessSettings || onRetry,
   );
+  const hasRecoveryAction = Boolean(onConfigureCredentials || showOpenHarnessSettings);
   const showDetail = Boolean(
-    resolved.detail && resolved.detail !== resolved.title,
+    (resolved.detail && resolved.detail !== resolved.title) || resolved.code,
   );
+  const detailText = resolved.code
+    ? `[${resolved.code}]\n${resolved.detail || ""}`.trim()
+    : resolved.detail;
   return (
-    <div className={`error-card ${compact ? "compact" : ""}`} role="alert">
+    <div
+      className={`error-card ${compact ? "compact" : ""}`}
+      role={announce ? "alert" : undefined}
+    >
       <div className="error-card-head">
-        <span className="error-kind-badge">
-          <AlertTriangle size={12} aria-hidden="true" />
-          {resolved.label}
-        </span>
+        <AlertTriangle size={13} aria-hidden="true" />
         <span className="error-card-title">{resolved.title}</span>
       </div>
-      {!compact ? <p className="error-card-summary">{resolved.summary}</p> : null}
       {resolved.facts.length > 0 ? (
         <ul className="error-card-facts">
           {resolved.facts.map((fact) => (
@@ -75,7 +82,6 @@ export function ErrorBanner({
           ))}
         </ul>
       ) : null}
-      {resolved.hint ? <p className="error-card-hint">{resolved.hint}</p> : null}
       {showDetail || showActions ? (
         <div className="error-card-footer">
           {showDetail ? (
@@ -83,27 +89,39 @@ export function ErrorBanner({
               type="button"
               className="error-detail-toggle"
               aria-expanded={open}
+              aria-controls={detailId}
               onClick={() => setOpen((v) => !v)}
             >
-              {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              {open ? (
+                <ChevronDown size={12} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={12} aria-hidden="true" />
+              )}
               {t("Original error")}
-              {resolved.code ? <span className="error-code-chip">{resolved.code}</span> : null}
             </button>
           ) : null}
           {showActions ? (
             <div className="error-card-actions">
               {onConfigureCredentials ? (
-                <button type="button" className="btn sm" onClick={onConfigureCredentials}>
+                <button type="button" className="btn sm primary" onClick={onConfigureCredentials}>
                   {t("Configure Harness credentials")}
                 </button>
               ) : null}
               {showOpenHarnessSettings ? (
-                <button type="button" className="btn sm" onClick={onOpenHarnessSettings}>
+                <button
+                  type="button"
+                  className={`btn sm${onConfigureCredentials ? "" : " primary"}`}
+                  onClick={onOpenHarnessSettings}
+                >
                   {t("Open Harness settings")}
                 </button>
               ) : null}
               {onRetry ? (
-                <button type="button" className="btn sm" onClick={onRetry}>
+                <button
+                  type="button"
+                  className={`btn sm${hasRecoveryAction ? "" : " primary"}`}
+                  onClick={onRetry}
+                >
                   {t("Retry")}
                 </button>
               ) : null}
@@ -111,7 +129,9 @@ export function ErrorBanner({
           ) : null}
         </div>
       ) : null}
-      {showDetail && open ? <pre className="error-detail-pre">{resolved.detail}</pre> : null}
+      {showDetail && open ? (
+        <pre id={detailId} className="error-detail-pre">{detailText}</pre>
+      ) : null}
     </div>
   );
 }

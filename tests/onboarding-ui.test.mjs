@@ -71,18 +71,23 @@ test("Plugin market shows aria-busy progress and failure recovery while CLI depe
 
 test("Plugin settings decouple unrelated market actions from background Harness dependency installs", () => {
   const page = source("src/components/PluginSettingsPage.tsx");
+  assert.doesNotMatch(page, /marketBusyId/);
   assert.doesNotMatch(page, /marketBusyId && !harnessInstallActive/);
-  assert.match(page, /\{marketBusyId \? \(/);
+  assert.match(page, /const pluginOperations = snapshot\.pluginOperations \?\? \[\]/);
+  assert.match(page, /const isMarketBusy = \(pluginId: string\) =>/);
+  assert.match(page, /data-plugin-operation=\{operation\.pluginId\}/);
+  assert.match(page, /data-plugin-operation-status=\{operation\.status\}/);
+  assert.match(page, /data-plugin-operation-phase=\{operation\.phase\}/);
+  assert.match(page, /api\.dismissPluginOperation\?\.\(pluginId\)/);
+  assert.match(page, /t\("Downloading plugin…"\)/);
+  assert.doesNotMatch(page, /t\("Other plugin actions are temporarily paused until this installation finishes\."\)/);
   assert.match(
     page,
     /t\("npm is running in the background; other plugins can still be installed, updated, or removed\."\)/,
   );
-  assert.match(
-    page,
-    /t\("Other plugin actions are temporarily paused until this installation finishes\."\)/,
-  );
-  assert.match(page, /aria-busy=\{marketBusyId !== null \|\| batchUpdating \|\| undefined\}/);
-  assert.doesNotMatch(page, /aria-busy=\{marketBusyId !== null \|\| batchUpdating \|\| harnessInstallActive/);
+  assert.match(page, /aria-busy=\{anyMarketOperationRunning \|\| batchUpdating \|\| undefined\}/);
+  assert.doesNotMatch(page, /aria-busy=\{anyMarketOperationRunning \|\| batchUpdating \|\| harnessInstallActive/);
+  assert.match(page, /disabled=\{!entry\.compatible \|\| batchUpdating \|\| busy \|\| marketLoading\}/);
   assert.match(page, /const sourceBadge = pluginSourceBadge\(plugin, market, locale\)/);
   assert.match(page, /data-source-kind=\{sourceBadge\.kind\}/);
 });

@@ -5,7 +5,6 @@ import {
   Laptop,
   Link2,
   ScanSearch,
-  ShieldCheck,
   Wifi,
   X,
 } from "lucide-react";
@@ -266,15 +265,12 @@ export function PeerSettingsPage({
   }, [activePairingId]);
 
   const sharing = (
-      <div className="field">
-        <div className="field-label">{t("Sharing settings (this computer)")}</div>
+      <section className="settings-section">
+        <h3 className="settings-section-title">{t("Sharing settings (this computer)")}</h3>
         <div className="peer-settings-box">
           <div className="toggle-row">
             <div className="toggle-info">
               <div className="toggle-title">{t("Allow discovery")}</div>
-              <div className="toggle-sub">
-                {t("Other computers on the local network can see this computer when they scan.")}
-              </div>
             </div>
             <button
               type="button"
@@ -290,12 +286,7 @@ export function PeerSettingsPage({
           </div>
           <div className="toggle-row">
             <div className="toggle-info">
-              <div className="toggle-title">{t("Allow pairing and connections (start listening)")}</div>
-              <div className="toggle-sub">
-                {t(
-                  "Allow other computers to pair with and connect to this computer to access and automatically sync the workspaces and conversations shared here. Turning this off only affects other computers accessing this computer; it does not affect this computer accessing other computers.",
-                )}
-              </div>
+              <div className="toggle-title">{t("Allow pairing and connections")}</div>
             </div>
             <button
               type="button"
@@ -310,49 +301,33 @@ export function PeerSettingsPage({
             </button>
           </div>
           {enabled ? (
-            <div className="field" style={{ marginTop: 2 }}>
-              <div className="field-label">{t("Share mode")}</div>
-              <div className="segmented">
-                <button
-                  type="button"
-                  className={shareMode === "read" ? "active" : ""}
-                  disabled={savingSettings}
-                  onClick={() => void chooseShareMode("read")}
-                >
-                  {t("Read-only")}
-                </button>
-                <button
-                  type="button"
-                  className={shareMode === "continue" ? "active" : ""}
-                  disabled={savingSettings}
-                  onClick={() => void chooseShareMode("continue")}
-                >
-                  {t("Continue")}
-                </button>
+            <div className="setting-row">
+              <div className="setting-row-copy">
+                <div className="setting-row-label">{t("Share mode")}</div>
               </div>
-              <div className="field-hint">
-                {shareMode === "read"
-                  ? t(
-                      "The peer computer can only view shared workspaces and conversations and cannot send messages to continue them.",
-                    )
-                  : t(
-                      "The peer computer can attach to shared workspaces and send messages to continue conversations. Tool approvals are still confirmed on this computer by default.",
-                    )}
-              </div>
-              <div className="field-hint">
-                {t(
-                  'When both sides enable "Allow pairing and connections", both directions (this computer accessing the peer and the peer accessing this computer) connect automatically and sync the workspaces and conversations shared by the other side.',
-                )}
+              <div className="setting-row-control">
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={shareMode === "read" ? "active" : ""}
+                    disabled={savingSettings}
+                    onClick={() => void chooseShareMode("read")}
+                  >
+                    {t("Read-only")}
+                  </button>
+                  <button
+                    type="button"
+                    className={shareMode === "continue" ? "active" : ""}
+                    disabled={savingSettings}
+                    onClick={() => void chooseShareMode("continue")}
+                  >
+                    {t("Continue")}
+                  </button>
+                </div>
               </div>
             </div>
-          ) : (
-            <div className="field-hint">
-              {t(
-                'After "Allow pairing and connections" is enabled, other computers can pair with and connect to this computer, and their workspaces and conversations are synced automatically after connecting. This does not affect this computer scanning and accessing other computers that have sharing enabled. Read-only / Continue can be switched at any time.',
-              )}
-            </div>
-          )}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
+          ) : null}
+          <div className="settings-field-grid">
             <div className="field">
               <label className="field-label" htmlFor="peer-name">
                 {t("This computer's display name")}
@@ -381,10 +356,7 @@ export function PeerSettingsPage({
               />
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
-            {name.trim() !== (peerSettings.name || "") ? (
-              <span className="field-hint">{t("Display name has unsaved changes")}</span>
-            ) : null}
+          <div className="settings-actions">
             <button
               className="btn primary sm"
               onClick={() => void saveSettings()}
@@ -395,7 +367,7 @@ export function PeerSettingsPage({
             </button>
           </div>
         </div>
-      </div>
+      </section>
   );
 
   return (
@@ -435,20 +407,16 @@ export function PeerSettingsPage({
       <GatewaySettings api={api} snapshot={snapshot} pair={beginPair} connect={connectPeer} pending={busyKey !== null} />
       {!android && sharing}
       {/* 扫描附近电脑 ------------------------------------------------------- */}
-      <div className="field">
-        <div className="field-label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <span>{t("Scan for nearby computers")}</span>
+      <section className="settings-section">
+        <div className="settings-section-head">
+          <h3 className="settings-section-title">{t("Scan for nearby computers")}</h3>
           <button className="btn sm" onClick={() => void scan()} disabled={pairingBusy}>
             {pairingBusy ? <Spinner size={12} /> : <ScanSearch size={12} />}
             {pairingBusy ? t("Scanning…") : t("Scan")}
           </button>
         </div>
         {discoveredPeers.length === 0 ? (
-          <div className="hint-box">
-            {t(
-              'No nearby computers found yet. Make sure the peer has enabled "Allow discovery", then click "Scan". You can also enter an address manually below to pair.',
-            )}
-          </div>
+          <div className="plugin-empty">{t("No nearby computers found yet.")}</div>
         ) : (
           <div className="profile-list">
             {discoveredPeers.map((item) => {
@@ -463,14 +431,9 @@ export function PeerSettingsPage({
                     <Laptop size={14} />
                   </span>
                   <div className="profile-item-info">
-                    <div className="profile-item-name">
-                      {item.name}
-                      <span className={`ws-badge ${item.paired ? "paired" : "unpaired"}`} style={{ marginLeft: 6 }}>
-                        {item.paired ? t("Paired") : t("Unpaired")}
-                      </span>
-                    </div>
+                    <div className="profile-item-name">{item.name}</div>
                     <div className="profile-item-sub">
-                      {platformLabel(item.platform)}
+                      {item.paired ? t("Paired") : t("Unpaired")} · {platformLabel(item.platform)}
                       {item.hostname ? ` · ${item.hostname}` : ""} · {item.address}:{item.port}
                     </div>
                     <div className="profile-item-sub mono">
@@ -513,12 +476,12 @@ export function PeerSettingsPage({
             })}
           </div>
         )}
-      </div>
+      </section>
 
       {/* 手动连接 ----------------------------------------------------------- */}
-      <div className="field">
-        <div className="field-label">{t("Manual pairing")}</div>
-        <div className="manual-pair" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 90px auto", gap: 8 }}>
+      <section className="settings-section">
+        <h3 className="settings-section-title">{t("Manual pairing")}</h3>
+        <div className="manual-pair">
           <input
             className="input mono"
             autoCapitalize="none"
@@ -550,19 +513,14 @@ export function PeerSettingsPage({
             {t("Pair")}
           </button>
         </div>
-        <div className="field-hint">
-          {t(
-            'The pairing code is displayed on the peer computer\'s screen. Click "Pair" and enter the 6-digit code here to finish pairing.',
-          )}
-        </div>
-      </div>
+      </section>
 
       {android && <details className="phone-sharing"><summary>{t("Phone name and incoming connections")}</summary>{sharing}</details>}
       {/* 配对请求 ----------------------------------------------------------- */}
-      {(!android || activePairingId) && <div className="field pairing-requests">
-        <div className="field-label">{t("Pairing requests")}</div>
+      {(!android || activePairingId) && <section className="settings-section pairing-requests">
+        <h3 className="settings-section-title">{t("Pairing requests")}</h3>
         {pendingIncoming.length === 0 && pendingOutgoing.length === 0 && !localOutgoing ? (
-          <div className="hint-box">{t("No pending pairing requests.")}</div>
+          <div className="plugin-empty">{t("No pending pairing requests.")}</div>
         ) : (
           <div className="profile-list">
             {pendingIncoming.map((pairing) => (
@@ -573,14 +531,12 @@ export function PeerSettingsPage({
                 <div className="profile-item-info">
                   <div className="profile-item-name">
                     {pairing.peerName || t("Unknown computer")}
-                    <span className={`ws-badge ${pairing.approved ? "paired" : "pending"}`} style={{ marginLeft: 6 }}>
-                      {pairing.approved ? t("Approved") : t("Waiting for your approval")}
-                    </span>
                   </div>
                   <div className="profile-item-sub">
                     {t("Pairing request · {address}", {
                       address: `${pairing.address}${pairing.port ? `:${pairing.port}` : ""}`,
                     })}
+                    {` · ${pairing.approved ? t("Approved") : t("Waiting for your approval")}`}
                   </div>
                   {(pairing.deviceId || pairing.peerId) && (
                     <div className="profile-item-sub mono">
@@ -590,9 +546,6 @@ export function PeerSettingsPage({
                   <div className="pairing-code-row">
                     <span className="pairing-code-label">{t("Pairing code")}</span>
                     <span className="pairing-code">{pairing.approved ? pairing.code : "------"}</span>
-                    <span className="field-hint">
-                      {t("Tell the peer this 6-digit pairing code; they enter it on their computer.")}
-                    </span>
                   </div>
                 </div>
                 <div className="peer-row-actions vertical">
@@ -630,14 +583,12 @@ export function PeerSettingsPage({
                   <div className="profile-item-info">
                     <div className="profile-item-name">
                       {peerName}
-                      <span className="ws-badge pending" style={{ marginLeft: 6 }}>
-                        {t("Waiting for the peer's pairing code")}
-                      </span>
                     </div>
                     <div className="profile-item-sub">
                       {t("Pairing started · {address}", {
                         address: `${pairing.address}${pairing.port ? `:${pairing.port}` : ""}`,
                       })}
+                      {` · ${t("Waiting for the peer's pairing code")}`}
                       {isLocal ? ` · ${t("Waiting for the peer to confirm")}` : ""}
                     </div>
                     {(pairing.deviceId || pairing.peerId) && (
@@ -687,26 +638,7 @@ export function PeerSettingsPage({
             })}
           </div>
         )}
-        {(!android || pendingIncoming.length > 0) && <div className="field-hint">
-          {t(
-            'When the peer starts pairing, the pairing code is displayed here. After clicking "Allow" on this computer, the peer enters this 6-digit code to finish pairing.',
-          )}
-        </div>}
-      </div>}
-
-      {!android && <div className="field-hint">
-        <ShieldCheck size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
-        {t(
-          "To configure the connection direction, tool approvals, and unpairing for each paired computer, click that computer's icon in the left connection panel to open its popover. Shared workspaces and conversations are listed there as well.",
-        )}
-      </div>}
-      {!android && !peerSettings.enabled ? (
-        <div className="hint-box">
-          {t(
-            "Pairing and connections are disabled on this computer, so other computers cannot connect to it. You can still scan for and access other computers that have sharing enabled.",
-          )}
-        </div>
-      ) : null}
+      </section>}
     </>
   );
 }

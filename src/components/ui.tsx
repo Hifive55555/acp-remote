@@ -74,21 +74,22 @@ function restoreModalBackground() {
 
 export function Modal({
   title,
-  subtitle,
   onClose,
   children,
   footer,
   wide,
   settings,
+  closeDisabled = false,
   returnFocusTo,
 }: {
   title: string;
-  subtitle?: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
   settings?: boolean;
+  /** Block every close path (X, overlay, Escape) while a modal action is busy. */
+  closeDisabled?: boolean;
   /**
    * Element that should regain focus when the modal closes. Use this when the
    * original opener may be unmounted before the modal mounts (for example a
@@ -99,6 +100,8 @@ export function Modal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const closeDisabledRef = useRef(closeDisabled);
+  closeDisabledRef.current = closeDisabled;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -126,11 +129,16 @@ export function Modal({
 
     if (!dialog.contains(document.activeElement)) {
       const preferred =
-        (window.acpRemote?.platform === "android" ? null :
-          dialog.querySelector<HTMLElement>("[data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled])")) ??
-        dialog.querySelector<HTMLElement>("[data-autofocus]") ??
-        getFocusable()[0] ??
-        dialog;
+        settings
+          ? dialog
+          : (window.acpRemote?.platform === "android"
+              ? null
+              : dialog.querySelector<HTMLElement>(
+                  "[data-autofocus], input:not([disabled]), textarea:not([disabled]), select:not([disabled])",
+                )) ??
+            dialog.querySelector<HTMLElement>("[data-autofocus]") ??
+            getFocusable()[0] ??
+            dialog;
       preferred.focus({ preventScroll: true });
     }
 
@@ -139,7 +147,7 @@ export function Modal({
         // A portaled dropdown inside the dialog owns Escape first.
         if (document.querySelector(".dropdown-menu")) return;
         event.preventDefault();
-        onCloseRef.current();
+        if (!closeDisabledRef.current) onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -183,7 +191,7 @@ export function Modal({
     <div
       className={`modal-overlay${android ? " android" : ""}`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !closeDisabled) onClose();
       }}
     >
       <div
@@ -195,11 +203,14 @@ export function Modal({
         aria-label={title}
       >
         <div className="modal-head">
-          <div>
-            <h2 className="modal-title">{title}</h2>
-            {subtitle ? <div className="modal-sub">{subtitle}</div> : null}
-          </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label={t("Close")}>
+          <h2 className="modal-title">{title}</h2>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            disabled={closeDisabled}
+            aria-label={t("Close")}
+          >
             <X size={16} />
           </button>
         </div>

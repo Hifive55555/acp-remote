@@ -171,8 +171,9 @@ export function getPluginMarketTags(entry: Pick<PluginMarketEntry, "tags">): str
     : [];
 }
 
-function normalizedQuery(query: string | undefined): string {
-  return (query ?? "").trim().toLowerCase();
+/** Split a search query into lowercase terms; all terms must match (AND). */
+export function pluginSearchTerms(query: string | undefined): string[] {
+  return (query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
 
 function matchesQuery(
@@ -180,7 +181,8 @@ function matchesQuery(
   query: string,
   locale: Locale,
 ): boolean {
-  if (!query) return true;
+  const terms = pluginSearchTerms(query);
+  if (terms.length === 0) return true;
   const category = getPluginCategory(entry);
   const haystack = [
     entry.name,
@@ -192,7 +194,7 @@ function matchesQuery(
   ]
     .join("\n")
     .toLowerCase();
-  return haystack.includes(query);
+  return terms.every((term) => haystack.includes(term));
 }
 
 function matchesMarketFilter(
@@ -200,7 +202,7 @@ function matchesMarketFilter(
   filter: PluginMarketFilter,
 ): boolean {
   const locale = filter.locale ?? getLocale();
-  if (!matchesQuery(entry, normalizedQuery(filter.query), locale)) return false;
+  if (!matchesQuery(entry, filter.query ?? "", locale)) return false;
   if (filter.tag && !getPluginMarketTags(entry).includes(filter.tag)) return false;
   if (
     filter.category &&
@@ -220,12 +222,103 @@ export function filterPluginMarketEntries(
   return entries.filter((entry) => matchesMarketFilter(entry, filter));
 }
 
+const SEARCH_FIELD_WEIGHTS = {
+  name: 100,
+  id: 55,
+  tag: 40,
+  publisher: 30,
+  category: 18,
+  description: 12,
+} as const;
+
+function fieldMatchQuality(text: string, term: string): number {
+  const value = text.trim().toLowerCase();
+  if (!value) return 0;
+  const index = value.indexOf(term);
+  if (index < 0) return 0;
+  if (value === term) return 4;
+  if (index === 0) return 3;
+  if (/[\s\-_./:#]/.test(value.charAt(index - 1))) return 2;
+  return 1;
+}
+
+function searchScore(fields: ReadonlyArray<readonly [string, number]>, query: string): number {
+  const terms = pluginSearchTerms(query);
+  if (terms.length === 0) return 0;
+  let total = 0;
+  for (const term of terms) {
+    let best = 0;
+    for (const [text, weight] of fields) {
+      const quality = fieldMatchQuality(text, term);
+      if (quality) best = Math.max(best, quality * weight);
+    }
+    if (!best) return -1;
+    total += best;
+  }
+  // Prefer an exact or prefix match on the complete query (typically a name).
+  const phrase = terms.join(" ");
+  for (const [text, weight] of fields) {
+    const value = text.trim().toLowerCase();
+    if (!value) continue;
+    if (value === phrase) total += weight * 4;
+    else if (value.startsWith(phrase)) total += weight * 2;
+  }
+  return total;
+}
+
+function marketEntryFields(
+  entry: PluginMarketEntry,
+  locale: Locale,
+): Array<[string, number]> {
+  return [
+    [entry.name, SEARCH_FIELD_WEIGHTS.name],
+    [entry.id, SEARCH_FIELD_WEIGHTS.id],
+    ...getPluginMarketTags(entry).map(
+      (tag): [string, number] => [tag, SEARCH_FIELD_WEIGHTS.tag],
+    ),
+    [entry.publisher?.name ?? "", SEARCH_FIELD_WEIGHTS.publisher],
+    [
+      pluginCategoryLabel(getPluginCategory(entry), locale),
+      SEARCH_FIELD_WEIGHTS.category,
+    ],
+    [entry.description ?? "", SEARCH_FIELD_WEIGHTS.description],
+  ];
+}
+
+/**
+ * Filter and relevance-rank market entries. Without a query the input order is
+ * preserved; with one, name hits outrank tags/description hits and exact or
+ * prefix name matches float to the top.
+ */
+export function searchPluginMarketEntries(
+  entries: PluginMarketEntry[],
+  filter: PluginMarketFilter = {},
+): PluginMarketEntry[] {
+  const matching = entries.filter((entry) => matchesMarketFilter(entry, filter));
+  if (pluginSearchTerms(filter.query).length === 0) return matching;
+  const locale = filter.locale ?? getLocale();
+  return matching
+    .map((entry, index) => ({
+      entry,
+      index,
+      score: searchScore(marketEntryFields(entry, locale), filter.query ?? ""),
+    }))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.entry.name.length - b.entry.name.length ||
+        a.index - b.index,
+    )
+    .map((item) => item.entry);
+}
+
 function matchesInstalledQuery(
   listing: InstalledPluginListing,
   query: string,
   locale: Locale,
 ): boolean {
-  if (!query) return true;
+  const terms = pluginSearchTerms(query);
+  if (terms.length === 0) return true;
   const { plugin, market, category, tags } = listing;
   const haystack = [
     plugin.name,
@@ -237,7 +330,7 @@ function matchesInstalledQuery(
   ]
     .join("\n")
     .toLowerCase();
-  return haystack.includes(query);
+  return terms.every((term) => haystack.includes(term));
 }
 
 function matchesInstalledFilter(
@@ -245,7 +338,7 @@ function matchesInstalledFilter(
   filter: InstalledPluginFilter,
 ): boolean {
   const locale = filter.locale ?? getLocale();
-  if (!matchesInstalledQuery(listing, normalizedQuery(filter.query), locale)) return false;
+  if (!matchesInstalledQuery(listing, filter.query ?? "", locale)) return false;
   if (filter.tag && !listing.tags.includes(filter.tag)) return false;
   if (
     filter.category &&
@@ -290,6 +383,49 @@ export function filterInstalledPlugins(
   filter: InstalledPluginFilter = {},
 ): InstalledPluginListing[] {
   return listings.filter((listing) => matchesInstalledFilter(listing, filter));
+}
+
+function installedFields(
+  listing: InstalledPluginListing,
+  locale: Locale,
+): Array<[string, number]> {
+  const { plugin, market, category, tags } = listing;
+  return [
+    [plugin.name, SEARCH_FIELD_WEIGHTS.name],
+    [market?.name ?? "", SEARCH_FIELD_WEIGHTS.name],
+    [plugin.id, SEARCH_FIELD_WEIGHTS.id],
+    ...tags.map((tag): [string, number] => [tag, SEARCH_FIELD_WEIGHTS.tag]),
+    [
+      plugin.publisher?.name ?? market?.publisher?.name ?? "",
+      SEARCH_FIELD_WEIGHTS.publisher,
+    ],
+    [pluginCategoryLabel(category, locale), SEARCH_FIELD_WEIGHTS.category],
+    [plugin.description ?? "", SEARCH_FIELD_WEIGHTS.description],
+    [market?.description ?? "", SEARCH_FIELD_WEIGHTS.description],
+  ];
+}
+
+/** Filter and relevance-rank installed plugins with the same scoring as the market. */
+export function searchInstalledPlugins(
+  listings: InstalledPluginListing[],
+  filter: InstalledPluginFilter = {},
+): InstalledPluginListing[] {
+  const matching = listings.filter((listing) => matchesInstalledFilter(listing, filter));
+  if (pluginSearchTerms(filter.query).length === 0) return matching;
+  const locale = filter.locale ?? getLocale();
+  return matching
+    .map((listing, index) => ({
+      listing,
+      index,
+      score: searchScore(installedFields(listing, locale), filter.query ?? ""),
+    }))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.listing.plugin.name.length - b.listing.plugin.name.length ||
+        a.index - b.index,
+    )
+    .map((item) => item.listing);
 }
 
 function countCategories<T>(

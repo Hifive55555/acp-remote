@@ -127,6 +127,8 @@ contextBridge.exposeInMainWorld("acpRemote", {
   installPluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketInstall", { pluginId }),
   updatePluginFromMarket: (pluginId) => ipcRenderer.invoke("plugin:marketUpdate", { pluginId }),
   retryHarnessInstall: (pluginId) => ipcRenderer.invoke("plugin:retryHarnessInstall", { pluginId }),
+  dismissPluginOperation: (pluginId) =>
+    ipcRenderer.invoke("plugin:marketDismiss", { pluginId }),
   updatePluginsFromMarket: (pluginIds) =>
     ipcRenderer.invoke("plugin:marketUpdateAll", { pluginIds }),
   peerGateway: (...args) => ipcRenderer.invoke("peer:gateway", ...args),

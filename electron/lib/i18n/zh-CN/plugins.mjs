@@ -1,5 +1,6 @@
 // Translations for this backend area. Keys are the English source strings.
 export default {
+  "Operation failed": "操作失败",
   "Activation failed": "激活失败",
   "This version was withdrawn.": "该版本已撤销。",
   "Market revoked {id} v{version}. Check the installed copy and disable it.": "市场已撤销 {id} v{version}，请核对并停用已安装的副本。",

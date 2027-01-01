@@ -1,5 +1,13 @@
 import { AlertTriangle, ArrowLeft, Check, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import {
@@ -11,7 +19,7 @@ import {
 } from "../lib/plugin-panel";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
 import { PluginFormFieldControl } from "./PluginFormFields";
-import { PluginDonutChart, PluginGaugeCard } from "./PluginVisuals";
+import { PluginDonutChart, PluginGaugeCard, formatRatioPercent } from "./PluginVisuals";
 import { Spinner } from "./ui";
 
 type FormSection = Extract<PluginPanelSection, { type: "form" }>;
@@ -115,6 +123,7 @@ function PanelForm({
       className="plugin-form"
       noValidate
       data-guide={section.id}
+      aria-busy={submitting || undefined}
       onSubmit={(event) => void submit(event)}
     >
       {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
@@ -148,7 +157,7 @@ function PanelForm({
           <span>{error}</span>
         </div>
       ) : null}
-      <div>
+      <div className="plugin-form-actions">
         <button type="submit" className="btn primary sm" disabled={disabled}>
           {submitting ? <Spinner size={12} /> : null}
           {section.submitLabel || t("Submit")}
@@ -165,12 +174,15 @@ export function PluginPanelView({
   api,
   onBack,
   backLabel = t("Back to plugins"),
+  contextLabel,
+  subnav,
   onActionComplete,
   onConversationOpen,
   onOpenPanel,
   onOpenSettings,
   kind = "panel",
   embedded = false,
+  chrome,
 }: {
   pluginId: string;
   panelId: string;
@@ -178,6 +190,10 @@ export function PluginPanelView({
   api: AcpRemoteBridge;
   onBack?: () => void;
   backLabel?: string;
+  /** Secondary identifier shown next to the title (for example the plugin name). */
+  contextLabel?: string;
+  /** Optional tab strip rendered below the title row (settings sub-pages). */
+  subnav?: ReactNode;
   onActionComplete?: () => void;
   onConversationOpen?: (conversationId: string) => void;
   onOpenPanel?: (panelId: string) => void;
@@ -185,6 +201,11 @@ export function PluginPanelView({
   kind?: "panel" | "settings";
   /** Render only the contribution body, for embedding inside another dialog. */
   embedded?: boolean;
+  /**
+   * Header variant. `toolbar` keeps only the refresh action for dialogs that
+   * already render their own title and close button.
+   */
+  chrome?: "full" | "toolbar" | "none";
 }) {
   const [input, setInputState] = useState<Record<string, unknown>>({});
   // The latest target input, available to async actions after they finish.
@@ -518,7 +539,7 @@ export function PluginPanelView({
                     <div className="plugin-bar-head">
                       <span className="plugin-bar-label">{item.label}</span>
                       <span className="plugin-bar-value">
-                        {ratio == null ? "—" : `${Math.round(ratio * 100)}%`}
+                        {formatRatioPercent(ratio)}
                       </span>
                     </div>
                     <div className="plugin-bar-track" aria-hidden="true">
@@ -605,10 +626,10 @@ export function PluginPanelView({
             <div className="plugin-list">
               {section.items.map((item, itemIndex) => {
                 const content = (
-                  <div className="plugin-list-main">
-                    <div className="plugin-list-title">{item.title}</div>
-                    {item.subtitle ? <div className="plugin-list-sub">{item.subtitle}</div> : null}
-                  </div>
+                  <span className="plugin-list-main">
+                    <span className="plugin-list-title">{item.title}</span>
+                    {item.subtitle ? <span className="plugin-list-sub">{item.subtitle}</span> : null}
+                  </span>
                 );
                 const meta = item.meta ? (
                   <span className="plugin-list-meta" title={item.meta}>
@@ -674,31 +695,51 @@ export function PluginPanelView({
   };
 
   const sections = view?.sections ?? [];
+  const chromeMode = embedded ? "none" : (chrome ?? "full");
+  const baseTitle = view?.title || title;
+  const displayTitle =
+    contextLabel && contextLabel.includes(baseTitle) ? contextLabel : baseTitle;
+  const showContext =
+    Boolean(contextLabel) &&
+    !displayTitle.includes(contextLabel ?? "") &&
+    !contextLabel!.includes(baseTitle);
+  const refreshButton = (ghost: boolean) => (
+    <button
+      type="button"
+      className={`btn sm${ghost ? " ghost" : ""}`}
+      onClick={() => void load(input)}
+      disabled={loading || Boolean(busyAction) || formSubmitting}
+      aria-busy={loading || undefined}
+    >
+      {loading ? <Spinner size={12} /> : <RefreshCw size={12} aria-hidden="true" />}
+      {t("Refresh")}
+    </button>
+  );
 
   return (
     <div
       className={`plugin-panel${embedded ? " embedded" : ""}`}
       style={view?.accent ? ({ "--plugin-accent": view.accent } as CSSProperties) : undefined}
+      aria-busy={loading || undefined}
     >
-      {embedded ? null : (
+      {chromeMode === "full" ? (
         <div className="plugin-panel-head">
           <button type="button" className="btn ghost sm" onClick={onBack}>
-            <ArrowLeft size={13} />
+            <ArrowLeft size={13} aria-hidden="true" />
             {backLabel}
           </button>
-          <div className="plugin-panel-title">{view?.title || title}</div>
-                <button
-            type="button"
-            className="btn sm"
-            onClick={() => void load(input)}
-            disabled={loading || Boolean(busyAction) || formSubmitting}
-          >
-            {loading ? <Spinner size={12} /> : <RefreshCw size={12} />}
-            {t("Refresh")}
-          </button>
+          <div className="plugin-panel-title">
+            {displayTitle}
+            {showContext ? ` · ${contextLabel}` : ""}
+          </div>
+          {refreshButton(false)}
         </div>
-      )}
-      {view?.description ? <div className="field-hint">{view.description}</div> : null}
+      ) : chromeMode === "toolbar" ? (
+        <div className="plugin-panel-head plugin-panel-head-toolbar">
+          {refreshButton(true)}
+        </div>
+      ) : null}
+      {subnav ? <div className="plugin-panel-subnav">{subnav}</div> : null}
       {view?.actions?.length ? (
         <div className="plugin-panel-actions">
           {view.actions.map((action, actionIndex) => (
@@ -735,7 +776,9 @@ export function PluginPanelView({
             <div
               className="segmented"
               key={control.id}
-              style={{ gridTemplateColumns: `repeat(${control.options.length || 1}, 1fr)` }}
+              style={{
+                gridTemplateColumns: `repeat(${control.options.length || 1}, minmax(0, 1fr))`,
+              }}
               role="group"
               aria-label={control.id}
             >
@@ -771,10 +814,26 @@ export function PluginPanelView({
         </div>
       ) : null}
       {error ? (
-        <div className="plugin-notice error" role="alert">
-          <AlertTriangle size={13} />
-          <span>{error}</span>
-        </div>
+        <>
+          <div className="plugin-notice error" role="alert">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+          {chromeMode === "none" ? (
+            <div className="plugin-local-actions">
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => void load(input)}
+                disabled={loading}
+                aria-busy={loading || undefined}
+              >
+                {loading ? <Spinner size={12} /> : <RefreshCw size={12} aria-hidden="true" />}
+                {t("Retry")}
+              </button>
+            </div>
+          ) : null}
+        </>
       ) : null}
       {loading && !view ? (
         <div className="settings-loading">
@@ -782,7 +841,9 @@ export function PluginPanelView({
           {t("Loading the plugin page…")}
         </div>
       ) : null}
-      <div className="plugin-panel-body">{sections.map(renderSection)}</div>
+      {sections.length > 0 ? (
+        <div className="plugin-panel-body">{sections.map(renderSection)}</div>
+      ) : null}
     </div>
   );
 }

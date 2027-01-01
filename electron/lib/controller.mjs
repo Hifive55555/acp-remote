@@ -2268,6 +2268,10 @@ export class Controller extends EventEmitter {
     this.connections = new Map(); // profileId -> runtime connection
     /** Transient automatic Harness CLI dependency installations for the renderer. */
     this.harnessInstallProgress = new Map();
+    /** pluginId -> persistent market install/update progress for the renderer. */
+    this.pluginOperations = new Map();
+    /** pluginId -> last time state was emitted for download progress throttling. */
+    this.pluginOperationEmitAt = new Map();
     /** pluginId -> in-flight automatic Harness dependency install task. */
     this.harnessInstallTasks = new Map();
     /** pluginId -> most recent completed dependency install results. */
@@ -2879,6 +2883,7 @@ export class Controller extends EventEmitter {
       harnessProfiles: sanitizeHarnessProfiles(this.state.harnessProfiles),
       harnessHealth: sanitizeHarnessHealth(this.state.harnessHealth),
       harnessInstallProgress: this.harnessInstallProgressSnapshot(),
+      pluginOperations: this.pluginOperationsSnapshot(),
       ...this.peerSnapshotFields(),
     };
   }
@@ -2910,6 +2915,7 @@ export class Controller extends EventEmitter {
       harnessProfiles: sanitizeHarnessProfiles(this.state.harnessProfiles),
       harnessHealth: sanitizeHarnessHealth(this.state.harnessHealth),
       harnessInstallProgress: this.harnessInstallProgressSnapshot(),
+      pluginOperations: this.pluginOperationsSnapshot(),
       ...peerFields,
       sharedConversations: (peerFields.sharedConversations || []).map((conv) =>
         this.rendererConversation(conv, { shared: true }),
@@ -9674,30 +9680,158 @@ export class Controller extends EventEmitter {
     return this.pluginManager.listPluginMarket();
   }
 
-  async installPluginFromMarket(pluginId, options = {}) {
-    const result = await this.pluginManager.installMarketPlugin(pluginId, options);
-    if (result.cancelled) return result;
-    await this.syncPluginHarnesses();
-    if (result.ok) {
-      this.clearHarnessInstallEntries(pluginId);
-    }
+  pluginMarketOperationName(pluginId) {
+    const catalog = this.pluginManager.marketCatalog?.get?.(pluginId);
+    if (catalog && typeof catalog.name === "string" && catalog.name) return catalog.name;
+    const installed = this.pluginManager.list().find((plugin) => plugin.id === pluginId);
+    return installed?.name || pluginId;
+  }
+
+  startPluginOperation(pluginId, kind) {
+    const now = nowIso();
+    const entry = {
+      pluginId,
+      name: this.pluginMarketOperationName(pluginId),
+      kind,
+      status: "running",
+      phase: "queued",
+      bytes: 0,
+      totalBytes: null,
+      percent: null,
+      error: null,
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: null,
+    };
+    this.pluginOperations.set(pluginId, entry);
+    this.pluginOperationEmitAt.delete(pluginId);
     this.emitState();
-    if (result.ok) {
-      // Return as soon as the plugin package itself is installed so the
-      // renderer releases its market busy state. Harness CLI dependency
-      // installation continues in the background and is reported through
-      // harnessInstallProgress (with retryable failure entries).
-      const task = this.startPluginHarnessDependencies(pluginId);
-      if (options?.awaitHarnessDependencies === true) {
-        result.harnessInstalls = await task;
-      } else {
-        result.harnessInstallPending = true;
-        void task.then((installs) => {
-          result.harnessInstalls = installs;
-        });
-      }
+    return entry;
+  }
+
+  updatePluginOperation(pluginId, update) {
+    const entry = this.pluginOperations.get(pluginId);
+    if (!entry || entry.status !== "running" || !update || typeof update !== "object") return;
+    let phaseChanged = false;
+    if (typeof update.name === "string" && update.name) entry.name = update.name;
+    if (typeof update.phase === "string" && update.phase) {
+      phaseChanged = update.phase !== entry.phase;
+      entry.phase = update.phase;
     }
-    return result;
+    if (typeof update.bytes === "number" && Number.isFinite(update.bytes)) {
+      entry.bytes = Math.max(0, update.bytes);
+    }
+    if (update.totalBytes === null) entry.totalBytes = null;
+    else if (
+      typeof update.totalBytes === "number" &&
+      Number.isFinite(update.totalBytes) &&
+      update.totalBytes > 0
+    ) {
+      entry.totalBytes = update.totalBytes;
+    }
+    if (update.percent === null) entry.percent = null;
+    else if (typeof update.percent === "number" && Number.isFinite(update.percent)) {
+      entry.percent = Math.max(0, Math.min(100, Math.round(update.percent)));
+    }
+    entry.updatedAt = nowIso();
+    const now = Date.now();
+    const last = this.pluginOperationEmitAt.get(pluginId) || 0;
+    if (phaseChanged || entry.percent === 100 || now - last >= 100) {
+      this.pluginOperationEmitAt.set(pluginId, now);
+      this.emitState();
+    }
+  }
+
+  finishPluginOperation(pluginId, outcome = {}) {
+    const entry = this.pluginOperations.get(pluginId);
+    if (!entry) return;
+    const now = nowIso();
+    entry.status = outcome.status || "succeeded";
+    entry.phase = outcome.phase || entry.phase;
+    entry.error = outcome.error ?? null;
+    if (outcome.percent !== undefined) entry.percent = outcome.percent;
+    if (outcome.bytes !== undefined) entry.bytes = outcome.bytes;
+    if (outcome.totalBytes !== undefined) entry.totalBytes = outcome.totalBytes;
+    entry.updatedAt = now;
+    entry.finishedAt = now;
+    this.pluginOperationEmitAt.set(pluginId, Date.now());
+    this.emitState();
+    if (entry.status === "succeeded") {
+      const finishedAt = entry.finishedAt;
+      const timer = setTimeout(() => {
+        if (this.pluginOperations.get(pluginId)?.finishedAt === finishedAt) {
+          this.pluginOperations.delete(pluginId);
+          this.pluginOperationEmitAt.delete(pluginId);
+          this.emitState();
+        }
+      }, 4000);
+      timer.unref?.();
+    }
+  }
+
+  dismissPluginOperation(pluginId) {
+    if (this.pluginOperations.delete(pluginId)) {
+      this.pluginOperationEmitAt.delete(pluginId);
+      this.emitState();
+    }
+    return { ok: true };
+  }
+
+  pluginOperationsSnapshot() {
+    return [...this.pluginOperations.values()].map((entry) => ({ ...entry }));
+  }
+
+  async installPluginFromMarket(pluginId, options = {}) {
+    if (this.pluginOperations.get(pluginId)?.status === "running") {
+      return { ok: false, error: t("This plugin is already being installed or updated") };
+    }
+    this.startPluginOperation(pluginId, "install");
+    try {
+      const result = await this.pluginManager.installMarketPlugin(pluginId, {
+        ...options,
+        onProgress: (update) => this.updatePluginOperation(pluginId, update),
+      });
+      if (result.cancelled) {
+        this.pluginOperations.delete(pluginId);
+        this.pluginOperationEmitAt.delete(pluginId);
+        this.emitState();
+        return result;
+      }
+      await this.syncPluginHarnesses();
+      if (result.ok) {
+        this.clearHarnessInstallEntries(pluginId);
+      }
+      this.finishPluginOperation(pluginId, {
+        status: result.ok ? "succeeded" : "failed",
+        phase: result.ok ? "installed" : "failed",
+        ...(result.ok ? { percent: 100 } : {}),
+        error: result.ok ? null : result.error || t("Operation failed"),
+      });
+      if (result.ok) {
+        // Return as soon as the plugin package itself is installed so the
+        // renderer releases this plugin's busy state. Harness CLI dependency
+        // installation continues in the background and is reported through
+        // harnessInstallProgress (with retryable failure entries).
+        const task = this.startPluginHarnessDependencies(pluginId);
+        if (options?.awaitHarnessDependencies === true) {
+          result.harnessInstalls = await task;
+        } else {
+          result.harnessInstallPending = true;
+          void task.then((installs) => {
+            result.harnessInstalls = installs;
+          });
+        }
+      }
+      return result;
+    } catch (error) {
+      const message = error?.message ? String(error.message) : String(error);
+      this.finishPluginOperation(pluginId, {
+        status: "failed",
+        phase: "failed",
+        error: message,
+      });
+      throw error;
+    }
   }
 
   /**
@@ -9740,14 +9874,41 @@ export class Controller extends EventEmitter {
   }
 
   async updatePluginFromMarket(pluginId, options) {
-    const result = await this.pluginManager.updateMarketPlugin(pluginId, options);
-    if (result.cancelled) return result;
-    await this.syncPluginHarnesses();
-    if (result.ok && result.updated) {
-      result.harnessUpdates = await this.autoUpdatePluginHarnesses(pluginId);
+    if (this.pluginOperations.get(pluginId)?.status === "running") {
+      return { ok: false, error: t("This plugin is already being installed or updated") };
     }
-    this.emitState();
-    return result;
+    this.startPluginOperation(pluginId, "update");
+    try {
+      const result = await this.pluginManager.updateMarketPlugin(pluginId, {
+        ...options,
+        onProgress: (update) => this.updatePluginOperation(pluginId, update),
+      });
+      if (result.cancelled) {
+        this.pluginOperations.delete(pluginId);
+        this.pluginOperationEmitAt.delete(pluginId);
+        this.emitState();
+        return result;
+      }
+      await this.syncPluginHarnesses();
+      if (result.ok && result.updated) {
+        result.harnessUpdates = await this.autoUpdatePluginHarnesses(pluginId);
+      }
+      this.finishPluginOperation(pluginId, {
+        status: result.ok ? "succeeded" : "failed",
+        phase: result.ok ? "installed" : "failed",
+        ...(result.ok ? { percent: 100 } : {}),
+        error: result.ok ? null : result.error || t("Operation failed"),
+      });
+      return result;
+    } catch (error) {
+      const message = error?.message ? String(error.message) : String(error);
+      this.finishPluginOperation(pluginId, {
+        status: "failed",
+        phase: "failed",
+        error: message,
+      });
+      throw error;
+    }
   }
 
   async updatePluginsFromMarket(pluginIds, options) {

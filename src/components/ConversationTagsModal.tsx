@@ -32,14 +32,15 @@ export function ConversationTagsModal({
   const [selectedIds, setSelectedIds] = useState<string[]>(() => conversation?.tagIds || []);
   const [extraTags, setExtraTags] = useState<ConversationTag[]>([]);
   const [newTagName, setNewTagName] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"add" | "remove" | null>(null);
+  const saving = pendingAction !== null;
 
   useEffect(() => {
     if (!conversationId) return;
     setSelectedIds(conversation?.tagIds || []);
     setExtraTags([]);
     setNewTagName("");
-    setSaving(false);
+    setPendingAction(null);
     // Reset only when a different conversation is opened; snapshot updates
     // while the modal is open must not discard the user's current edit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -73,7 +74,7 @@ export function ConversationTagsModal({
       setNewTagName("");
       return;
     }
-    setSaving(true);
+    setPendingAction("add");
     try {
       let tag = existing;
       if (!tag) {
@@ -97,15 +98,17 @@ export function ConversationTagsModal({
       }
       setSelectedIds(nextIds);
       setNewTagName("");
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : t("Failed to update tags"), true);
     } finally {
-      setSaving(false);
+      setPendingAction(null);
     }
   };
 
   const removeTag = async (tagId: string) => {
     if (saving) return;
     const nextIds = selectedIds.filter((id) => id !== tagId);
-    setSaving(true);
+    setPendingAction("remove");
     try {
       const result = await api.setConversationTags(conversation.id, nextIds);
       if (!result.ok) {
@@ -113,29 +116,31 @@ export function ConversationTagsModal({
         return;
       }
       setSelectedIds(nextIds);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : t("Failed to update tags"), true);
     } finally {
-      setSaving(false);
+      setPendingAction(null);
     }
   };
 
   return (
     <Modal
       title={t("Edit tags")}
-      onClose={saving ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={saving}
       returnFocusTo={returnFocusTo}
       footer={
         <button
           type="button"
-          className="btn primary"
+          className="btn"
           onClick={onClose}
           disabled={saving}
         >
-          {t("Done")}
+          {t("Close")}
         </button>
       }
     >
       <div className="field">
-        <div className="field-label">{t("Conversation tags")}</div>
         {selectedTags.length > 0 ? (
           <div className="tag-chip-list">
             {selectedTags.map((tag) => {
@@ -160,11 +165,7 @@ export function ConversationTagsModal({
               );
             })}
           </div>
-        ) : (
-          <div className="field-hint">
-            {t("No tags yet. Type a tag and press Enter to add one.")}
-          </div>
-        )}
+        ) : null}
         <div className="tag-input-row">
           <input
             id="conversation-new-tag-name"
@@ -176,7 +177,7 @@ export function ConversationTagsModal({
             aria-label={t("Add tag")}
             disabled={saving}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void addTag();
               }
@@ -187,8 +188,9 @@ export function ConversationTagsModal({
             className="btn"
             onClick={() => void addTag()}
             disabled={!newTagName.trim() || saving}
+            aria-busy={pendingAction === "add" || undefined}
           >
-            {saving ? <Spinner size={13} /> : <Plus size={13} />}
+            {pendingAction === "add" ? <Spinner size={13} /> : <Plus size={13} aria-hidden="true" />}
             {t("Add tag")}
           </button>
         </div>

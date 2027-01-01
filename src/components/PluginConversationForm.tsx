@@ -11,6 +11,7 @@ import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import {
   initialPluginFormFieldValue,
+  isPluginFormFieldVisible,
   isPluginFormFieldMissing,
   normalizePluginFormField,
 } from "../lib/plugin-panel";
@@ -200,14 +201,17 @@ export function usePluginConversationForm({
     if (rootActive) void load(valuesRef.current);
   }, [load, rootActive]);
 
+  const visibleFields = useMemo(
+    () =>
+      (view?.fields || []).filter((field) => isPluginFormFieldVisible(field, values)),
+    [values, view],
+  );
   const requiredMissing = useMemo(
     () =>
-      Boolean(
-        (view?.fields || []).some(
-          (field) => field.required && isPluginFormFieldMissing(field, values[field.name]),
-        ),
+      visibleFields.some(
+        (field) => field.required && isPluginFormFieldMissing(field, values[field.name]),
       ),
-    [values, view],
+    [values, visibleFields],
   );
 
   const submitAction = view?.submit;
@@ -222,9 +226,17 @@ export function usePluginConversationForm({
   const submitLabel = submitAction?.label || t("Start Conversation");
   const submitDisabledReason = submitAction?.disabled
     ? submitAction.reason || t("This source cannot create a conversation right now.")
-    : requiredMissing
-      ? t("Fill in the required fields")
-      : "";
+    : loading
+      ? view
+        ? t("Updating the form…")
+        : t("Loading the form…")
+      : loadError
+        ? ""
+        : requiredMissing
+          ? t("Fill in the required fields")
+          : !submitAction && view
+            ? t("This source cannot create a conversation right now.")
+            : "";
 
   const submit = useCallback(async () => {
     const currentView = viewRef.current;
@@ -243,7 +255,9 @@ export function usePluginConversationForm({
     if (
       (currentView?.fields || []).some(
         (field) =>
-          field.required && isPluginFormFieldMissing(field, currentValues[field.name]),
+          isPluginFormFieldVisible(field, currentValues) &&
+          field.required &&
+          isPluginFormFieldMissing(field, currentValues[field.name]),
       )
     ) {
       return;
@@ -304,6 +318,9 @@ export function PluginConversationFormBody({
   const formId = useId().replace(/:/g, "");
   const { view, values, loading, submitting, loadError, submitError } = state;
   const disabled = loading || submitting || Boolean(loadError);
+  const fields = view
+    ? (view.fields || []).filter((field) => isPluginFormFieldVisible(field, values))
+    : [];
 
   const renderField = (field: PluginConversationFormField, index: number) => {
     return (
@@ -321,34 +338,41 @@ export function PluginConversationFormBody({
   };
 
   return (
-    <div className="plugin-conversation-form">
+    <div
+      className="plugin-conversation-form new-conversation-plugin-form"
+      aria-busy={loading || undefined}
+    >
       {loadError ? (
-        <>
+        <div className="plugin-form-error">
           <div className="plugin-notice error" role="alert">
             <AlertTriangle size={13} />
             <span>{loadError}</span>
           </div>
-          <div>
-            <button type="button" className="btn sm" onClick={onReload} disabled={loading}>
-              {loading ? <Spinner size={12} /> : null}
-              {t("Retry")}
-            </button>
-          </div>
-        </>
+          <button type="button" className="btn sm" onClick={onReload} disabled={loading}>
+            {loading ? <Spinner size={12} /> : null}
+            {t("Retry")}
+          </button>
+        </div>
       ) : null}
       {loading ? (
-        <div className="settings-loading">
+        <div className="settings-loading" role="status" aria-live="polite">
           <Spinner size={12} />
           {view ? t("Updating the form…") : t("Loading the form…")}
         </div>
       ) : null}
       {view?.notices?.map((notice, index) => (
-        <div className={`plugin-notice ${notice.tone || "info"}`} key={index}>
+        <div
+          className={`plugin-notice ${notice.tone || "info"}`}
+          role={
+            notice.tone === "error" ? "alert" : notice.tone === "warn" ? "status" : undefined
+          }
+          key={index}
+        >
           {notice.tone === "error" || notice.tone === "warn" ? <AlertTriangle size={13} /> : null}
           <span>{notice.text}</span>
         </div>
       ))}
-      {view?.fields?.map(renderField)}
+      {fields.map(renderField)}
       {submitError ? (
         <div className="plugin-notice error" role="alert">
           <AlertTriangle size={13} />

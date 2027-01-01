@@ -72,62 +72,55 @@ export function NetworkSettingsPage({
 
   return (
     <>
-      <div className="field">
-        <div className="field-label">{t("Proxy mode")}</div>
-        <Dropdown
-          className="select"
-          value={mode}
-          onChange={(value) => {
-            if (value === "system" || value === "manual" || value === "direct") {
-              setMode(value);
-              setSaved(false);
-              setError(null);
-            }
-          }}
-          ariaLabel={t("Proxy mode")}
-          options={[
-            { value: "system", label: t("Follow system") },
-            { value: "manual", label: t("Manual proxy") },
-            { value: "direct", label: t("Direct (no proxy)") },
-          ]}
-        />
-        <div className="field-hint">
-          {mode === "system"
-            ? t(
-                "Follow the HTTP(S) proxy from ACP Remote's launch environment; connect directly when none is set.",
-              )
-            : mode === "manual"
-              ? t("Enter an http:// or https:// proxy URL. The host's NO_PROXY list is preserved.")
-              : t("Connect directly without a proxy.")}
+      <div className="settings-rows">
+        <div className="setting-row">
+          <div className="setting-row-copy">
+            <div className="setting-row-label">{t("Proxy mode")}</div>
+          </div>
+          <div className="setting-row-control">
+            <Dropdown
+              className="select"
+              value={mode}
+              onChange={(value) => {
+                if (value === "system" || value === "manual" || value === "direct") {
+                  setMode(value);
+                  setSaved(false);
+                  setError(null);
+                }
+              }}
+              ariaLabel={t("Proxy mode")}
+              options={[
+                { value: "system", label: t("Follow system") },
+                { value: "manual", label: t("Manual proxy") },
+                { value: "direct", label: t("Direct (no proxy)") },
+              ]}
+            />
+          </div>
         </div>
-      </div>
 
-      {mode === "manual" ? (
-        <div className="field">
-          <div className="field-label">{t("Proxy URL")}</div>
-          <input
-            className="input mono"
-            value={url}
-            onChange={(event) => {
-              setUrl(event.target.value);
-              setSaved(false);
-              setError(null);
-            }}
-            placeholder="http://127.0.0.1:7891"
-            aria-label={t("Proxy URL")}
-            autoComplete="off"
-            spellCheck={false}
-            disabled={busy}
-          />
-        </div>
-      ) : null}
-
-      <div className="field">
-        <div className="field-hint">
-          {t(
-            "These settings apply to the plugin host and the local Host on this computer. Remote Hosts use their own network and proxy settings.",
-          )}
-        </div>
+        {mode === "manual" ? (
+          <div className="setting-row">
+            <div className="setting-row-copy">
+              <div className="setting-row-label">{t("Proxy URL")}</div>
+            </div>
+            <div className="setting-row-control">
+              <input
+                className="input mono"
+                value={url}
+                onChange={(event) => {
+                  setUrl(event.target.value);
+                  setSaved(false);
+                  setError(null);
+                }}
+                placeholder="http://127.0.0.1:7891"
+                aria-label={t("Proxy URL")}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+              />
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {error ? (
@@ -146,18 +139,17 @@ export function NetworkSettingsPage({
         </div>
       ) : null}
 
-      <div className="field">
-        <button
-          type="button"
-          className="btn primary sm"
-          onClick={() => void save()}
-          disabled={busy}
-        >
-          {busy ? <Spinner size={13} /> : <Check size={13} />}
-          {busy ? t("Saving…") : t("Save proxy settings")}
-        </button>
-        <div className="field-hint">
-          {t("Changes take effect after ACP Remote restarts.")}
+      <div className="settings-form-actions">
+        <div className="settings-form-actions-control">
+          <button
+            type="button"
+            className="btn primary sm"
+            onClick={() => void save()}
+            disabled={busy}
+          >
+            {busy ? <Spinner size={13} /> : <Check size={13} />}
+            {busy ? t("Saving…") : t("Save proxy settings")}
+          </button>
         </div>
       </div>
     </>

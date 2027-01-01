@@ -1,4 +1,4 @@
-import { Plug, Puzzle, Route, Server, Laptop, Monitor } from "lucide-react";
+import { AlertTriangle, Plug, Puzzle, Route, Server, Laptop, Monitor } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
@@ -55,7 +55,7 @@ export function PluginConnectionEntries({
   }, [snapshot.plugins]);
   const signature = entries.map((entry) => `${entry.plugin.id}:${entry.plugin.version}:${entry.connection.id}`).join("|");
   const [views, setViews] = useState<Record<string, ViewState>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!entries.length) {
@@ -126,9 +126,10 @@ export function PluginConnectionEntries({
   const selectItem = async (
     entry: Entry,
     item: PluginConnectionItem,
+    itemKey: string,
   ) => {
-    if (busy) return;
-    setBusy(item.id);
+    if (busyKey) return;
+    setBusyKey(itemKey);
     try {
       const result = await api.pluginConnectionAction(
         entry.plugin.id,
@@ -151,7 +152,7 @@ export function PluginConnectionEntries({
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), true);
     } finally {
-      setBusy(null);
+      setBusyKey(null);
     }
   };
 
@@ -162,14 +163,34 @@ export function PluginConnectionEntries({
         const key = keyOf(entry.plugin.id, entry.connection.id);
         const state = views[key];
         const view = state?.view;
-        if (!view) return null;
+        if (!view) {
+          if (!state?.error) return null;
+          const errorKey = `${key}:connection-error`;
+          return (
+            <div className="conn-icon-wrap" key={errorKey}>
+              <button
+                type="button"
+                className="conn-icon-btn plugin-conn error"
+                data-tooltip={`${entry.connection.title || entry.plugin.name} · ${state.error}`}
+                aria-label={`${entry.connection.title || entry.plugin.name} · ${state.error}`}
+                disabled={busyKey !== null}
+                onClick={() => void refresh()}
+              >
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span className="conn-status-dot error" aria-hidden="true" />
+              </button>
+            </div>
+          );
+        }
         return view.items.map((item) => {
           const Icon = ICONS[String(item.icon || "").toLowerCase()] || Plug;
           const active = scope?.pluginId === entry.plugin.id && scope.connectionId === entry.connection.id && scope.itemId === item.id;
           const accent = item.accent || view.accent;
           const status = item.status || (item.active ? "online" : "offline");
+          const itemKey = key + ":" + item.id;
+          const itemBusy = busyKey === itemKey;
           return (
-            <div className="conn-icon-wrap" key={key + ":" + item.id}>
+            <div className="conn-icon-wrap" key={itemKey}>
               <button
                 type="button"
                 className={`conn-icon-btn plugin-conn ${status} ${active ? "active" : ""}`}
@@ -177,11 +198,12 @@ export function PluginConnectionEntries({
                 data-tooltip={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}${active ? ` · ${t("Current workspace")}` : ""}`}
                 aria-label={`${item.label}${item.sublabel ? " · " + item.sublabel : ""}`}
                 aria-pressed={active}
-                disabled={busy !== null}
-                onClick={() => void selectItem(entry, item)}
+                aria-busy={itemBusy || undefined}
+                disabled={busyKey !== null}
+                onClick={() => void selectItem(entry, item, itemKey)}
               >
-                {busy === item.id ? <Spinner size={12} /> : <Icon size={15} />}
-                <span className={`conn-status-dot ${status}`} />
+                {itemBusy ? <Spinner size={12} /> : <Icon size={15} aria-hidden="true" />}
+                <span className={`conn-status-dot ${status}`} aria-hidden="true" />
               </button>
             </div>
           );

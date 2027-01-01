@@ -145,11 +145,12 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
           <div className="transcript-inner">
             <div className="pending-conversation-intro">
               <h1>{pending.title}</h1>
-              <p>{t("Start a conversation with {harness}", { harness: pending.harnessName })}</p>
               <p title={pending.workspacePath}>
-                {t("Workspace for this conversation:")}{shortenPath(pending.workspacePath || pending.workspaceName, 64)}
+                {t("Workspace for this conversation:")}{" "}
+                <span style={{ fontFamily: "var(--font-mono)" }}>
+                  {shortenPath(pending.workspacePath || pending.workspaceName, 64)}
+                </span>
               </p>
-              <p>{t("The conversation is created when you send your first message.")}</p>
               {sending && <p role="status">{t("Creating…")}</p>}
             </div>
           </div>

@@ -102,6 +102,7 @@ const messages: Record<string, string> = {
   "This controls how conversations are grouped in the sidebar.":
     "此选项控制侧栏中会话的分组方式。",
   "Show tags under conversation rows": "在会话行下方显示标签",
+  "Show conversation tags": "显示会话标签",
   "When enabled, tags appear below each conversation in the sidebar. Tag filtering and grouping still work when hidden.":
     "开启后会在侧栏每个会话下方显示标签；关闭时仍可按标签筛选和分组。",
   "Conversation tags": "会话标签",
@@ -147,6 +148,7 @@ const messages: Record<string, string> = {
   "Font size": "字号",
   "Interface font size": "界面字号",
   "Harness marker in conversation list": "会话列表中的 Harness 标识",
+  "Harness marker": "Harness 标识",
   "Color bars": "色条",
   "Official icons": "官方图标",
   "{size} px (Default)": "{size} px（默认）",
@@ -303,12 +305,14 @@ const messages: Record<string, string> = {
     "留空使用 ssh 默认密钥，例如 ~/.ssh/id_ed25519",
   "Add the public key to ~/.ssh/authorized_keys on the server first; passwordless authentication (BatchMode) is required.":
     "需要提前把公钥加入服务器的 ~/.ssh/authorized_keys，并且不需要输入密码（BatchMode）。",
+  "No SSH aliases in ~/.ssh/config.": "~/.ssh/config 中没有可用的 SSH 别名。",
   "Display name": "显示名称",
   "e.g. My server": "例如 我的服务器",
   "Save and connect": "保存并连接",
 
   // AppSettingsModal.tsx
   "First steps": "新手教程",
+  "Downloads": "下载",
   License: "许可证",
   "Licensed for personal, non-commercial learning only, including non-commercial classroom use and academic research by individuals. Commercial or organizational use requires written permission. See LICENSE for details.":
     "仅限个人非商业学习（含自然人的非商业课堂使用与学术研究）；商业或组织使用需另行取得书面许可。详情见 LICENSE。",

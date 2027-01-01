@@ -165,43 +165,38 @@ export function ShortcutsSettingsPage({
 
   return (
     <>
-      <div className="field">
-        <div className="field-hint">
-          {t("Shortcuts work while the ACP Remote window is focused. Changes are saved immediately.")}
+      <div className="shortcut-toolbar">
+        <div className="shortcut-search">
+          <Search size={13} aria-hidden="true" />
+          <input
+            className="input"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("Search shortcuts…")}
+            aria-label={t("Search shortcuts")}
+            disabled={recordingId !== null}
+            autoComplete="off"
+            spellCheck={false}
+          />
         </div>
-        <div className="shortcut-toolbar">
-          <div className="shortcut-search">
-            <Search size={13} aria-hidden="true" />
-            <input
-              className="input"
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("Search shortcuts…")}
-              aria-label={t("Search shortcuts")}
-              disabled={recordingId !== null}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </div>
-          <button
-            type="button"
-            className="btn sm"
-            onClick={resetAll}
-            disabled={!hasCustomizations || recordingId !== null}
-          >
-            {t("Reset all")}
-          </button>
-        </div>
-        {status ? (
-          <div className="shortcut-status" role="status" aria-live="polite">
-            {status}
-          </div>
-        ) : null}
+        <button
+          type="button"
+          className="btn sm ghost shortcut-reset-all"
+          onClick={resetAll}
+          disabled={!hasCustomizations || recordingId !== null}
+        >
+          {t("Reset all")}
+        </button>
       </div>
+      {status ? (
+        <div className="shortcut-status" role="status" aria-live="polite">
+          {status}
+        </div>
+      ) : null}
 
       {visibleGroups.length === 0 ? (
-        <div className="hint-box">{t("No matching shortcuts")}</div>
+        <div className="plugin-empty">{t("No matching shortcuts")}</div>
       ) : (
         visibleGroups.map(({ group, items }) => (
           <section
@@ -219,14 +214,11 @@ export function ShortcutsSettingsPage({
                 const label = t(item.action.label);
                 return (
                   <div
-                    className={`settings-row shortcut-row${recording ? " recording" : ""}${rowError ? " error" : ""}`}
+                    className={`shortcut-row${recording ? " recording" : ""}${rowError ? " error" : ""}`}
                     key={item.action.id}
                   >
-                    <div className="settings-row-info shortcut-row-info">
+                    <div className="shortcut-row-info">
                       <div className="shortcut-label">{label}</div>
-                      <div className="shortcut-description">
-                        {t(item.action.description)}
-                      </div>
                       {rowError ? (
                         <div className="shortcut-error" role="alert">
                           {errorMessage(rowError, shortcuts)}
@@ -278,24 +270,21 @@ export function ShortcutsSettingsPage({
         ))
       )}
 
-      <div className="field shortcut-fixed-section">
-        <div className="field-label">{t("Fixed shortcuts")}</div>
-        <div className="shortcut-fixed-list">
+      <section className="shortcut-group shortcut-fixed-section">
+        <h3 className="shortcut-group-title">{t("Fixed shortcuts")}</h3>
+        <div className="shortcut-list">
           {[
             { label: t("Zoom in"), binding: "Mod+=" },
             { label: t("Zoom out"), binding: "Mod+-" },
             { label: t("Reset zoom"), binding: "Mod+0" },
           ].map((entry) => (
-            <div className="shortcut-fixed-row" key={entry.label}>
+            <div className="shortcut-row shortcut-fixed-row" key={entry.label}>
               <span>{entry.label}</span>
               <kbd>{formatCombo(entry.binding, platform)}</kbd>
             </div>
           ))}
         </div>
-        <div className="field-hint">
-          {t("Enter, Esc, Tab, arrow keys, text editing keys, and input methods are handled by the focused control and can't be remapped here.")}
-        </div>
-      </div>
+      </section>
     </>
   );
 }

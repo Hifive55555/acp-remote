@@ -667,7 +667,24 @@ export type AppSnapshot = {
   harnessHealth?: Record<string, HarnessHealth>;
   /** Transient automatic Harness CLI dependency installs (running or failed). */
   harnessInstallProgress?: HarnessInstallProgress[];
+  /** Persistent market install/update progress so it survives settings navigation. */
+  pluginOperations?: PluginMarketOperation[];
   plugins?: PluginInfo[];
+};
+
+export type PluginMarketOperation = {
+  pluginId: string;
+  name?: string;
+  kind?: "install" | "update" | string;
+  status: "running" | "failed" | "succeeded" | string;
+  phase: string;
+  bytes?: number;
+  totalBytes?: number | null;
+  percent?: number | null;
+  error?: string | null;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string | null;
 };
 
 export type HarnessInstallProgress = {
@@ -1357,5 +1374,6 @@ export const EMPTY_SNAPSHOT: AppSnapshot = {
   peerSettings: EMPTY_PEER_SETTINGS,
   networkProxy: DEFAULT_NETWORK_PROXY,
   harnessInstallProgress: [],
+  pluginOperations: [],
   plugins: [],
 };
