@@ -4809,7 +4809,8 @@ textarea.input {
   color: var(--foreground);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
   text-decoration: none;
-  transform: translateY(-200%);
+  /* Clear both the element height and its titlebar-offset top edge. */
+  transform: translateY(calc(-100% - 16px - var(--window-titlebar-height, 0px)));
 }
 .skip-link:focus {
   transform: translateY(0);
