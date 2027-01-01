@@ -3628,6 +3628,19 @@ export class Controller extends EventEmitter {
     return harnessProfileSelections(profile);
   }
 
+  /** The Profile a new session on this Host/Harness would be bound to. */
+  harnessProfileBinding(profileId, harness) {
+    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
+    return {
+      id: active?.id || defaultProfileId({
+        hostId: profileId,
+        pluginId: harness?.pluginId || "core",
+        harnessId: harness?.id || harness?.kind || "",
+      }),
+      revision: active?.revision || null,
+    };
+  }
+
   ensureConversationProfileBinding(conv, harness) {
     if (conv.harnessProfileId) return;
     const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(conv.profileId, harness));
@@ -3842,13 +3855,28 @@ export class Controller extends EventEmitter {
     // the probe without adding a conversation, mounting files or sending a turn.
     if (!home) return { ok: false, error: t("The Host did not report its home directory") };
     const cwd = `${home.replace(/[\\/]+$/, "")}/.acp-remote/session-options`;
+    // Probe with the same Profile binding the real conversation will use.
+    // Without it the Host's default Harness environment can expose an older
+    // catalog than the Profile-bound session (for example an isolated DSH
+    // home), so the draft model list would not match the live Harness.
+    const profileBinding = this.harnessProfileBinding(rt.profile.id, harness);
     this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
     let session;
     try {
       const sessionEnv = await this.harnessEnvForConversation(rt, harnessId);
       session = await agent.request(
         "session.create",
-        sessionCreateParams({ harnessId, local, envAllow }, { cwd, clientBridge: false }, sessionEnv),
+        sessionCreateParams(
+          {
+            harnessId,
+            local,
+            envAllow,
+            harnessProfileId: profileBinding.id,
+            harnessProfileRevision: profileBinding.revision,
+          },
+          { cwd, clientBridge: false },
+          sessionEnv,
+        ),
         SESSION_CREATE_TIMEOUT_MS,
       );
       let configOptions = cloneConfigOptions(session.configOptions);
@@ -4338,6 +4366,11 @@ export class Controller extends EventEmitter {
     if ((this.draftOptionProbes ?? 0) >= 4) {
       return { ok: false, error: t("Too many Harness option requests. Try again in a moment.") };
     }
+    // Existing conversations stay on their bound Profile; fall back to the
+    // Profile a resumed session would bind to so legacy state also matches.
+    const profileBinding = conv.harnessProfileId
+      ? { id: conv.harnessProfileId, revision: conv.harnessProfileRevision || null }
+      : this.harnessProfileBinding(conv.profileId, harness);
     this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
     let session;
     try {
@@ -4345,7 +4378,13 @@ export class Controller extends EventEmitter {
       session = await rt.agent.request(
         "session.create",
         sessionCreateParams(
-          { harnessId: conv.harnessId, local, envAllow: conv.envAllow },
+          {
+            harnessId: conv.harnessId,
+            local,
+            envAllow: conv.envAllow,
+            harnessProfileId: profileBinding.id,
+            harnessProfileRevision: profileBinding.revision,
+          },
           { cwd, clientBridge: false },
           sessionEnv,
         ),
