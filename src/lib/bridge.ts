@@ -56,6 +56,7 @@ export type AcpRemoteBridge = {
   connect(profile: ServerProfile): Promise<ActionResult & { info?: unknown }>;
   disconnect(profileId?: string): Promise<ActionResult>;
   refreshHarnesses(profileId?: string): Promise<ActionResult>;
+  rememberHostProfile(profileId: string): Promise<ActionResult>;
   createConversation(opts: CreateConversationOptions): Promise<ActionResult>;
   configureNewConversation(
     options: CreateConversationOptions,
@@ -297,7 +298,7 @@ export function createDemoBridge(): AcpRemoteBridge {
         arch: "x64",
         node: "v24.12.0",
         home: "/root",
-        hostVersion: "0.7.0",
+        hostVersion: "0.8.0",
         protocol: 2,
         capabilities: {
           localExec: { shell: "bash" },
@@ -306,6 +307,7 @@ export function createDemoBridge(): AcpRemoteBridge {
           processTreeKill: true,
           mount: true,
           harnessInstall: true,
+          harnessAuth: true,
           sessionContinue: true,
         },
         warnings: [],
@@ -924,6 +926,11 @@ export function createDemoBridge(): AcpRemoteBridge {
     },
     disconnect: reply,
     refreshHarnesses: reply,
+    rememberHostProfile: async (profileId) => {
+      snapshot = { ...snapshot, lastHostProfileId: profileId };
+      emit();
+      return { ok: true };
+    },
     switchConversationHost: demoUnavailable,
     connectSession: demoUnavailable,
     refreshConversationOptions: demoUnavailable,

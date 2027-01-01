@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  configOptionChoices,
+  modelConfigOption,
+  reasoningConfigOption,
+} from "./config-options.mjs";
 
 export const HARNESS_PROFILE_SCHEMA_VERSION = 1;
 export const HARNESS_PROFILE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -50,17 +55,10 @@ export function profileRevision(profile) {
  */
 export function modelRouteFromConfigOptions(configOptions) {
   const options = Array.isArray(configOptions) ? configOptions : [];
-  const option = options.find((item) =>
-    item?.category === "model" ||
-    item?.id === "model" ||
-    /(^|[._-])model($|[._-])/i.test(String(item?.id || "")) ||
-    /^(model|模型)$/i.test(String(item?.name || "")),
-  );
+  const option = modelConfigOption(options);
   if (!option || typeof option.currentValue !== "string" || !option.currentValue.trim()) return null;
   const value = option.currentValue.trim();
-  const choice = Array.isArray(option.choices)
-    ? option.choices.find((item) => item && item.value === value)
-    : null;
+  const choice = configOptionChoices(option).find((item) => item && item.value === value) || null;
   const explicitProvider = cleanText(choice?.provider, 256) || cleanText(option.provider, 256);
   const separator = value.indexOf(":");
   const provider = explicitProvider || (separator > 0 ? cleanText(value.slice(0, separator), 256) : null);
@@ -127,6 +125,9 @@ export function normalizeHarnessProfile(raw, { now = new Date().toISOString() } 
 export function profileFromConfigOptions({ hostId, pluginId, harnessId, configOptions, runtimeId, credentialRef, now } = {}) {
   const route = modelRouteFromConfigOptions(configOptions);
   if (!route) return null;
+  const options = Array.isArray(configOptions) ? configOptions : [];
+  const model = modelConfigOption(options);
+  const reasoning = reasoningConfigOption(options);
   return normalizeHarnessProfile({
     hostId,
     pluginId,
@@ -134,11 +135,17 @@ export function profileFromConfigOptions({ hostId, pluginId, harnessId, configOp
     ...route,
     runtimeId,
     credentialRef,
-    selections: Array.isArray(configOptions)
-      ? configOptions
-          .filter((item) => item?.category === "model" || item?.category === "thought_level" || item?.id === "model")
-          .map((item) => ({ id: item.id, currentValue: item.currentValue }))
-      : [],
+    selections: options
+      .filter(
+        (item) =>
+          item &&
+          (item === model ||
+            item === reasoning ||
+            item?.category === "model" ||
+            item?.category === "thought_level" ||
+            item?.id === "model"),
+      )
+      .map((item) => ({ id: item.id, currentValue: item.currentValue })),
     now,
   }, { now });
 }
@@ -250,4 +257,3 @@ export function removeHarnessProfile(store, scope, profileId) {
   else if (bucket.activeProfileId === profileId) bucket.activeProfileId = bucket.profiles[0].id;
   return { store: next, removed, changed: true };
 }
-

@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   connect: (profile) => ipcRenderer.invoke("host:connect", profile),
   disconnect: (profileId) => ipcRenderer.invoke("host:disconnect", profileId),
   refreshHarnesses: (profileId) => ipcRenderer.invoke("host:refresh", profileId),
+  rememberHostProfile: (profileId) => ipcRenderer.invoke("host:rememberProfile", profileId),
   createConversation: (opts) => ipcRenderer.invoke("conversation:create", opts),
   configureNewConversation: (options, selections, change) =>
     ipcRenderer.invoke("conversation:configureNew", { options, selections, change }),

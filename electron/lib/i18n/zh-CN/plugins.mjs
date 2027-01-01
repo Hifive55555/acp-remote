@@ -107,6 +107,75 @@ export default {
     "setup.install[{index}].packages[{packageIndex}] 不是有效的 npm 包名：{value}",
   "setup.install[{index}].packages has duplicate package: {value}":
     "setup.install[{index}].packages 包含重复的包：{value}",
+  "setup.auth must be an object": "setup.auth 必须是对象",
+  "setup.auth.methods must be an array": "setup.auth.methods 必须是数组",
+  "setup.auth.methods may contain at most {max} items (currently {current})":
+    "setup.auth.methods 最多 {max} 项（当前 {current}）",
+  "setup.auth.methods[{index}] must be an object": "setup.auth.methods[{index}] 必须是对象",
+  "setup.auth.methods[{index}].id is invalid: {id} (must match {pattern})":
+    "setup.auth.methods[{index}].id 无效：{id}（需匹配 {pattern}）",
+  "Duplicate setup.auth method id: {id}": "setup.auth 方法 id 重复：{id}",
+  "setup.auth.methods[{index}].kind must be one of: api-key, login, host":
+    "setup.auth.methods[{index}].kind 必须是 api-key、login 或 host 之一",
+  "setup.auth.methods[{index}].label must be a non-empty string":
+    "setup.auth.methods[{index}].label 必须是非空字符串",
+  "setup.auth.methods[{index}].label cannot exceed {max} characters":
+    "setup.auth.methods[{index}].label 不能超过 {max} 个字符",
+  "setup.auth.methods[{index}].description must be a string":
+    "setup.auth.methods[{index}].description 必须是字符串",
+  "setup.auth.methods[{index}].description cannot exceed {max} characters":
+    "setup.auth.methods[{index}].description 不能超过 {max} 个字符",
+  "setup.auth.methods[{index}].docs must be a string":
+    "setup.auth.methods[{index}].docs 必须是字符串",
+  "setup.auth.methods[{index}].docs must be an http(s) URL":
+    "setup.auth.methods[{index}].docs 必须是 http(s) URL",
+  "setup.auth.methods[{index}].docs cannot exceed {max} characters":
+    "setup.auth.methods[{index}].docs 不能超过 {max} 个字符",
+  "setup.auth.methods[{index}].recommended must be a boolean":
+    "setup.auth.methods[{index}].recommended 必须是布尔值",
+  "setup.auth.methods[{index}].env is invalid: {env} (must match {pattern})":
+    "setup.auth.methods[{index}].env 无效：{env}（需匹配 {pattern}）",
+  "Duplicate setup.auth api-key env: {env}": "setup.auth 的 API Key 环境变量重复：{env}",
+  "setup.auth.methods[{index}].secretKey is invalid: {secretKey} (only letters, digits, . _ : - are allowed, up to 120 characters)":
+    "setup.auth.methods[{index}].secretKey 无效：{secretKey}（只允许字母、数字及 . _ : -，最多 120 个字符）",
+  "setup.auth.methods[{index}].placeholder must be a string":
+    "setup.auth.methods[{index}].placeholder 必须是字符串",
+  "setup.auth.methods[{index}].placeholder cannot exceed {max} characters":
+    "setup.auth.methods[{index}].placeholder 不能超过 {max} 个字符",
+  "setup.auth.methods[{index}].{field} must be an object":
+    "setup.auth.methods[{index}].{field} 必须是对象",
+  "setup.auth.methods[{index}].{field}.command must be a non-empty string":
+    "setup.auth.methods[{index}].{field}.command 必须是非空字符串",
+  "setup.auth.methods[{index}].{field}.command cannot exceed {max} characters":
+    "setup.auth.methods[{index}].{field}.command 不能超过 {max} 个字符",
+  "setup.auth.methods[{index}].{field}.command must not contain NUL, CR, or LF characters":
+    "setup.auth.methods[{index}].{field}.command 不能包含 NUL、CR 或 LF 字符",
+  "setup.auth.methods[{index}].{field}.args must be an array of strings":
+    "setup.auth.methods[{index}].{field}.args 必须是字符串数组",
+  "setup.auth.methods[{index}].{field}.args may contain at most {max} items":
+    "setup.auth.methods[{index}].{field}.args 最多 {max} 项",
+  "setup.auth.methods[{index}].{field}.args[{argIndex}] must be a string of at most {max} characters":
+    "setup.auth.methods[{index}].{field}.args[{argIndex}] 必须是长度不超过 {max} 个字符的字符串",
+  "setup.auth.methods[{index}].{field}.args[{argIndex}] must not contain NUL, CR, or LF characters":
+    "setup.auth.methods[{index}].{field}.args[{argIndex}] 不能包含 NUL、CR 或 LF 字符",
+  'setup.auth.methods[{index}].provision.stdin must be "secret"':
+    'setup.auth.methods[{index}].provision.stdin 必须是 "secret"',
+  "setup.auth.methods[{index}].deprovision.stdin is not supported":
+    "setup.auth.methods[{index}].deprovision 不支持 stdin",
+  "setup.auth.methods[{index}].command must be a non-empty string":
+    "setup.auth.methods[{index}].command 必须是非空字符串",
+  "setup.auth.methods[{index}].command cannot exceed {max} characters":
+    "setup.auth.methods[{index}].command 不能超过 {max} 个字符",
+  "setup.auth.methods[{index}].command must not contain NUL, CR, or LF characters":
+    "setup.auth.methods[{index}].command 不能包含 NUL、CR 或 LF 字符",
+  "setup.auth.methods[{index}].args must be an array of strings":
+    "setup.auth.methods[{index}].args 必须是字符串数组",
+  "setup.auth.methods[{index}].args may contain at most {max} items":
+    "setup.auth.methods[{index}].args 最多 {max} 项",
+  "setup.auth.methods[{index}].args[{argIndex}] must be a string of at most {max} characters":
+    "setup.auth.methods[{index}].args[{argIndex}] 必须是长度不超过 {max} 个字符的字符串",
+  "setup.auth.methods[{index}].args[{argIndex}] must not contain NUL, CR, or LF characters":
+    "setup.auth.methods[{index}].args[{argIndex}] 不能包含 NUL、CR 或 LF 字符",
 
   // Harness descriptor validation
   Harness: "Harness",

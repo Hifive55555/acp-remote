@@ -83,6 +83,16 @@ import {
   updateHarnessProfile,
   upsertHarnessProfile,
 } from "./harness-profiles.mjs";
+import {
+  configOptionChoices,
+  configOptionsShape,
+  effectivePromptCapabilities,
+  extractOptionCapabilityMetadata,
+  extractRecommendedValue,
+  modelAndReasoningDefaults,
+  modelConfigOption,
+  reasoningConfigOption,
+} from "./config-options.mjs";
 
 const STATUS_LABELS = {
   idle: "Ready",
@@ -133,6 +143,10 @@ const SESSION_CREATE_TIMEOUT_MS = 150_000;
 // left the command undiscoverable; the manual Harness settings action remains
 // available at all times.
 const HARNESS_AUTO_INSTALL_RETRY_MS = 24 * 60 * 60 * 1000;
+const AUTH_JOB_START_TIMEOUT_MS = 15_000;
+const AUTH_JOB_INPUT_TIMEOUT_MS = 10_000;
+const AUTH_JOB_OUTPUT_LIMIT = 16_000;
+const AUTH_JOB_HISTORY_LIMIT = 20;
 
 // Limits for plugin → core conversation calls (ctx.conversations.create/send).
 // They mirror the renderer IPC limits so plugins cannot bypass input bounds.
@@ -151,6 +165,65 @@ function secretEntriesForHarness(harness) {
     }
   }
   return entries;
+}
+
+function setupAuthMethods(harness) {
+  const methods = harness?.setup?.auth?.methods;
+  if (!Array.isArray(methods)) return [];
+  return methods.filter(
+    (method) =>
+      isPlainObject(method) &&
+      typeof method.id === "string" &&
+      (method.kind === "api-key" || method.kind === "login" || method.kind === "host"),
+  );
+}
+
+/** API-key methods declared in setup.auth, keyed by the env variable they populate. */
+function authSecretEntriesForHarness(harness) {
+  const entries = new Map();
+  for (const method of setupAuthMethods(harness)) {
+    if (method.kind !== "api-key") continue;
+    if (
+      typeof method.env === "string" &&
+      HARNESS_ENV_NAME_RE.test(method.env) &&
+      typeof method.secretKey === "string" &&
+      method.secretKey
+    ) {
+      entries.set(method.env, method.secretKey);
+    }
+  }
+  return entries;
+}
+
+/** Every env-to-secret mapping declared by a Harness (legacy secrets + setup.auth). */
+function allSecretEntriesForHarness(harness) {
+  const entries = secretEntriesForHarness(harness);
+  for (const [envName, secretKey] of authSecretEntriesForHarness(harness)) {
+    // setup.auth is the authoritative mapping for its API-key env.
+    entries.set(envName, secretKey);
+  }
+  return entries;
+}
+
+/** First http(s) URL in sign-in output, for the "Open sign-in page" action. */
+function extractAuthUrl(text) {
+  const match = String(text || "").match(/https?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/i);
+  if (!match) return null;
+  const raw = match[0].replace(/[)\],.;]+$/, "");
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function authJobStatusLabel(status) {
+  if (status === "running") return t("Sign-in in progress");
+  if (status === "succeeded") return t("Signed in");
+  if (status === "failed") return t("Sign-in failed");
+  if (status === "cancelled") return t("Sign-in cancelled");
+  return t("Not started");
 }
 
 function normalizeTagName(value) {
@@ -198,31 +271,6 @@ const PLUGIN_MODEL_HARNESS_ID_MAX_CHARS = 500;
 const PLUGIN_MODEL_RESPONSE_MAX_CHARS = 100_000;
 const PLUGIN_MODEL_TIMEOUT_MS = 120_000;
 
-/** Find the model choice option exposed by an ACP Harness. */
-function modelConfigOption(configOptions) {
-  const list = Array.isArray(configOptions) ? configOptions : [];
-  return (
-    list.find((option) => option?.category === "model") ||
-    list.find(
-      (option) =>
-        option &&
-        typeof option === "object" &&
-        (option.id === "model" ||
-          /(^|[._-])model($|[._-])/i.test(String(option.id || "")) ||
-          /^(model|模型)$/i.test(String(option.name || ""))),
-    ) || null
-  );
-}
-
-function reasoningConfigOption(configOptions) {
-  const list = Array.isArray(configOptions) ? configOptions : [];
-  return (
-    list.find((option) => option?.category === "thought_level") ||
-    list.find((option) => /(^|[._-])(?:effort|thought[._-]level|reasoning(?:[._-]effort)?)$/i.test(option?.id || "")) ||
-    null
-  );
-}
-
 // The same Harness may be configured with a different provider catalog on
 // each Host. Preserve its exact option IDs and route values in that scope.
 function newConversationDefaultsKey(profileId, harnessId) {
@@ -247,33 +295,6 @@ function sanitizeNewConversationDefaults(input) {
     if (selections.length) defaults[key] = selections;
   }
   return defaults;
-}
-
-function configOptionChoices(option) {
-  if (!option || typeof option !== "object") return [];
-  if (Array.isArray(option.choices)) return option.choices;
-  if (Array.isArray(option.options)) return option.options;
-  return [];
-}
-
-/** Compare option catalogs without their per-session current selections. */
-function configOptionsShape(configOptions) {
-  const list = Array.isArray(configOptions) ? configOptions : [];
-  return JSON.stringify(list.map((option) => ({
-    id: option.id,
-    name: option.name,
-    type: option.type,
-    category: option.category,
-    choices: configOptionChoices(option).map((choice) => {
-      const group = choice?.group;
-      return {
-        value: choice?.value,
-        name: choice?.name,
-        description: choice?.description ?? null,
-        group: group && typeof group === "object" ? group.id ?? null : group ?? null,
-      };
-    }),
-  })));
 }
 
 /** Resolve a user-facing model id/name to one of the Harness's choices. */
@@ -1155,6 +1176,7 @@ function normalizePluginConfigOptions(input) {
       if (!choice || typeof choice !== "object") continue;
       const value = typeof choice.value === "string" ? choice.value : typeof choice.id === "string" ? choice.id : null;
       if (value === null) continue;
+      const metadata = extractOptionCapabilityMetadata(choice) || {};
       choices.push({
         value,
         name: typeof choice.name === "string" && choice.name ? choice.name : value,
@@ -1164,15 +1186,23 @@ function normalizePluginConfigOptions(input) {
           : typeof choice.group?.id === "string" && typeof choice.group.name === "string"
             ? { group: { id: choice.group.id, name: choice.group.name } }
           : {}),
+        ...metadata,
       });
     }
+    const optionMetadata = extractOptionCapabilityMetadata(raw) || {};
+    const recommendedValue = extractRecommendedValue(raw);
     out.push({
       id: raw.id,
       name: typeof raw.name === "string" && raw.name ? raw.name : raw.id,
       type: typeof raw.type === "string" ? raw.type : "select",
       ...(typeof raw.category === "string" ? { category: raw.category } : {}),
+      ...(typeof raw.description === "string" && raw.description
+        ? { description: raw.description.slice(0, 2000) }
+        : {}),
+      ...(recommendedValue ? { recommendedValue } : {}),
       currentValue: raw.currentValue ?? null,
       choices,
+      ...optionMetadata,
     });
   }
   return out;
@@ -1207,12 +1237,6 @@ function configValueAllowed(option, value) {
   if (value === null || value === undefined) return false;
   if (!Array.isArray(option.choices) || option.choices.length === 0) return true;
   return option.choices.some((choice) => choice.value === value);
-}
-
-function modelAndReasoningDefaults(configOptions) {
-  return [modelConfigOption(configOptions), reasoningConfigOption(configOptions)]
-    .filter((option) => typeof option?.currentValue === "string" && option.currentValue)
-    .map(({ id, currentValue }) => ({ id, currentValue }));
 }
 
 async function setDraftSessionOption(agent, sessionId, configOptions, { id, currentValue }) {
@@ -1867,20 +1891,26 @@ function commandSnapshot(source) {
   };
 }
 
-function sessionComposerState(rt, result) {
+function baseSessionPromptCapabilities(rt, result) {
+  const caps = result.capabilities?.promptCapabilities;
+  return {
+    attachments: rt.info?.capabilities?.promptAttachments === true,
+    image: caps?.image === true,
+    audio: caps?.audio === true,
+    embeddedContext: caps?.embeddedContext === true,
+  };
+}
+
+function sessionComposerState(rt, result, configOptions = result.configOptions) {
   const early = rt.pendingCommands?.get(result.sessionId);
   rt.pendingCommands?.delete(result.sessionId);
   const initial = commandSnapshot(result);
   if (!Array.isArray(result.availableCommands)) initial.availableCommands = undefined;
-  const caps = result.capabilities?.promptCapabilities;
+  const basePromptCapabilities = baseSessionPromptCapabilities(rt, result);
   return {
     ...(early && early.availableCommandsVersion >= initial.availableCommandsVersion ? early : initial),
-    promptCapabilities: {
-      attachments: rt.info?.capabilities?.promptAttachments === true,
-      image: caps?.image === true,
-      audio: caps?.audio === true,
-      embeddedContext: caps?.embeddedContext === true,
-    },
+    basePromptCapabilities,
+    promptCapabilities: effectivePromptCapabilities(basePromptCapabilities, configOptions),
   };
 }
 
@@ -1969,6 +1999,8 @@ export class Controller extends EventEmitter {
       version: 3,
       profiles: [],
       activeProfileId: null,
+      /** Last Host picked for a new conversation or Harness settings page. */
+      lastHostProfileId: null,
       /** Profiles the user wants connected; all of them are reconnected on startup. */
       connectedProfileIds: [],
       conversations: [],
@@ -1989,6 +2021,8 @@ export class Controller extends EventEmitter {
     this.connections = new Map(); // profileId -> runtime connection
     /** Transient automatic Harness CLI dependency installations for the renderer. */
     this.harnessInstallProgress = new Map();
+    /** Transient guided Harness sign-in jobs, keyed by loginId (never persisted). */
+    this.harnessAuthJobs = new Map();
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
     /** profileId+hostSessionId -> temporary Harness session for plugin model calls. */
     this.modelSessions = new Map();
@@ -2057,6 +2091,10 @@ export class Controller extends EventEmitter {
           version: 3,
           profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
           activeProfileId: parsed.activeProfileId ?? null,
+          lastHostProfileId:
+            typeof parsed.lastHostProfileId === "string" && parsed.lastHostProfileId
+              ? parsed.lastHostProfileId
+              : null,
           connectedProfileIds: Array.isArray(parsed.connectedProfileIds)
             ? parsed.connectedProfileIds.filter((id) => typeof id === "string")
             : null,
@@ -2078,6 +2116,7 @@ export class Controller extends EventEmitter {
         version: 3,
         profiles: [],
         activeProfileId: null,
+        lastHostProfileId: null,
         connectedProfileIds: [],
         conversations: [],
         tags: [],
@@ -2091,6 +2130,9 @@ export class Controller extends EventEmitter {
       this.lastLoadError = t("Cannot read the conversation index. Saving is disabled: {error}", { error: errorMessage(error) });
     }
     this.ensureLocalProfile();
+    if (!this.state.profiles.some((profile) => profile.id === this.state.lastHostProfileId)) {
+      this.state.lastHostProfileId = null;
+    }
     this.state.tags = ensureSystemTags(Array.isArray(this.state.tags)
       ? this.state.tags.map((tag, index) => normalizeTagDefinition(tag, index)).filter(Boolean)
       : []);
@@ -2507,6 +2549,7 @@ export class Controller extends EventEmitter {
     return {
       profiles: this.state.profiles.map(publicProfile),
       activeProfileId,
+      lastHostProfileId: this.state.lastHostProfileId || null,
       connection: this.connectionSnapshot(activeProfileId),
       // Every saved server keeps its own connection state, so the UI can show
       // several connected Hosts at once and let a conversation switch Host.
@@ -2537,6 +2580,7 @@ export class Controller extends EventEmitter {
     return {
       profiles: this.state.profiles.map(publicProfile),
       activeProfileId: this.state.activeProfileId,
+      lastHostProfileId: this.state.lastHostProfileId || null,
       connection: this.connectionSnapshot(this.state.activeProfileId),
       connections: this.state.profiles.map((profile) => this.connectionSnapshot(profile.id)),
       // Never touch conv.messages here: local conversations carry only their
@@ -3124,6 +3168,7 @@ export class Controller extends EventEmitter {
       Object.assign(entry, profile);
     }
     this.state.activeProfileId = profile.id;
+    this.rememberHostProfile(profile.id, { flush: false });
     if (!this.state.connectedProfileIds.includes(profile.id)) {
       this.state.connectedProfileIds.push(profile.id);
     }
@@ -3378,21 +3423,38 @@ export class Controller extends EventEmitter {
    */
   async harnessEnvForConversation(rt, harnessId) {
     const harness = (rt?.info?.harnesses || []).find((item) => item && item.id === harnessId);
-    if (
-      !harness ||
-      typeof harness.pluginId !== "string" ||
-      !harness.pluginId ||
-      !harness.secrets ||
-      typeof harness.secrets !== "object" ||
-      Array.isArray(harness.secrets)
-    ) {
-      return {};
+    if (!harness || typeof harness.pluginId !== "string" || !harness.pluginId) return {};
+    const contextHarness = this.harnessSetupContext(harness.pluginId, harness.id);
+    const legacyEntries = secretEntriesForHarness(harness);
+    const authEntries = authSecretEntriesForHarness(contextHarness || harness);
+    const optionalEnvNames = new Set(authEntries.keys());
+    const mapping = {};
+    for (const [envName, secretKey] of legacyEntries) {
+      if (!Object.prototype.hasOwnProperty.call(mapping, envName)) mapping[envName] = secretKey;
     }
-    const resolved = this.pluginManager.resolveHarnessEnv(harness.pluginId, harness.secrets);
-    if (resolved?.missing?.length) {
-      throw new Error(t("Plugin Harness is missing secrets: {secrets}", { secrets: resolved.missing.join(", ") }));
+    for (const [envName, secretKey] of authEntries) {
+      // setup.auth methods own their env vars, including secret-store keys.
+      mapping[envName] = secretKey;
+    }
+    if (!Object.keys(mapping).length) return {};
+    const resolved = this.pluginManager.resolveHarnessEnv(harness.pluginId, mapping);
+    const requiredMissing = (resolved?.missing || []).filter((envName) => !optionalEnvNames.has(envName));
+    if (requiredMissing.length) {
+      throw new Error(
+        t("Plugin Harness is missing secrets: {secrets}", { secrets: requiredMissing.join(", ") }),
+      );
     }
     return resolved?.env || {};
+  }
+
+  /** Setup/auth metadata for one Harness contribution on the client side. */
+  harnessSetupContext(pluginId, harnessId) {
+    if (typeof pluginId !== "string" || !pluginId) return null;
+    return (
+      this.pluginManager
+        .harnessSettingsContext(pluginId)
+        ?.harnesses?.find((item) => item.id === harnessId) || null
+    );
   }
 
   activeConnection() {
@@ -3437,6 +3499,7 @@ export class Controller extends EventEmitter {
       rt.agent = null;
       rt.error = null;
     }
+    if (id) this.failHarnessAuthJobsForHost(id);
     // Only conversations that belong to this Host are paused; other Hosts and
     // their running turns must stay untouched.
     if (id) this.markProfileDisconnected(id);
@@ -3506,6 +3569,7 @@ export class Controller extends EventEmitter {
     rt.errorCode = errorCodeOf(error);
     rt.agent = null;
     this.markProfileDisconnected(profileId);
+    this.failHarnessAuthJobsForHost(profileId);
     this.flush();
     this.emitState();
     this.broadcastPeerCatalog();
@@ -3626,6 +3690,19 @@ export class Controller extends EventEmitter {
   harnessProfileDefaults(profileId, harness) {
     const profile = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
     return harnessProfileSelections(profile);
+  }
+
+  /** The Profile a new session on this Host/Harness would be bound to. */
+  harnessProfileBinding(profileId, harness) {
+    const active = activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness));
+    return {
+      id: active?.id || defaultProfileId({
+        hostId: profileId,
+        pluginId: harness?.pluginId || "core",
+        harnessId: harness?.id || harness?.kind || "",
+      }),
+      revision: active?.revision || null,
+    };
   }
 
   ensureConversationProfileBinding(conv, harness) {
@@ -3807,6 +3884,7 @@ export class Controller extends EventEmitter {
     if (rt?.status !== "online" || !rt.agent) {
       return { ok: false, error: t("Host is not connected; reconnect to the server first") };
     }
+    this.rememberHostProfile(rt.profile.id);
     const harness = rt.info?.harnesses?.find((item) => item.id === harnessId);
     if (!harness?.available || harness.creatable === false) {
       return { ok: false, error: t("The specified harness instance is unavailable") };
@@ -3842,13 +3920,28 @@ export class Controller extends EventEmitter {
     // the probe without adding a conversation, mounting files or sending a turn.
     if (!home) return { ok: false, error: t("The Host did not report its home directory") };
     const cwd = `${home.replace(/[\\/]+$/, "")}/.acp-remote/session-options`;
+    // Probe with the same Profile binding the real conversation will use.
+    // Without it the Host's default Harness environment can expose an older
+    // catalog than the Profile-bound session (for example an isolated DSH
+    // home), so the draft model list would not match the live Harness.
+    const profileBinding = this.harnessProfileBinding(rt.profile.id, harness);
     this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
     let session;
     try {
       const sessionEnv = await this.harnessEnvForConversation(rt, harnessId);
       session = await agent.request(
         "session.create",
-        sessionCreateParams({ harnessId, local, envAllow }, { cwd, clientBridge: false }, sessionEnv),
+        sessionCreateParams(
+          {
+            harnessId,
+            local,
+            envAllow,
+            harnessProfileId: profileBinding.id,
+            harnessProfileRevision: profileBinding.revision,
+          },
+          { cwd, clientBridge: false },
+          sessionEnv,
+        ),
         SESSION_CREATE_TIMEOUT_MS,
       );
       let configOptions = cloneConfigOptions(session.configOptions);
@@ -3876,7 +3969,7 @@ export class Controller extends EventEmitter {
           this.flush();
         }
       }
-      let composer = sessionComposerState(rt, session);
+      let composer = sessionComposerState(rt, session, configOptions);
       if (!Array.isArray(composer.availableCommands) && session.agentInfo?.name === "deepseek-harness-acp") {
         const late = await waitForPendingCommands(rt, session.sessionId);
         if (late) composer = { ...composer, ...late };
@@ -3910,6 +4003,7 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: t("Not connected to the target server; connect to this computer or a server first") };
     }
+    this.rememberHostProfile(rt.profile.id);
     const harness = (rt.info.harnesses || []).find((h) => h.id === harnessId);
     if (!harness) return { ok: false, error: t("The selected Harness instance does not exist") };
     if (!harness.available) {
@@ -4110,20 +4204,20 @@ export class Controller extends EventEmitter {
           { onlyModelAndReasoning: true },
         );
       }
-      this.runtime.set(id, {
-        ...sessionComposerState(rt, result),
-        hostSessionId: result.sessionId,
-        turnId: null,
-        running: false,
-        bridgeId: result.bridge?.id || null,
-        profileId: conv.profileId,
-      });
       // The model can change which effort levels and other choices exist.
       const modelId = modelConfigOption(conv.configOptions)?.id;
       const choices = [...(initialOptions ?? [])].sort((a, b) => Number(b.id === modelId) - Number(a.id === modelId));
       for (const option of choices) {
         conv.configOptions = await setDraftSessionOption(rt.agent, result.sessionId, conv.configOptions, option);
       }
+      this.runtime.set(id, {
+        ...sessionComposerState(rt, result, conv.configOptions),
+        hostSessionId: result.sessionId,
+        turnId: null,
+        running: false,
+        bridgeId: result.bridge?.id || null,
+        profileId: conv.profileId,
+      });
       // The session was already started with its bound bootstrap/default
       // Profile. Keep that immutable binding for native continuation while
       // making the selected route the default for the next conversation.
@@ -4280,7 +4374,7 @@ export class Controller extends EventEmitter {
       clearConversationError(conv);
       // Preserve the startup claim, including a cancellation while awaiting the Host.
       const entry = Object.assign(state || {}, {
-        ...sessionComposerState(rt, result),
+        ...sessionComposerState(rt, result, conv.configOptions),
         hostSessionId: result.sessionId,
         turnId: null,
         running: false,
@@ -4338,6 +4432,11 @@ export class Controller extends EventEmitter {
     if ((this.draftOptionProbes ?? 0) >= 4) {
       return { ok: false, error: t("Too many Harness option requests. Try again in a moment.") };
     }
+    // Existing conversations stay on their bound Profile; fall back to the
+    // Profile a resumed session would bind to so legacy state also matches.
+    const profileBinding = conv.harnessProfileId
+      ? { id: conv.harnessProfileId, revision: conv.harnessProfileRevision || null }
+      : this.harnessProfileBinding(conv.profileId, harness);
     this.draftOptionProbes = (this.draftOptionProbes ?? 0) + 1;
     let session;
     try {
@@ -4345,13 +4444,27 @@ export class Controller extends EventEmitter {
       session = await rt.agent.request(
         "session.create",
         sessionCreateParams(
-          { harnessId: conv.harnessId, local, envAllow: conv.envAllow },
+          {
+            harnessId: conv.harnessId,
+            local,
+            envAllow: conv.envAllow,
+            harnessProfileId: profileBinding.id,
+            harnessProfileRevision: profileBinding.revision,
+          },
           { cwd, clientBridge: false },
           sessionEnv,
         ),
         SESSION_CREATE_TIMEOUT_MS,
       );
-      return { ok: true, configOptions: cloneConfigOptions(session.configOptions) };
+      const basePromptCapabilities = baseSessionPromptCapabilities(rt, session);
+      return {
+        ok: true,
+        configOptions: cloneConfigOptions(session.configOptions),
+        promptCapabilities: effectivePromptCapabilities(
+          basePromptCapabilities,
+          session.configOptions,
+        ),
+      };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     } finally {
@@ -4386,9 +4499,15 @@ export class Controller extends EventEmitter {
     if (!rt || rt.status !== "online" || !rt.agent) {
       return { ok: false, error: t("Host is not connected; reconnect to the server first") };
     }
+    const currentRuntime = this.runtime.get(conv.id);
     const probe = await this.probeConversationHarnessOptions(conv, rt);
     if (!probe.ok) return { ok: false, error: probe.error };
-    if (configOptionsShape(probe.configOptions) === configOptionsShape(conv.configOptions)) {
+    const sameShape = configOptionsShape(probe.configOptions) === configOptionsShape(conv.configOptions);
+    const capsChanged =
+      Boolean(currentRuntime?.promptCapabilities) &&
+      JSON.stringify(probe.promptCapabilities || null) !==
+        JSON.stringify(currentRuntime.promptCapabilities || null);
+    if (sameShape && !capsChanged) {
       return { ok: true };
     }
     // The probe yields to the Host; a turn, a reconnect or a deletion may have
@@ -4962,7 +5081,16 @@ export class Controller extends EventEmitter {
     // all stay small regardless of whether the Host already truncated them.
     update = sanitizeDisplayUpdate(update);
     if (update.sessionUpdate === "config_option_update") {
-      if (Array.isArray(update.configOptions)) conv.configOptions = update.configOptions;
+      if (Array.isArray(update.configOptions)) {
+        conv.configOptions = cloneConfigOptions(update.configOptions);
+        const entry = this.runtime.get(conv.id);
+        if (entry?.basePromptCapabilities) {
+          entry.promptCapabilities = effectivePromptCapabilities(
+            entry.basePromptCapabilities,
+            conv.configOptions,
+          );
+        }
+      }
       conv.updatedAt = nowIso();
       this.flush();
       this.emitState();
@@ -5115,6 +5243,10 @@ export class Controller extends EventEmitter {
 
   onHostNotification(profileId, msg) {
     const params = msg.params || {};
+    if (msg.method === "harness.authProgress") {
+      this.updateHarnessAuthProgress(profileId, params);
+      return;
+    }
     if (msg.method === "harness.installProgress") {
       this.updateHarnessInstallProgress(profileId, params);
       return;
@@ -5447,6 +5579,12 @@ export class Controller extends EventEmitter {
         30000,
       );
       if (Array.isArray(result.configOptions)) conv.configOptions = result.configOptions;
+      if (entry?.basePromptCapabilities) {
+        entry.promptCapabilities = effectivePromptCapabilities(
+          entry.basePromptCapabilities,
+          conv.configOptions,
+        );
+      }
       const model = modelConfigOption(conv.configOptions);
       const reasoning = reasoningConfigOption(conv.configOptions);
       if (configId === model?.id || configId === reasoning?.id) {
@@ -7005,6 +7143,25 @@ export class Controller extends EventEmitter {
     return this.pluginManager.connectionAction(pluginId, connectionId, action, input);
   }
 
+  /** Persist the last Host the user chose (new conversation / Harness settings). */
+  rememberHostProfile(profileId, { flush = true } = {}) {
+    if (typeof profileId !== "string" || !profileId) return false;
+    if (!this.state.profiles.some((profile) => profile.id === profileId)) return false;
+    if (this.state.lastHostProfileId === profileId) return false;
+    this.state.lastHostProfileId = profileId;
+    if (flush) this.flush();
+    else this.save();
+    return true;
+  }
+
+  async setLastHostProfile(profileId) {
+    if (!this.rememberHostProfile(profileId)) {
+      if (this.state.lastHostProfileId === profileId) return { ok: true };
+      return { ok: false, error: t("The specified server does not exist") };
+    }
+    return { ok: true };
+  }
+
   harnessSettingsEntry(profileId, pluginId, harnessId) {
     return this.state.harnessSettings?.[profileId]?.[pluginId]?.[harnessId];
   }
@@ -7034,6 +7191,7 @@ export class Controller extends EventEmitter {
       isPlainObject(input) && typeof input.profileId === "string" ? input.profileId : null;
     const profile =
       this.state.profiles.find((item) => item.id === inputProfileId) ||
+      this.state.profiles.find((item) => item.id === this.state.lastHostProfileId) ||
       this.state.profiles.find((item) => item.id === this.state.activeProfileId) ||
       this.state.profiles[0] ||
       null;
@@ -7061,6 +7219,127 @@ export class Controller extends EventEmitter {
     };
   }
 
+  pruneHarnessAuthJobs() {
+    if (this.harnessAuthJobs.size <= AUTH_JOB_HISTORY_LIMIT) return;
+    const finished = [...this.harnessAuthJobs.values()]
+      .filter((job) => job.status !== "running")
+      .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+    while (this.harnessAuthJobs.size > AUTH_JOB_HISTORY_LIMIT && finished.length) {
+      const oldest = finished.shift();
+      if (oldest) this.harnessAuthJobs.delete(oldest.id);
+    }
+  }
+
+  /** Latest sign-in job for one Harness authentication method (prefer running). */
+  harnessAuthJobFor(profileId, pluginId, harnessId, methodId) {
+    let latest = null;
+    for (const job of this.harnessAuthJobs.values()) {
+      if (
+        job.profileId !== profileId ||
+        job.pluginId !== pluginId ||
+        job.harnessId !== harnessId ||
+        job.methodId !== methodId
+      ) {
+        continue;
+      }
+      if (job.status === "running") return job;
+      if (!latest || String(job.startedAt) >= String(latest.startedAt)) latest = job;
+    }
+    return latest;
+  }
+
+  failHarnessAuthJobsForHost(profileId, reason) {
+    let changed = false;
+    for (const job of this.harnessAuthJobs.values()) {
+      if (job.profileId !== profileId || job.status !== "running") continue;
+      job.status = "failed";
+      job.error = reason || t("Host disconnected before sign-in completed");
+      job.finishedAt = nowIso();
+      changed = true;
+    }
+    if (changed) this.emitState();
+  }
+
+  updateHarnessAuthProgress(profileId, params) {
+    const loginId = typeof params?.loginId === "string" ? params.loginId : "";
+    const job = loginId ? this.harnessAuthJobs.get(loginId) : null;
+    if (!job || job.profileId !== profileId) return;
+    if (
+      (typeof params.pluginId === "string" && params.pluginId && params.pluginId !== job.pluginId) ||
+      (typeof params.harnessId === "string" && params.harnessId && params.harnessId !== job.harnessId) ||
+      (typeof params.methodId === "string" && params.methodId && params.methodId !== job.methodId)
+    ) {
+      return;
+    }
+    const phase = typeof params.phase === "string" ? params.phase : "";
+    if (phase === "running") {
+      if (typeof params.chunk === "string" && params.chunk) {
+        job.output = `${job.output}${params.chunk}`.slice(-AUTH_JOB_OUTPUT_LIMIT);
+      }
+      return;
+    }
+    if (phase === "succeeded" || phase === "failed" || phase === "cancelled") {
+      if (typeof params.chunk === "string" && params.chunk) {
+        job.output = `${job.output}${params.chunk}`.slice(-AUTH_JOB_OUTPUT_LIMIT);
+      }
+      job.status = phase;
+      job.error =
+        phase === "failed"
+          ? typeof params.error === "string" && params.error
+            ? params.error.slice(0, 2000)
+            : t("Sign-in failed")
+          : null;
+      job.exitCode = Number.isInteger(params.exitCode) ? params.exitCode : null;
+      job.finishedAt = nowIso();
+    }
+  }
+
+  async runHarnessAuthCommand(
+    target,
+    profileId,
+    pluginId,
+    harness,
+    methodId,
+    spec,
+    { stdin = null, timeoutMs = 60000, includeSecrets = true } = {},
+  ) {
+    if (!profileId || !target?.rt?.agent) throw new Error(t("Host is not connected"));
+    if (target.rt.info?.capabilities?.harnessAuth !== true) {
+      throw new Error(
+        t("The connected Host does not support sign-in commands; reconnect to update the Host"),
+      );
+    }
+    const binding = this.harnessProfileBinding(profileId, harness);
+    const launchEnv = {
+      ...(isPlainObject(target.override?.env) ? target.override.env : {}),
+      ...(includeSecrets ? await this.harnessEnvForConversation(target.rt, harness.id) : {}),
+    };
+    const result = await target.rt.agent.request(
+      "harness.auth",
+      {
+        pluginId,
+        harnessId: harness.id,
+        methodId,
+        command: spec.command,
+        args: Array.isArray(spec.args) ? spec.args : [],
+        env: launchEnv,
+        profileId: binding.id,
+        ...(binding.revision ? { profileRevision: binding.revision } : {}),
+        ...(stdin ? { stdin } : {}),
+        wait: true,
+        timeoutMs,
+      },
+      timeoutMs + 5000,
+    );
+    if (!result || result.ok !== true) {
+      const detail = result?.error || t("Failed to start sign-in");
+      const output =
+        typeof result?.output === "string" ? result.output.trim().slice(-2000) : "";
+      throw new Error(output ? `${detail}\n${output}` : detail);
+    }
+    return result;
+  }
+
   async renderHarnessSettings(pluginId, input) {
     const context = this.pluginManager.harnessSettingsContext(pluginId);
     if (!context) return { ok: false, error: t("Plugin does not exist") };
@@ -7072,6 +7351,7 @@ export class Controller extends EventEmitter {
     }
     const target = this.resolveHarnessSettingsTarget(pluginId, context, input);
     const { profile, profileId, online, harness, hostHarness, override } = target;
+    if (profileId) this.rememberHostProfile(profileId);
     const setup = isPlainObject(harness.setup) ? harness.setup : {};
     const install = Array.isArray(setup.install) ? setup.install : [];
     const isAdapter = Boolean(harness.adapter);
@@ -7112,9 +7392,41 @@ export class Controller extends EventEmitter {
       ? activeProfileForScope(this.state.harnessProfiles, this.harnessProfileScope(profileId, harness))
       : null;
     const health = profileId ? this.harnessHealthFor(profileId, harness) : null;
+    const authMethods = setupAuthMethods(harness);
+    const authApiKeyMethods = authMethods.filter((method) => method.kind === "api-key");
+    const authLoginMethods = authMethods.filter((method) => method.kind === "login");
+    const authHostMethods = authMethods.filter((method) => method.kind === "host");
+    const authApiKeyEnvNames = new Set(authApiKeyMethods.map((method) => method.env));
+    const secretConfigured = (secretKey) => {
+      try {
+        const value = this.pluginManager.getSecret(pluginId, secretKey);
+        return typeof value === "string" && value.trim() !== "";
+      } catch {
+        return false;
+      }
+    };
+    const authApiKeyConfigured = new Map(
+      authApiKeyMethods.map((method) => [method.id, secretConfigured(method.secretKey)]),
+    );
+    const authLoginJobs = new Map(
+      authLoginMethods.map((method) => [
+        method.id,
+        profileId ? this.harnessAuthJobFor(profileId, pluginId, harness.id, method.id) : null,
+      ]),
+    );
+    const runningAuthJobs = [...authLoginJobs.values()].filter(
+      (job) => job && job.status === "running",
+    );
+    const loginSucceeded = authLoginMethods.some(
+      (method) => authLoginJobs.get(method.id)?.status === "succeeded",
+    );
+    const apiKeySaved = authApiKeyMethods.some((method) => authApiKeyConfigured.get(method.id));
     const secretEntries = isPlainObject(harness.secrets)
       ? Object.entries(harness.secrets).filter(([envName, secretKey]) =>
-          HARNESS_ENV_NAME_RE.test(envName) && typeof secretKey === "string" && secretKey,
+          HARNESS_ENV_NAME_RE.test(envName) &&
+          typeof secretKey === "string" &&
+          Boolean(secretKey) &&
+          !authApiKeyEnvNames.has(envName),
         )
       : [];
     const missingSecretEnv = secretEntries
@@ -7209,6 +7521,30 @@ export class Controller extends EventEmitter {
         }),
       });
     }
+    if (authMethods.length) {
+      const hasOtherMethod = authApiKeyMethods.length > 0 || authLoginMethods.length > 0;
+      if (hasOtherMethod && !apiKeySaved && !loginSucceeded && !runningAuthJobs.length && !authHostMethods.length) {
+        notices.push({
+          tone: "warn",
+          text: t(
+            "Authentication is not configured yet. Save an API key or use a sign-in method below before starting a conversation.",
+          ),
+        });
+      } else if (
+        hasOtherMethod &&
+        !apiKeySaved &&
+        !loginSucceeded &&
+        !runningAuthJobs.length &&
+        authHostMethods.length
+      ) {
+        notices.push({
+          tone: "info",
+          text: t(
+            "No API key or completed sign-in in ACP Remote yet. You can reuse the Host's existing CLI login/config, sign in below, or save an API key.",
+          ),
+        });
+      }
+    }
     if (!ready && !install.length) {
       notices.push({
         tone: "info",
@@ -7302,6 +7638,28 @@ export class Controller extends EventEmitter {
         value: missingSecretEnv.length ? t("Missing") : t("Configured"),
       });
     }
+    if (authMethods.length) {
+      let authStatusValue = t("Not configured");
+      if (runningAuthJobs.length) authStatusValue = t("Sign-in in progress");
+      else if (apiKeySaved) authStatusValue = t("API key configured");
+      else if (loginSucceeded) authStatusValue = t("Signed in");
+      else if (authHostMethods.length) authStatusValue = t("Host login/config available");
+      rows.push({
+        label: t("Authentication"),
+        value: authStatusValue,
+        hint: t("Choose a sign-in method or API key below, or reuse the Host CLI login/config."),
+        guide: "auth-status",
+      });
+      rows.push({
+        label: t("Next step"),
+        value: !online
+          ? t("Connect the Host first")
+          : !ready
+            ? t("Finish installing the Harness first")
+            : t("Run Check health, then create a conversation and choose a model"),
+        guide: "auth-next-step",
+      });
+    }
 
     const actions = [];
     // Installing the plugin's default npm package cannot fix a broken custom
@@ -7320,6 +7678,17 @@ export class Controller extends EventEmitter {
     if (online) {
       actions.push({ id: "probe", label: t("Recheck") });
       actions.push({ id: "health", label: t("Check health"), primary: true });
+    }
+    for (const method of authLoginMethods) {
+      const job = authLoginJobs.get(method.id);
+      const authUrl = job ? extractAuthUrl(job.output) : null;
+      if (!authUrl) continue;
+      if (actions.some((action) => action.openUrl === authUrl)) continue;
+      actions.push({
+        id: `auth-open:${method.id}`,
+        label: t("Open sign-in page"),
+        openUrl: authUrl,
+      });
     }
     if (setup.docs) {
       actions.push({
@@ -7361,6 +7730,135 @@ export class Controller extends EventEmitter {
           },
         ],
       });
+    }
+
+    if (authMethods.length) {
+      const authItems = authMethods.map((method) => {
+        const subtitleParts = [];
+        if (method.description) subtitleParts.push(method.description);
+        let meta = t("Not started");
+        let action;
+        if (method.kind === "api-key") {
+          const configured = Boolean(authApiKeyConfigured.get(method.id));
+          subtitleParts.push(t("Injected as {env}.", { env: method.env }));
+          meta = configured ? t("Configured") : t("Not configured");
+          if (configured) {
+            action = { id: `auth-clear:${method.id}`, label: t("Remove API key") };
+          }
+        } else if (method.kind === "login") {
+          const commandLine = [method.command, ...(method.args || [])].filter(Boolean).join(" ");
+          if (commandLine) {
+            subtitleParts.push(t("Command: {command}", { command: commandLine }));
+          }
+          const job = authLoginJobs.get(method.id);
+          meta = job ? authJobStatusLabel(job.status) : t("Not started");
+          if (job?.status === "running") {
+            action = { id: `auth-cancel:${job.id}`, label: t("Cancel sign-in") };
+          } else {
+            action = {
+              id: `auth-login:${method.id}`,
+              label: job?.status === "succeeded" ? t("Sign in again") : t("Sign in"),
+            };
+          }
+        } else {
+          meta = t("Host login/config");
+        }
+        if (method.docs) subtitleParts.push(method.docs);
+        return {
+          id: method.id,
+          title: `${method.label}${method.recommended ? ` · ${t("Recommended")}` : ""}`,
+          subtitle: subtitleParts.join(" "),
+          meta,
+          ...(action ? { action } : {}),
+        };
+      });
+      sections.push({
+        type: "list",
+        title: t("Authentication"),
+        hint: t(
+          "Choose one authentication method. Subscription sign-in runs the vendor CLI on the Host; API keys are stored encrypted and injected only when this Harness starts.",
+        ),
+        items: authItems,
+      });
+      for (const method of authLoginMethods) {
+        const job = authLoginJobs.get(method.id);
+        if (!job) continue;
+        if (job.error) {
+          sections.push({
+            type: "notice",
+            tone: "error",
+            text: `${method.label}: ${job.error}`,
+          });
+        }
+        if (job.output) {
+          const outputText = job.output.length > 6000 ? job.output.slice(-6000) : job.output;
+          sections.push({
+            type: "notice",
+            tone: job.status === "failed" ? "error" : job.status === "cancelled" ? "warn" : "info",
+            text: `${t("Sign-in output")} · ${method.label}\n${outputText.trimEnd()}`,
+          });
+        }
+        if (job.status === "running") {
+          sections.push({
+            type: "form",
+            id: `auth-input:${job.id}`,
+            title: t("Complete sign-in"),
+            hint: t(
+              "Open the sign-in page from the output or the button above. If the CLI asks you to paste a code or confirmation here, send it below.",
+            ),
+            submitLabel: t("Send"),
+            fields: [
+              {
+                name: "input",
+                label: t("Verification code or response"),
+                value: "",
+                placeholder: t("Paste the code printed by the CLI"),
+                required: true,
+              },
+            ],
+          });
+        } else if (job.status === "succeeded") {
+          sections.push({
+            type: "notice",
+            tone: "info",
+            text: t("Sign-in completed. Click Check health to verify, then start a conversation."),
+          });
+        }
+      }
+      for (const method of authApiKeyMethods) {
+        const configured = Boolean(authApiKeyConfigured.get(method.id));
+        const hintParts = [];
+        if (method.description) hintParts.push(method.description);
+        hintParts.push(
+          t(
+            "The key is encrypted in the plugin secret store and injected as {env} when this Harness starts.",
+            { env: method.env },
+          ),
+        );
+        if (method.provision) {
+          hintParts.push(
+            t("Saving this API key also configures it for this Harness on the target Host."),
+          );
+        }
+        if (method.docs) hintParts.push(method.docs);
+        sections.push({
+          type: "form",
+          id: `auth-save:${method.id}`,
+          title: method.label,
+          hint: hintParts.join(" "),
+          submitLabel: configured ? t("Replace API key") : t("Save API key"),
+          fields: [
+            {
+              name: "value",
+              label: t("API key"),
+              type: "password",
+              value: "",
+              placeholder: method.placeholder || t("Paste the API key"),
+              required: true,
+            },
+          ],
+        });
+      }
     }
 
     if (managedProfiles.length) {
@@ -7512,6 +8010,7 @@ export class Controller extends EventEmitter {
         controls,
         actions,
         sections,
+        ...(runningAuthJobs.length ? { autoRefreshMs: 1000 } : {}),
       },
     };
   }
@@ -7553,6 +8052,7 @@ export class Controller extends EventEmitter {
     }
     const target = this.resolveHarnessSettingsTarget(pluginId, context, input);
     const { profileId, online, harness } = target;
+    if (profileId) this.rememberHostProfile(profileId);
     const actionId = typeof action?.id === "string" ? action.id : "";
     const values = isPlainObject(action?.values) ? action.values : {};
 
@@ -7572,6 +8072,220 @@ export class Controller extends EventEmitter {
       this.flush();
       this.emitState();
       return { ok: true };
+    }
+    if (
+      actionId.startsWith("auth-save:") ||
+      actionId.startsWith("auth-clear:") ||
+      actionId.startsWith("auth-login:") ||
+      actionId.startsWith("auth-cancel:") ||
+      actionId.startsWith("auth-input:")
+    ) {
+      const methods = setupAuthMethods(harness);
+      if (actionId.startsWith("auth-save:") || actionId.startsWith("auth-clear:")) {
+        const isSave = actionId.startsWith("auth-save:");
+        const methodId = actionId.slice(isSave ? "auth-save:".length : "auth-clear:".length);
+        const method = methods.find((item) => item.id === methodId && item.kind === "api-key");
+        if (!method) return { ok: false, error: t("Unknown authentication method") };
+        if (isSave) {
+          const secretValue = typeof values.value === "string" ? values.value.trim() : "";
+          if (!secretValue || secretValue.length > 20000) {
+            return { ok: false, error: t("Credential value is required") };
+          }
+          if (method.provision) {
+            if (!profileId || !online) {
+              return { ok: false, error: t("Connect the Host to configure this API key") };
+            }
+            try {
+              await this.runHarnessAuthCommand(
+                target,
+                profileId,
+                pluginId,
+                harness,
+                method.id,
+                method.provision,
+                {
+                  stdin: method.provision.stdin === "secret" ? secretValue : null,
+                  timeoutMs: 60000,
+                },
+              );
+            } catch (error) {
+              return {
+                ok: false,
+                error: t("Failed to configure API key: {error}", { error: errorMessage(error) }),
+              };
+            }
+          }
+          this.pluginManager.setSecret(pluginId, method.secretKey, secretValue);
+          this.flush();
+          this.emitState();
+          return { ok: true, message: t("Credential saved") };
+        }
+        if (method.deprovision) {
+          if (!profileId || !online) {
+            return { ok: false, error: t("Connect the Host to remove this API key") };
+          }
+          try {
+            await this.runHarnessAuthCommand(
+              target,
+              profileId,
+              pluginId,
+              harness,
+              method.id,
+              method.deprovision,
+              { timeoutMs: 60000, includeSecrets: false },
+            );
+          } catch (error) {
+            return {
+              ok: false,
+              error: t("Failed to clear API key on the Host: {error}", {
+                error: errorMessage(error),
+              }),
+            };
+          }
+        }
+        this.pluginManager.deleteSecret(pluginId, method.secretKey);
+        this.flush();
+        this.emitState();
+        return { ok: true, message: t("Credential removed") };
+      }
+      if (actionId.startsWith("auth-login:")) {
+        const methodId = actionId.slice("auth-login:".length);
+        const method = methods.find((item) => item.id === methodId && item.kind === "login");
+        if (!method) return { ok: false, error: t("Unknown authentication method") };
+        if (!profileId || !online || !target.rt?.agent) {
+          return { ok: false, error: t("Host is not connected") };
+        }
+        if (target.rt.info?.capabilities?.harnessAuth !== true) {
+          return {
+            ok: false,
+            error: t(
+              "The connected Host does not support sign-in commands; reconnect to update the Host",
+            ),
+          };
+        }
+        if (this.harnessAuthJobFor(profileId, pluginId, harness.id, method.id)?.status === "running") {
+          return { ok: false, error: t("A sign-in is already in progress") };
+        }
+        const loginId = randomUUID();
+        const job = {
+          id: loginId,
+          profileId,
+          pluginId,
+          harnessId: harness.id,
+          methodId: method.id,
+          status: "running",
+          output: "",
+          error: null,
+          exitCode: null,
+          startedAt: nowIso(),
+          finishedAt: null,
+        };
+        this.harnessAuthJobs.set(loginId, job);
+        this.pruneHarnessAuthJobs();
+        let launchEnv;
+        try {
+          launchEnv = {
+            ...(isPlainObject(target.override?.env) ? target.override.env : {}),
+            ...(await this.harnessEnvForConversation(target.rt, harness.id)),
+          };
+        } catch (error) {
+          this.harnessAuthJobs.delete(loginId);
+          return { ok: false, error: errorMessage(error) };
+        }
+        const binding = this.harnessProfileBinding(profileId, harness);
+        try {
+          const result = await target.rt.agent.request(
+            "harness.auth",
+            {
+              pluginId,
+              harnessId: harness.id,
+              methodId: method.id,
+              loginId,
+              command: method.command,
+              args: Array.isArray(method.args) ? method.args : [],
+              env: launchEnv,
+              profileId: binding.id,
+              ...(binding.revision ? { profileRevision: binding.revision } : {}),
+            },
+            AUTH_JOB_START_TIMEOUT_MS,
+          );
+          if (!result || result.ok !== true || result.loginId !== loginId) {
+            this.harnessAuthJobs.delete(loginId);
+            return { ok: false, error: t("Failed to start sign-in") };
+          }
+        } catch (error) {
+          this.harnessAuthJobs.delete(loginId);
+          return {
+            ok: false,
+            error: t("Failed to start sign-in: {error}", { error: errorMessage(error) }),
+          };
+        }
+        return { ok: true, message: t("Sign-in started") };
+      }
+      if (actionId.startsWith("auth-cancel:")) {
+        const loginId = actionId.slice("auth-cancel:".length);
+        const job = this.harnessAuthJobs.get(loginId);
+        if (
+          !job ||
+          job.profileId !== profileId ||
+          job.pluginId !== pluginId ||
+          job.harnessId !== harness.id ||
+          job.status !== "running"
+        ) {
+          return { ok: false, error: t("Sign-in job is not running") };
+        }
+        if (target.rt?.agent) {
+          try {
+            await target.rt.agent.request(
+              "harness.authCancel",
+              { loginId },
+              AUTH_JOB_INPUT_TIMEOUT_MS,
+            );
+          } catch (error) {
+            return {
+              ok: false,
+              error: t("Cancel sign-in failed: {error}", { error: errorMessage(error) }),
+            };
+          }
+        }
+        if (job.status === "running") {
+          job.status = "cancelled";
+          job.finishedAt = nowIso();
+        }
+        return { ok: true, message: t("Sign-in cancelled") };
+      }
+      if (actionId.startsWith("auth-input:")) {
+        const loginId = actionId.slice("auth-input:".length);
+        const job = this.harnessAuthJobs.get(loginId);
+        if (
+          !job ||
+          job.profileId !== profileId ||
+          job.pluginId !== pluginId ||
+          job.harnessId !== harness.id ||
+          job.status !== "running"
+        ) {
+          return { ok: false, error: t("Sign-in job is not running") };
+        }
+        if (!target.rt?.agent) return { ok: false, error: t("Host is not connected") };
+        const input = typeof values.input === "string" ? values.input.trim() : "";
+        if (!input || input.length > 4000 || /[\0\r\n]/.test(input)) {
+          return { ok: false, error: t("Enter the verification code or confirmation text") };
+        }
+        try {
+          await target.rt.agent.request(
+            "harness.authInput",
+            { loginId, input },
+            AUTH_JOB_INPUT_TIMEOUT_MS,
+          );
+        } catch (error) {
+          return {
+            ok: false,
+            error: t("Send sign-in input failed: {error}", { error: errorMessage(error) }),
+          };
+        }
+        return { ok: true, message: t("Sent") };
+      }
+      return { ok: false, error: t("Unsupported Harness settings action") };
     }
     if (actionId === "profile-active" || actionId === "profile-delete" || actionId === "profile-save") {
       if (!profileId) return { ok: false, error: t("Missing Host") };
@@ -7618,7 +8332,7 @@ export class Controller extends EventEmitter {
       // even though Harness-declared secrets have a dedicated credential form.
       // Accept that input, move it into the encrypted plugin secret store, and
       // keep the launch override free of plaintext credentials.
-      const secretEntries = secretEntriesForHarness(harness);
+      const secretEntries = allSecretEntriesForHarness(harness);
       const migrated = [];
       let override = parsed.value;
       if (override?.env && secretEntries.size) {

@@ -112,6 +112,7 @@ export function normalizeHostCapabilities(info) {
       processTreeKill: raw.processTreeKill === true,
       mount: raw.mount === true,
       harnessInstall: raw.harnessInstall === true,
+      harnessAuth: raw.harnessAuth === true,
       sessionContinue: raw.sessionContinue === true,
     },
   };

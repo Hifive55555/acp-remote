@@ -85,7 +85,7 @@ function SidebarPluginCard({
 
   return (
     <div
-      className="sidebar-plugin-card"
+      className={`sidebar-plugin-card ${collapsed ? "collapsed" : "expanded"}`}
       style={accent ? ({ "--plugin-accent": accent } as CSSProperties) : undefined}
     >
       <div className="sidebar-plugin-head">
@@ -113,7 +113,7 @@ function SidebarPluginCard({
           </button>
         </div>
       </div>
-      {!collapsed && children}
+      {!collapsed && <div className="sidebar-plugin-body">{children}</div>}
     </div>
   );
 }

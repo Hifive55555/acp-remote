@@ -67,6 +67,7 @@ export function NewConversationModal({
   open,
   connections,
   activeProfileId,
+  lastHostProfileId,
   preselectProfileId,
   preselectHarnessId,
   preselectWorkspace,
@@ -82,6 +83,7 @@ export function NewConversationModal({
   open: boolean;
   connections: Connection[];
   activeProfileId?: string | null;
+  lastHostProfileId?: string | null;
   preselectProfileId?: string | null;
   preselectHarnessId?: string | null;
   preselectWorkspace?: { path: string; filesSide?: "A" | "B" } | null;
@@ -152,6 +154,8 @@ export function NewConversationModal({
     const preferredProfileId =
       preselectProfileId && onlineConnections.some((item) => item.profileId === preselectProfileId)
         ? preselectProfileId
+        : lastHostProfileId && onlineConnections.some((item) => item.profileId === lastHostProfileId)
+          ? lastHostProfileId
         : activeProfileId && onlineConnections.some((item) => item.profileId === activeProfileId)
           ? activeProfileId
           : onlineConnections[0]?.profileId || "";
@@ -174,12 +178,13 @@ export function NewConversationModal({
     setWorkspace(presetPath && !presetRemote ? presetPath : saved);
     setRemoteWorkspace(presetRemote ? presetPath : "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, preselectProfileId, preselectHarnessId, preselectWorkspace]);
+  }, [open, lastHostProfileId, preselectProfileId, preselectHarnessId, preselectWorkspace]);
 
   if (!open) return null;
 
   const selectHost = (nextProfileId: string) => {
     setProfileId(nextProfileId);
+    void api.rememberHostProfile(nextProfileId).catch(() => {});
     setError(null);
     setRemoteWorkspace("");
     const target = onlineConnections.find((item) => item.profileId === nextProfileId) || null;

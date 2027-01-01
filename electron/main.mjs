@@ -344,6 +344,9 @@ function registerIpc() {
   handle("host:refresh", (profileId) =>
     controller.refreshHarnesses(validateOptionalId(profileId, t("server ID"))),
   );
+  handle("host:rememberProfile", (profileId) =>
+    controller.setLastHostProfile(validateId(profileId, t("server ID"))),
+  );
   handle("conversation:create", (opts) =>
     controller.createConversation(validateCreateConversation(opts)),
   );

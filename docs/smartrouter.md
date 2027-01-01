@@ -162,7 +162,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 - **历史与同步**：首次同步/打开会话、刷新侧栏卡片或回合结束（`turn.*`/`message.completed` 防抖）时，插件会导入/刷新 SmartRouter 历史；正在运行的会话不会被历史替换。外部其他设备产生的新消息没有主动推送，仍依赖侧栏刷新、连接切换、回合结束回写与周期性同步。
 - **历史单会话上限**：插件同步时每个会话最多取 5 页 × 200 条（1000 条）；适配器 `session/load` 最多 5 页 × 500 条（2500 条），更早历史不导入。
 - **从网关导入的历史消息**只追加「📎 名称」，插件不会重新下载附件。用本机 ACP Remote 发送的附件有本地预览副本，历史刷新时客户端尝试保留匹配消息的附件信息。删除会话时会清理本地副本。
-- **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。ACP Remote 会把每个会话的选择写入本地会话状态，恢复会话后按当前选项重新校验并通过 `session/set_config_option` 重新应用；「隔离运行」还会由插件从本机持久化记录恢复。
+- **模型选项**：关联会话的模型、思考强度、权限模式由插件在同步时根据网关模型列表生成；运行中的会话由适配器持有当前选择，适配器重启后按默认模型列表重建（SmartRouter 的会话详情不返回上次选项）。0.10.6 起若网关模型条目提供 `inputModalities`、`capabilities.inputModalities`、`promptCapabilities` 或 `capabilities` 中的 `image`/`audio`/`embeddedContext` 字段，适配器会把它们作为模型 choice 的 `_meta` 透传给 ACP Remote，由 Beta13 核心按当前模型限制附件类型；网关未提供时仍使用会话级能力。ACP Remote 会把每个会话的选择写入本地会话状态，恢复会话后按当前选项重新校验并通过 `session/set_config_option` 重新应用；「隔离运行」还会由插件从本机持久化记录恢复。
 - **隔离运行仍是 Key 级伪隔离**：任一 SmartRouter 会话选择「完全放行（整个 Key）」都会启动该 Key 的全局本机通道，并持久化到下次打开 ACP Remote；它隔离的是“本项目/当前归属工作区”的 SSH 提示与当前授权目录，不是不同会话的底层权限。上游支持按会话/工作区授权后可替换为真正隔离。
 - **权限选项仍只有允许/拒绝**：SmartRouter 协议只提供 `allow` + `message`/`updatedInput`，不支持“始终允许”等更细粒度审批选项；提问卡片是唯一的多选/表单入口。
 - **不支持 `supportsOnlyA`**：适配器无法隐藏 SmartRouter 服务端原生工具，`supportsOnlyA: false`。

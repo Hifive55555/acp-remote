@@ -43,13 +43,22 @@ type ComposerConversation = Pick<Conversation,
 function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boolean {
   if (previous === next) return true;
   if (previous.length !== next.length) return false;
+  const metadataEqual = (
+    a: Pick<ConfigOption, "inputModalities" | "promptCapabilities">,
+    b: Pick<ConfigOption, "inputModalities" | "promptCapabilities">,
+  ) =>
+    JSON.stringify(a.inputModalities ?? null) === JSON.stringify(b.inputModalities ?? null) &&
+    JSON.stringify(a.promptCapabilities ?? null) === JSON.stringify(b.promptCapabilities ?? null);
   for (let index = 0; index < previous.length; index++) {
     const a = previous[index];
     const b = next[index];
     if (
       a.id !== b.id ||
       a.name !== b.name ||
+      a.description !== b.description ||
       a.category !== b.category ||
+      a.recommendedValue !== b.recommendedValue ||
+      !metadataEqual(a, b) ||
       a.currentValue !== b.currentValue ||
       a.choices.length !== b.choices.length
     ) {
@@ -59,8 +68,13 @@ function configOptionsEqual(previous: ConfigOption[], next: ConfigOption[]): boo
       if (
         a.choices[choice].value !== b.choices[choice].value ||
         a.choices[choice].name !== b.choices[choice].name ||
+        a.choices[choice].description !== b.choices[choice].description ||
         a.choices[choice].group?.id !== b.choices[choice].group?.id ||
-        a.choices[choice].group?.name !== b.choices[choice].group?.name
+        a.choices[choice].group?.name !== b.choices[choice].group?.name ||
+        JSON.stringify(a.choices[choice].inputModalities ?? null) !==
+          JSON.stringify(b.choices[choice].inputModalities ?? null) ||
+        JSON.stringify(a.choices[choice].promptCapabilities ?? null) !==
+          JSON.stringify(b.choices[choice].promptCapabilities ?? null)
       ) {
         return false;
       }
@@ -166,6 +180,19 @@ export const Composer = memo(function Composer({
   const speechSupported = android && hasNativeSpeech();
   const speechUsable = speechSupported && nativeSpeechAvailable();
   const caps = conversation.promptCapabilities;
+  const attachmentAccept = caps
+    ? [
+        ...(caps.image
+          ? ["image/png", "image/jpeg", "image/gif", "image/webp", ".png", ".jpg", ".jpeg", ".gif", ".webp"]
+          : []),
+        ...(caps.audio
+          ? ["audio/wav", "audio/mpeg", "audio/ogg", "audio/mp4", ".wav", ".mp3", ".ogg", ".m4a"]
+          : []),
+        ...(caps.embeddedContext ? ["application/pdf", ".pdf"] : []),
+        "text/plain",
+        ".txt",
+      ].join(",")
+    : undefined;
   const unavailable = caps?.attachments === false
     ? t("This Host doesn't support attachments; update it first")
     : null;
@@ -503,7 +530,7 @@ export const Composer = memo(function Composer({
           />
           <div className="composer-bar">
             <div className="composer-left" data-guide="options">
-              <input ref={inputRef} type="file" multiple hidden
+              <input ref={inputRef} type="file" multiple hidden accept={attachmentAccept}
                 onChange={(event) => {
                   if (event.target.files) void attach(event.target.files);
                   event.target.value = "";
