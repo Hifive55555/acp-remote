@@ -262,11 +262,33 @@ test("tutorial: library closes on Escape and returns focus to its opener", () =>
   assert.match(experience, /if \(run !== "library"\) return;\s*\n\s*const active = document\.activeElement;/);
   assert.match(
     experience,
-    /event\.key !== "Escape"[\s\S]*?event\.defaultPrevented[\s\S]*?closeWithFocus\(returnFocusRef\.current\)/,
+    /event\.key !== "Escape"[\s\S]*?event\.defaultPrevented[\s\S]*?closeLibraryWithFocus\(\)/,
   );
-  assert.match(experience, /visibleMatch\("\[data-guide=settings\]"\)[\s\S]*?visibleMatch\(MOBILE_MENU_SELECTOR\)/);
+  // The fallback candidates keep controls whose only inert ancestor is the
+  // temporarily-inert modal background (.app-shell/#root).
+  assert.match(experience, /const MODAL_INERT_SELECTOR = "\.app-shell, #root"/);
+  assert.match(
+    experience,
+    /Array\.from\(root\.querySelectorAll<HTMLElement>\("\[data-guide=settings\]"\)\)[\s\S]*?root\.querySelectorAll<HTMLElement>\(MOBILE_MENU_SELECTOR\)[\s\S]*?inertAncestor\.matches\(MODAL_INERT_SELECTOR\)/,
+  );
+  assert.match(
+    experience,
+    /returnFocusRef\.current =\s*\n\s*opener \?\?\s*\n\s*libraryReturnFocusCandidates\(\)\[0\]/,
+  );
+  // Closing retries after the Settings modal's passive cleanup has removed
+  // inert and focused its opener, then falls back to the visible settings/menu anchor.
+  assert.match(experience, /const closeLibraryWithFocus = useCallback\(\(\) => \{/);
+  assert.match(
+    experience,
+    /const candidates = \[\s*\n\s*\.\.\.\(remembered \? \[remembered\] : \[\]\),\s*\n\s*\.\.\.libraryReturnFocusCandidates\(\),[\s\S]*?candidates\.find\(isUsableFocusTarget\)/,
+  );
+  assert.match(experience, /if \(attempts >= 30\) return;[\s\S]*?attempts < 4 \? 0 : 16/);
   assert.match(experience, /if \(focusNode && focusNode\.isConnected && !focusNode\.closest\("\[inert\]"\)\)/);
-  assert.match(experience, /onClick=\{\(\) => closeWithFocus\(returnFocusRef\.current\)\}/);
+  assert.match(experience, /onClick=\{closeLibraryWithFocus\}/);
+  // The initial row focus is re-asserted after the modal cleanup clears inert.
+  assert.match(experience, /document\.querySelector\("\.app-shell\[inert\], #root\[inert\]"\)/);
+  assert.match(experience, /if \(!\(active instanceof HTMLElement\) \|\| !card\.contains\(active\)\)/);
+  assert.match(experience, /card\.querySelector<HTMLElement>\("\.guide-row"\)\?\.focus\(\{ preventScroll: true \}\);/);
   // Step mode keeps its own Escape handler.
   assert.match(experience, /closeWithFocus\(activeTarget\.node\)/);
 });
