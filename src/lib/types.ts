@@ -751,6 +751,12 @@ export type PluginInfo = {
   version: string;
   description: string;
   source: string;
+  /** Where the installed plugin came from ("market", "package", "local", ...). */
+  origin?: "market" | "package" | "official" | "development" | "local";
+  /** Publisher declared by the market entry that installed the plugin. */
+  publisher?: { id?: string | null; name?: string | null; url?: string | null } | null;
+  /** Market origin details recorded at install/update time. */
+  market?: { url?: string | null; official?: boolean } | null;
   dir: string;
   apiVersion: number | null;
   permissions: string[];
@@ -917,6 +923,8 @@ export type PluginMarketEntry = {
   apiVersion: number;
   permissions: string[];
   publisher: { id?: string | null; name?: string | null; url?: string | null } | null;
+  /** True when this entry came from the built-in official market catalog. */
+  official?: boolean;
   homepage: string | null;
   license: string | null;
   changelog: string | null;

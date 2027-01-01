@@ -12,6 +12,7 @@ import {
   pluginUpdateBatchSummary,
   PLUGIN_CATEGORIES,
   pluginCategoryLabel,
+  pluginSourceBadge,
   resolveInstalledPlugins,
 } from "../src/lib/plugin-market.ts";
 
@@ -389,4 +390,88 @@ test("installed plugins: category counts use search and tag but ignore the selec
     productivity: 0,
     other: 0,
   });
+});
+
+test("installed plugins: source badge shows market publisher instead of local", () => {
+  const officialMarket = {
+    id: "official.harness-dsh",
+    source: "user",
+    origin: "market",
+    publisher: { id: "acp-remote", name: "ACP Remote", url: null },
+    market: { url: "https://extension.hi55555.cn/index.json", official: true },
+  };
+  assert.deepEqual(pluginSourceBadge(officialMarket, null, "zh-CN"), {
+    kind: "market",
+    label: "官方市场 · ACP Remote",
+    publisher: "ACP Remote",
+  });
+  assert.equal(pluginSourceBadge(officialMarket, null, "en").label, "Official market · ACP Remote");
+
+  const customMarket = {
+    id: "third.party",
+    source: "user",
+    origin: "market",
+    publisher: { id: "quanta", name: "Quanta", url: null },
+    market: { url: "https://example.test/index.json", official: false },
+  };
+  assert.deepEqual(pluginSourceBadge(customMarket, null, "zh-CN"), {
+    kind: "market",
+    label: "插件市场 · Quanta",
+    publisher: "Quanta",
+  });
+  assert.equal(pluginSourceBadge(customMarket, null, "en").label, "Plugin market · Quanta");
+
+  assert.equal(
+    pluginSourceBadge({ ...officialMarket, publisher: null }, null, "zh-CN").label,
+    "官方市场",
+  );
+  assert.equal(
+    pluginSourceBadge({ ...officialMarket, publisher: null }, null, "en").label,
+    "Official market",
+  );
+  assert.equal(
+    pluginSourceBadge({ ...customMarket, publisher: null }, null, "zh-CN").label,
+    "插件市场",
+  );
+  assert.equal(
+    pluginSourceBadge({ ...customMarket, publisher: null }, null, "en").label,
+    "Plugin market",
+  );
+
+  // Legacy market installs predate persisted provenance: fall back to the
+  // matched catalog entry, or at least the official.* market namespace.
+  const legacy = { id: "official.theme-dsh", source: "user" };
+  const catalogEntry = marketEntry({
+    id: legacy.id,
+    publisher: { id: "acp-remote", name: "ACP Remote", url: null },
+    official: true,
+  });
+  assert.equal(
+    pluginSourceBadge(legacy, catalogEntry, "zh-CN").label,
+    "官方市场 · ACP Remote",
+  );
+  assert.equal(pluginSourceBadge(legacy, null, "zh-CN").label, "插件市场");
+
+  // Local folders/archives, bundled official plugins, and development folders
+  // keep their distinct labels.
+  assert.equal(
+    pluginSourceBadge({ id: "test.local", source: "user", origin: "local" }, null, "zh-CN").label,
+    "本地",
+  );
+  assert.equal(
+    pluginSourceBadge({ id: "test.package", source: "user", origin: "package" }, null, "en").label,
+    "Local source",
+  );
+  assert.equal(
+    pluginSourceBadge({ id: "test.official", source: "official" }, null, "zh-CN").label,
+    "官方",
+  );
+  assert.equal(
+    pluginSourceBadge(
+      { id: "test.dev", source: "user", origin: "development", development: { path: "/tmp/dev" } },
+      null,
+      "en",
+    ).label,
+    "Development",
+  );
 });

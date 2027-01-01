@@ -72,6 +72,7 @@ import {
   normalizePluginCategory,
   normalizePluginPlatforms,
   normalizePluginTags,
+  normalizePublisher,
 } from "./plugin-market.mjs";
 import { withNodeEnvProxy } from "./proxy-env.mjs";
 
@@ -124,6 +125,29 @@ function isPlainObject(value) {
 
 function assignOwn(target, key, value) {
   Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+const PLUGIN_INSTALL_ORIGINS = new Set(["market", "package", "official", "development", "local"]);
+
+/**
+ * Normalize persisted install provenance for a plugin. Older state files only
+ * contain `enabled`; missing or malformed entries fall back to path-based
+ * inference in list().
+ */
+function normalizeInstallInfoEntry(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const origin = typeof value.origin === "string" ? value.origin : "";
+  if (!PLUGIN_INSTALL_ORIGINS.has(origin)) return null;
+  const marketUrl =
+    typeof value.marketUrl === "string" && value.marketUrl.trim()
+      ? value.marketUrl.trim().slice(0, 2000)
+      : null;
+  return {
+    origin,
+    ...(marketUrl ? { marketUrl } : {}),
+    official: origin === "market" && value.official === true,
+    publisher: normalizePublisher(value.publisher),
+  };
 }
 
 /**
@@ -1666,6 +1690,8 @@ export class PluginManager {
     });
     this.plugins = [];
     this.enabled = {};
+    /** pluginId -> persisted provenance (market/package origin + publisher). */
+    this.installInfo = {};
     this.coreCall = null;
     this.generation = 0;
     this.requestSeq = 0;
@@ -1779,13 +1805,24 @@ export class PluginManager {
             Object.entries(enabled).filter(([key, value]) => typeof key === "string" && typeof value === "boolean"),
           )
         : {};
+    const installInfo = parsed && typeof parsed === "object" ? parsed.installInfo : null;
+    this.installInfo = {};
+    if (installInfo && typeof installInfo === "object" && !Array.isArray(installInfo)) {
+      for (const [id, value] of Object.entries(installInfo)) {
+        if (typeof id !== "string" || !id) continue;
+        const entry = normalizeInstallInfoEntry(value);
+        if (entry) this.installInfo[id] = entry;
+      }
+    }
   }
 
   saveState() {
     try {
       mkdirSync(this.stateDir, { recursive: true });
       const tmp = `${this.statePath}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ version: 1, enabled: this.enabled }, null, 2), { mode: 0o600 });
+      const payload = { version: 1, enabled: this.enabled };
+      if (Object.keys(this.installInfo).length) payload.installInfo = this.installInfo;
+      writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
       renameSync(tmp, this.statePath);
     } catch (error) {
       this.emitLog(
@@ -1803,6 +1840,27 @@ export class PluginManager {
       return this.enabled[plugin.id] === true;
     }
     return plugin.source === "official";
+  }
+
+  setInstallInfo(pluginId, info, { persist = true } = {}) {
+    const normalized = normalizeInstallInfoEntry(info);
+    if (!normalized) return;
+    this.installInfo[pluginId] = normalized;
+    if (persist) this.saveState();
+  }
+
+  installationInfoFor(plugin) {
+    if (!plugin) return { origin: "local", official: false, publisher: null };
+    if (plugin.development) return { origin: "development", official: false, publisher: null };
+    if (plugin.source === "official") return { origin: "official", official: false, publisher: null };
+    const info = this.installInfo[plugin.id];
+    if (!info) return { origin: "local", official: false, publisher: null };
+    return {
+      origin: info.origin,
+      official: info.origin === "market" && info.official === true,
+      publisher: info.publisher ? { ...info.publisher } : null,
+      ...(info.marketUrl ? { marketUrl: info.marketUrl } : {}),
+    };
   }
 
   scan() {
@@ -1935,12 +1993,18 @@ export class PluginManager {
           description: t("Install the Harness CLI or ACP adapter and customize its launch settings."),
         });
       }
+      const installation = this.installationInfoFor(plugin);
       return {
         id: plugin.id,
         name: localizedField(plugin.locales, "name", this.locale, plugin.name),
         version: plugin.version,
         description: localizedField(plugin.locales, "description", this.locale, plugin.description),
         source: plugin.source,
+        origin: installation.origin,
+        publisher: installation.publisher ? { ...installation.publisher } : null,
+        market: installation.marketUrl
+          ? { url: installation.marketUrl, official: installation.official === true }
+          : null,
         ...(session ? {
           development: {
             path: session.path,
@@ -2746,11 +2810,17 @@ export class PluginManager {
       checkAvailable();
       if (readFileSync(file, "utf8") !== raw) throw new Error(t("Plugin manifest changed. Please try again."));
       if (folder) {
+        delete this.installInfo[id];
         mkdirSync(this.stateDir, { recursive: true });
         this.development.set(id, { id, path, enabled: true, watcher: null, error: null });
       } else {
         renameSync(dir, target);
         this.enabled[id] = true;
+        this.installInfo[id] = normalizeInstallInfoEntry({
+          origin: "package",
+          official: false,
+          publisher: null,
+        });
         this.saveState();
       }
       this.scan();
@@ -2876,6 +2946,7 @@ export class PluginManager {
       };
     }
     delete this.enabled[pluginId];
+    delete this.installInfo[pluginId];
     this.saveState();
     this.pluginLogs.delete(pluginId);
     this.scan();
@@ -2933,6 +3004,7 @@ export class PluginManager {
           tags: [...entry.tags],
           platforms: [...(entry.platforms || [])],
           detection: this.isOfficialMarketPlugin(entry.id) ? entry.detection : null,
+          official: this.isOfficialMarketPlugin(entry.id),
           publisher: entry.publisher,
           usage: localizedField(entry.locales, "usage", this.locale, entry.usage),
           homepage: entry.homepage,
@@ -3179,6 +3251,17 @@ export class PluginManager {
       if (!staged) {
         const outcome = { ...stagedResult };
         delete outcome.staging;
+        if (outcome.ok && this.plugins.some((plugin) => plugin.id === pluginId)) {
+          const entry = index.plugins.find((item) => item.id === pluginId);
+          if (entry) {
+            this.setInstallInfo(pluginId, {
+              origin: "market",
+              marketUrl: this.marketUrl,
+              official: this.isOfficialMarketPlugin(pluginId),
+              publisher: entry.publisher,
+            });
+          }
+        }
         return outcome;
       }
       stagingDir = staged.stagingDir;
@@ -3210,6 +3293,12 @@ export class PluginManager {
         }
         return { ok: false, installed: true, error: t("Installed but failed to activate: {error}", { error: reason }) };
       }
+      this.setInstallInfo(pluginId, {
+        origin: "market",
+        marketUrl: this.marketUrl,
+        official: this.isOfficialMarketPlugin(pluginId),
+        publisher: staged.entry.publisher,
+      });
       return {
         ok: true,
         installed: true,
@@ -3340,6 +3429,22 @@ export class PluginManager {
           this.scan();
           await this.restart();
         }
+        let savedInfo = false;
+        for (const { staged, result } of stagedItems) {
+          if (!result.ok) continue;
+          this.setInstallInfo(
+            staged.entry.id,
+            {
+              origin: "market",
+              marketUrl: this.marketUrl,
+              official: this.isOfficialMarketPlugin(staged.entry.id),
+              publisher: staged.entry.publisher,
+            },
+            { persist: false },
+          );
+          savedInfo = true;
+        }
+        if (savedInfo) this.saveState();
       }
     } catch (error) {
       return {

@@ -228,6 +228,7 @@ export type AcpRemoteBridge = {
       message?: string;
       cancelled?: boolean;
       harnessInstalls?: HarnessInstallResult[];
+      harnessInstallPending?: boolean;
     }
   >;
   updatePluginFromMarket(
