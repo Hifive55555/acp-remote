@@ -70,7 +70,7 @@ const SETUP = {
   },
 };
 
-function writeAuthPlugin(stateDir) {
+function writeAuthPlugin(stateDir, setup = SETUP) {
   const pluginsRoot = join(stateDir, "plugins");
   const dir = join(pluginsRoot, "auth-demo");
   mkdirSync(dir, { recursive: true });
@@ -97,7 +97,7 @@ function writeAuthPlugin(stateDir) {
     command: "auth-demo",
     args: [],
     versionArgs: ["--version"],
-    setup: SETUP,
+    setup,
   };
   writeFileSync(
     join(dir, "index.mjs"),
@@ -217,6 +217,10 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
         return { ok: true, harnesses: params.harnesses.map((item) => item.harness.id) };
       }
       if (method === "harness.list") return { harnesses: [], warnings: [] };
+      if (method === "session.create") {
+        return { sessionId: "health-check-session", configOptions: [] };
+      }
+      if (method === "session.close") return { ok: true };
       if (method === "harness.auth") {
         if (params.wait === true) {
           return {
@@ -291,10 +295,29 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
     ),
     "guidance notice explains host login reuse / sign-in / API key choices",
   );
+  const initialNextStep = findSections(initial.view, "rows")
+    .flatMap((section) => section.items)
+    .find((item) => item.label === "下一步");
+  assert.equal(initialNextStep?.value, "先运行“检查健康状态”，再新建会话并选择模型");
+  const healthCheck = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    { id: "health", values: {} },
+    {},
+  );
+  assert.equal(healthCheck.ok, true, healthCheck.error);
+  const healthView = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  const healthRows = findSections(healthView.view, "rows").flatMap((section) => section.items);
+  assert.match(healthRows.find((item) => item.label === "健康状态")?.value || "", /健康/);
+  assert.equal(
+    healthRows.find((item) => item.label === "下一步")?.value,
+    "新建会话并选择模型",
+    "a healthy probe advances the next-step guidance",
+  );
 
   // Save, resolve into session env, then remove an API key.
   const saved = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-save:api-key", values: { value: "sk-test-123" } }, {});
   assert.equal(saved.ok, true, saved.error);
+  assert.equal(saved.message, "凭据已保存");
   const provisionRequest = hostRequests.find(
     (item) => item.method === "harness.auth" && item.params.wait === true,
   );
@@ -324,6 +347,7 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
   );
   const cleared = await controller.harnessSettingsAction(PLUGIN_ID, { id: "auth-clear:api-key", values: {} }, {});
   assert.equal(cleared.ok, true, cleared.error);
+  assert.equal(cleared.message, "凭据已移除");
   const deprovisionRequest = hostRequests.filter(
     (item) => item.method === "harness.auth" && item.params.wait === true,
   ).at(-1);
@@ -463,4 +487,123 @@ test("Harness settings auth: API key forms, login output/actions and Host capabi
       (section) => section.type === "notice" && section.tone === "error" && /Host disconnected/.test(section.text),
     ),
   );
+});
+
+test("Harness settings auth guidance omits sign-in wording when only API key and Host config exist", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-auth-no-login-"));
+  const noLoginSetup = {
+    ...SETUP,
+    auth: {
+      methods: [SETUP.auth.methods[0], SETUP.auth.methods[2]],
+    },
+  };
+  writeAuthPlugin(stateDir, noLoginSetup);
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const rendered = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  assert.equal(rendered.ok, true, rendered.error);
+  const noticeText = rendered.view.sections
+    .filter((section) => section.type === "notice")
+    .map((section) => section.text)
+    .join("\n");
+  assert.match(noticeText, /API Key/);
+  assert.match(noticeText, /Host/);
+  assert.doesNotMatch(noticeText, /在下方登录|订阅登录|sign in below|Subscription sign-in/i);
+  assert.doesNotMatch(noticeText, /登录方式/);
+
+  const authList = findSections(rendered.view, "list").find((section) =>
+    section.items.some((item) => item.id === "api-key"),
+  );
+  assert.ok(authList);
+  assert.deepEqual(authList.items.map((item) => item.id), ["api-key", "host"]);
+  assert.match(authList.hint, /API Key/);
+  assert.match(authList.hint, /Host/);
+  assert.doesNotMatch(authList.hint, /订阅登录|Subscription sign-in/i);
+
+  const rows = findSections(rendered.view, "rows").flatMap((section) => section.items);
+  const authRow = rows.find((item) => item.label === "认证");
+  assert.ok(authRow);
+  assert.match(authRow.hint, /API Key/);
+  assert.match(authRow.hint, /Host/);
+  assert.doesNotMatch(authRow.hint, /登录方式|sign-in method|sign in below/i);
+});
+
+test("Harness settings next step reflects a degraded health check and stays blocked offline", async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-health-next-"));
+  writeAuthPlugin(stateDir);
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const profileId = controller.getSnapshot().activeProfileId;
+  const profile = controller.state.profiles.find((item) => item.id === profileId);
+  const hostHarness = {
+    id: "authdemo",
+    kind: "authdemo",
+    name: "Auth Demo",
+    source: "plugin",
+    pluginId: PLUGIN_ID,
+    command: "auth-demo",
+    args: [],
+    available: true,
+    version: "1.0.0",
+  };
+  const rt = {
+    status: "online",
+    profile,
+    agent: {
+      async request(method) {
+        if (method === "session.create") throw new Error("init failed");
+        if (method === "session.close") return { ok: true };
+        if (method === "harness.sync") return { ok: true, harnesses: [] };
+        if (method === "harness.list") return { harnesses: [], warnings: [] };
+        throw new Error(`Unexpected Host method: ${method}`);
+      },
+      stop() {},
+    },
+    info: {
+      hostname: "auth-host",
+      platform: "linux",
+      home: tmpdir(),
+      nodeRuntime: { available: true, source: "system", version: "v24.0.0" },
+      capabilities: { harnessInstall: true, harnessAuth: true },
+      harnesses: [hostHarness],
+      warnings: [],
+    },
+    probe: null,
+    harnessSyncError: null,
+  };
+  controller.connections.set(profileId, rt);
+  const failedHealth = await controller.harnessSettingsAction(
+    PLUGIN_ID,
+    { id: "health", values: {} },
+    {},
+  );
+  assert.equal(failedHealth.ok, false);
+  const degraded = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  const degradedRows = findSections(degraded.view, "rows").flatMap((section) => section.items);
+  assert.match(degradedRows.find((item) => item.label === "健康状态")?.value || "", /降级/);
+  assert.equal(
+    degradedRows.find((item) => item.label === "下一步")?.value,
+    "先运行“检查健康状态”，再新建会话并选择模型",
+  );
+  rt.status = "offline";
+  rt.agent = null;
+  const offline = await controller.renderHarnessSettings(PLUGIN_ID, {});
+  const offlineRows = findSections(offline.view, "rows").flatMap((section) => section.items);
+  assert.equal(offlineRows.find((item) => item.label === "下一步")?.value, "请先连接 Host");
 });

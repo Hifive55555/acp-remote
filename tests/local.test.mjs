@@ -1019,9 +1019,18 @@ test("conversation continue: sends the hidden continuation instruction only once
 
   const second = await controller.continueConversation(id);
   assert.ok(second.ok, second.error);
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await waitFor(
+    () =>
+      conv.status === "error" &&
+      conv.continuationUnavailable === true &&
+      conv.errorInfo?.kind === "continuation-unavailable",
+  );
   assert.equal(conv.status, "error", "a non-native Harness receives no second continuation prompt");
-  assert.equal(conv.interrupted, true);
+  assert.equal(conv.continuationInstructionSent, true);
+  assert.equal(conv.errorCode, "EACP_UNSUPPORTED");
+  assert.equal(conv.interrupted, false, "automatic continuation is exhausted");
+  assert.equal(conv.continuationUnavailable, true);
+  assert.match(conv.errorInfo?.hint || "", /新消息|新建对话|new message|new conversation/);
   assert.equal(
     conv.messages.filter((message) => message.role === "assistant").length,
     1,
@@ -1034,6 +1043,20 @@ test("conversation continue: sends the hidden continuation instruction only once
         (message.blocks || []).some((block) => /^(?:继续|Continue)$/.test(block.text || "")),
     ),
     false,
+  );
+  const errorNoticesBefore = conv.messages.filter(
+    (message) => message.role === "system" && /远程执行失败/.test(message.text || ""),
+  ).length;
+  const third = await controller.continueConversation(id);
+  assert.equal(third.ok, false, "an exhausted continuation is not retried again");
+  assert.match(third.error || "", /新消息|新建对话|new message|new conversation/);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(
+    conv.messages.filter(
+      (message) => message.role === "system" && /远程执行失败/.test(message.text || ""),
+    ).length,
+    errorNoticesBefore,
+    "repeated Continue clicks do not append duplicate error notices",
   );
 });
 

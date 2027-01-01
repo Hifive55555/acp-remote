@@ -509,6 +509,178 @@ test("lifecycle: session.exited cleans runtime and delete still closes the ended
   assert.equal(agent.calls.length, before);
 });
 
+test("lifecycle: Authentication required is classified consistently for drafts and conversations", { timeout: 30000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-auth-"));
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const p1 = addProfile(controller, {
+    id: "p1",
+    name: "one",
+    mode: "manual",
+    alias: "",
+    host: "10.0.0.1",
+    port: 22,
+    user: "u",
+    identityFile: "",
+  });
+  const calls = [];
+  const agent = {
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === "session.create" || method === "session.prompt") {
+        throw Object.assign(new Error("Authentication required"), { code: "EACP_RPC" });
+      }
+      if (method === "session.close") return { ok: true };
+      throw new Error(`Unexpected Host method: ${method}`);
+    },
+    stop() {},
+  };
+  controller.connections.set(p1.id, fakeHost(p1, { agent }));
+
+  // Draft probe failure (session.create -> EACP_RPC Authentication required).
+  const draft = await controller.configureNewConversation(
+    { harnessId: "mock", profileId: p1.id, envAllow: "A" },
+    [],
+    null,
+  );
+  assert.equal(draft.ok, false);
+  assert.equal(draft.error, "Authentication required");
+  assert.equal(draft.errorInfo?.kind, "auth");
+  assert.equal(draft.errorInfo?.label, "认证错误");
+  assert.equal(draft.errorInfo?.title, "需要认证");
+  assert.match(draft.errorInfo?.hint || "", /API Key/);
+  assert.match(draft.errorInfo?.hint || "", /Harness 设置/);
+  assert.ok(calls.some((call) => call.method === "session.create"));
+
+  // Live conversation turn failure (session.prompt -> EACP_RPC Authentication required).
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-auth-ws-"));
+  const convId = "conv-auth";
+  addFakeConversation(controller, { id: convId, profileId: p1.id, workspaceLocal });
+  controller.runtime.set(convId, {
+    hostSessionId: "s-auth",
+    turnId: null,
+    running: false,
+    profileId: p1.id,
+  });
+  const sent = await controller.sendPrompt(convId, "hello");
+  assert.equal(sent.ok, true, sent.error);
+  await waitFor(() => {
+    const c = controller.findConversation(convId);
+    return c && c.status === "error" && c.errorInfo?.kind === "auth" ? c : null;
+  });
+  const conv = controller.findConversation(convId);
+  assert.equal(conv.error, "Authentication required");
+  assert.equal(conv.errorCode, "EACP_RPC");
+  assert.equal(conv.errorInfo.kind, "auth");
+  assert.equal(conv.errorInfo.title, draft.errorInfo.title);
+  assert.equal(conv.errorInfo.hint, draft.errorInfo.hint);
+  const snapshotConv = controller
+    .getRendererSnapshot()
+    .conversations.find((item) => item.id === convId);
+  assert.equal(snapshotConv.errorInfo?.kind, "auth");
+  assert.equal(snapshotConv.errorInfo?.title, "需要认证");
+});
+
+test("lifecycle: continuation-unavailable stops the retry loop and guides a new message", { timeout: 30000 }, async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-cont-unavailable-"));
+  const controller = makeController(stateDir);
+  t.after(() => controller.dispose());
+  const p1 = addProfile(controller, {
+    id: "p1",
+    name: "one",
+    mode: "manual",
+    alias: "",
+    host: "10.0.0.1",
+    port: 22,
+    user: "u",
+    identityFile: "",
+  });
+  const calls = [];
+  const agent = {
+    async request(method, params) {
+      calls.push({ method, params });
+      if (method === "session.continue") {
+        throw Object.assign(
+          new Error("Generation continuation is not available for this session"),
+          { code: "EACP_UNSUPPORTED" },
+        );
+      }
+      if (method === "session.prompt") return { ok: true, stopReason: "end_turn" };
+      if (method === "session.close") return { ok: true };
+      throw new Error(`Unexpected Host method: ${method}`);
+    },
+    stop() {},
+  };
+  controller.connections.set(p1.id, fakeHost(p1, { agent, capabilities: { sessionContinue: true } }));
+  const workspaceLocal = mkdtempSync(join(tmpdir(), "acp-remote-life-cont-ws-"));
+  const convId = "conv-cont-unavailable";
+  addFakeConversation(controller, {
+    id: convId,
+    profileId: p1.id,
+    workspaceLocal,
+    status: "error",
+  });
+  const conv = controller.findConversation(convId);
+  conv.interrupted = true;
+  conv.continuationInstructionSent = true;
+  conv.error = "interrupted";
+  controller.runtime.set(convId, {
+    hostSessionId: "s-cont",
+    turnId: null,
+    running: false,
+    profileId: p1.id,
+  });
+  const continuationCalls = () =>
+    calls.filter((call) => call.method === "session.continue").length;
+  const errorNotices = () =>
+    conv.messages.filter(
+      (message) =>
+        message.role === "system" &&
+        /远程执行失败|Remote execution failed/.test(message.text || ""),
+    ).length;
+
+  const first = await controller.continueConversation(convId);
+  assert.equal(first.ok, true, first.error);
+  await waitFor(() => {
+    const current = controller.findConversation(convId);
+    return current && current.status === "error" && current.errorInfo?.kind === "continuation-unavailable"
+      ? current
+      : null;
+  });
+  assert.equal(conv.error, "Generation continuation is not available for this session");
+  assert.equal(conv.errorCode, "EACP_UNSUPPORTED");
+  assert.equal(conv.errorInfo.kind, "continuation-unavailable");
+  assert.equal(conv.errorInfo.label, "无法继续上次请求");
+  assert.match(conv.errorInfo.hint || "", /新消息|新建对话/);
+  assert.equal(conv.interrupted, false, "cannot continue after the continuation path is exhausted");
+  assert.equal(conv.continuationUnavailable, true);
+  assert.equal(continuationCalls(), 1);
+  assert.equal(errorNotices(), 1);
+
+  const second = await controller.continueConversation(convId);
+  assert.equal(second.ok, false);
+  assert.match(second.error || "", /新消息|新建对话/);
+  await delay(60);
+  assert.equal(continuationCalls(), 1, "no additional Host continuation request");
+  assert.equal(errorNotices(), 1, "the transcript does not accumulate duplicate errors");
+  assert.equal(conv.continuationUnavailable, true);
+  const snapshotConv = controller
+    .getRendererSnapshot()
+    .conversations.find((item) => item.id === convId);
+  assert.equal(snapshotConv.continuationUnavailable, true);
+  assert.equal(snapshotConv.errorInfo?.kind, "continuation-unavailable");
+
+  // Sending a new message clears the exhausted state for the next turn.
+  const fresh = await controller.sendPrompt(convId, "new instructions");
+  assert.equal(fresh.ok, true, fresh.error);
+  await waitFor(() => {
+    const current = controller.findConversation(convId);
+    return current && current.status === "idle" && current.error === null ? current : null;
+  });
+  assert.equal(conv.continuationUnavailable, false);
+  assert.equal(conv.interrupted, false);
+});
+
 test("lifecycle: critical state changes are flushed to state.json immediately", { timeout: 60000 }, async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-life-state-durable-"));
   const statePath = join(stateDir, "state.json");

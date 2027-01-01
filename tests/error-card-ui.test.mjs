@@ -24,3 +24,23 @@ test("Error cards stay flat: hint and original error are not nested boxes", () =
   assert.doesNotMatch(detail, /background\s*:\s*var\(--background\)/);
   assert.doesNotMatch(detail, /border\s*:\s*1px/);
 });
+
+test("Pending conversation errors pass structured errorInfo and code to the shared error card", () => {
+  const pending = source("src/components/PendingConversationView.tsx");
+  assert.match(pending, /import type \{ ErrorInfo \} from "\.\.\/\.\.\/electron\/lib\/error-info\.mjs"/);
+  assert.match(pending, /setOptionErrorInfo\(result\.errorInfo \?\? null\)/);
+  assert.match(
+    pending,
+    /<ErrorBanner[\s\S]*?errorCode=\{optionErrorInfo\?\.code \?\? null\}[\s\S]*?info=\{optionErrorInfo\}/,
+  );
+  assert.match(pending, /isHarnessCredentialError\(optionError, optionErrorInfo\)/);
+  const banner = source("src/components/ErrorBanner.tsx");
+  assert.match(banner, /if \(info\?\.kind === "auth"\) return true;/);
+});
+
+test("Conversation view disables Continue when automatic continuation is unavailable", () => {
+  const conversation = source("src/components/ConversationView.tsx");
+  assert.match(conversation, /conversation\.continuationUnavailable === true/);
+  assert.match(conversation, /conversation\.errorInfo\?\.kind === "continuation-unavailable"/);
+  assert.match(conversation, /const canContinue =[\s\S]*?!continuationUnavailable/);
+});
