@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   pickDirectory: () => ipcRenderer.invoke("app:pickDirectory"),
   pickFile: () => ipcRenderer.invoke("app:pickFile"),
   openExternal: (url) => ipcRenderer.invoke("app:openExternal", url),
+  writeClipboard: (text) => ipcRenderer.invoke("app:writeClipboard", text),
   getUpdateState: () => ipcRenderer.invoke("app:updateState"),
   checkForUpdates: () => ipcRenderer.invoke("app:updateCheck"),
   downloadUpdate: () => ipcRenderer.invoke("app:updateDownload"),

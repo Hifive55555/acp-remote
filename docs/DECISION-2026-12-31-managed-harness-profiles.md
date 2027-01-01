@@ -60,14 +60,14 @@ Profile 只保存稳定凭据引用 `credentialRef`，不包含密钥值。同�
 ### Beta13 更新：隔离 Profile 播种与引导式认证
 
 - Host 0.8.0 在创建新的隔离 Profile 时，从 Host 用户已有配置播种非凭据配置：Codex 复制 `~/.codex/config.toml`，DSH 用 Host 的 `profiles/acp/cordis.patch.yml` 替换空/默认模板。已有 Profile 文件不覆盖，显式 `CODEX_HOME`/`DSH_HOME` 保持权威，复制文件权限为 0600。凭据文件不在这里按 Profile 复制，改由共享凭据作用域统一管理（见下）。这修复了 Beta12 隔离 Profile 为空导致自托管 Codex 显示 `Authentication required`、DSH 丢失自定义 provider/凭据的问题。
-- Harness 设置页新增由插件 `setup.auth` 驱动的引导式认证：API Key 加密保存并注入会话环境；订阅/账号登录通过 Host `harness.auth` 在相同隔离 Profile 环境中运行厂商 CLI，流式展示脱敏后的链接/验证码并支持回填与取消；`host` 方式说明复用 Host 登录/自托管配置。登录或 API Key provision 成功后，Host 将凭据同步回共享凭据作用域 canonical 并链接同作用域所有 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）清空 canonical 并移除同作用域所有 Profile 凭据。官方 16 个 Harness 插件已声明对应元数据（Beta13：DSH 0.7.0，其余 0.4.0）。
+- Harness 设置页新增由插件 `setup.auth` 驱动的引导式认证：API Key 加密保存并注入会话环境；订阅/账号登录通过 Host `harness.auth` 在相同隔离 Profile 环境中运行厂商 CLI，流式展示脱敏后的链接/验证码并支持回填与取消；`host` 方式说明复用 Host 登录/自托管配置。Codex 0.4.1 新增推荐的浏览器回环登录（远程 Host 临时建立本地 SSH 回调端口转发）并保留设备码备用登录，设备码输出会解析一次性验证码并提供复制动作。登录或 API Key provision 成功后，Host 将凭据同步回共享凭据作用域 canonical 并链接同作用域所有 Profile；登出（`harness.auth` 退出命令、Codex 会话内 `/logout` 或令牌失效自动 logout）清空 canonical 并移除同作用域所有 Profile 凭据。官方 16 个 Harness 插件已声明对应元数据（Beta13：DSH 0.7.0，Codex 0.4.1，其余 14 个 0.4.0）。
 - 新建会话与 Harness 设置共享最后选择的 Host（`lastHostProfileId`），解决切换服务节点后默认目标丢失的问题。
 - 登录任务仅保存在 Host 与控制器内存中，不写入 `state.json`/日志；Host 对登录输出做 ANSI 清理与密钥变量值脱敏，输出与并发数有上限，超时/断开时终止进程树。
 
 ### Beta13 更新：共享凭据作用域与凭据/路由 Profile 解耦
 
 - Profile 仍按 Host、插件、Harness 与模型路由保存模型/思考强度等路由与会话配置，但不持有可漂移的凭据副本。Profile 使用稳定 `credentialRef`：同一 Host、插件和 Harness 默认相同，显式可覆盖，旧 Profile 加载/归一化时补默认值。
-- Host 0.8.0 在 `hello.capabilities` 中新增 `harnessCredentials: true`；`session.create` 与 `harness.auth` 新增可选参数 `credentialRef`。Host 以 `credentialRef`（省略时按该 Harness 作用域的默认引用）确定共享凭据作用域目录 `~/.acp-remote/credentials/<digest>/`（0700）：Codex canonical 文件为 `auth.json`，DSH canonical 文件为 `.credentials.yaml`（0600）。每个隔离 Profile 的凭据路径链接到 canonical（硬链接优先，失败回退符号链接或 copy），Profile 目录继续保留路由相关配置（Codex `config.toml`、DSH 自定义 provider patch）与会话状态；这些非凭据文件仍按 Profile 隔离和播种，不再每次从 Host/旧 Profile 复制出可漂移的凭据副本。
+- Host 0.8.0 在 `hello.capabilities` 中新增 `harnessCredentials: true`；`session.create` 与 `harness.auth` 新增可选参数 `credentialRef`。Host 以 `credentialRef`（省略时按该 Harness 作用域的默认引用）确定共享凭据作用域目录 `~/.acp-remote/credentials/<digest>/`（0700）：Codex canonical 文件为 `auth.json`，DSH canonical 文件为 `.credentials.yaml`（0600）。每个隔离 Profile 的凭据路径链接到 canonical（符号链接优先，无法创建时回退独立 copy；不使用硬链接，因为 Codex 的原子凭据替换会拒绝硬链接 auth 文件），Profile 目录继续保留路由相关配置（Codex `config.toml`、DSH 自定义 provider patch）与会话状态；这些非凭据文件仍按 Profile 隔离和播种，不再每次从 Host/旧 Profile 复制出可漂移的凭据副本。
 - 首次播种与迁移按 mtime 进行：从已有 canonical、Host 用户 `~/.codex/auth.json` 或 `~/.dsh/.credentials.yaml`、旧 Profile 的普通凭据文件中取修改时间最新的一份写入 canonical；mtime 相同保留已有 canonical，内容相同不重写。canonical 更新后先原子替换，再重链同作用域所有 Profile。已初始化的作用域在登出清空后不会从旧 Host 文件复活，直到重新登录或重新 provision。
 - 显式 `CODEX_HOME`/`DSH_HOME` 仍保持权威，不参与共享凭据管理；DSH 显式 `DEEPSEEK_API_KEY` 优先于凭据文件。上一提交的 `EACP_RPC` 合并 `error.data` 细节、认证错误分类与可读修正提示（包括访问令牌无法刷新、刷新令牌过期/撤销、会话内登出等）继续保留。
 

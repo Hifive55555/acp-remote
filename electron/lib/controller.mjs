@@ -34,6 +34,7 @@ import {
   probeServer,
   profileLabel,
   publicProfile,
+  startSshLocalForward,
 } from "./ssh.mjs";
 import { handleBridgeRpc } from "./bridge-a.mjs";
 import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
@@ -229,17 +230,163 @@ function allSecretEntriesForHarness(harness) {
   return entries;
 }
 
-/** First http(s) URL in sign-in output, for the "Open sign-in page" action. */
-function extractAuthUrl(text) {
-  const match = String(text || "").match(/https?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/i);
-  if (!match) return null;
-  const raw = match[0].replace(/[)\],.;]+$/, "");
+function stripTerminalAnsi(text) {
+  return String(text || "").replace(
+    /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g,
+    "",
+  );
+}
+
+function isLoopbackHostname(hostname) {
+  const value = String(hostname || "").toLowerCase();
+  return value === "localhost" || value === "127.0.0.1" || value === "::1" || value === "[::1]";
+}
+
+function rawHttpUrlsInText(text) {
+  const urls = [];
+  const pattern = /https?:\/\/[^\s<>"'`\x00-\x1f\x7f]+/gi;
+  for (const match of String(text || "").matchAll(pattern)) {
+    const raw = match[0].replace(/[)\],.;]+$/, "");
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "http:" || url.protocol === "https:") urls.push(raw);
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+  return urls;
+}
+
+function parseCallbackPortValue(value) {
+  const text = String(value ?? "").trim();
+  if (!/^\d+$/.test(text)) return null;
+  const port = Number(text);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function explicitLoopbackPortFromRawUrl(raw) {
+  const value = String(raw || "").trim().replace(/[)\],.;]+$/, "");
+  let url;
   try {
-    const url = new URL(raw);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+    url = new URL(value);
   } catch {
     return null;
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!isLoopbackHostname(url.hostname)) return null;
+  if (url.port) {
+    const port = parseCallbackPortValue(url.port);
+    if (port != null) return port;
+  }
+  // `new URL()` drops the default port for http(s) URLs (80/443); keep the
+  // explicit authority port when it is present in the raw text.
+  const authority = value.match(/^https?:\/\/([^/?#]+)/i)?.[1] || "";
+  const explicit = authority.match(/:(\d+)$/)?.[1];
+  return explicit ? parseCallbackPortValue(explicit) : null;
+}
+
+/**
+ * First non-loopback http(s) URL in sign-in output, for the "Open sign-in
+ * page" action. Browser sign-in prints the local callback server URL before
+ * the actual authorization URL, so prefer a non-loopback host and only fall
+ * back to a loopback URL when no other URL exists.
+ */
+export function extractAuthUrl(text) {
+  const cleaned = stripTerminalAnsi(text);
+  const urls = rawHttpUrlsInText(cleaned)
+    .map((raw) => {
+      try {
+        return new URL(raw);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  if (!urls.length) return null;
+  const preferred = urls.find((url) => !isLoopbackHostname(url.hostname)) || urls[0];
+  return preferred.href;
+}
+
+/**
+ * Parse the local loopback OAuth callback port from sign-in output. Supports
+ * the `Starting local login server on http://localhost:<port>` line, the
+ * authorization URL's `redirect_uri` query parameter, and any other explicit
+ * loopback http(s) URL port.
+ */
+export function extractLoopbackCallbackPort(text) {
+  const cleaned = stripTerminalAnsi(text);
+  for (const match of cleaned.matchAll(/Starting local login server on[^\n]*/gi)) {
+    for (const raw of rawHttpUrlsInText(match[0])) {
+      const port = explicitLoopbackPortFromRawUrl(raw);
+      if (port != null) return port;
+    }
+  }
+  for (const match of cleaned.matchAll(/\bredirect_uri\s*=\s*([^\s&"'<>]+)/gi)) {
+    let raw = match[1].replace(/[)\],.;]+$/, "");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!/%[0-9a-f]{2}/i.test(raw)) break;
+      try {
+        const decoded = decodeURIComponent(raw);
+        if (decoded === raw) break;
+        raw = decoded;
+      } catch {
+        break;
+      }
+    }
+    const port = explicitLoopbackPortFromRawUrl(raw);
+    if (port != null) return port;
+  }
+  for (const raw of rawHttpUrlsInText(cleaned)) {
+    const port = explicitLoopbackPortFromRawUrl(raw);
+    if (port != null) return port;
+  }
+  return null;
+}
+
+const AUTH_CODE_LINE_RE = /^[A-Z0-9]{4}(?:-[A-Z0-9]{3,})+$/;
+const AUTH_CODE_TOKEN_RE =
+  /(?<![A-Za-z0-9/._-])([A-Z0-9]{4}(?:-[A-Z0-9]{3,})+)(?![A-Za-z0-9/._-])/;
+const AUTH_CODE_KEYWORD_RE = /\b(?:one[-\s]?time|device|user|verification)\s+code\b/i;
+
+/**
+ * Parse a one-time device/user verification code from sign-in output. Prefers
+ * a code on the line after a "one-time/device/user/verification code" label,
+ * then falls back to a standalone hyphenated uppercase code line.
+ */
+export function extractAuthCode(text) {
+  const cleaned = stripTerminalAnsi(text).replace(/\r\n?/g, "\n");
+  const lines = cleaned.split("\n");
+  const lineLooksLikeUrl = (line) => /https?:\/\//i.test(line) || /:\/\//.test(line);
+  const codeOnLine = (line, { allowToken = false } = {}) => {
+    const trimmed = String(line || "").trim();
+    if (!trimmed || lineLooksLikeUrl(trimmed)) return null;
+    const normalized = trimmed
+      .replace(/^[([{"'`]+/, "")
+      .replace(/[)\],.;:"'`]+$/, "");
+    if (AUTH_CODE_LINE_RE.test(normalized)) return normalized;
+    if (!allowToken) return null;
+    const match = normalized.match(AUTH_CODE_TOKEN_RE);
+    return match ? match[1] : null;
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!AUTH_CODE_KEYWORD_RE.test(lines[index])) continue;
+    let next = index + 1;
+    while (next < lines.length && !lines[next].trim()) next += 1;
+    if (next < lines.length) {
+      const code = codeOnLine(lines[next], { allowToken: true });
+      if (code) return code;
+    }
+    const inline = codeOnLine(
+      lines[index].replace(AUTH_CODE_KEYWORD_RE, ""),
+      { allowToken: true },
+    );
+    if (inline) return inline;
+  }
+  for (const line of lines) {
+    const code = codeOnLine(line);
+    if (code) return code;
+  }
+  return null;
 }
 
 function authJobStatusLabel(status) {
@@ -8026,7 +8173,10 @@ export class Controller extends EventEmitter {
       .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
     while (this.harnessAuthJobs.size > AUTH_JOB_HISTORY_LIMIT && finished.length) {
       const oldest = finished.shift();
-      if (oldest) this.harnessAuthJobs.delete(oldest.id);
+      if (oldest) {
+        void this.closeHarnessAuthTunnel(oldest);
+        this.harnessAuthJobs.delete(oldest.id);
+      }
     }
   }
 
@@ -8055,9 +8205,146 @@ export class Controller extends EventEmitter {
       job.status = "failed";
       job.error = reason || t("Host disconnected before sign-in completed");
       job.finishedAt = nowIso();
+      void this.closeHarnessAuthTunnel(job);
       changed = true;
     }
     if (changed) this.emitState();
+  }
+
+  /**
+   * Invalidate any in-flight tunnel setup and close the dedicated ssh local
+   * forward for a sign-in job. Safe to call repeatedly and when no tunnel
+   * exists; returns a promise that resolves once the child has exited.
+   */
+  closeHarnessAuthTunnel(job) {
+    if (!job) return Promise.resolve();
+    job.tunnelToken = (Number(job.tunnelToken) || 0) + 1;
+    const tunnel = job.tunnel;
+    job.tunnel = null;
+    const handle = tunnel?.handle;
+    if (!handle || typeof handle.close !== "function") return Promise.resolve();
+    try {
+      return Promise.resolve(handle.close()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  discardHarnessAuthJob(loginId) {
+    const job = this.harnessAuthJobs.get(loginId);
+    if (job) void this.closeHarnessAuthTunnel(job);
+    this.harnessAuthJobs.delete(loginId);
+  }
+
+  maybeStartHarnessAuthTunnel(job) {
+    if (!job || !job.loopback || job.status !== "running" || job.tunnel) return;
+    const rt = this.connectionFor(job.profileId);
+    const profile =
+      rt?.profile || this.state.profiles.find((item) => item.id === job.profileId) || null;
+    const isLocalHost = isLocalProfile(profile);
+    const port = extractLoopbackCallbackPort(job.output);
+    if (port == null) {
+      if (isLocalHost && !job.tunnel && extractAuthUrl(job.output)) {
+        job.tunnel = {
+          status: "ready",
+          mode: "local",
+          port: null,
+          localPort: null,
+          handle: null,
+        };
+      }
+      return;
+    }
+    if (job.callbackPort === port) return;
+    job.callbackPort = port;
+    if (isLocalHost) {
+      job.tunnel = {
+        status: "ready",
+        mode: "local",
+        port,
+        localPort: port,
+        handle: null,
+      };
+      return;
+    }
+    const token = (Number(job.tunnelToken) || 0) + 1;
+    job.tunnelToken = token;
+    job.tunnel = {
+      status: "starting",
+      mode: "remote",
+      port,
+      localPort: port,
+      handle: null,
+    };
+    void this.startHarnessAuthTunnel(job, port, token);
+  }
+
+  async startHarnessAuthTunnel(job, port, token) {
+    const rt = this.connectionFor(job.profileId);
+    const profile =
+      rt?.profile || this.state.profiles.find((item) => item.id === job.profileId) || null;
+    const tunnelValid = () =>
+      this.harnessAuthJobs.get(job.id) === job &&
+      job.status === "running" &&
+      job.tunnelToken === token &&
+      job.tunnel?.status === "starting";
+    let handle = null;
+    try {
+      if (!profile) throw new Error(t("Host is not connected"));
+      const binary = rt?.agent?.connection?.sshBinary;
+      handle = await startSshLocalForward(profile, {
+        localPort: port,
+        remoteHost: "127.0.0.1",
+        remotePort: port,
+        ...(binary ? { binary } : {}),
+      });
+      if (!tunnelValid()) {
+        try {
+          await handle.close();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      job.tunnel = {
+        status: "ready",
+        mode: "remote",
+        port,
+        localPort: handle.localPort ?? port,
+        handle,
+      };
+    } catch (error) {
+      if (!tunnelValid()) {
+        if (handle) {
+          try {
+            await handle.close();
+          } catch {
+            /* ignore */
+          }
+        }
+        return;
+      }
+      let message;
+      if (error?.code === "ELOCALPORT") {
+        message = t(
+          "Local browser callback port {port} is already in use. Switch to device-code sign-in instead.",
+          { port },
+        );
+      } else {
+        const reason = errorMessage(error).trim().slice(0, 300) || t("Unknown error");
+        message = t(
+          "Could not establish the local browser callback tunnel: {error}. Switch to device-code sign-in instead.",
+          { error: reason },
+        );
+      }
+      job.tunnel = {
+        status: "failed",
+        mode: "remote",
+        port,
+        localPort: port,
+        error: message,
+      };
+    }
   }
 
   updateHarnessAuthProgress(profileId, params) {
@@ -8076,6 +8363,7 @@ export class Controller extends EventEmitter {
       if (typeof params.chunk === "string" && params.chunk) {
         job.output = `${job.output}${params.chunk}`.slice(-AUTH_JOB_OUTPUT_LIMIT);
       }
+      this.maybeStartHarnessAuthTunnel(job);
       return;
     }
     if (phase === "succeeded" || phase === "failed" || phase === "cancelled") {
@@ -8091,6 +8379,7 @@ export class Controller extends EventEmitter {
           : null;
       job.exitCode = Number.isInteger(params.exitCode) ? params.exitCode : null;
       job.finishedAt = nowIso();
+      void this.closeHarnessAuthTunnel(job);
     }
   }
 
@@ -8558,13 +8847,31 @@ export class Controller extends EventEmitter {
     for (const method of authLoginMethods) {
       const job = authLoginJobs.get(method.id);
       const authUrl = job ? extractAuthUrl(job.output) : null;
-      if (!authUrl) continue;
-      if (actions.some((action) => action.openUrl === authUrl)) continue;
-      actions.push({
-        id: `auth-open:${method.id}`,
-        label: t("Open sign-in page"),
-        openUrl: authUrl,
-      });
+      if (authUrl) {
+        const canOpen =
+          !method.loopback ||
+          isLocalProfile(profile) ||
+          job.tunnel?.status === "ready";
+        if (canOpen && !actions.some((action) => action.openUrl === authUrl)) {
+          actions.push({
+            id: `auth-open:${method.id}`,
+            label: t("Open sign-in page"),
+            openUrl: authUrl,
+            ...(method.loopback ? { primary: true } : {}),
+          });
+        }
+      }
+      const authCode = job && job.status === "running" ? extractAuthCode(job.output) : null;
+      if (authCode) {
+        const copyActionId = `auth-copy-code:${method.id}`;
+        if (!actions.some((action) => action.id === copyActionId)) {
+          actions.push({
+            id: copyActionId,
+            label: t("Copy code"),
+            copyText: authCode,
+          });
+        }
+      }
     }
     if (setup.docs) {
       actions.push({
@@ -8657,11 +8964,49 @@ export class Controller extends EventEmitter {
       for (const method of authLoginMethods) {
         const job = authLoginJobs.get(method.id);
         if (!job) continue;
+        const remoteLoopback = method.loopback === true && !isLocalProfile(profile);
         if (job.error) {
           sections.push({
             type: "notice",
             tone: "error",
             text: `${method.label}: ${job.error}`,
+          });
+        }
+        if (remoteLoopback && job.tunnel?.status === "failed") {
+          const tunnelError =
+            job.tunnel.error ||
+            t(
+              "Could not establish the local browser callback tunnel: {error}. Switch to device-code sign-in instead.",
+              { error: t("Unknown error") },
+            );
+          sections.push({
+            type: "notice",
+            tone: "error",
+            text: `${method.label}: ${tunnelError}`,
+          });
+        }
+        if (remoteLoopback && job.status === "running") {
+          const callbackPortKnown =
+            job.callbackPort != null || extractLoopbackCallbackPort(job.output) != null;
+          if (
+            job.tunnel?.status === "starting" ||
+            (callbackPortKnown &&
+              job.tunnel?.status !== "ready" &&
+              job.tunnel?.status !== "failed")
+          ) {
+            sections.push({
+              type: "notice",
+              tone: "info",
+              text: t("Preparing local browser callback port…"),
+            });
+          }
+        }
+        const authCode = job.status === "running" ? extractAuthCode(job.output) : null;
+        if (authCode) {
+          sections.push({
+            type: "notice",
+            tone: "info",
+            text: `${t("One-time code")}: ${authCode}`,
           });
         }
         if (job.output) {
@@ -8672,7 +9017,7 @@ export class Controller extends EventEmitter {
             text: `${t("Sign-in output")} · ${method.label}\n${outputText.trimEnd()}`,
           });
         }
-        if (job.status === "running") {
+        if (job.status === "running" && method.needsInput !== false) {
           sections.push({
             type: "form",
             id: `auth-input:${job.id}`,
@@ -9051,6 +9396,11 @@ export class Controller extends EventEmitter {
           output: "",
           error: null,
           exitCode: null,
+          loopback: method.loopback === true,
+          needsInput: method.needsInput !== false,
+          tunnel: null,
+          tunnelToken: 0,
+          callbackPort: null,
           startedAt: nowIso(),
           finishedAt: null,
         };
@@ -9063,7 +9413,7 @@ export class Controller extends EventEmitter {
             ...(await this.harnessEnvForConversation(target.rt, harness.id)),
           };
         } catch (error) {
-          this.harnessAuthJobs.delete(loginId);
+          this.discardHarnessAuthJob(loginId);
           return { ok: false, error: errorMessage(error) };
         }
         const binding = this.harnessProfileBinding(profileId, harness);
@@ -9085,11 +9435,11 @@ export class Controller extends EventEmitter {
             AUTH_JOB_START_TIMEOUT_MS,
           );
           if (!result || result.ok !== true || result.loginId !== loginId) {
-            this.harnessAuthJobs.delete(loginId);
+            this.discardHarnessAuthJob(loginId);
             return { ok: false, error: t("Failed to start sign-in") };
           }
         } catch (error) {
-          this.harnessAuthJobs.delete(loginId);
+          this.discardHarnessAuthJob(loginId);
           return {
             ok: false,
             error: t("Failed to start sign-in: {error}", { error: errorMessage(error) }),
@@ -9127,6 +9477,7 @@ export class Controller extends EventEmitter {
           job.status = "cancelled";
           job.finishedAt = nowIso();
         }
+        await this.closeHarnessAuthTunnel(job);
         return { ok: true, message: t("Sign-in cancelled") };
       }
       if (actionId.startsWith("auth-input:")) {
@@ -9891,6 +10242,10 @@ export class Controller extends EventEmitter {
   dispose() {
     this.disposed = true;
     clearTimeout(this.retryTimer);
+    for (const job of this.harnessAuthJobs.values()) {
+      void this.closeHarnessAuthTunnel(job);
+    }
+    this.harnessAuthJobs.clear();
     for (const snapshot of this.gitTurnSnapshots.values()) {
       if (snapshot.source === "local") void discardGitTurnSnapshot(snapshot.token);
     }

@@ -58,6 +58,7 @@ const messages: Record<string, string> = {
   "Copied link address": "已复制链接地址",
   "Copied link text": "已复制链接文字",
   "Failed to copy": "复制失败",
+  "Copy failed": "复制失败",
 
   // AppSettingsModal.tsx
   Appearance: "外观",

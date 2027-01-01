@@ -195,6 +195,77 @@ test("setup.auth metadata validation accepts methods and rejects invalid entries
     }).ok,
     false,
   );
+  // Defaults stay implicit so existing normalized metadata is unchanged.
+  assert.equal("loopback" in normalized.value.auth.methods[1], false);
+  assert.equal("needsInput" in normalized.value.auth.methods[1], false);
+  const extended = normalizeHarnessSetup({
+    auth: {
+      methods: [
+        {
+          id: "browser",
+          kind: "login",
+          label: "Browser",
+          command: "codex",
+          args: ["login"],
+          loopback: true,
+          needsInput: false,
+        },
+        {
+          id: "defaults",
+          kind: "login",
+          label: "Defaults",
+          command: "codex",
+          loopback: false,
+          needsInput: true,
+        },
+      ],
+    },
+  });
+  assert.equal(extended.ok, true, extended.error);
+  assert.deepEqual(extended.value.auth.methods[0], {
+    id: "browser",
+    kind: "login",
+    label: "Browser",
+    command: "codex",
+    args: ["login"],
+    loopback: true,
+    needsInput: false,
+  });
+  assert.deepEqual(extended.value.auth.methods[1], {
+    id: "defaults",
+    kind: "login",
+    label: "Defaults",
+    command: "codex",
+  });
+  for (const field of ["loopback", "needsInput"]) {
+    for (const bad of ["yes", 1, {}, []]) {
+      assert.equal(
+        normalizeHarnessSetup({
+          auth: {
+            methods: [{ id: "login", kind: "login", label: "Login", command: "codex", [field]: bad }],
+          },
+        }).ok,
+        false,
+        `${field} rejects ${JSON.stringify(bad)}`,
+      );
+    }
+    assert.equal(
+      normalizeHarnessSetup({
+        auth: {
+          methods: [{ id: "key", kind: "api-key", label: "Key", env: "A_KEY", secretKey: "a", [field]: true }],
+        },
+      }).ok,
+      false,
+      `${field} is rejected on api-key methods`,
+    );
+    assert.equal(
+      normalizeHarnessSetup({
+        auth: { methods: [{ id: "host", kind: "host", label: "Host", [field]: true }] },
+      }).ok,
+      false,
+      `${field} is rejected on host methods`,
+    );
+  }
 });
 
 test("Harness settings auth: API key forms, login output/actions and Host capability gating", async (t) => {

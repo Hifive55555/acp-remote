@@ -37,7 +37,7 @@ const pluginHostScriptPath = join(repoRoot, "electron/lib/plugin-host.mjs");
 const OFFICIAL_HARNESS_PLUGINS = [
   {
     id: "official.harness-codex",
-    version: "0.4.0",
+    version: "0.4.1",
     harness: {
       id: "codex",
       kind: "codex",

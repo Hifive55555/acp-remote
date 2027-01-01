@@ -20,7 +20,6 @@ import {
   copyFileSync,
   existsSync,
   lstatSync,
-  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -2291,20 +2290,12 @@ function linkCredentialFile(canonicalPath, targetPath) {
   try { current = lstatSync(targetPath); } catch { /* missing */ }
   if (current) {
     if (current.isDirectory()) return null;
-    try {
-      const canonicalStat = statSync(canonicalPath);
-      if (current.isFile() && current.dev === canonicalStat.dev && current.ino === canonicalStat.ino) {
-        return "hardlink";
+    if (current.isSymbolicLink()) {
+      try {
+        if (realpathSync(targetPath) === realpathSync(canonicalPath)) return "symlink";
+      } catch {
+        /* broken symlink: replace below */
       }
-      if (current.isSymbolicLink()) {
-        try {
-          if (realpathSync(targetPath) === realpathSync(canonicalPath)) return "symlink";
-        } catch {
-          /* broken symlink: replace below */
-        }
-      }
-    } catch {
-      /* canonical missing */
     }
     try {
       unlinkSync(targetPath);
@@ -2313,16 +2304,14 @@ function linkCredentialFile(canonicalPath, targetPath) {
     }
   }
   try {
-    linkSync(canonicalPath, targetPath);
-    return "hardlink";
-  } catch {
-    /* fall back to a symlink when hard links are unavailable */
-  }
-  try {
     symlinkSync(canonicalPath, targetPath, "file");
     return "symlink";
   } catch {
-    /* fall back to a private copy */
+    /*
+     * Fall back to a private copy when symlinks are unavailable (for example
+     * Windows without symlink privilege). Do not use hard links: Codex's
+     * atomic credential replacement rejects hard-linked auth files.
+     */
   }
   try {
     copyFileSync(canonicalPath, targetPath);
@@ -2464,8 +2453,8 @@ function syncHarnessCredentialScope(binding, { currentProfileDir = null } = {}) 
     } catch {
       /* keep linking to the previous canonical file */
     }
-    // A rewrite changes the canonical inode; every hard link must be
-    // recreated so all route Profiles see the new credentials.
+    // A rewrite changes the canonical file; relink every route Profile so
+    // copy-fallback profiles also see the new credentials.
     relinkCredentialScopeProfiles(binding, [profileDir]);
     return;
   }
@@ -2853,7 +2842,7 @@ function finalizeHarnessAuthCredentials(job) {
     return;
   }
   // A successful login may have atomically replaced the Profile credential
-  // hard link with a new regular file. Copy that content back into the shared
+  // symlink with a new regular file. Copy that content back into the shared
   // canonical file and relink every Profile bound to this scope.
   syncHarnessCredentialFromProfile(binding, job.profileDir);
 }

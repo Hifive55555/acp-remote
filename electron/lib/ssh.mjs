@@ -4,6 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { connect as connectSocket, createServer as createNetServer } from "node:net";
 import {
   closeSync,
   existsSync,
@@ -755,6 +756,365 @@ export function sshSpawn(profile, command, extraOptions = [], { binary } = {}) {
     if (error && error.code === "ENOENT") error.message = t(SSH_MISSING_MESSAGE_KEY);
   });
   return child;
+}
+
+// ---------------------------------------------------------------------------
+// Temporary local port forwarding for browser OAuth loopback callbacks
+// ---------------------------------------------------------------------------
+
+const LOCAL_FORWARD_STDERR_LIMIT = 4096;
+const LOCAL_FORWARD_ERROR_DETAIL_LIMIT = 500;
+const LOCAL_FORWARD_POLL_INTERVAL_MS = 100;
+const LOCAL_FORWARD_KILL_GRACE_MS = 1000;
+
+function normalizeForwardPort(value, field) {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    const error = new Error(
+      `Invalid ${field}: ${JSON.stringify(value)} (expected an integer from 1 to 65535)`,
+    );
+    error.code = "EINVAL";
+    throw error;
+  }
+  return parsed;
+}
+
+/**
+ * Build the argv for a dedicated non-multiplexed ssh process that opens a
+ * temporary local forward (A 127.0.0.1:<localPort> -> B <remoteHost>:<remotePort>).
+ * Pure so tests can verify the arguments on every platform.
+ */
+export function localForwardArgs(
+  profile,
+  { localPort, remoteHost = "127.0.0.1", remotePort = localPort } = {},
+) {
+  const local = normalizeForwardPort(localPort, "localPort");
+  const remote = normalizeForwardPort(remotePort, "remotePort");
+  if (
+    typeof remoteHost !== "string" ||
+    !remoteHost.trim() ||
+    /[\s\0\r\n]/.test(remoteHost)
+  ) {
+    const error = new Error("Invalid remoteHost for SSH local port forwarding");
+    error.code = "EINVAL";
+    throw error;
+  }
+  return sshArgs(profile, [
+    "-N",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-L",
+    `127.0.0.1:${local}:${remoteHost.trim()}:${remote}`,
+  ]);
+}
+
+function sanitizeLocalForwardStderr(text, maxLength = LOCAL_FORWARD_ERROR_DETAIL_LIMIT) {
+  const cleaned = String(text || "")
+    .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g, "")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/\b(password|passphrase|token|secret)\s*[:=]\s*\S+/gi, "$1=***")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (cleaned.length <= maxLength) return cleaned;
+  return `…${cleaned.slice(-maxLength)}`;
+}
+
+function localForwardError(baseMessage, { code, stderr } = {}) {
+  const detail = sanitizeLocalForwardStderr(stderr);
+  const error = new Error(detail ? `${baseMessage}: ${detail}` : baseMessage);
+  if (code) error.code = code;
+  return error;
+}
+
+function spawnFailureToForwardError(error, stderr) {
+  if (error && error.code === "ENOENT") {
+    const result = new Error(t(SSH_MISSING_MESSAGE_KEY));
+    result.code = "ENOENT";
+    result.cause = error;
+    return result;
+  }
+  return localForwardError(
+    `Failed to start SSH local port forward: ${error?.message || String(error)}`,
+    { code: error?.code || "EINVAL", stderr },
+  );
+}
+
+function exitFailureToForwardError(info, stderr) {
+  const detail =
+    info && info.code !== null && info.code !== undefined
+      ? `code ${info.code}`
+      : info && info.signal
+        ? `signal ${info.signal}`
+        : "unknown status";
+  return localForwardError(
+    `SSH local port forward exited before the tunnel was ready (${detail})`,
+    { code: "ESSH", stderr },
+  );
+}
+
+function checkLocalForwardPortAvailable(port) {
+  return new Promise((resolve, reject) => {
+    const server = createNetServer();
+    let settled = false;
+    const fail = (cause) => {
+      if (settled) return;
+      settled = true;
+      if (server.listening) {
+        try {
+          server.close();
+        } catch {
+          /* ignore */
+        }
+      }
+      const error = new Error(`Local port ${port} is already in use`);
+      error.code = "ELOCALPORT";
+      if (cause?.code && cause.code !== "EADDRINUSE") {
+        error.message = `Cannot bind local port ${port} for the browser callback: ${
+          cause.message || cause.code
+        }`;
+      }
+      error.cause = cause;
+      reject(error);
+    };
+    server.once("error", fail);
+    try {
+      server.listen({ host: "127.0.0.1", port, exclusive: true }, () => {
+        server.close((closeError) => {
+          if (settled) return;
+          settled = true;
+          if (closeError) {
+            reject(
+              localForwardError(
+                `Cannot release local port ${port} before starting the browser callback tunnel: ${
+                  closeError.message || closeError.code || String(closeError)
+                }`,
+                { code: "ELOCALPORT" },
+              ),
+            );
+            return;
+          }
+          resolve();
+        });
+      });
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
+function probeLocalForward(port, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket = null;
+    let timer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        socket?.destroy();
+      } catch {
+        /* ignore */
+      }
+      resolve(ok);
+    };
+    timer = setTimeout(() => finish(false), timeoutMs);
+    try {
+      socket = connectSocket({ host: "127.0.0.1", port });
+    } catch {
+      finish(false);
+      return;
+    }
+    socket.once("connect", () => {
+      try {
+        socket.write(
+          "HEAD / HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        );
+      } catch {
+        finish(false);
+      }
+    });
+    socket.once("data", () => finish(true));
+    socket.once("end", () => finish(false));
+    socket.once("error", () => finish(false));
+    socket.once("close", () => finish(false));
+  });
+}
+
+function waitForForwardChildExit(child) {
+  if (
+    !child ||
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let graceTimer = null;
+    let hardTimer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      if (hardTimer) clearTimeout(hardTimer);
+      child.removeListener("exit", finish);
+      child.removeListener("close", finish);
+      resolve();
+    };
+    child.once("exit", finish);
+    child.once("close", finish);
+    let signalled = false;
+    try {
+      signalled = child.kill("SIGTERM");
+    } catch {
+      /* ignore */
+    }
+    if (!signalled && (child.exitCode !== null || child.signalCode !== null)) {
+      finish();
+      return;
+    }
+    graceTimer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+    }, LOCAL_FORWARD_KILL_GRACE_MS);
+    hardTimer = setTimeout(finish, LOCAL_FORWARD_KILL_GRACE_MS + 1500);
+  });
+}
+
+function waitForwardPoll(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Start a temporary ssh local port forward and wait until the forwarded port
+ * actually accepts a connection and returns data. The listener is bound to
+ * 127.0.0.1 only; an existing local listener is reported as ELOCALPORT rather
+ * than being mistaken for a working tunnel.
+ *
+ * Resolves to `{ localPort, remotePort, close }`; callers must call close()
+ * (idempotent) to terminate the dedicated ssh child process.
+ */
+export async function startSshLocalForward(
+  profile,
+  {
+    localPort,
+    remoteHost = "127.0.0.1",
+    remotePort = localPort,
+    binary,
+    timeoutMs = 8000,
+    probeTimeoutMs = 400,
+  } = {},
+) {
+  const local = normalizeForwardPort(localPort, "localPort");
+  const remote = normalizeForwardPort(remotePort, "remotePort");
+  const args = localForwardArgs(profile, {
+    localPort: local,
+    remoteHost,
+    remotePort: remote,
+  });
+  const waitMs =
+    Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 8000;
+  const probeMs =
+    Number.isFinite(Number(probeTimeoutMs)) && Number(probeTimeoutMs) > 0
+      ? Number(probeTimeoutMs)
+      : 400;
+
+  await checkLocalForwardPortAvailable(local);
+
+  let child;
+  try {
+    child = spawn(binary || sshBinary(), args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+  } catch (error) {
+    throw spawnFailureToForwardError(error, "");
+  }
+
+  let stderrTail = "";
+  let spawnError = null;
+  let exited = false;
+  let exitInfo = null;
+  child.stderr?.on("error", () => {});
+  child.stderr?.on("data", (chunk) => {
+    stderrTail = `${stderrTail}${String(chunk)}`.slice(-LOCAL_FORWARD_STDERR_LIMIT);
+  });
+  child.once("error", (error) => {
+    spawnError = error;
+  });
+  child.once("close", (code, signal) => {
+    exited = true;
+    exitInfo = { code, signal };
+  });
+
+  let closePromise = null;
+  const close = () => {
+    if (!closePromise) closePromise = waitForForwardChildExit(child);
+    return closePromise;
+  };
+
+  try {
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      if (spawnError) throw spawnFailureToForwardError(spawnError, stderrTail);
+      if (exited) throw exitFailureToForwardError(exitInfo, stderrTail);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw localForwardError(
+          `SSH local port forward timed out after ${waitMs}ms`,
+          { code: "ETIMEDOUT", stderr: stderrTail },
+        );
+      }
+      const ok = await probeLocalForward(
+        local,
+        Math.max(20, Math.min(probeMs, remaining)),
+      );
+      if (spawnError) throw spawnFailureToForwardError(spawnError, stderrTail);
+      if (exited) throw exitFailureToForwardError(exitInfo, stderrTail);
+      if (ok) {
+        if (Date.now() > deadline) {
+          throw localForwardError(
+            `SSH local port forward timed out after ${waitMs}ms`,
+            { code: "ETIMEDOUT", stderr: stderrTail },
+          );
+        }
+        return {
+          localPort: local,
+          remotePort: remote,
+          close,
+        };
+      }
+      const pause = Math.min(
+        LOCAL_FORWARD_POLL_INTERVAL_MS,
+        Math.max(0, deadline - Date.now()),
+      );
+      if (pause <= 0) {
+        throw localForwardError(
+          `SSH local port forward timed out after ${waitMs}ms`,
+          { code: "ETIMEDOUT", stderr: stderrTail },
+        );
+      }
+      await waitForwardPoll(pause);
+    }
+  } catch (error) {
+    try {
+      await close();
+    } catch {
+      /* ignore */
+    }
+    throw error;
+  }
 }
 
 /** Minimum Node.js major version required on the remote server. */

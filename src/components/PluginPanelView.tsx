@@ -342,6 +342,7 @@ export function PluginPanelView({
       values: Record<string, string> = {},
       openPanel?: string,
       openUrl?: string,
+      copyText?: string,
       openSettings?: boolean,
     ) => {
       if (busyAction) return;
@@ -361,6 +362,21 @@ export function PluginPanelView({
           } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
           }
+        }
+        return;
+      }
+      if (copyText !== undefined) {
+        setError(null);
+        setSuccessMessage(null);
+        try {
+          const result = await api.writeClipboard(copyText);
+          if (result.ok) {
+            setSuccessMessage(t("Copied"));
+          } else {
+            setError(result.error || t("Copy failed"));
+          }
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
         }
         return;
       }
@@ -431,7 +447,7 @@ export function PluginPanelView({
     async (action: ListItemAction) => {
       if (!action) return;
       if (!action.pickDirectory) {
-        await runPanelAction(action.id, action.values || {});
+        await runPanelAction(action.id, action.values || {}, undefined, undefined, action.copyText);
         return;
       }
       if (busyAction) return;
@@ -634,7 +650,15 @@ export function PluginPanelView({
                     data-guide={actionId.startsWith("install:") ? "install" : undefined}
                     key={item.id ?? `${item.title}-${itemIndex}`}
                     disabled={Boolean(busyAction) || formSubmitting}
-                    onClick={() => void runPanelAction(actionId, itemAction.values || {})}
+                    onClick={() =>
+                      void runPanelAction(
+                        actionId,
+                        itemAction.values || {},
+                        undefined,
+                        undefined,
+                        itemAction.copyText,
+                      )
+                    }
                   >
                     {content}
                     {meta}
@@ -694,6 +718,7 @@ export function PluginPanelView({
                   action.values || {},
                   action.openPanel,
                   action.openUrl,
+                  action.copyText,
                   action.openSettings,
                 )
               }

@@ -107,7 +107,7 @@ test("Codex Profiles with one credentialRef share one canonical auth.json and st
     assert.equal(statSync(join(dirA, "auth.json")).mode & 0o777, 0o600);
     assert.equal(statSync(join(dirA, "config.toml")).mode & 0o777, 0o600);
     assert.equal(statSync(dirA).mode & 0o777, 0o700);
-    assert.equal(lstatSync(join(dirA, "auth.json")).isSymbolicLink(), false, "hard link is preferred");
+    assert.equal(lstatSync(join(dirA, "auth.json")).isSymbolicLink(), true, "symlink is preferred");
   }
   assert.equal(existsSync(join(canonicalDir, ".initialized")), true);
 
@@ -138,7 +138,7 @@ test("Codex Profiles with one credentialRef share one canonical auth.json and st
     '{"tokens":{"access_token":"fresh-login-token"}}\n',
   );
 
-  // Writing through a shared hard link updates every Profile in place.
+  // Writing through the shared symlink updates the canonical file and every Profile.
   writeFileSync(join(dirB, "auth.json"), '{"tokens":{"access_token":"inline-refresh"}}\n');
   assert.equal(readFileSync(join(dirA, "auth.json"), "utf8"), '{"tokens":{"access_token":"inline-refresh"}}\n');
   assert.equal(readFileSync(canonicalPath, "utf8"), '{"tokens":{"access_token":"inline-refresh"}}\n');
