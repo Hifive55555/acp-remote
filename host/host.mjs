@@ -2472,12 +2472,30 @@ function runNpmInstall(command, args, { cwd, timeoutMs, env = process.env } = {}
 
 async function installHarnessPackages(params) {
   const { pluginId, harnessId, packages, command, environment, minNodeVersion } = validateHarnessInstallParams(params);
+  const notifyProgress = (phase, extra = {}) => {
+    try {
+      send({
+        method: "harness.installProgress",
+        params: {
+          pluginId,
+          harnessId,
+          phase,
+          packages: [...packages],
+          ...(command ? { command } : {}),
+          ...extra,
+        },
+      });
+    } catch {
+      /* progress notifications are best-effort */
+    }
+  };
   const synced = readPluginHarnessRegistry().entries.find(
     (entry) => entry?.pluginId === pluginId && entry?.harness?.id === harnessId,
   );
   const effectiveEnvironment = params?.environment === undefined
     ? normalizeRuntimeEnvironment(synced?.harness?.environment)
     : environment;
+  notifyProgress("preparing", { environment: effectiveEnvironment });
   const runtime = await resolveNodeRuntime(effectiveEnvironment, { install: true, minimumVersion: minNodeVersion });
   if (!runtime?.npm) {
     throw acpError(
@@ -2529,6 +2547,7 @@ async function installHarnessPackages(params) {
         ...npmEnv,
         PATH: [dirname(runtime.node), process.env.PATH || ""].filter(Boolean).join(process.platform === "win32" ? ";" : ":"),
       };
+  notifyProgress("installing", { dir, environment: effectiveEnvironment });
   let outcome;
   try {
     outcome = await runNpmInstall(installerFile, args, {
@@ -2583,6 +2602,7 @@ async function installHarnessPackages(params) {
   // AcpSession children (they inherit process.env), then drop both caches.
   const managedKeys = registeredManagedHarnessKeys();
   managedKeys.add(`${pluginId}/${harnessId}`);
+  notifyProgress("verifying", { dir, environment: effectiveEnvironment });
   refreshManagedHarnessPath({ managedHarnessKeys: managedKeys });
   harnessDiscoveryCache = null;
   toolProbeCache.clear();

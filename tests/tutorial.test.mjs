@@ -108,3 +108,152 @@ test("Harness tutorial opens the market before installing and includes credentia
   assert.match(harness, /actionKind: "waitForHealth"/);
   assert.match(harness, /selector: "\[data-guide=profile-status\]"/);
 });
+
+import {
+  completeTutorial,
+  getTutorialStartIndex,
+  loadTutorialProgress,
+  resumeTutorial,
+  saveTutorialProgress,
+  skipTutorial,
+} from "../src/features/tutorial/store.ts";
+import {
+  nextTutorialPosition,
+  resolveTutorialBlocker,
+  tutorialFallbackSelector,
+} from "../src/features/tutorial/logic.ts";
+import { zhCN } from "../src/lib/i18n/zh-CN/index.ts";
+import { setLocale } from "../src/lib/i18n.ts";
+
+test("tutorial: final actionable steps complete instead of getting stuck", () => {
+  setLocale("zh-CN");
+  assert.equal(nextTutorialPosition(4, 3), "complete");
+  assert.equal(nextTutorialPosition(4, 2), 3);
+  assert.equal(nextTutorialPosition(18, 17), "complete");
+  assert.equal(nextTutorialPosition(0, 0), "complete");
+  const source = readFileSync(
+    fileURLToPath(new URL("../src/features/tutorial/guides.ts", import.meta.url)),
+    "utf8",
+  );
+  const intro = source.slice(source.indexOf("intro:"), source.indexOf("harness:"));
+  const harness = source.slice(source.indexOf("harness:"), source.indexOf("servers:"));
+  assert.match(intro, /selector: "\[data-guide=settings\]"[\s\S]*?action: t\("Open settings"\),\s*\},\s*\],\s*\},/);
+  assert.match(harness, /selector: "\[data-guide=send\]"[\s\S]*?action: t\("Send Hello"\)/);
+});
+
+test("tutorial: blockers report the real reason and progress states", () => {
+  assert.equal(
+    resolveTutorialBlocker({
+      selector: "[data-guide=create]",
+      disabled: true,
+      blockedReason: "workspace",
+    }),
+    "workspace",
+  );
+  assert.equal(
+    resolveTutorialBlocker({
+      selector: "[data-guide=create]",
+      disabled: true,
+      blockedReason: "harness",
+    }),
+    "harness",
+  );
+  assert.equal(
+    resolveTutorialBlocker({
+      selector: "[data-guide=health]",
+      actionKind: "waitForHealth",
+      disabled: true,
+      ariaBusy: true,
+    }),
+    "health",
+  );
+  assert.equal(
+    resolveTutorialBlocker({
+      selector: "[data-guide=health]",
+      actionKind: "waitForHealth",
+      disabled: true,
+      spinning: true,
+    }),
+    "health",
+  );
+  assert.equal(
+    resolveTutorialBlocker({
+      selector: "[data-guide=create]",
+      disabled: false,
+      blockedReason: "workspace",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveTutorialBlocker({
+      selector: "[data-guide=send]",
+      disabled: true,
+    }),
+    "busy",
+  );
+});
+
+test("tutorial: fallback anchors recover closed dialogs, tabs, and narrow sidebars", () => {
+  assert.equal(tutorialFallbackSelector("[data-guide=create]"), "[data-guide=new]");
+  assert.equal(tutorialFallbackSelector("[data-guide=plugins]"), "[data-guide=settings]");
+  assert.equal(tutorialFallbackSelector("[data-guide=market-harness]"), "[data-guide=market]");
+  assert.equal(tutorialFallbackSelector("[data-guide=harness-settings]"), "[data-guide=installed]");
+  assert.equal(tutorialFallbackSelector("[data-guide=health]"), "[data-guide=harness-settings]");
+  assert.equal(tutorialFallbackSelector("[data-guide=empty-workspace]"), null);
+  assert.equal(tutorialFallbackSelector("[data-guide=close-settings]"), null);
+});
+
+test("tutorial: paused guides can be resumed from saved progress and cleared on completion", () => {
+  const values = new Map();
+  globalThis.window = {
+    localStorage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: key => values.delete(key),
+    },
+  };
+  try {
+    startTutorial("harness");
+    assert.equal(getTutorialStartIndex("harness"), 0);
+    saveTutorialProgress("harness", 5);
+    assert.deepEqual(loadTutorialProgress(), { run: "harness", index: 5 });
+    closeTutorial();
+    assert.deepEqual(loadTutorialProgress(), { run: "harness", index: 5 });
+    startTutorial("library");
+    assert.equal(resumeTutorial(), true);
+    assert.equal(active(), "harness");
+    assert.equal(getTutorialStartIndex("harness"), 5);
+    skipTutorial();
+    assert.equal(loadTutorialProgress(), null);
+    assert.equal(active(), "");
+
+    startTutorial("intro");
+    saveTutorialProgress("intro", 3);
+    completeTutorial();
+    assert.equal(loadTutorialProgress(), null);
+    assert.equal(active(), "");
+  } finally {
+    delete globalThis.window;
+    closeTutorial();
+  }
+});
+
+test("zh-CN covers every tutorial guide key", () => {
+  setLocale("zh-CN");
+  const files = ["guides.ts", "TutorialExperience.tsx"];
+  const missing = [];
+  for (const name of files) {
+    const source = readFileSync(fileURLToPath(new URL(`../src/features/tutorial/${name}`, import.meta.url)), "utf8");
+    for (const match of source.matchAll(/\bt\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/g)) {
+      const literal = match[1] !== undefined ? `"${match[1]}"` : `'${match[2]}'`;
+      let key;
+      try {
+        key = Function(`return ${literal}`)();
+      } catch {
+        continue;
+      }
+      if (key && !(key in zhCN)) missing.push(key);
+    }
+  }
+  assert.deepEqual([...new Set(missing)], []);
+});

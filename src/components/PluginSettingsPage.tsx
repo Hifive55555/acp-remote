@@ -12,7 +12,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
-import type { ActionResult, AppSnapshot, PluginInfo, PluginMarketEntry } from "../lib/types";
+import type {
+  ActionResult,
+  AppSnapshot,
+  HarnessInstallProgress,
+  PluginInfo,
+  PluginMarketEntry,
+} from "../lib/types";
 import { t, useLocale, type Locale } from "../lib/i18n";
 import {
   availablePluginUpdates,
@@ -30,6 +36,7 @@ import {
   type PluginCategoryFilter,
 } from "../lib/plugin-market";
 import { paginate } from "../lib/pagination";
+import { harnessInstallElapsedSeconds, harnessInstallTitle } from "../lib/harness-install-progress";
 import { Pagination } from "./Pagination";
 import { PluginFilterBar } from "./PluginFilterBar";
 import { PluginPanelView } from "./PluginPanelView";
@@ -151,8 +158,21 @@ export function PluginSettingsPage({
   const [installedTag, setInstalledTag] = useState<string | null>(null);
   const [installedPage, setInstalledPage] = useState(1);
   const [selectedSettingId, setSelectedSettingId] = useState<string | null>(null);
+  const [retryingInstallId, setRetryingInstallId] = useState<string | null>(null);
+  const [installClock, setInstallClock] = useState(() => Date.now());
   const installedSectionRef = useRef<HTMLDivElement>(null);
   const marketSectionRef = useRef<HTMLDivElement>(null);
+  const harnessInstallProgress = snapshot.harnessInstallProgress ?? [];
+  const activeHarnessInstalls = harnessInstallProgress.filter(
+    (entry) => entry.status === "installing",
+  );
+  const failedHarnessInstalls = harnessInstallProgress.filter(
+    (entry) => entry.status === "failed",
+  );
+  const harnessInstallActive = activeHarnessInstalls.length > 0;
+  const hasInstalledHarness = plugins.some(
+    (plugin) => plugin.status === "active" && (plugin.harnesses?.length ?? 0) > 0,
+  );
 
   const runLocalAction = async (
     id: string,
@@ -236,6 +256,155 @@ export function PluginSettingsPage({
   useEffect(() => {
     setSelectedSettingId(null);
   }, [selectedPluginId]);
+
+  useEffect(() => {
+    if (!harnessInstallActive) return;
+    setInstallClock(Date.now());
+    const timer = window.setInterval(() => setInstallClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [harnessInstallActive]);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("acp-remote:harness-install-progress", {
+        detail: {
+          active: activeHarnessInstalls,
+          failed: failedHarnessInstalls,
+        },
+      }),
+    );
+    // The progress array is replaced on every controller state update; only
+    // notify the guide when the active/failed entries actually change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(harnessInstallProgress)]);
+
+  const retryHarnessInstall = async (entry: HarnessInstallProgress) => {
+    if (retryingInstallId) return;
+    setRetryingInstallId(entry.pluginId);
+    setMarketError(null);
+    try {
+      const result = await api.retryHarnessInstall(entry.pluginId);
+      if (result.ok) {
+        window.dispatchEvent(
+          new CustomEvent("acp-remote:plugin-market-installed", {
+            detail: { id: entry.pluginId, retried: true },
+          }),
+        );
+        await refreshMarket();
+      } else {
+        setMarketError(result.error || t("Operation failed"));
+      }
+    } catch (err) {
+      setMarketError(errorMessage(err));
+    } finally {
+      setRetryingInstallId(null);
+    }
+  };
+
+  const harnessInstallStatus = (compact = false) => {
+    if (!activeHarnessInstalls.length && !failedHarnessInstalls.length) return null;
+    return (
+      <div
+        className={`harness-install-status${compact ? " compact" : ""}`}
+        aria-busy={harnessInstallActive || undefined}
+      >
+        {activeHarnessInstalls.map((entry) => {
+          const packages = (entry.packages || []).join(", ");
+          const elapsed = harnessInstallElapsedSeconds(entry.startedAt, installClock);
+          return (
+            <div className="banner info harness-install-banner" role="status" aria-live="polite" key={entry.id}>
+              <Spinner size={14} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="harness-install-title">{harnessInstallTitle(entry)}</div>
+                <div className="harness-install-meta">
+                  {t("Harness CLI dependencies")} · {entry.hostName || entry.profileId || ""} ·{" "}
+                  {t("Elapsed {seconds}s", { seconds: elapsed })}
+                </div>
+                {packages ? (
+                  <div className="harness-install-meta">
+                    {t("Packages: {packages}", { packages })}
+                  </div>
+                ) : null}
+                {entry.dir ? (
+                  <div className="harness-install-meta">
+                    {t("Target directory: {dir}", { dir: entry.dir })}
+                  </div>
+                ) : null}
+                <div className="field-hint">
+                  {t("npm is running in the background; this can take a few minutes.")}
+                </div>
+                {!compact && plugins.some((plugin) => plugin.id === entry.pluginId && plugin.status === "active") ? (
+                  <div className="plugin-local-actions">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => {
+                        setSelectedSettingId(null);
+                        onSelectPluginId(entry.pluginId);
+                      }}
+                    >
+                      {t("Open Harness setup")}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+        {failedHarnessInstalls.map((entry) => {
+          const packages = (entry.packages || []).join(", ");
+          return (
+            <div className="banner error harness-install-banner" role="alert" key={entry.id}>
+              <AlertTriangle size={14} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="harness-install-title">
+                  {t("Harness CLI dependency installation failed: {label}", {
+                    label: entry.label || entry.harnessId,
+                  })}
+                </div>
+                <div className="harness-install-meta">
+                  {entry.hostName || entry.profileId || ""}
+                  {packages ? ` · ${packages}` : ""}
+                </div>
+                <div className="harness-install-error">
+                  {(entry.error || t("Installation failed")).split("\n")[0].slice(0, 240)}
+                </div>
+                {entry.log || entry.error ? (
+                  <details className="plugin-logs">
+                    <summary>{t("Installation log")}</summary>
+                    <pre>{entry.log || entry.error}</pre>
+                  </details>
+                ) : null}
+                <div className="plugin-local-actions">
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={retryingInstallId === entry.pluginId}
+                    onClick={() => void retryHarnessInstall(entry)}
+                  >
+                    {retryingInstallId === entry.pluginId ? <Spinner size={12} /> : <RefreshCw size={12} />}
+                    {t("Retry installation")}
+                  </button>
+                  {!compact && plugins.some((plugin) => plugin.id === entry.pluginId && plugin.status === "active") ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => {
+                        setSelectedSettingId(null);
+                        onSelectPluginId(entry.pluginId);
+                      }}
+                    >
+                      {t("Open Harness setup")}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const runMarketAction = async (entry: PluginMarketEntry) => {
     if (marketBusyId) return;
@@ -548,6 +717,7 @@ export function PluginSettingsPage({
     }
     return (
       <div className="plugin-settings-detail">
+        {harnessInstallStatus(true)}
         {activeSetting && selectedPlugin.status === "active" ? (
           <>
             {selectedSettings.length > 1 ? (
@@ -616,7 +786,14 @@ export function PluginSettingsPage({
 
   return (
     <>
-      <div className="field">
+      <div
+        className="field"
+        aria-busy={marketBusyId !== null || batchUpdating || harnessInstallActive || undefined}
+        data-plugin-market-state={
+          marketError ? "error" : marketLoading || marketPlugins.length === 0 ? "loading" : "ready"
+        }
+        data-installed-harnesses={hasInstalledHarness ? "true" : undefined}
+      >
         <div className="plugin-local-actions plugin-studio-nav" role="group" aria-label={t("Plugins")}>
           {([
             ["market", t("Discover plugins")],
@@ -630,6 +807,20 @@ export function PluginSettingsPage({
             </button>
           ))}
         </div>
+        {harnessInstallStatus()}
+        {marketBusyId && !harnessInstallActive ? (
+          <div className="banner info harness-install-banner" role="status" aria-live="polite">
+            <Spinner size={14} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {t("Installing {name}…", {
+                name:
+                  marketPlugins.find((entry) => entry.id === marketBusyId)?.name ||
+                  plugins.find((plugin) => plugin.id === marketBusyId)?.name ||
+                  marketBusyId,
+              })}
+            </div>
+          </div>
+        ) : null}
         {marketError ? (
           <div className="banner error" role="alert">
             <AlertTriangle size={14} />
@@ -682,7 +873,10 @@ export function PluginSettingsPage({
               {t("Install compatible updates from the plugin market. Incompatible updates are skipped.")}
             </div>
             <div className="plugin-local-actions">
-              <button className="btn sm" type="button" disabled={marketLoading || batchUpdating || !!marketBusyId} onClick={() => void refreshMarket()}>{t("Refresh")}</button>
+              <button className="btn sm" type="button" disabled={marketLoading || batchUpdating} onClick={() => void refreshMarket()}>
+                {marketLoading ? <Spinner size={12} /> : null}
+                {t("Refresh")}
+              </button>
               {availableUpdates.length > 0 ? batchUpdateButton : null}
             </div>
           </div>
@@ -733,7 +927,11 @@ export function PluginSettingsPage({
         ) : null}
       </div>
 
-      {tab === "installed" && <div className="field plugin-settings-section" ref={installedSectionRef}>
+      {tab === "installed" && <div
+        className="field plugin-settings-section"
+        ref={installedSectionRef}
+        aria-busy={marketBusyId !== null || harnessInstallActive || undefined}
+      >
         <div className="field-label">{t("Installed plugins")}</div>
         {availableUpdates.length > 0 ? (
           <div className="banner info plugin-update-banner" role="status">
@@ -943,7 +1141,7 @@ export function PluginSettingsPage({
                           <button
                             type="button"
                             className="btn sm"
-                            data-guide="harness-settings"
+                            data-guide={plugin.harnesses?.length ? "harness-settings" : undefined}
                             onClick={() => {
                               setSelectedSettingId(null);
                               onSelectPluginId(plugin.id);
@@ -995,7 +1193,11 @@ export function PluginSettingsPage({
         )}
       </div>}
 
-      {tab === "market" && <div className="field plugin-settings-section" ref={marketSectionRef}>
+      {tab === "market" && <div
+        className="field plugin-settings-section"
+        ref={marketSectionRef}
+        aria-busy={marketBusyId !== null || batchUpdating || harnessInstallActive || undefined}
+      >
         <div className="plugin-market-head">
           <div>
             <div className="field-label">{t("Plugin market")}</div>
@@ -1015,7 +1217,7 @@ export function PluginSettingsPage({
             type="button"
             className="btn sm"
             onClick={() => void refreshMarket()}
-            disabled={marketLoading || marketBusyId !== null}
+            disabled={marketLoading}
           >
             {marketLoading ? <Spinner size={12} /> : <RefreshCw size={12} />}
             {t("Refresh")}
@@ -1164,6 +1366,11 @@ export function PluginSettingsPage({
                       type="button"
                       className="btn sm primary"
                       data-guide="install"
+                      title={
+                        marketBusyId !== null && !busy
+                          ? t("Market is busy while another installation is running.")
+                          : undefined
+                      }
                       disabled={!entry.compatible || batchUpdating || !!marketBusyId || marketLoading}
                       onClick={() => void runMarketAction(entry)}
                     >

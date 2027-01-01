@@ -35,6 +35,26 @@
 .guide-heading .icon-btn { margin-left: auto; }
 .guide-card strong { font-size: 1.16em; }
 .guide-card p { margin: 5px 0 16px; color: var(--muted-foreground); }
+.guide-wait {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -8px 0 12px;
+  color: var(--muted-foreground);
+  font-size: .93em;
+}
+.guide-hint {
+  margin: -8px 0 12px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: .9em;
+}
+.guide-resume {
+  background: color-mix(in oklab, var(--accent) 75%, transparent);
+  margin-bottom: 4px;
+}
 .guide-actions { justify-content: flex-end; flex-wrap: wrap; }
 .guide-actions .ghost { margin-right: auto; }
 .guide-row {

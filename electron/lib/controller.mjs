@@ -1872,6 +1872,8 @@ export class Controller extends EventEmitter {
       networkProxy: { ...DEFAULT_NETWORK_PROXY },
     };
     this.connections = new Map(); // profileId -> runtime connection
+    /** Transient automatic Harness CLI dependency installations for the renderer. */
+    this.harnessInstallProgress = new Map();
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
     /** profileId+hostSessionId -> temporary Harness session for plugin model calls. */
     this.modelSessions = new Map();
@@ -2380,6 +2382,7 @@ export class Controller extends EventEmitter {
       networkProxy: { ...this.state.networkProxy },
       harnessProfiles: sanitizeHarnessProfiles(this.state.harnessProfiles),
       harnessHealth: sanitizeHarnessHealth(this.state.harnessHealth),
+      harnessInstallProgress: this.harnessInstallProgressSnapshot(),
       ...this.peerSnapshotFields(),
     };
   }
@@ -2409,6 +2412,7 @@ export class Controller extends EventEmitter {
       networkProxy: { ...this.state.networkProxy },
       harnessProfiles: sanitizeHarnessProfiles(this.state.harnessProfiles),
       harnessHealth: sanitizeHarnessHealth(this.state.harnessHealth),
+      harnessInstallProgress: this.harnessInstallProgressSnapshot(),
       ...peerFields,
       sharedConversations: (peerFields.sharedConversations || []).map((conv) =>
         this.rendererConversation(conv, { shared: true }),
@@ -4899,6 +4903,10 @@ export class Controller extends EventEmitter {
 
   onHostNotification(profileId, msg) {
     const params = msg.params || {};
+    if (msg.method === "harness.installProgress") {
+      this.updateHarnessInstallProgress(profileId, params);
+      return;
+    }
     if (typeof params.sessionId === "string" && params.sessionId) {
       const modelCall = this.modelSessions.get(
         modelSessionKey(profileId, params.sessionId),
@@ -7500,6 +7508,7 @@ export class Controller extends EventEmitter {
     if (result.cancelled) return result;
     await this.syncPluginHarnesses();
     if (result.ok) {
+      this.clearHarnessInstallEntries(pluginId);
       result.harnessInstalls = await this.installPluginHarnessDependencies(pluginId);
     }
     this.emitState();
@@ -7526,6 +7535,68 @@ export class Controller extends EventEmitter {
     return result;
   }
 
+  harnessInstallProgressSnapshot() {
+    return [...this.harnessInstallProgress.values()].map((entry) => ({
+      ...entry,
+      packages: Array.isArray(entry.packages) ? [...entry.packages] : [],
+    }));
+  }
+
+  clearHarnessInstallEntries(pluginId) {
+    for (const [id, entry] of this.harnessInstallProgress) {
+      if (pluginId && entry.pluginId !== pluginId) continue;
+      this.harnessInstallProgress.delete(id);
+    }
+  }
+
+  updateHarnessInstallProgress(profileId, params) {
+    const pluginId = typeof params?.pluginId === "string" ? params.pluginId : "";
+    const harnessId = typeof params?.harnessId === "string" ? params.harnessId : "";
+    if (!pluginId || !harnessId) return;
+    let changed = false;
+    for (const entry of this.harnessInstallProgress.values()) {
+      if (
+        entry.profileId !== profileId ||
+        entry.pluginId !== pluginId ||
+        entry.harnessId !== harnessId ||
+        entry.status !== "installing"
+      ) {
+        continue;
+      }
+      if (typeof params.phase === "string" && /^(queued|preparing|installing|verifying)$/.test(params.phase)) {
+        entry.phase = params.phase;
+      }
+      if (typeof params.dir === "string") entry.dir = params.dir;
+      if (Array.isArray(params.packages)) {
+        entry.packages = params.packages.filter((item) => typeof item === "string");
+      }
+      if (typeof params.command === "string") entry.command = params.command;
+      if (typeof params.environment === "string") entry.environment = params.environment;
+      entry.phaseUpdatedAt = nowIso();
+      changed = true;
+    }
+    if (changed) this.emitState();
+  }
+
+  async retryPluginHarnessDependencies(pluginId) {
+    const context = this.pluginManager.harnessSettingsContext(pluginId);
+    if (!context || context.plugin.status !== "active") {
+      return { ok: false, error: t("Plugin is not enabled or failed to load") };
+    }
+    this.clearHarnessInstallEntries(pluginId);
+    this.emitState();
+    const harnessInstalls = await this.installPluginHarnessDependencies(pluginId);
+    const failures = harnessInstalls.filter((item) => !item.ok);
+    if (failures.length) {
+      return {
+        ok: false,
+        error: failures.map((item) => item.error).filter(Boolean).join("\n") || t("Installation failed"),
+        harnessInstalls,
+      };
+    }
+    return { ok: true, harnessInstalls };
+  }
+
   /** Install every required official Harness component after a market install. */
   async installPluginHarnessDependencies(pluginId) {
     // console.error("installPluginHarnessDependencies", pluginId);
@@ -7539,6 +7610,37 @@ export class Controller extends EventEmitter {
       for (const item of plan) {
         const override = this.harnessSettingsEntry(profileId, pluginId, item.harnessId);
         if (override?.command) continue;
+        const entryId = `${profileId}|${pluginId}|${item.harnessId}|${item.componentId}`;
+        const hostProfile =
+          this.state.profiles.find((profile) => profile.id === profileId) || rt.profile;
+        const hostName =
+          rt.profile?.name ||
+          (hostProfile ? profileLabel(hostProfile) : "") ||
+          profileId;
+        const entry = {
+          id: entryId,
+          pluginId,
+          pluginName: context.plugin.name || pluginId,
+          harnessId: item.harnessId,
+          componentId: item.componentId,
+          label: item.label || item.harnessId,
+          packages: Array.isArray(item.packages) ? [...item.packages] : [],
+          command: item.command || null,
+          environment: "auto",
+          profileId,
+          hostName,
+          phase: "queued",
+          status: "installing",
+          startedAt: nowIso(),
+          phaseUpdatedAt: nowIso(),
+          finishedAt: null,
+          dir: null,
+          error: null,
+          log: null,
+          canRetry: false,
+        };
+        this.harnessInstallProgress.set(entryId, entry);
+        this.emitState();
         try {
           const installed = await rt.agent.request(
             "harness.install",
@@ -7558,8 +7660,29 @@ export class Controller extends EventEmitter {
             ...(installed?.ok === true ? {} : { error: installed?.error || t("Installation failed") }),
           };
           installs.push(record);
-          if (record.ok) await this.refreshHarnesses(profileId);
-          else {
+          if (record.ok) {
+            const current = this.harnessInstallProgress.get(entryId);
+            if (current) {
+              current.phase = "verifying";
+              current.phaseUpdatedAt = nowIso();
+              this.emitState();
+            }
+            await this.refreshHarnesses(profileId);
+            if (this.harnessInstallProgress.get(entryId) === current) {
+              this.harnessInstallProgress.delete(entryId);
+              this.emitState();
+            }
+          } else {
+            const current = this.harnessInstallProgress.get(entryId);
+            if (current) {
+              current.status = "failed";
+              current.phase = "failed";
+              current.error = record.error || t("Installation failed");
+              current.log = current.error;
+              current.canRetry = true;
+              current.finishedAt = nowIso();
+              this.emitState();
+            }
             this.pluginManager.emitLog(
               pluginId,
               "warn",
@@ -7570,6 +7693,16 @@ export class Controller extends EventEmitter {
           }
         } catch (error) {
           const message = errorMessage(error);
+          const current = this.harnessInstallProgress.get(entryId);
+          if (current) {
+            current.status = "failed";
+            current.phase = "failed";
+            current.error = message;
+            current.log = message;
+            current.canRetry = true;
+            current.finishedAt = nowIso();
+            this.emitState();
+          }
           installs.push({
             profileId,
             pluginId,

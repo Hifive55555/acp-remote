@@ -65,5 +65,54 @@ export default {
   "Understand the managed Profile": "了解托管 Profile",
   "The Profile is created after you choose a provider and model in the first conversation. It is isolated by Host and Harness, and later settings can rename it or switch the active Profile.": "第一次会话中选择供应商和模型后会创建 Profile。Profile 按 Host 和 Harness 隔离，之后可以在设置中重命名或切换当前 Profile。",
   "The provider, model and thinking choices are now attached to this conversation and its active Profile. This is the Profile that the Harness health check and future sessions will use.": "供应商、模型和思考强度已经关联到当前会话及其 Profile。Harness 健康检查和后续会话都会使用这个 Profile。",
-  "Review the source and description before installing. Enabled plugins run local code.": "安装前先核对来源和功能说明。插件会在本机运行代码，只启用你信任的插件。"
+  "Review the source and description before installing. Enabled plugins run local code.": "安装前先核对来源和功能说明。插件会在本机运行代码，只启用你信任的插件。",
+  "Open the Harness category in the official plugin market, then choose the AI tool you want to install.": "在官方插件市场中打开 Harness 分类，然后选择要安装的 AI 工具。",
+  "Open Harness setup": "打开 Harness 设置",
+  "Open the installed Harness settings. We will check its managed runtime, credentials, Profile and health before creating a conversation.":
+    "打开已安装 Harness 的设置。创建会话前，我们会检查它的托管运行时、凭据、Profile 和健康状态。",
+  "Enter the API key or sign-in credential required by this Harness, then save it. Secret values stay in the plugin secret store and are injected only when the Harness starts.":
+    "输入该 Harness 所需的 API 密钥或登录凭据并保存。密钥值保存在插件的密钥存储中，只会在 Harness 启动时注入。",
+  "Run a health check": "运行健康检查",
+  "Check health": "检查健康状态",
+  "Return to the workspace": "返回工作区",
+  "Close Settings when the Harness is ready. The next step creates the first conversation with the selected Harness.":
+    "Harness 准备好后关闭设置。下一步会用选定的 Harness 创建第一个会话。",
+  "Close Settings": "关闭设置",
+  "Create the first conversation": "创建第一个会话",
+  "Open New conversation, choose the connected Host, the Harness you just configured, and a workspace directory.":
+    "打开新对话，选择已连接的 Host、刚刚配置好的 Harness 以及工作区目录。",
+  "Open the conversation draft": "打开会话草稿",
+  "Confirm the Host, Harness and workspace choices to open the conversation draft.":
+    "确认 Host、Harness 和工作区选项后打开会话草稿。",
+  "Choose a model": "选择模型",
+  "Choose the provider and model for this conversation. This creates or updates the isolated Profile for the selected Host and Harness, and the route can be changed later.":
+    "为当前会话选择供应商和模型。这会为所选 Host 和 Harness 创建或更新隔离的 Profile，之后也可以更改路由。",
+  "Choose thinking strength": "选择思考强度",
+  "Choose a thinking or reasoning strength when this Harness provides one. If the Harness has no such option, the guide will continue automatically.":
+    "如果该 Harness 提供思考或推理强度选项，请在此选择。没有该选项时，引导会自动继续。",
+  "Confirm conversation options": "确认会话选项",
+  "Prepare the first Hello prompt": "准备第一条 Hello 提示词",
+  "Use the guided Hello prompt below as the first request. You can edit it before sending.":
+    "将下方引导填写的 Hello 提示词作为第一个请求，发送前可以自行编辑。",
+  "Fill Hello prompt": "填入 Hello 提示词",
+  "Send the first prompt": "发送第一条提示词",
+  "Click Send to start the first turn. Errors will remain visible in the conversation and in Harness health status.":
+    "点击发送开始第一轮对话。若出错，错误会保留在会话和 Harness 健康状态中。",
+  "Send Hello": "发送 Hello",
+  "Continue": "继续",
+  "Continue {title}": "继续「{title}」",
+  "Open sidebar": "打开侧栏",
+  "Close sidebar": "收起侧栏",
+  "Waiting for the highlighted control to appear…": "正在等待高亮控件出现…",
+  "Use the highlighted control to open the next screen, then continue this step.":
+    "请先点击高亮的入口打开相应界面，再继续本步骤。",
+  "Health check in progress…": "健康检查进行中…",
+  "The health check result will appear when it finishes.": "检查完成后会显示健康检查结果。",
+  "Choose a workspace directory first, then open the draft.": "请先选择工作区目录，再打开草稿。",
+  "Choose workspace directory": "选择工作区目录",
+  "No available Harness yet. Install and enable a Harness plugin in the plugin market, then reopen this dialog.":
+    "还没有可用的 Harness。请先在插件市场安装并启用 Harness 插件，再重新打开此窗口。",
+  "This control is busy right now. Wait a moment and try again.": "该控件正在处理中，请稍候再试。",
+  "This step is waiting for the highlighted control to become available.":
+    "本步骤正在等待高亮控件变为可用。"
 };

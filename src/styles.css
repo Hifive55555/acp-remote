@@ -5577,6 +5577,42 @@ summary:focus-visible {
   transition: width 160ms ease;
 }
 
+.harness-install-status {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.harness-install-status.compact {
+  margin-bottom: 10px;
+}
+.harness-install-banner {
+  align-items: flex-start;
+  margin: 0;
+}
+.harness-install-banner > svg {
+  margin-top: 2px;
+  flex: none;
+}
+.harness-install-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.harness-install-meta {
+  color: var(--muted-foreground);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  overflow-wrap: anywhere;
+}
+.harness-install-error {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+}
+.harness-install-banner .plugin-local-actions {
+  margin-top: 8px;
+}
+
 .plugin-market-url {
   font-family: var(--font-mono);
   font-size: calc(11px * var(--ui-font-scale, 1));

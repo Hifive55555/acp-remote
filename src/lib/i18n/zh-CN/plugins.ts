@@ -141,6 +141,24 @@ const messages: Record<string, string> = {
   "Interact with {title}": "与 {title} 互动",
   "Actions for {title}": "{title} 的操作",
   "Contributed pets: {pets}": "贡献的桌宠：{pets}",
+  "Harness CLI dependencies": "Harness CLI 依赖",
+  "Elapsed {seconds}s": "已用时 {seconds} 秒",
+  "Packages: {packages}": "安装包：{packages}",
+  "Target directory: {dir}": "目标目录：{dir}",
+  "npm is running in the background; this can take a few minutes.":
+    "npm 正在后台运行，可能需要几分钟。",
+  "Harness CLI dependency installation failed: {label}":
+    "Harness CLI 依赖安装失败：{label}",
+  "Installation failed": "安装失败",
+  "Installation log": "安装日志",
+  "Retry installation": "重试安装",
+  "Installing {name}…": "正在安装 {name}…",
+  "Market is busy while another installation is running.":
+    "已有安装任务正在进行，插件市场暂时忙碌。",
+  "Preparing {label} on {host}…": "正在 {host} 上准备 {label}…",
+  "Preparing the Node.js runtime on {host}…": "正在 {host} 上准备 Node.js 运行时…",
+  "Verifying {label} on {host}…": "正在 {host} 上验证 {label}…",
+  "Installing {label} on {host}…": "正在 {host} 上安装 {label}…",
 };
 
 export default messages;

@@ -3,6 +3,7 @@ import {
   ArrowRight,
   FolderOpen,
   Laptop,
+  Puzzle,
   RefreshCw,
   Server,
   Sparkles,
@@ -20,6 +21,7 @@ export function EmptyState({
   onPickHarness,
   onRefresh,
   busy,
+  onOpenPluginMarket,
 }: {
   snapshot: AppSnapshot;
   onOpenServer: () => void;
@@ -27,6 +29,7 @@ export function EmptyState({
   onPickHarness: (profileId: string, harnessId: string) => void;
   onRefresh: (profileId: string) => void;
   busy: boolean;
+  onOpenPluginMarket?: () => void;
 }) {
   const { connections, connection, profiles } = snapshot;
   const onlineConnections = connections.filter(
@@ -202,6 +205,18 @@ export function EmptyState({
                   <AlertTriangle size={14} />
                   <div style={{ flex: 1 }}>
                     {t("No Harness instances were found on this Host. Install Harness plugins (DSH / Codex / Claude / Antigravity) in Settings → Plugins → Plugin market, make sure the corresponding command is installed and runnable on the Host (for example dsh, codex-acp), then click Refresh.")}
+                    {onOpenPluginMarket ? (
+                      <div style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={onOpenPluginMarket}
+                        >
+                          <Puzzle size={12} />
+                          {t("Open plugin market")}
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ) : (

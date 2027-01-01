@@ -1,4 +1,4 @@
-import { FolderOpen, Server, Sparkles } from "lucide-react";
+import { FolderOpen, Puzzle, RefreshCw, Server, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import type {
@@ -76,6 +76,7 @@ export function NewConversationModal({
   onPickDirectory,
   onCreated,
   onOpenHarnessSettings,
+  onOpenPluginMarket,
 }: {
   open: boolean;
   connections: Connection[];
@@ -90,6 +91,7 @@ export function NewConversationModal({
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
   onOpenHarnessSettings?: (pluginId?: string) => void;
+  onOpenPluginMarket?: () => void;
 }) {
   const onlineConnections = connections.filter((item) => item.status === "online" && item.profileId);
   const pluginSources: ConversationSource[] = [];
@@ -116,6 +118,7 @@ export function NewConversationModal({
   const [envAllow, setEnvAllow] = useState<"A" | "B" | "AB">("AB");
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const creating = false;
 
   const connection =
@@ -215,6 +218,27 @@ export function NewConversationModal({
   };
 
   const canCreate = Boolean(connection && harnessId && ((!local && filesSide === "B") || workspace.trim()));
+  const createBlockedReason = canCreate
+    ? undefined
+    : !connection
+      ? "host"
+      : !harnessId
+        ? "harness"
+        : "workspace";
+
+  const refreshHost = async () => {
+    if (!connection?.profileId || refreshing) return;
+    setRefreshing(true);
+    setError(null);
+    try {
+      const result = await api.refreshHarnesses(connection.profileId);
+      if (!result.ok) setError(result.error || t("Refresh failed"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const submit = () => {
     if (!connection || !canCreate) return;
@@ -281,7 +305,13 @@ export function NewConversationModal({
             <button className="btn" onClick={onClose} disabled={busy}>
               {t("Cancel")}
             </button>
-            <button className="btn primary" data-guide="create" onClick={submit} disabled={!canCreate || busy}>
+            <button
+              className="btn primary"
+              data-guide="create"
+              data-blocked-reason={createBlockedReason}
+              onClick={submit}
+              disabled={!canCreate || busy}
+            >
               <Sparkles size={13} />
               {t("Open draft")}
             </button>
@@ -399,6 +429,29 @@ export function NewConversationModal({
               {local
                 ? t("No Harness instances were found on this computer.")
                 : t("No Harness instances were found on the Server.")}
+              <div className="plugin-local-actions" style={{ marginTop: 8 }}>
+                {onOpenPluginMarket ? (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    data-guide="open-plugin-market"
+                    onClick={onOpenPluginMarket}
+                  >
+                    <Puzzle size={12} />
+                    {t("Install Harness plugin")}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => void refreshHost()}
+                  disabled={!connection?.profileId || refreshing}
+                  aria-busy={refreshing || undefined}
+                >
+                  {refreshing ? <Spinner size={12} /> : <RefreshCw size={12} />}
+                  {t("Refresh")}
+                </button>
+              </div>
             </div>
           ) : null}
         </div>
@@ -555,7 +608,13 @@ export function NewConversationModal({
                     {t("No workspace directory selected yet")}
                   </div>
                 </div>
-                <button className="btn sm" onClick={() => void pick()} disabled={creating}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  data-guide="choose-directory"
+                  onClick={() => void pick()}
+                  disabled={creating}
+                >
                   {t("Choose Directory")}
                 </button>
               </div>
