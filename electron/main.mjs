@@ -49,6 +49,11 @@ import {
   validateWorkspaceListPayload,
   validateDraftWorkspaceListPayload,
   validateWorkspaceReadPayload,
+  validateWorkspaceGitPayload,
+  validateWorkspaceGitLogPayload,
+  validateWorkspaceGitShowPayload,
+  validateWorkspaceGitDiffPayload,
+  validateWorkspaceGitTurnDiffPayload,
   validateMessageAttachmentPayload,
   validateDraftPayload,
   validateNetworkProxySettings,
@@ -395,6 +400,30 @@ function registerIpc() {
   handle("workspace:read", (payload) => {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);
     return controller.readWorkspaceFile(conversationId, path);
+  });
+  handle("workspace:gitStatus", (payload) => {
+    const { conversationId, fresh } = validateWorkspaceGitPayload(payload);
+    return controller.getWorkspaceGitStatus(conversationId, { fresh });
+  });
+  handle("workspace:gitLog", (payload) => {
+    const { conversationId, skip, limit, ref, fresh } = validateWorkspaceGitLogPayload(payload);
+    return controller.getWorkspaceGitLog(conversationId, { skip, limit, ref, fresh });
+  });
+  handle("workspace:gitShow", (payload) => {
+    const { conversationId, hash } = validateWorkspaceGitShowPayload(payload);
+    return controller.getWorkspaceGitCommit(conversationId, hash);
+  });
+  handle("workspace:gitDiff", (payload) => {
+    const { conversationId, ...request } = validateWorkspaceGitDiffPayload(payload);
+    return controller.getWorkspaceGitDiff(conversationId, request);
+  });
+  handle("workspace:gitRefs", (payload) => {
+    const { conversationId, fresh } = validateWorkspaceGitPayload(payload);
+    return controller.getWorkspaceGitRefs(conversationId, { fresh });
+  });
+  handle("workspace:gitTurnDiff", (payload) => {
+    const { conversationId, turnId } = validateWorkspaceGitTurnDiffPayload(payload);
+    return controller.getWorkspaceGitTurnDiff(conversationId, turnId);
   });
   handle("workspace:reveal", async (payload) => {
     const { conversationId, path } = validateWorkspaceReadPayload(payload);

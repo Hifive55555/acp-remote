@@ -1,4 +1,4 @@
-import { Check, Coins, Copy, GitFork } from "lucide-react";
+import { Check, Coins, Copy, FileDiff, GitFork } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { t } from "../lib/i18n";
@@ -18,6 +18,7 @@ export function TurnActions({
   forkDisabledReason,
   forking,
   onShowUsage,
+  onShowChanges,
 }: {
   turn: TranscriptTurn;
   onCopyToast: (text: string, error?: boolean) => void;
@@ -25,6 +26,7 @@ export function TurnActions({
   forkDisabledReason?: string | null;
   forking?: boolean;
   onShowUsage: () => void;
+  onShowChanges?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -38,6 +40,7 @@ export function TurnActions({
   const completedAt = formatTurnCompletedAt(turn.completedAt);
   const duration = formatTurnDuration(turn.durationMs);
   const forkDisabled = Boolean(forking || forkDisabledReason || !onFork);
+  const changes = turn.turnChanges;
 
   const copyTurn = async () => {
     const text = turnCopyText(turn);
@@ -76,6 +79,21 @@ export function TurnActions({
       >
         {forking ? <Spinner size={13} /> : <GitFork size={14} />}
       </button>
+      {changes && changes.fileCount > 0 && onShowChanges ? (
+        <button
+          type="button"
+          className="turn-action-btn"
+          data-tooltip={t("View this turn's changes · {files} files, +{additions} -{deletions}", {
+            files: changes.fileCount,
+            additions: changes.additions,
+            deletions: changes.deletions,
+          })}
+          aria-label={t("View this turn's changes")}
+          onClick={onShowChanges}
+        >
+          <FileDiff size={14} />
+        </button>
+      ) : null}
       <button
         type="button"
         className="turn-action-btn turn-usage-btn"

@@ -319,6 +319,7 @@ export function ConversationView({
   onOpenAttachment,
   hasOlderMessages = false,
   onForkTurn,
+  onOpenTurnChanges,
   onLoadOlder,
 }: {
   conversation: Conversation | SharedConversation;
@@ -352,6 +353,7 @@ export function ConversationView({
   hasOlderMessages?: boolean;
   /** Load and prepend the next older page (when hasOlderMessages is true). */
   onForkTurn?: (messageId: string) => Promise<ActionResult>;
+  onOpenTurnChanges?: (turnId: string) => void;
   onLoadOlder?: () => Promise<void> | void;
 }) {
   const shared = "shared" in conversation ? conversation.shared : null;
@@ -1171,6 +1173,11 @@ export function ConversationView({
                     forkDisabledReason={forkDisabledReason}
                     forking={forkingTurn === turn.anchorMessageId}
                     onShowUsage={() => setUsageTurn(turn)}
+                    onShowChanges={
+                      onOpenTurnChanges && turn.turnChanges
+                        ? () => onOpenTurnChanges(turn.turnChanges!.turnId)
+                        : undefined
+                    }
                   />
                 ) : null}
               </div>

@@ -1,5 +1,5 @@
 import { intlLocaleFor, t } from "./i18n.ts";
-import type { Message, TurnStatus, TurnUsage } from "./types.ts";
+import type { Message, TurnChangesSummary, TurnStatus, TurnUsage } from "./types.ts";
 
 export type TurnDisplayStatus = TurnStatus | "running" | "empty";
 
@@ -18,7 +18,30 @@ export type TranscriptTurn = {
   completedAt: string | null;
   /** Elapsed duration from prompt submission to completion, in milliseconds. */
   durationMs: number | null;
+  /** Working-tree changes recorded for this turn, if any. */
+  turnChanges: TurnChangesSummary | null;
 };
+
+function normalizeTurnChanges(value: unknown): TurnChangesSummary | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.turnId !== "string" ||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(record.turnId)
+  ) {
+    return null;
+  }
+  const count = (entry: unknown) =>
+    typeof entry === "number" && Number.isFinite(entry) && entry >= 0
+      ? Math.floor(entry)
+      : 0;
+  return {
+    turnId: record.turnId,
+    fileCount: count(record.fileCount),
+    additions: count(record.additions),
+    deletions: count(record.deletions),
+  };
+}
 
 function usageValue(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
@@ -111,11 +134,13 @@ export function groupTranscriptTurns(
   return groups.map((group, index) => {
     let usage: TurnUsage | null = null;
     let lastAssistant: Message | null = null;
+    let turnChanges: TurnChangesSummary | null = null;
     for (let i = group.messages.length - 1; i >= 0; i -= 1) {
       const message = group.messages[i];
       if (message.role !== "assistant") continue;
       if (!lastAssistant) lastAssistant = message;
       if (!usage && hasTurnUsage(message.turnUsage)) usage = message.turnUsage ?? null;
+      if (!turnChanges) turnChanges = normalizeTurnChanges(message.turnChanges);
     }
     const isLastTurn = index === groups.length - 1;
     const explicitStatus = normalizeTurnStatus(lastAssistant?.turnStatus);
@@ -190,6 +215,7 @@ export function groupTranscriptTurns(
       completed,
       completedAt,
       durationMs,
+      turnChanges,
     };
   });
 }

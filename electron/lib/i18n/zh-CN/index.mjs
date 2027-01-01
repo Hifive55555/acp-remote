@@ -7,6 +7,7 @@ import plugins from "./plugins.mjs";
 import peer from "./peer.mjs";
 import misc from "./misc.mjs";
 import pluginHost from "./plugin-host.mjs";
+import git from "./git.mjs";
 
 export default {
   ...validate,
@@ -16,4 +17,5 @@ export default {
   ...peer,
   ...misc,
   ...pluginHost,
+  ...git,
 };

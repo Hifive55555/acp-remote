@@ -101,4 +101,13 @@ export default {
   "answer content": "回答内容",
   "answer list item": "回答列表项",
   "approval setting arguments": "审批设置参数",
+  "workspace Git arguments": "工作区 Git 参数",
+  "Git log options": "Git 历史分页参数",
+  "commit hash": "提交哈希",
+  "Git diff arguments": "Git 差异参数",
+  "Git diff scope": "Git 差异范围",
+  "old file path": "原文件路径",
+  "Git ref filter": "Git 引用过滤条件",
+  "Git cache flag": "Git 缓存标记",
+  "turn ID": "回合 ID",
 };

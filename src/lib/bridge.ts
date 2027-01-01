@@ -27,6 +27,21 @@ import type {
   WorkspaceEntry,
   WorkspaceListResult,
   WorkspaceReadResult,
+  GitCommitResult,
+  GitCommit,
+  GitCommitDetail,
+  GitDiffRequest,
+  GitDiffResult,
+  GitDiff,
+  GitFreshOptions,
+  GitLogOptions,
+  GitLogResult,
+  GitRefOption,
+  GitRefsResult,
+  GitTurnDiff,
+  GitTurnDiffResult,
+  GitStatus,
+  GitStatusResult,
 } from "./types";
 import { EMPTY_PEER_SETTINGS } from "./types";
 import { t } from "./i18n";
@@ -105,6 +120,18 @@ export type AcpRemoteBridge = {
   /** List files for an @-mention in a draft conversation before it is created. */
   listDraftWorkspaceFiles(scope: DraftWorkspaceScope, path: string): Promise<WorkspaceListResult>;
   readWorkspaceFile(conversationId: string, path: string): Promise<WorkspaceReadResult>;
+  /** Read-only Git status for the conversation workspace (Beta13 experiment). */
+  getWorkspaceGitStatus(conversationId: string, options?: GitFreshOptions): Promise<GitStatusResult>;
+  /** Read one page of structured commit history (Beta13 experiment). */
+  getWorkspaceGitLog(conversationId: string, options?: GitLogOptions): Promise<GitLogResult>;
+  /** List branches/remote branches/tags for history filtering (Beta13 experiment). */
+  getWorkspaceGitRefs(conversationId: string, options?: GitFreshOptions): Promise<GitRefsResult>;
+  /** Read one commit's metadata, changed files and patch (Beta13 experiment). */
+  getWorkspaceGitCommit(conversationId: string, hash: string): Promise<GitCommitResult>;
+  /** Read a working-tree, staged, untracked, conflict or commit diff (Beta13 experiment). */
+  getWorkspaceGitDiff(conversationId: string, request: GitDiffRequest): Promise<GitDiffResult>;
+  /** Read the recorded working-tree changes for a completed turn (Beta13 experiment). */
+  getWorkspaceGitTurnDiff(conversationId: string, turnId: string): Promise<GitTurnDiffResult>;
   /** Read a stored attachment of a sent user message for preview. */
   readMessageAttachment(conversationId: string, attachmentId: string): Promise<WorkspaceReadResult>;
   /** Reveal a local workspace file in the operating system's file manager. */
@@ -320,6 +347,9 @@ export function createDemoBridge(): AcpRemoteBridge {
           harnessInstall: true,
           harnessAuth: true,
           sessionContinue: true,
+          workspaceGit: true,
+          workspaceGitRefs: true,
+          workspaceGitTurns: true,
         },
         warnings: [],
         harnesses: [
@@ -433,6 +463,7 @@ export function createDemoBridge(): AcpRemoteBridge {
             at: now,
             turnStatus: "completed",
             turnTiming: { completedAt: now, durationMs: 12400 },
+            turnChanges: { turnId: "demo-turn-1", fileCount: 2, additions: 1, deletions: 0 },
             turnUsage: {
               totalTokens: 12840,
               inputTokens: 2140,
@@ -784,6 +815,205 @@ export function createDemoBridge(): AcpRemoteBridge {
       if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
       return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
     });
+  };
+  // Demo Git graph data so the browser preview also exposes the Beta13
+  // experimental read-only Git view.
+  const demoGitCommits: GitCommit[] = [
+    {
+      hash: "6666666666666666666666666666666666666666",
+      shortHash: "6666666",
+      parents: [
+        "3333333333333333333333333333333333333333",
+        "4444444444444444444444444444444444444444",
+      ],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2027-01-01T10:00:00+08:00",
+      refs: [{ name: "main", type: "branch", current: true }],
+      subject: "Merge branch 'feature/git-graph'",
+      body: "Adds the Beta13 experimental read-only Git graph view.",
+    },
+    {
+      hash: "4444444444444444444444444444444444444444",
+      shortHash: "4444444",
+      parents: ["2222222222222222222222222222222222222222"],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2026-12-31T18:20:00+08:00",
+      refs: [{ name: "feature/git-graph", type: "branch" }],
+      subject: "Lay out commit lanes from structured parents",
+      body: "",
+    },
+    {
+      hash: "3333333333333333333333333333333333333333",
+      shortHash: "3333333",
+      parents: ["2222222222222222222222222222222222222222"],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2026-12-31T16:05:00+08:00",
+      refs: [{ name: "origin/main", type: "remote" }],
+      subject: "Document workspace preview",
+      body: "",
+    },
+    {
+      hash: "2222222222222222222222222222222222222222",
+      shortHash: "2222222",
+      parents: ["1111111111111111111111111111111111111111"],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2026-12-30T11:30:00+08:00",
+      refs: [{ name: "v0.1.0-beta.12", type: "tag" }],
+      subject: "Add read-only Git helpers",
+      body: "",
+    },
+    {
+      hash: "1111111111111111111111111111111111111111",
+      shortHash: "1111111",
+      parents: [],
+      author: { name: "Demo Author", email: "demo@example.com" },
+      date: "2026-12-29T09:00:00+08:00",
+      refs: [],
+      subject: "Initial commit",
+      body: "",
+    },
+  ];
+  const demoGitStatus: GitStatus = {
+    branch: "main",
+    detached: false,
+    head: demoGitCommits[0].hash,
+    upstream: "origin/main",
+    ahead: 1,
+    behind: 0,
+    dirty: true,
+    shallow: false,
+    changes: [
+      {
+        path: "src/git.ts",
+        indexStatus: "M",
+        worktreeStatus: ".",
+        untracked: false,
+        conflicted: false,
+      },
+      {
+        path: "README.md",
+        indexStatus: ".",
+        worktreeStatus: "M",
+        untracked: false,
+        conflicted: false,
+      },
+      {
+        path: "src/conflict.ts",
+        indexStatus: "U",
+        worktreeStatus: "U",
+        untracked: false,
+        conflicted: true,
+      },
+      {
+        path: "notes.md",
+        indexStatus: "?",
+        worktreeStatus: "?",
+        untracked: true,
+        conflicted: false,
+      },
+    ],
+  };
+  const demoGitPatch = [
+    "diff --git a/src/git.ts b/src/git.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/git.ts",
+    "+++ b/src/git.ts",
+    "@@ -1,3 +1,4 @@",
+    " export const GIT_DEMO = true;",
+    "+export const READ_ONLY = true;",
+    " export const BETA13_EXPERIMENT = true;",
+    "",
+  ].join("\n");
+  const demoGitCommitDetails: Record<string, Omit<GitCommitDetail, keyof GitCommit>> = {
+    "6666666666666666666666666666666666666666": {
+      files: [
+        { path: "src/git.ts", status: "A" },
+        { path: "src/components/GitPanel.tsx", status: "A" },
+      ],
+      fileCount: 2,
+      filesTruncated: false,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+    "4444444444444444444444444444444444444444": {
+      files: [{ path: "src/lib/git-graph.ts", status: "A" }],
+      fileCount: 1,
+      filesTruncated: false,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+    "3333333333333333333333333333333333333333": {
+      files: [{ path: "docs/sessions.md", status: "M" }],
+      fileCount: 1,
+      filesTruncated: false,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+    "2222222222222222222222222222222222222222": {
+      files: [{ path: "electron/lib/git.mjs", status: "A" }],
+      fileCount: 1,
+      filesTruncated: false,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+    "1111111111111111111111111111111111111111": {
+      files: [{ path: "README.md", status: "A" }],
+      fileCount: 1,
+      filesTruncated: false,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+  };
+  const demoGitDiff = (request: GitDiffRequest): GitDiff => ({
+    scope: request.scope,
+    path: request.path,
+    ...(request.oldPath ? { oldPath: request.oldPath } : {}),
+    ...(request.hash ? { hash: request.hash } : {}),
+    text: demoGitPatch,
+    truncated: false,
+    binary: false,
+  });
+  const demoGitRefs: GitRefOption[] = [
+    { name: "main", fullName: "refs/heads/main", type: "branch", current: true },
+    { name: "feature/git-graph", fullName: "refs/heads/feature/git-graph", type: "branch" },
+    { name: "origin/main", fullName: "refs/remotes/origin/main", type: "remote" },
+    { name: "v0.1.0-beta.12", fullName: "refs/tags/v0.1.0-beta.12", type: "tag" },
+  ];
+  const demoGitTurnDiffs: Record<string, GitTurnDiff> = {
+    "demo-turn-1": {
+      turnId: "demo-turn-1",
+      files: [
+        { path: "src/git.ts", status: "M" },
+        { path: "src/components/GitPanel.tsx", status: "A" },
+      ],
+      fileCount: 2,
+      filesTruncated: false,
+      additions: 1,
+      deletions: 0,
+      patch: demoGitPatch,
+      patchTruncated: false,
+    },
+  };
+  const demoCommitsForRef = (ref?: string) => {
+    if (!ref) return demoGitCommits;
+    if (ref === "refs/heads/feature/git-graph") {
+      return demoGitCommits.filter((commit) =>
+        new Set([
+          "4444444444444444444444444444444444444444",
+          "2222222222222222222222222222222222222222",
+          "1111111111111111111111111111111111111111",
+        ]).has(commit.hash),
+      );
+    }
+    if (ref === "refs/tags/v0.1.0-beta.12") {
+      return demoGitCommits.filter((commit) =>
+        new Set([
+          "2222222222222222222222222222222222222222",
+          "1111111111111111111111111111111111111111",
+        ]).has(commit.hash),
+      );
+    }
+    return demoGitCommits;
   };
   let latestDemoVersion = "0.1.0-beta.5";
   let updateState: UpdateState = {
@@ -1173,6 +1403,43 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true, file: { kind: "binary", name, path: normalized, size: file.size } };
     },
     revealWorkspaceFile: async () => ({ ok: true }),
+    getWorkspaceGitStatus: async () => ({ ok: true, status: demoGitStatus }),
+    getWorkspaceGitLog: async (_conversationId, options = {}) => {
+      const rawSkip = options?.skip;
+      const skip =
+        typeof rawSkip === "number" && Number.isInteger(rawSkip) ? Math.max(0, rawSkip) : 0;
+      const rawLimit = options?.limit;
+      const limitValue =
+        typeof rawLimit === "number" && Number.isInteger(rawLimit) ? rawLimit : 50;
+      const limit = Math.min(100, Math.max(1, limitValue));
+      const source = demoCommitsForRef(options?.ref);
+      const commits = source.slice(skip, skip + limit);
+      const nextSkip = skip + commits.length;
+      return {
+        ok: true,
+        commits,
+        hasMore: nextSkip < source.length,
+        nextSkip,
+      };
+    },
+    getWorkspaceGitRefs: async () => ({ ok: true, refs: demoGitRefs }),
+    getWorkspaceGitCommit: async (_conversationId, hash) => {
+      const commit = demoGitCommits.find((item) => item.hash === hash || item.shortHash === hash);
+      if (!commit) return { ok: false, error: t("Commit not found") };
+      return {
+        ok: true,
+        commit: { ...commit, ...demoGitCommitDetails[commit.hash] },
+      };
+    },
+    getWorkspaceGitDiff: async (_conversationId, request) => ({
+      ok: true,
+      diff: demoGitDiff(request),
+    }),
+    getWorkspaceGitTurnDiff: async (_conversationId, turnId) => {
+      const diff = demoGitTurnDiffs[turnId];
+      if (!diff) return { ok: false, error: t("This turn's changes are no longer available") };
+      return { ok: true, diff };
+    },
     readMessageAttachment: async () => ({ ok: false, error: t("Attachment not found") }),
     scanPeers: async () => {
       emit();

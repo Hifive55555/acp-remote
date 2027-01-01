@@ -352,8 +352,14 @@ function AppContent({
     attachment: MessageAttachment;
     token: number;
   } | null>(null);
+  const [previewTurnRequest, setPreviewTurnRequest] = useState<{
+    conversationId: string;
+    turnId: string;
+    token: number;
+  } | null>(null);
   const previewRequestSeq = useRef(0);
   const attachmentRequestSeq = useRef(0);
+  const turnRequestSeq = useRef(0);
   const [leftOpen, setLeftOpen] = useState(
     () => localStorage.getItem("acp-remote-left-sidebar-open") !== "0",
   );
@@ -1052,6 +1058,9 @@ function AppContent({
     setPreviewAttachmentRequest((current) =>
       current && current.conversationId !== effectiveSelectedId ? null : current,
     );
+    setPreviewTurnRequest((current) =>
+      current && current.conversationId !== effectiveSelectedId ? null : current,
+    );
   }, [effectiveSelectedId]);
 
   useEffect(() => {
@@ -1661,6 +1670,10 @@ function AppContent({
     setPreviewAttachmentRequest(null);
   }, []);
 
+  const clearPreviewTurnRequest = useCallback(() => {
+    setPreviewTurnRequest(null);
+  }, []);
+
   const resolveWorkspaceLinkTarget = useCallback(
     (href: string) => resolveWorkspaceLink("", href, selectedWorkspaceRoot),
     [selectedWorkspaceRoot],
@@ -1729,6 +1742,29 @@ function AppContent({
         conversationId,
         attachment,
         token: attachmentRequestSeq.current,
+      });
+      if (layout.narrow) setFullscreenSidebar("right");
+      else {
+        setSidebarFocus("right");
+        setPreviewOpen(true);
+      }
+    },
+    [effectiveSelectedId, layout.narrow, layout.rightAvailable, showToast],
+  );
+
+  const openTurnChanges = useCallback(
+    (turnId: string) => {
+      const conversationId = effectiveSelectedId;
+      if (!conversationId || !turnId) return;
+      if (!layout.rightAvailable) {
+        showToast(t("The window is too narrow to open the file preview."), true);
+        return;
+      }
+      turnRequestSeq.current += 1;
+      setPreviewTurnRequest({
+        conversationId,
+        turnId,
+        token: turnRequestSeq.current,
       });
       if (layout.narrow) setFullscreenSidebar("right");
       else {
@@ -1950,6 +1986,7 @@ function AppContent({
               onContinue={(text) => api.continueConversation(selected.id, text)}
               onCancel={() => api.cancelTurn(selected.id)}
               onForkTurn={(messageId) => forkConversation(selected.id, messageId)}
+              onOpenTurnChanges={openTurnChanges}
               onReplyPermission={(requestId, optionId) => api.replyPermission(selected.id, requestId, optionId)}
               onReplyQuestion={(requestId, action, content) =>
                 api.replyQuestion(selected.id, requestId, action, content)
@@ -2028,6 +2065,12 @@ function AppContent({
                     : null
                 }
                 onOpenAttachmentRequestHandled={clearPreviewAttachmentRequest}
+                openTurnChangesRequest={
+                  previewTurnRequest && previewTurnRequest.conversationId === selected.id
+                    ? { turnId: previewTurnRequest.turnId, token: previewTurnRequest.token }
+                    : null
+                }
+                onOpenTurnChangesRequestHandled={clearPreviewTurnRequest}
                 onToast={showToast}
               />
             </Suspense>

@@ -32,13 +32,14 @@ import {
 } from "node:fs";
 import {
   mkdir as mkdirAsync,
+  open as openAsync,
   readFile as readFileAsync,
   readdir as readdirAsync,
   realpath as realpathAsync,
   stat as statAsync,
 } from "node:fs/promises";
 import { createServer } from "node:http";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import {
   basename,
   dirname,
@@ -314,6 +315,22 @@ const ZH_CN = {
     "图片文件过大（{size}），仅支持预览不超过 {limit} 的文件",
   "File is too large ({size}); only text files up to {limit} can be previewed":
     "文件过大（{size}），仅支持预览不超过 {limit} 的文本文件",
+  "Path must be a string": "路径必须是字符串",
+  "Path is not a file": "路径不是文件",
+  "Git is not installed or not found in PATH": "未安装 Git 或 PATH 中找不到 git",
+  "Unable to run Git: {detail}": "无法运行 Git：{detail}",
+  "This folder is not a Git repository": "当前文件夹不是 Git 仓库",
+  "Bare Git repositories are not supported": "暂不支持裸 Git 仓库",
+  "Git command failed: {detail}": "Git 命令失败：{detail}",
+  "Git request timed out": "Git 请求超时",
+  "Git output is too large": "Git 输出过大",
+  "Invalid commit hash": "无效的提交哈希",
+  "Commit not found": "提交不存在",
+  "Invalid Git diff scope": "无效的 Git 差异范围",
+  "Invalid Git file path": "无效的 Git 文件路径",
+  "Invalid Git ref filter": "无效的 Git 引用过滤条件",
+  "Git ref not found": "Git 引用不存在",
+  "This turn's changes are no longer available": "本轮改动记录已不可用",
 
   "The answer content must be an object": "回答内容必须是对象",
   "Answer content is too long: {key}": "回答内容过长: {key}",
@@ -421,6 +438,9 @@ export function hostCapabilities({ platform = process.platform, hasSshfs } = {})
     sessionContinue: true,
     processTreeKill: true,
     mount: platform === "linux" && Boolean(hasSshfs),
+    workspaceGit: true,
+    workspaceGitRefs: true,
+    workspaceGitTurns: true,
   };
 }
 
@@ -5413,6 +5433,1121 @@ export async function readHostWorkspace(params = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Read-only Git inspection (Beta13 experiment). Mirrors electron/lib/git.mjs
+// but stays inline because host.mjs is deployed as a standalone script.
+// ---------------------------------------------------------------------------
+
+const HOST_GIT_LOG_DEFAULT_LIMIT = 50;
+const HOST_GIT_LOG_MAX_LIMIT = 100;
+const HOST_GIT_LOG_MAX_SKIP = 1_000_000;
+const HOST_GIT_PATCH_MAX_BYTES = 512 * 1024;
+const HOST_GIT_FILES_LIMIT = 1000;
+const HOST_GIT_DIFF_SCOPES = ["working", "staged", "untracked", "conflict", "commit"];
+const HOST_GIT_TIMEOUT_MS = 20_000;
+const HOST_GIT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
+const HOST_GIT_MAX_STDERR_BYTES = 64 * 1024;
+const HOST_GIT_CONTEXT_TTL_MS = 5_000;
+const HOST_GIT_CONTEXT_MAX_ENTRIES = 32;
+const HOST_GIT_TURN_SNAPSHOT_TTL_MS = 30 * 60 * 1000;
+const HOST_GIT_TURN_SNAPSHOT_MAX = 64;
+const hostGitContextCache = new Map();
+const hostGitTurnSnapshots = new Map();
+
+function hostGitWrapError(error) {
+  if (error?.acpRemote) return error;
+  return acpError(error?.code || "EIO", error?.message ? String(error.message) : String(error));
+}
+
+function hostGitSpawnError(error) {
+  if (error?.code === "ENOENT") {
+    return acpError("ENOENT", t("Git is not installed or not found in PATH"));
+  }
+  return acpError(
+    "EIO",
+    t("Unable to run Git: {detail}", { detail: error?.message ? String(error.message) : String(error) }),
+  );
+}
+
+function hostGitFailure(result) {
+  const stderr = stripAnsiOutput(result.stderr || "").trim();
+  if (/not a git repository/i.test(stderr)) {
+    return acpError("EINVAL", t("This folder is not a Git repository"));
+  }
+  const detail =
+    stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(-3)
+      .join(" ")
+      .slice(0, 500) || `exit ${result.code}`;
+  return acpError("EIO", t("Git command failed: {detail}", { detail }));
+}
+
+function hostGitEnvironment() {
+  const env = {
+    ...process.env,
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_PAGER: "cat",
+    PAGER: "cat",
+    GIT_LITERAL_PATHSPECS: "1",
+    LC_ALL: "C",
+    LANG: "C",
+  };
+  delete env.GIT_EXTERNAL_DIFF;
+  return env;
+}
+
+function hostGitRun(cwd, args, options = {}) {
+  const timeoutMs = Math.max(100, Number(options.timeoutMs) || HOST_GIT_TIMEOUT_MS);
+  const maxBuffer = Math.max(1, Number(options.maxBuffer) || HOST_GIT_MAX_STDOUT_BYTES);
+  const killOnLimit = options.killOnLimit === true;
+  return new Promise((resolvePromise, rejectPromise) => {
+    let child;
+    try {
+      child = spawn(
+        "git",
+        ["--no-pager", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "color.ui=false", ...args],
+        {
+          env: { ...hostGitEnvironment(), ...(options.env || {}) },
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+    } catch (error) {
+      rejectPromise(hostGitSpawnError(error));
+      return;
+    }
+
+    const chunks = [];
+    let stdoutBytes = 0;
+    let stderrText = "";
+    let truncated = false;
+    let timedOut = false;
+    let settled = false;
+    const cleanup = () => clearTimeout(timer);
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) rejectPromise(error);
+      else resolvePromise(value);
+    };
+    const kill = () => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill();
+    }, timeoutMs);
+
+    child.stdout.on("data", (chunk) => {
+      if (settled) return;
+      if (stdoutBytes + chunk.length > maxBuffer) {
+        if (killOnLimit) {
+          const remaining = Math.max(0, maxBuffer - stdoutBytes);
+          if (remaining > 0) {
+            chunks.push(chunk.subarray(0, remaining));
+            stdoutBytes += remaining;
+          }
+          truncated = true;
+          kill();
+          return;
+        }
+        kill();
+        finish(acpError("E2BIG", t("Git output is too large")));
+        return;
+      }
+      chunks.push(chunk);
+      stdoutBytes += chunk.length;
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderrText.length >= HOST_GIT_MAX_STDERR_BYTES) return;
+      stderrText += chunk.toString("utf8").slice(0, HOST_GIT_MAX_STDERR_BYTES - stderrText.length);
+    });
+    child.on("error", (error) => finish(hostGitSpawnError(error)));
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      if (timedOut) {
+        finish(acpError("EIO", t("Git request timed out")));
+        return;
+      }
+      finish(null, {
+        code: truncated ? 0 : code ?? (signal ? 1 : 0),
+        signal,
+        stdout: Buffer.concat(chunks).toString("utf8"),
+        stderr: stderrText,
+        truncated,
+      });
+    });
+  });
+}
+
+async function hostGitRunChecked(cwd, args, options) {
+  const result = await hostGitRun(cwd, args, options);
+  if (result.code !== 0) throw hostGitFailure(result);
+  return result;
+}
+
+function hostGitInside(root, target) {
+  const rel = relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+async function resolveHostGitContextUncached(root) {
+  if (typeof root !== "string" || !root.trim()) {
+    throw acpError("EINVAL", t("Invalid workspace directory"));
+  }
+  let info;
+  try {
+    info = await statAsync(root);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  if (!info.isDirectory()) throw acpError("EINVAL", t("The path is not a directory"));
+  let workspaceRoot;
+  try {
+    workspaceRoot = await realpathAsync(root);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+
+  const inside = await hostGitRun(workspaceRoot, ["rev-parse", "--is-inside-work-tree"], {
+    timeoutMs: 10_000,
+  });
+  if (inside.code !== 0) throw hostGitFailure(inside);
+  if (inside.stdout.trim() !== "true") {
+    const bare = await hostGitRun(workspaceRoot, ["rev-parse", "--is-bare-repository"], {
+      timeoutMs: 10_000,
+    });
+    if (bare.code === 0 && bare.stdout.trim() === "true") {
+      throw acpError("EINVAL", t("Bare Git repositories are not supported"));
+    }
+    throw acpError("EINVAL", t("This folder is not a Git repository"));
+  }
+  const top = await hostGitRun(workspaceRoot, ["rev-parse", "--show-toplevel"], {
+    timeoutMs: 10_000,
+  });
+  if (top.code !== 0) throw hostGitFailure(top);
+  const topPath = top.stdout.replace(/\r?\n$/, "");
+  let repoRoot;
+  try {
+    repoRoot = await realpathAsync(topPath);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  let scopePath = "";
+  const rel = relative(repoRoot, workspaceRoot);
+  if (rel && rel !== ".") {
+    const posixRel = rel.split(sep).join("/");
+    if (posixRel !== ".." && !posixRel.startsWith("../")) scopePath = posixRel;
+  }
+  const shallowRes = await hostGitRun(repoRoot, ["rev-parse", "--is-shallow-repository"], {
+    timeoutMs: 10_000,
+  });
+  let objectsDir = join(repoRoot, ".git", "objects");
+  const objectsRes = await hostGitRun(repoRoot, ["rev-parse", "--git-path", "objects"], {
+    timeoutMs: 10_000,
+  });
+  if (objectsRes.code === 0 && objectsRes.stdout.trim()) {
+    objectsDir = resolve(repoRoot, objectsRes.stdout.replace(/\r?\n$/, "").trim());
+  }
+  try {
+    objectsDir = await realpathAsync(objectsDir);
+  } catch {
+    /* keep the resolved path; snapshot calls will report a clear Git error */
+  }
+  return {
+    workspaceRoot,
+    repoRoot,
+    scopePath,
+    objectsDir,
+    shallow: shallowRes.code === 0 && shallowRes.stdout.trim() === "true",
+  };
+}
+
+async function resolveHostGitContext(root, options = {}) {
+  if (typeof root !== "string" || !root.trim()) {
+    throw acpError("EINVAL", t("Invalid workspace directory"));
+  }
+  const key = resolve(root);
+  const fresh = options.fresh === true;
+  if (!fresh) {
+    const cached = hostGitContextCache.get(key);
+    if (cached) {
+      if (cached.pending) return cached.pending;
+      if (Date.now() - cached.at < HOST_GIT_CONTEXT_TTL_MS) return cached.value;
+      hostGitContextCache.delete(key);
+    }
+  } else {
+    hostGitContextCache.delete(key);
+  }
+  const pending = resolveHostGitContextUncached(root).then(
+    (value) => {
+      if (hostGitContextCache.get(key)?.pending === pending) {
+        hostGitContextCache.delete(key);
+        hostGitContextCache.set(key, { value, at: Date.now() });
+        while (hostGitContextCache.size > HOST_GIT_CONTEXT_MAX_ENTRIES) {
+          const oldest = hostGitContextCache.keys().next().value;
+          if (oldest === undefined) break;
+          hostGitContextCache.delete(oldest);
+        }
+      }
+      return value;
+    },
+    (error) => {
+      if (hostGitContextCache.get(key)?.pending === pending) hostGitContextCache.delete(key);
+      throw error;
+    },
+  );
+  hostGitContextCache.set(key, { pending, at: Date.now() });
+  return pending;
+}
+
+function hostGitClampInteger(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(number)));
+}
+
+function hostGitNormalizePath(input, { optional = false } = {}) {
+  if (optional && (input === undefined || input === null || input === "")) return null;
+  if (typeof input !== "string") throw acpError("EINVAL", t("Path must be a string"));
+  if (
+    !input ||
+    input.length > 4096 ||
+    /[\0\r\n]/.test(input) ||
+    input.startsWith("/") ||
+    /^[A-Za-z]:/.test(input)
+  ) {
+    throw acpError("EINVAL", t("Invalid Git file path"));
+  }
+  if (input.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    throw acpError("EINVAL", t("Invalid Git file path"));
+  }
+  return input;
+}
+
+function hostGitNormalizeHash(hash) {
+  if (typeof hash !== "string" || !/^[0-9a-fA-F]{7,64}$/.test(hash)) {
+    throw acpError("EINVAL", t("Invalid commit hash"));
+  }
+  return hash.toLowerCase();
+}
+
+function hostGitNormalizeScope(scope) {
+  if (typeof scope !== "string" || !HOST_GIT_DIFF_SCOPES.includes(scope)) {
+    throw acpError("EINVAL", t("Invalid Git diff scope"));
+  }
+  return scope;
+}
+
+function hostGitNormalizeRefFilter(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (
+    typeof value !== "string" ||
+    value.length > 512 ||
+    !/^refs\/(?:heads|tags|remotes)\//.test(value) ||
+    /[\0-\x20~^:?*[\\]/.test(value) ||
+    value.includes("..") ||
+    value.includes("@{") ||
+    value.endsWith("/") ||
+    value.endsWith(".") ||
+    value.endsWith(".lock") ||
+    value.split("/").some((part) => !part || part.startsWith("."))
+  ) {
+    throw acpError("EINVAL", t("Invalid Git ref filter"));
+  }
+  return value;
+}
+
+function hostGitParseRefs(raw) {
+  if (!raw) return [];
+  const refs = [];
+  for (const rawItem of String(raw).split(", ")) {
+    const item = rawItem.trim();
+    if (!item) continue;
+    if (item.startsWith("HEAD -> refs/heads/")) {
+      refs.push({ name: item.slice("HEAD -> refs/heads/".length), type: "branch", current: true });
+    } else if (item === "HEAD") {
+      refs.push({ name: "HEAD", type: "head", current: true });
+    } else if (item.startsWith("tag: refs/tags/")) {
+      refs.push({ name: item.slice("tag: refs/tags/".length), type: "tag" });
+    } else if (item.startsWith("refs/remotes/")) {
+      refs.push({ name: item.slice("refs/remotes/".length), type: "remote" });
+    } else if (item.startsWith("refs/heads/")) {
+      refs.push({ name: item.slice("refs/heads/".length), type: "branch" });
+    } else {
+      const name = item.replace(/^tag:\s*/, "").replace(/^refs\/[^/]+\//, "");
+      refs.push({ name, type: "other" });
+    }
+  }
+  return refs;
+}
+
+function hostGitParseLog(stdout) {
+  const tokens = stdout.split("\0");
+  if (tokens.length && tokens[tokens.length - 1] === "") tokens.pop();
+  const commits = [];
+  const fieldsPerCommit = 8;
+  for (let index = 0; index + fieldsPerCommit <= tokens.length; index += fieldsPerCommit) {
+    const hash = tokens[index];
+    if (!/^[0-9a-f]{7,64}$/i.test(hash)) continue;
+    const parents = tokens[index + 1] ? tokens[index + 1].split(" ").filter(Boolean) : [];
+    const body = tokens[index + 7] || "";
+    commits.push({
+      hash,
+      shortHash: hash.slice(0, 7),
+      parents,
+      author: { name: tokens[index + 2] || "", email: tokens[index + 3] || "" },
+      date: tokens[index + 4] || "",
+      refs: hostGitParseRefs(tokens[index + 5] || ""),
+      subject: tokens[index + 6] || "",
+      body: body.replace(/[\r\n]+$/, ""),
+    });
+  }
+  return commits;
+}
+
+function hostGitParseStatus(output) {
+  const tokens = output.split("\0");
+  if (tokens.length && tokens[tokens.length - 1] === "") tokens.pop();
+  let head = null;
+  let branch = null;
+  let detached = false;
+  let upstream = null;
+  let ahead = 0;
+  let behind = 0;
+  const changes = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) continue;
+    if (token.startsWith("# branch.oid ")) {
+      const value = token.slice(13).trim();
+      head = value && value !== "(initial)" ? value : null;
+    } else if (token.startsWith("# branch.head ")) {
+      const value = token.slice(14).trim();
+      if (value === "(detached)") {
+        detached = true;
+        branch = null;
+      } else {
+        branch = value || null;
+      }
+    } else if (token.startsWith("# branch.upstream ")) {
+      upstream = token.slice(18).trim() || null;
+    } else if (token.startsWith("# branch.ab ")) {
+      const match = /^\+(\d+) -(\d+)$/.exec(token.slice(12).trim());
+      if (match) {
+        ahead = Number(match[1]);
+        behind = Number(match[2]);
+      }
+    } else if (token.startsWith("1 ")) {
+      const parts = token.split(" ");
+      const xy = parts[1] || "..";
+      const path = parts.slice(8).join(" ");
+      if (path) {
+        changes.push({
+          path,
+          indexStatus: xy[0] || ".",
+          worktreeStatus: xy[1] || ".",
+          untracked: false,
+          conflicted: false,
+        });
+      }
+    } else if (token.startsWith("2 ")) {
+      const parts = token.split(" ");
+      const xy = parts[1] || "..";
+      const path = parts.slice(9).join(" ");
+      const oldPath = tokens[index + 1];
+      index += 1;
+      if (path) {
+        changes.push({
+          path,
+          ...(oldPath ? { oldPath } : {}),
+          indexStatus: xy[0] || ".",
+          worktreeStatus: xy[1] || ".",
+          untracked: false,
+          conflicted: false,
+        });
+      }
+    } else if (token.startsWith("u ")) {
+      const parts = token.split(" ");
+      const xy = parts[1] || "UU";
+      const path = parts.slice(10).join(" ");
+      if (path) {
+        changes.push({
+          path,
+          indexStatus: xy[0] || "U",
+          worktreeStatus: xy[1] || "U",
+          untracked: false,
+          conflicted: true,
+        });
+      }
+    } else if (token.startsWith("? ")) {
+      const path = token.slice(2);
+      if (path) {
+        changes.push({
+          path,
+          indexStatus: "?",
+          worktreeStatus: "?",
+          untracked: true,
+          conflicted: false,
+        });
+      }
+    }
+  }
+  return {
+    branch,
+    detached,
+    head,
+    upstream,
+    ahead,
+    behind,
+    dirty: changes.length > 0,
+    shallow: false,
+    changes,
+  };
+}
+
+function hostGitParseNameStatus(output, limit = HOST_GIT_FILES_LIMIT) {
+  const tokens = output.split("\0");
+  if (tokens.length && tokens[tokens.length - 1] === "") tokens.pop();
+  const all = [];
+  let index = 0;
+  while (index < tokens.length) {
+    const statusToken = tokens[index];
+    index += 1;
+    if (!statusToken) continue;
+    const status = statusToken[0];
+    if (status === "R" || status === "C") {
+      const oldPath = tokens[index];
+      const path = tokens[index + 1];
+      index += 2;
+      if (!path) break;
+      const similarity = Number(statusToken.slice(1));
+      all.push({
+        path,
+        oldPath,
+        status,
+        ...(Number.isFinite(similarity) ? { similarity } : {}),
+      });
+    } else {
+      const path = tokens[index];
+      index += 1;
+      if (!path) break;
+      all.push({ path, status });
+    }
+  }
+  return {
+    files: all.slice(0, limit),
+    fileCount: all.length,
+    filesTruncated: all.length > limit,
+  };
+}
+
+function hostGitParseNumstat(output) {
+  const tokens = output.split("\0");
+  if (tokens.length && tokens[tokens.length - 1] === "") tokens.pop();
+  let additions = 0;
+  let deletions = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) continue;
+    const firstTab = token.indexOf("\t");
+    const secondTab = firstTab >= 0 ? token.indexOf("\t", firstTab + 1) : -1;
+    if (firstTab < 0 || secondTab < 0) continue;
+    const added = Number(token.slice(0, firstTab));
+    const deleted = Number(token.slice(firstTab + 1, secondTab));
+    if (Number.isFinite(added) && added > 0) additions += added;
+    if (Number.isFinite(deleted) && deleted > 0) deletions += deleted;
+    if (!token.slice(secondTab + 1)) index += 2;
+  }
+  return { additions, deletions };
+}
+
+async function hostGitUntrackedDiff(ctx, path) {
+  const target = resolve(ctx.repoRoot, path);
+  if (!hostGitInside(ctx.repoRoot, target)) throw acpError("EINVAL", t("Invalid Git file path"));
+  let realTarget;
+  try {
+    realTarget = await realpathAsync(target);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  if (!hostGitInside(ctx.workspaceRoot, realTarget)) {
+    throw acpError("EINVAL", t("Invalid Git file path"));
+  }
+  let info;
+  try {
+    info = await statAsync(realTarget);
+  } catch (error) {
+    throw hostWorkspaceError(error);
+  }
+  if (!info.isFile()) throw acpError("EINVAL", t("Path is not a file"));
+  const truncated = info.size > HOST_GIT_PATCH_MAX_BYTES;
+  const buffer = Buffer.alloc(Math.min(info.size, HOST_GIT_PATCH_MAX_BYTES));
+  const handle = await openAsync(realTarget, "r");
+  let bytesRead = 0;
+  try {
+    while (bytesRead < buffer.length) {
+      const result = await handle.read(buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+      if (!result.bytesRead) break;
+      bytesRead += result.bytesRead;
+    }
+  } finally {
+    await handle.close();
+  }
+  const data = buffer.subarray(0, bytesRead);
+  if (hostLooksBinary(data)) {
+    return { text: "", truncated: false, binary: true };
+  }
+  let text = data.toString("utf8");
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const header = `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n`;
+  if (!text) return { text: header, truncated, binary: false };
+  const lines = text.split("\n");
+  if (text.endsWith("\n")) lines.pop();
+  const body = lines.map((line) => `+${line}`).join("\n");
+  return {
+    text: `${header}@@ -0,0 +1,${lines.length} @@\n${body}\n`,
+    truncated,
+    binary: false,
+  };
+}
+
+async function hostGitStatus(root) {
+  const ctx = await resolveHostGitContext(root);
+  const scope = ctx.scopePath || ".";
+  const result = await hostGitRunChecked(
+    ctx.repoRoot,
+    [
+      "-c",
+      "status.relativePaths=false",
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "-z",
+      "--untracked-files=all",
+      "--ignore-submodules=none",
+      "--",
+      scope,
+    ],
+    { timeoutMs: 15_000 },
+  );
+  const status = hostGitParseStatus(result.stdout);
+  status.shallow = ctx.shallow;
+  return status;
+}
+
+async function hostGitRefs(root) {
+  const ctx = await resolveHostGitContext(root);
+  const result = await hostGitRunChecked(
+    ctx.repoRoot,
+    [
+      "for-each-ref",
+      "--format=%(refname)%09%(HEAD)%09%(symref)",
+      "refs/heads",
+      "refs/remotes",
+      "refs/tags",
+    ],
+    { timeoutMs: 15_000 },
+  );
+  const refs = [];
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const [fullName, headMarker = "", symref = ""] = line.split("\t");
+    if (!fullName || symref) continue;
+    if (fullName.startsWith("refs/heads/")) {
+      refs.push({
+        name: fullName.slice("refs/heads/".length),
+        fullName,
+        type: "branch",
+        ...(headMarker === "*" ? { current: true } : {}),
+      });
+    } else if (fullName.startsWith("refs/remotes/")) {
+      refs.push({
+        name: fullName.slice("refs/remotes/".length),
+        fullName,
+        type: "remote",
+      });
+    } else if (fullName.startsWith("refs/tags/")) {
+      refs.push({
+        name: fullName.slice("refs/tags/".length),
+        fullName,
+        type: "tag",
+      });
+    }
+  }
+  const order = { branch: 0, remote: 1, tag: 2 };
+  refs.sort((a, b) => {
+    if (a.type !== b.type) return (order[a.type] ?? 9) - (order[b.type] ?? 9);
+    if (Boolean(a.current) !== Boolean(b.current)) return a.current ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+  return { refs };
+}
+
+async function hostGitLog(root, options = {}) {
+  const ctx = await resolveHostGitContext(root);
+  const skip = hostGitClampInteger(options.skip, 0, HOST_GIT_LOG_MAX_SKIP, 0);
+  const limit = hostGitClampInteger(options.limit, 1, HOST_GIT_LOG_MAX_LIMIT, HOST_GIT_LOG_DEFAULT_LIMIT);
+  const refFilter = hostGitNormalizeRefFilter(options.ref);
+  if (refFilter) {
+    const verify = await hostGitRun(
+      ctx.repoRoot,
+      ["rev-parse", "--verify", "--quiet", `${refFilter}^{commit}`],
+      { timeoutMs: 10_000 },
+    );
+    if (verify.code !== 0) throw acpError("ENOENT", t("Git ref not found"));
+  } else {
+    const head = await hostGitRun(ctx.repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+      timeoutMs: 10_000,
+    });
+    if (head.code !== 0) return { commits: [], hasMore: false, nextSkip: skip };
+  }
+  const format = "%H%x00%P%x00%an%x00%ae%x00%aI%x00%D%x00%s%x00%b";
+  const result = await hostGitRunChecked(
+    ctx.repoRoot,
+    [
+      "log",
+      "--topo-order",
+      "--decorate=full",
+      "--no-color",
+      "--no-show-signature",
+      `--format=${format}`,
+      "-z",
+      `--skip=${skip}`,
+      `--max-count=${limit + 1}`,
+      ...(refFilter ? [refFilter] : ["--branches", "--tags", "--remotes", "HEAD"]),
+    ],
+    { timeoutMs: 15_000 },
+  );
+  const commits = hostGitParseLog(result.stdout);
+  const hasMore = commits.length > limit;
+  const page = hasMore ? commits.slice(0, limit) : commits;
+  return { commits: page, hasMore, nextSkip: skip + page.length };
+}
+
+async function hostGitCommit(root, rawHash) {
+  const hash = hostGitNormalizeHash(rawHash);
+  const ctx = await resolveHostGitContext(root);
+  const format = "%H%x00%P%x00%an%x00%ae%x00%aI%x00%D%x00%s%x00%b";
+  const info = await hostGitRun(
+    ctx.repoRoot,
+    ["show", "-s", "--no-color", "--no-show-signature", "--decorate=full", `--format=${format}`, hash],
+    { timeoutMs: 15_000 },
+  );
+  if (info.code !== 0) {
+    if (/bad object|unknown revision|invalid object|not a valid object|ambiguous argument/i.test(info.stderr)) {
+      throw acpError("ENOENT", t("Commit not found"));
+    }
+    throw hostGitFailure(info);
+  }
+  const tokens = info.stdout.split("\0");
+  const fullHash = /^[0-9a-f]{7,64}$/i.test(tokens[0] || "") ? tokens[0] : hash;
+  const parents = tokens[1] ? tokens[1].split(" ").filter(Boolean) : [];
+  const commit = {
+    hash: fullHash,
+    shortHash: fullHash.slice(0, 7),
+    parents,
+    author: { name: tokens[2] || "", email: tokens[3] || "" },
+    date: tokens[4] || "",
+    refs: hostGitParseRefs(tokens[5] || ""),
+    subject: tokens[6] || "",
+    body: (tokens.slice(7).join("\0") || "").replace(/[\r\n]+$/, ""),
+  };
+  const parent = parents[0] || null;
+  let filesResult;
+  let patchResult;
+  if (parent) {
+    filesResult = await hostGitRunChecked(
+      ctx.repoRoot,
+      ["diff", "--name-status", "-z", "-M", parent, fullHash],
+      { timeoutMs: 15_000 },
+    );
+    patchResult = await hostGitRun(
+      ctx.repoRoot,
+      ["diff", "--no-ext-diff", "--no-color", "--no-textconv", "-M", parent, fullHash],
+      { timeoutMs: HOST_GIT_TIMEOUT_MS, maxBuffer: HOST_GIT_PATCH_MAX_BYTES, killOnLimit: true },
+    );
+  } else {
+    filesResult = await hostGitRunChecked(
+      ctx.repoRoot,
+      ["diff-tree", "--root", "--no-commit-id", "-r", "-M", "--name-status", "-z", fullHash],
+      { timeoutMs: 15_000 },
+    );
+    patchResult = await hostGitRun(
+      ctx.repoRoot,
+      [
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        "-r",
+        "-M",
+        "-p",
+        "--no-color",
+        "--no-textconv",
+        fullHash,
+      ],
+      { timeoutMs: HOST_GIT_TIMEOUT_MS, maxBuffer: HOST_GIT_PATCH_MAX_BYTES, killOnLimit: true },
+    );
+  }
+  if (!patchResult.truncated && patchResult.code !== 0) throw hostGitFailure(patchResult);
+  return {
+    ...commit,
+    ...hostGitParseNameStatus(filesResult.stdout),
+    patch: patchResult.stdout,
+    patchTruncated: patchResult.truncated,
+  };
+}
+
+async function hostGitDiff(root, request = {}) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    throw acpError("EINVAL", t("Invalid Git diff scope"));
+  }
+  const scope = hostGitNormalizeScope(request.scope);
+  const path = hostGitNormalizePath(request.path);
+  const oldPath = hostGitNormalizePath(request.oldPath, { optional: true });
+  const ctx = await resolveHostGitContext(root);
+  const hash = scope === "commit" ? hostGitNormalizeHash(request.hash) : null;
+  if (scope === "untracked") {
+    const untracked = await hostGitUntrackedDiff(ctx, path);
+    return {
+      scope,
+      path,
+      ...(oldPath ? { oldPath } : {}),
+      ...(hash ? { hash } : {}),
+      ...untracked,
+    };
+  }
+  const pathArgs = oldPath && oldPath !== path ? [oldPath, path] : [path];
+  const diffOptions = ["--no-ext-diff", "--no-color", "--no-textconv", "-M"];
+  const runOptions = {
+    timeoutMs: HOST_GIT_TIMEOUT_MS,
+    maxBuffer: HOST_GIT_PATCH_MAX_BYTES,
+    killOnLimit: true,
+  };
+  let result;
+  if (scope === "working" || scope === "conflict") {
+    result = await hostGitRun(ctx.repoRoot, ["diff", ...diffOptions, "--", ...pathArgs], runOptions);
+  } else if (scope === "staged") {
+    result = await hostGitRun(
+      ctx.repoRoot,
+      ["diff", "--cached", ...diffOptions, "--", ...pathArgs],
+      runOptions,
+    );
+  } else {
+    const parents = await hostGitRun(ctx.repoRoot, ["rev-list", "--parents", "-n", "1", hash], {
+      timeoutMs: 10_000,
+    });
+    if (parents.code !== 0) throw acpError("ENOENT", t("Commit not found"));
+    const parts = parents.stdout.trim().split(/\s+/);
+    if (!parts[0]) throw acpError("ENOENT", t("Commit not found"));
+    const parent = parts[1] || null;
+    if (parent) {
+      result = await hostGitRun(
+        ctx.repoRoot,
+        ["diff", ...diffOptions, parent, parts[0], "--", ...pathArgs],
+        runOptions,
+      );
+    } else {
+      result = await hostGitRun(
+        ctx.repoRoot,
+        [
+          "diff-tree",
+          "--root",
+          "--no-commit-id",
+          "-r",
+          "-M",
+          "-p",
+          "--no-color",
+          "--no-textconv",
+          parts[0],
+          "--",
+          ...pathArgs,
+        ],
+        runOptions,
+      );
+    }
+  }
+  if (!result.truncated && result.code !== 0) throw hostGitFailure(result);
+  return {
+    scope,
+    path,
+    ...(oldPath ? { oldPath } : {}),
+    ...(hash ? { hash } : {}),
+    text: result.stdout,
+    truncated: result.truncated,
+    binary: false,
+  };
+}
+
+// Per-turn working-tree snapshots: stage the workspace into a temporary index
+// and temporary object directory, using the real repository objects as an
+// alternate. The repository's own index and objects are never written.
+
+function hostGitTurnSnapshotEnv(ctx, dir, indexName) {
+  return {
+    GIT_OBJECT_DIRECTORY: join(dir, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: ctx.objectsDir,
+    GIT_INDEX_FILE: join(dir, indexName),
+  };
+}
+
+function hostGitTurnDiffEnv(ctx, dir) {
+  return {
+    GIT_OBJECT_DIRECTORY: join(dir, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: ctx.objectsDir,
+  };
+}
+
+async function hostGitSnapshotWorkingTree(ctx, dir, label) {
+  const env = hostGitTurnSnapshotEnv(ctx, dir, `index-${label}`);
+  await hostGitRunChecked(ctx.workspaceRoot, ["add", "-A", "--", "."], {
+    env,
+    timeoutMs: 6_000,
+  });
+  const tree = await hostGitRunChecked(ctx.repoRoot, ["write-tree"], {
+    env,
+    timeoutMs: 4_000,
+  });
+  const oid = tree.stdout.trim();
+  if (!/^[0-9a-f]{40,64}$/i.test(oid)) {
+    throw acpError("EIO", t("Git command failed: {detail}", { detail: "write-tree" }));
+  }
+  return oid;
+}
+
+function hostGitTurnUnavailableError() {
+  return acpError("ENOENT", t("This turn's changes are no longer available"));
+}
+
+function hostGitPruneTurnSnapshots(now = Date.now()) {
+  for (const [token, snapshot] of hostGitTurnSnapshots) {
+    if (now - snapshot.createdAt > HOST_GIT_TURN_SNAPSHOT_TTL_MS) {
+      hostGitTurnSnapshots.delete(token);
+      try {
+        rmSync(snapshot.dir, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup failures */
+      }
+    }
+  }
+  while (hostGitTurnSnapshots.size >= HOST_GIT_TURN_SNAPSHOT_MAX) {
+    const oldest = hostGitTurnSnapshots.keys().next().value;
+    if (oldest === undefined) break;
+    const snapshot = hostGitTurnSnapshots.get(oldest);
+    hostGitTurnSnapshots.delete(oldest);
+    if (snapshot) {
+      try {
+        rmSync(snapshot.dir, { recursive: true, force: true });
+      } catch {
+        /* ignore cleanup failures */
+      }
+    }
+  }
+}
+
+function cleanupHostGitTurnSnapshots() {
+  for (const snapshot of hostGitTurnSnapshots.values()) {
+    try {
+      rmSync(snapshot.dir, { recursive: true, force: true });
+    } catch {
+      /* ignore cleanup failures */
+    }
+  }
+  hostGitTurnSnapshots.clear();
+}
+
+async function hostGitTurnBegin(root) {
+  hostGitPruneTurnSnapshots();
+  const ctx = await resolveHostGitContext(root);
+  const dir = mkdtempSync(join(tmpdir(), "acp-remote-git-turn-"));
+  try {
+    mkdirSync(join(dir, "objects"), { recursive: true });
+    const baselineTree = await hostGitSnapshotWorkingTree(ctx, dir, "before");
+    const token = randomUUID();
+    hostGitTurnSnapshots.set(token, {
+      dir,
+      context: ctx,
+      baselineTree,
+      createdAt: Date.now(),
+    });
+    return { token, tree: baselineTree };
+  } catch (error) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore cleanup failures */
+    }
+    throw error;
+  }
+}
+
+async function hostGitTurnFinish(root, token) {
+  if (typeof token !== "string" || !token) throw hostGitTurnUnavailableError();
+  const snapshot = hostGitTurnSnapshots.get(token);
+  if (!snapshot) throw hostGitTurnUnavailableError();
+  hostGitTurnSnapshots.delete(token);
+  try {
+    const ctx = await resolveHostGitContext(root);
+    if (ctx.workspaceRoot !== snapshot.context.workspaceRoot) {
+      throw hostGitTurnUnavailableError();
+    }
+    const afterTree = await hostGitSnapshotWorkingTree(snapshot.context, snapshot.dir, "after");
+    const baselineTree = snapshot.baselineTree;
+    if (afterTree === baselineTree) {
+      return {
+        files: [],
+        fileCount: 0,
+        filesTruncated: false,
+        additions: 0,
+        deletions: 0,
+        patch: "",
+        patchTruncated: false,
+      };
+    }
+    const diffEnv = hostGitTurnDiffEnv(snapshot.context, snapshot.dir);
+    const filesResult = await hostGitRunChecked(
+      snapshot.context.repoRoot,
+      ["diff", "--name-status", "-z", "-M", baselineTree, afterTree],
+      { env: diffEnv, timeoutMs: 15_000 },
+    );
+    const numstatResult = await hostGitRunChecked(
+      snapshot.context.repoRoot,
+      ["diff", "--numstat", "-z", "-M", baselineTree, afterTree],
+      { env: diffEnv, timeoutMs: 15_000 },
+    );
+    const patchResult = await hostGitRun(
+      snapshot.context.repoRoot,
+      [
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        "-M",
+        baselineTree,
+        afterTree,
+      ],
+      {
+        env: diffEnv,
+        timeoutMs: HOST_GIT_TIMEOUT_MS,
+        maxBuffer: HOST_GIT_PATCH_MAX_BYTES,
+        killOnLimit: true,
+      },
+    );
+    if (!patchResult.truncated && patchResult.code !== 0) throw hostGitFailure(patchResult);
+    return {
+      ...hostGitParseNameStatus(filesResult.stdout),
+      ...hostGitParseNumstat(numstatResult.stdout),
+      patch: patchResult.stdout,
+      patchTruncated: patchResult.truncated,
+    };
+  } finally {
+    try {
+      rmSync(snapshot.dir, { recursive: true, force: true });
+    } catch {
+      /* ignore cleanup failures */
+    }
+  }
+}
+
+async function hostGitTurnDiscard(token) {
+  if (typeof token !== "string" || !token) return false;
+  const snapshot = hostGitTurnSnapshots.get(token);
+  if (!snapshot) return false;
+  hostGitTurnSnapshots.delete(token);
+  try {
+    rmSync(snapshot.dir, { recursive: true, force: true });
+  } catch {
+    /* ignore cleanup failures */
+  }
+  return true;
+}
+
+/** Host RPC: read-only Git status (Beta13 experiment). */
+export async function hostGitStatusRpc(params = {}) {
+  try {
+    return await hostGitStatus(params?.root);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: read-only structured Git log (Beta13 experiment). */
+export async function hostGitLogRpc(params = {}) {
+  try {
+    return await hostGitLog(params?.root, {
+      skip: params?.skip,
+      limit: params?.limit,
+      ref: params?.ref,
+    });
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: list branches/remote branches/tags for history filtering. */
+export async function hostGitRefsRpc(params = {}) {
+  try {
+    return await hostGitRefs(params?.root);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: capture the working tree before a turn starts. */
+export async function hostGitTurnBeginRpc(params = {}) {
+  try {
+    return await hostGitTurnBegin(params?.root);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: compare the working tree with a turn's baseline snapshot. */
+export async function hostGitTurnFinishRpc(params = {}) {
+  try {
+    return await hostGitTurnFinish(params?.root, params?.token);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: drop an unfinished turn snapshot. */
+export async function hostGitTurnDiscardRpc(params = {}) {
+  try {
+    const discarded = await hostGitTurnDiscard(params?.token);
+    return { ok: true, discarded };
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: read-only commit detail and patch (Beta13 experiment). */
+export async function hostGitCommitRpc(params = {}) {
+  try {
+    return await hostGitCommit(params?.root, params?.hash);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
+/** Host RPC: read-only working/staged/untracked/conflict/commit diff (Beta13 experiment). */
+export async function hostGitDiffRpc(params = {}) {
+  try {
+    return await hostGitDiff(params?.root, params);
+  } catch (error) {
+    throw hostGitWrapError(error);
+  }
+}
+
 const sessions = new Map();
 
 /**
@@ -5651,6 +6786,46 @@ async function handleRequest(msg) {
       }
       case "workspace.read": {
         const result = await readHostWorkspace(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitStatus": {
+        const result = await hostGitStatusRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitLog": {
+        const result = await hostGitLogRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitShow": {
+        const result = await hostGitCommitRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitDiff": {
+        const result = await hostGitDiffRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitRefs": {
+        const result = await hostGitRefsRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitTurnBegin": {
+        const result = await hostGitTurnBeginRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitTurnFinish": {
+        const result = await hostGitTurnFinishRpc(params);
+        send({ id, result });
+        return;
+      }
+      case "workspace.gitTurnDiscard": {
+        const result = await hostGitTurnDiscardRpc(params);
         send({ id, result });
         return;
       }
@@ -6216,6 +7391,7 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
     for (const session of closingSessions) session.registered = false;
     await Promise.allSettled(closingSessions.map((session) => session.close()));
     await stopAllAuthJobs();
+    cleanupHostGitTurnSnapshots();
     const mounts = [...activeMounts.keys()];
     await Promise.allSettled(
       mounts.map((mountPoint) =>
@@ -6235,6 +7411,7 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
 
 /** Best-effort synchronous fallback for an unexpected process exit. */
 function emergencyCleanup() {
+  cleanupHostGitTurnSnapshots();
   if (connectionHarnessRoot) {
     try {
       rmSync(connectionHarnessRoot, { recursive: true, force: true });

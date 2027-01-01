@@ -14,6 +14,7 @@ import notifications from "./notifications.ts";
 import lib from "./lib.ts";
 import demo from "./demo.ts";
 import shortcuts from "./shortcuts.ts";
+import git from "./git.ts";
 
 export const zhCN: Record<string, string> = {
   ...app,
@@ -29,4 +30,5 @@ export const zhCN: Record<string, string> = {
   ...demo,
   ...mobile,
   ...shortcuts,
+  ...git,
 };
