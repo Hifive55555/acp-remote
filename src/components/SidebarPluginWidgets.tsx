@@ -501,6 +501,11 @@ export function SidebarPluginWidgets({
                 };
               });
             }}
+            onOpenSettings={() => {
+              const pluginId = openPanel.pluginId;
+              setOpenPanel(null);
+              onOpenPluginSettings?.(pluginId);
+            }}
           />
         </Modal>
       ) : null}

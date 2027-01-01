@@ -1,12 +1,13 @@
-import { AlertTriangle, ArrowLeft, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { AcpRemoteBridge } from "../lib/bridge";
 import { t } from "../lib/i18n";
 import {
-  firstMissingRequiredPluginPanelField,
   initialPluginPanelValues,
   normalizePluginPanelFields,
   pluginPanelListActionValues,
+  validatePluginPanelFields,
+  visiblePluginPanelFields,
 } from "../lib/plugin-panel";
 import type { PluginPanelSection, PluginPanelView as PluginPanelViewModel } from "../lib/types";
 import { PluginFormFieldControl } from "./PluginFormFields";
@@ -50,6 +51,7 @@ function PanelForm({
   onSubmittingChange,
   onPickDirectory,
   onPickFile,
+  onInteraction,
   busy = false,
 }: {
   section: FormSection;
@@ -57,6 +59,8 @@ function PanelForm({
   onSubmittingChange?: (submitting: boolean) => void;
   onPickDirectory: () => Promise<string | null>;
   onPickFile: () => Promise<string | null>;
+  /** Called when the user edits a field or triggers validation so stale success feedback clears. */
+  onInteraction?: () => void;
   busy?: boolean;
 }) {
   const fields = useMemo(() => normalizePluginPanelFields(section.fields), [section.fields]);
@@ -65,23 +69,38 @@ function PanelForm({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const disabled = submitting || busy;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (disabled) return;
-    // Select fields use the themed Dropdown instead of a native <select>, so
-    // enforce `required` here for every field (text inputs also keep the
-    // native attribute).
-    if (firstMissingRequiredPluginPanelField(fields, values)) {
-      setError(t("Fill in the required fields"));
+    // The form is `noValidate` so Chromium's English native bubble never
+    // appears in a localized UI. Validate visible fields here and render
+    // localized, field-level errors that point at the invalid control.
+    const visibleFields = visiblePluginPanelFields(fields, values);
+    const validationErrors = validatePluginPanelFields(fields, values, t);
+    if (Object.keys(validationErrors).length > 0) {
+      setFieldErrors(validationErrors);
+      setError(null);
+      onInteraction?.();
+      const firstInvalid = visibleFields.find((field) => validationErrors[field.name]);
+      if (firstInvalid && typeof document !== "undefined") {
+        const control = document.getElementById(`plugin-${section.id}-${firstInvalid.name}`);
+        if (control instanceof HTMLElement) control.focus();
+      }
       return;
+    }
+    setFieldErrors({});
+    const submissionValues: Record<string, string> = {};
+    for (const field of visibleFields) {
+      submissionValues[field.name] = values[field.name] ?? "";
     }
     setSubmitting(true);
     onSubmittingChange?.(true);
     setError(null);
     try {
-      const message = await onSubmit(values);
+      const message = await onSubmit(submissionValues);
       if (message) setError(message);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -92,19 +111,33 @@ function PanelForm({
   };
 
   return (
-    <form className="plugin-form" data-guide={section.id} onSubmit={(event) => void submit(event)}>
+    <form
+      className="plugin-form"
+      noValidate
+      data-guide={section.id}
+      onSubmit={(event) => void submit(event)}
+    >
       {section.title ? <div className="plugin-section-title">{section.title}</div> : null}
       {section.hint ? <div className="field-hint">{section.hint}</div> : null}
-      {fields.map((field) => (
+      {visiblePluginPanelFields(fields, values).map((field) => (
         <PluginFormFieldControl
           key={field.name}
           field={field}
           value={values[field.name] ?? ""}
           disabled={disabled}
           inputId={`plugin-${section.id}-${field.name}`}
-          onChange={(next) =>
-            setValues((current) => ({ ...current, [field.name]: next }))
-          }
+          error={fieldErrors[field.name]}
+          onChange={(next) => {
+            onInteraction?.();
+            setFieldErrors((current) => {
+              if (!(field.name in current)) return current;
+              const nextErrors = { ...current };
+              delete nextErrors[field.name];
+              return nextErrors;
+            });
+            setError(null);
+            setValues((current) => ({ ...current, [field.name]: next }));
+          }}
           onPickDirectory={onPickDirectory}
           onPickFile={onPickFile}
         />
@@ -135,6 +168,7 @@ export function PluginPanelView({
   onActionComplete,
   onConversationOpen,
   onOpenPanel,
+  onOpenSettings,
   kind = "panel",
   embedded = false,
 }: {
@@ -147,6 +181,7 @@ export function PluginPanelView({
   onActionComplete?: () => void;
   onConversationOpen?: (conversationId: string) => void;
   onOpenPanel?: (panelId: string) => void;
+  onOpenSettings?: () => void;
   kind?: "panel" | "settings";
   /** Render only the contribution body, for embedding inside another dialog. */
   embedded?: boolean;
@@ -172,6 +207,7 @@ export function PluginPanelView({
   const [view, setView] = useState<PluginPanelViewModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [formResetKey, setFormResetKey] = useState(0);
   const [formSubmitting, setFormSubmitting] = useState(false);
   // Increment on every successful load so declarative forms remount with the
@@ -186,6 +222,7 @@ export function PluginPanelView({
       const seq = ++loadSeqRef.current;
       setLoading(true);
       setError(null);
+      setSuccessMessage(null);
       try {
         const result =
           kind === "settings"
@@ -245,6 +282,7 @@ export function PluginPanelView({
           return null;
         }
         if (!result.ok) {
+          setSuccessMessage(null);
           announcePluginAction(pluginId, panelId, section.id, result);
           return result.error || t("Failed to save");
         }
@@ -254,6 +292,7 @@ export function PluginPanelView({
         }
         setFormResetKey((key) => key + 1);
         await load(actionInput);
+        setSuccessMessage(result.message || t("Saved"));
         announcePluginAction(pluginId, panelId, section.id, result);
         onActionComplete?.();
         return null;
@@ -271,8 +310,13 @@ export function PluginPanelView({
       values: Record<string, string> = {},
       openPanel?: string,
       openUrl?: string,
+      openSettings?: boolean,
     ) => {
       if (busyAction) return;
+      if (openSettings) {
+        onOpenSettings?.();
+        return;
+      }
       if (openPanel) {
         onOpenPanel?.(openPanel);
         return;
@@ -292,6 +336,7 @@ export function PluginPanelView({
       const actionKey = inputKey(actionInput);
       setBusyAction(actionId);
       setError(null);
+      setSuccessMessage(null);
       try {
         const action = { type: "submit", id: actionId, values };
         const result =
@@ -338,6 +383,7 @@ export function PluginPanelView({
       onActionComplete,
       onConversationOpen,
       onOpenPanel,
+      onOpenSettings,
       busyAction,
       kind,
     ],
@@ -494,6 +540,7 @@ export function PluginPanelView({
             onSubmittingChange={setFormSubmitting}
             onPickDirectory={() => api.pickDirectory()}
             onPickFile={() => api.pickFile()}
+            onInteraction={() => setSuccessMessage(null)}
           />
         );
       case "list":
@@ -600,13 +647,16 @@ export function PluginPanelView({
               data-guide-running={busyAction === action.id ? "true" : undefined}
               aria-busy={busyAction === action.id || undefined}
               key={`${action.id}:${actionIndex}`}
-              disabled={Boolean(busyAction) || loading || formSubmitting}
+              disabled={Boolean(busyAction) || loading || formSubmitting || action.disabled === true}
+              title={action.disabled ? action.disabledReason : undefined}
+              data-tooltip={action.disabled ? action.disabledReason : undefined}
               onClick={() =>
                 void runPanelAction(
                   action.id,
                   action.values || {},
                   action.openPanel,
                   action.openUrl,
+                  action.openSettings,
                 )
               }
             >
@@ -649,6 +699,12 @@ export function PluginPanelView({
               ))}
             </div>
           ))}
+        </div>
+      ) : null}
+      {successMessage ? (
+        <div className="plugin-notice info" role="status">
+          <Check size={13} />
+          <span>{successMessage}</span>
         </div>
       ) : null}
       {error ? (

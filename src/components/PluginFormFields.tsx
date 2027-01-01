@@ -1,22 +1,11 @@
 import { File as FileIcon, FolderOpen } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { baseName } from "../lib/format";
 import { t } from "../lib/i18n";
+import { pluginEnvironmentFieldError } from "../lib/plugin-panel";
 import type { PluginFormField } from "../lib/types";
 import { Dropdown } from "./Dropdown";
 import { Spinner } from "./ui";
-
-function environmentFieldError(value: string): string | null {
-  const lines = value.split(/\r?\n/);
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index].trim();
-    if (!line || line.startsWith("#")) continue;
-    if (!/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.test(line)) {
-      return t("Line {line} must use KEY=value or start with #", { line: index + 1 });
-    }
-  }
-  return null;
-}
 
 function PathField({
   kind,
@@ -111,6 +100,7 @@ export function PluginFormFieldControl({
   onChange,
   onPickDirectory,
   onPickFile,
+  error,
 }: {
   field: PluginFormField;
   value: string;
@@ -119,23 +109,46 @@ export function PluginFormFieldControl({
   onChange: (value: string) => void;
   onPickDirectory: () => Promise<string | null>;
   onPickFile: () => Promise<string | null>;
+  error?: string | null;
 }) {
   const labelId = `${inputId}-label`;
   const type = field.type ?? "text";
+  const displayError =
+    error !== undefined
+      ? error
+      : field.name === "env" || field.type === "env"
+        ? pluginEnvironmentFieldError(value, t)
+        : null;
+  const errorId = `${inputId}-error`;
+  const describedBy = displayError ? errorId : undefined;
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    const control = inputRef.current ?? textareaRef.current;
+    if (control) control.setCustomValidity(displayError || "");
+  }, [displayError]);
   if (type === "checkbox") {
     return (
       <div className="field">
         <label className="plugin-checkbox" htmlFor={inputId}>
           <input
+            ref={inputRef}
             id={inputId}
             type="checkbox"
             checked={value === "true"}
             required={field.required}
             disabled={disabled}
+            aria-invalid={displayError ? true : undefined}
+            aria-describedby={describedBy}
             onChange={(event) => onChange(event.target.checked ? "true" : "false")}
           />
           <span>{field.label}</span>
         </label>
+        {displayError ? (
+          <div id={errorId} className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
+            {displayError}
+          </div>
+        ) : null}
         {field.hint ? <div className="field-hint">{field.hint}</div> : null}
       </div>
     );
@@ -173,10 +186,18 @@ export function PluginFormFieldControl({
           ariaLabel={field.label}
           placeholder={field.placeholder}
           disabled={disabled}
+          invalid={Boolean(displayError)}
+          describedBy={describedBy}
           onChange={onChange}
         />
       ) : type === "radio" ? (
-        <div className="harness-pick" role="group" aria-labelledby={labelId}>
+        <div
+          className="harness-pick"
+          role="group"
+          aria-labelledby={labelId}
+          aria-invalid={displayError ? true : undefined}
+          aria-describedby={describedBy}
+        >
           {(field.options || []).map((option) => {
             const selected = value === option.value;
             return (
@@ -216,6 +237,7 @@ export function PluginFormFieldControl({
       ) : type === "textarea" ? (
         <>
           <textarea
+            ref={textareaRef}
             id={inputId}
             className="input"
             rows={field.rows ?? 3}
@@ -223,6 +245,8 @@ export function PluginFormFieldControl({
             placeholder={field.placeholder}
             required={field.required}
             disabled={disabled}
+            aria-invalid={displayError ? true : undefined}
+            aria-describedby={describedBy}
             onChange={(event) => onChange(event.target.value)}
           />
           {field.name === "env" && !value.trim() && field.placeholder ? (
@@ -242,6 +266,7 @@ export function PluginFormFieldControl({
         type === "time" ||
         type === "datetime" ? (
         <input
+          ref={inputRef}
           id={inputId}
           className="input"
           type={type === "datetime" ? "datetime-local" : type}
@@ -252,10 +277,13 @@ export function PluginFormFieldControl({
           required={field.required}
           disabled={disabled}
           autoComplete="on"
+          aria-invalid={displayError ? true : undefined}
+          aria-describedby={describedBy}
           onChange={(event) => onChange(event.target.value)}
         />
       ) : (
         <input
+          ref={inputRef}
           id={inputId}
           className="input"
           type={type === "password" ? "password" : "text"}
@@ -264,12 +292,14 @@ export function PluginFormFieldControl({
           required={field.required}
           disabled={disabled}
           autoComplete={type === "password" ? "off" : "on"}
+          aria-invalid={displayError ? true : undefined}
+          aria-describedby={describedBy}
           onChange={(event) => onChange(event.target.value)}
         />
       )}
-      {field.name === "env" && value && environmentFieldError(value) ? (
-        <div className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
-          {environmentFieldError(value)}
+      {displayError ? (
+        <div id={errorId} className="field-hint" role="alert" style={{ color: "var(--destructive)" }}>
+          {displayError}
         </div>
       ) : null}
       {field.hint ? <div className="field-hint">{field.hint}</div> : null}

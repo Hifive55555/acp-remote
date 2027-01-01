@@ -37,6 +37,8 @@ export function Dropdown({
   searchLabel,
   emptyLabel,
   onBeforeOpen,
+  invalid = false,
+  describedBy,
 }: {
   value: string;
   options: DropdownOption[];
@@ -53,6 +55,10 @@ export function Dropdown({
   emptyLabel?: string;
   /** Wait for a fresh option catalog before opening the menu. */
   onBeforeOpen?: () => Promise<void> | void;
+  /** Mark the trigger invalid for assistive technology. */
+  invalid?: boolean;
+  /** id of the error/hint element describing the trigger. */
+  describedBy?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -230,6 +236,8 @@ export function Dropdown({
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-label={ariaLabel}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={describedBy}
         data-tooltip={currentLabel}
         onClick={toggleMenu}
         onKeyDown={(event) => {

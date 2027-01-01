@@ -919,6 +919,14 @@ export type PluginFormFieldOption = {
   disabled?: boolean;
 };
 
+/** Conditionally show a form field based on another field in the same form. */
+export type PluginFormFieldVisibility = {
+  field: string;
+  equals?: string;
+  notEquals?: string;
+  in?: string[];
+};
+
 export type PluginFormFieldType =
   | "text"
   | "password"
@@ -950,6 +958,8 @@ export type PluginFormField = {
   step?: string | number;
   /** Choices for `select` and `radio`; values are plain strings. */
   options?: PluginFormFieldOption[];
+  /** Render this field only while another field's current value matches. */
+  visibleWhen?: PluginFormFieldVisibility;
 };
 
 export type PluginPanelFieldOption = PluginFormFieldOption;
@@ -1024,6 +1034,11 @@ export type PluginPanelView = {
     openPanel?: string;
     /** Open an external http(s) URL in the system browser instead of calling the plugin. */
     openUrl?: string;
+    /** Open this plugin's settings page instead of calling the plugin. */
+    openSettings?: boolean;
+    /** Render the action disabled (for example when a prerequisite is missing). */
+    disabled?: boolean;
+    disabledReason?: string;
   }[];
   sections?: PluginPanelSection[];
 };
@@ -1059,6 +1074,7 @@ export type ActionResult = {
   errorInfo?: ErrorInfo;
   id?: string;
   conversationId?: string;
+  message?: string;
 };
 
 export type DraftOptionsResult = ActionResult & {

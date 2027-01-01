@@ -32,7 +32,7 @@ import { ensureSftpKey, localSshdPort } from "./sftp-key.mjs";
 import { peerMethods, isPeerConversationId, parsePeerConversationId } from "./peer/peer-controller.mjs";
 import { classifyError, errorBrief, isHarnessRuntimeError } from "./error-info.mjs";
 import { getLocale, t, translate } from "./i18n.mjs";
-import { matchLocale } from "./locale.mjs";
+import { intlLocale, matchLocale } from "./locale.mjs";
 import {
   PluginManager,
   compareSemver,
@@ -87,6 +87,38 @@ import {
 const STATUS_LABELS = {
   idle: "Ready",
 };
+
+const HARNESS_HEALTH_STATUS_KEYS = Object.freeze({
+  unknown: "Not checked yet",
+  checking: "Checking",
+  healthy: "Healthy",
+  degraded: "Degraded",
+  unavailable: "Unavailable",
+});
+
+function harnessHealthStatusLabel(status) {
+  return t(HARNESS_HEALTH_STATUS_KEYS[status] || "Unknown");
+}
+
+function formatHarnessHealthTimestamp(value, locale) {
+  if (typeof value !== "string" || !value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const tag = intlLocale(locale);
+  try {
+    return new Intl.DateTimeFormat(tag, {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toLocaleString(tag);
+  }
+}
 
 // The Host enforces an idle timeout on session.prompt (30 minutes by default);
 // mirror it with an extra minute and reset the client timer on Host session
@@ -645,26 +677,11 @@ function harnessRuntimeProblem(runtime, requiredVersion, environment, hostHarnes
   return null;
 }
 
-function harnessHealthStatusLabel(status) {
-  switch (status) {
-    case "healthy":
-      return t("Healthy");
-    case "degraded":
-      return t("Degraded");
-    case "unavailable":
-      return t("Unavailable");
-    case "checking":
-      return t("Checking");
-    case "unknown":
-    default:
-      return t("Not checked yet");
-  }
-}
-
-function formatHarnessHealthValue(health) {
+function formatHarnessHealthValue(health, locale = getLocale()) {
   if (!health) return t("Not checked yet");
   const parts = [harnessHealthStatusLabel(health.status)];
-  if (health.checkedAt) parts.push(new Date(health.checkedAt).toLocaleString());
+  const stamp = formatHarnessHealthTimestamp(health.checkedAt, locale);
+  if (stamp) parts.push(stamp);
   if (health.error) {
     const info = classifyError(health.error, null, getLocale());
     parts.push(
@@ -7268,7 +7285,7 @@ export class Controller extends EventEmitter {
     }
     rows.push({
       label: t("Health"),
-      value: formatHarnessHealthValue(health),
+      value: formatHarnessHealthValue(health, this.locale),
       guide: "health-status",
     });
     if (!managedProfiles.length) {
