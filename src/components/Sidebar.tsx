@@ -39,14 +39,18 @@ import type {
   ServerProfile,
 } from "../lib/types";
 import {
+  SIDEBAR_ARCHIVE_FILTER_ALIASES,
   WORKSPACE_SESSION_PAGE_SIZE,
   UNTAGGED_TAG_FILTER,
   filterConversationsByQuery,
   filterConversationsByTags,
   groupSharedConversations,
   groupConversationsForSidebar,
+  parseSidebarArchiveFilter,
   readSidebarTagToken,
+  readSidebarStatusToken,
   tagDisplayName,
+  type SidebarArchiveScope,
   type ConversationGroupMode,
   statusLabel,
   workspaceSessionWatermark,
@@ -807,8 +811,8 @@ export function Sidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
-  const [tagSearchFocused, setTagSearchFocused] = useState(false);
-  const [activeTagIndex, setActiveTagIndex] = useState(0);
+  const [searchSuggestionsFocused, setSearchSuggestionsFocused] = useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchToggleRef = useRef<HTMLButtonElement>(null);
@@ -859,10 +863,11 @@ export function Sidebar({
     restoreSearchFocusRef.current = true;
     setSearchQuery("");
     setSelectedTagIds([]);
-    setTagSearchFocused(false);
-    setActiveTagIndex(0);
+    setSearchSuggestionsFocused(false);
+    setActiveSuggestionIndex(0);
+    if (showArchived) onShowArchivedChange(false);
     setSearchOpen(false);
-  }, []);
+  }, [onShowArchivedChange, showArchived]);
 
   useEffect(() => {
     if (searchOpen || !restoreSearchFocusRef.current) return;
@@ -907,6 +912,23 @@ export function Sidebar({
     ],
     [filterableTags, locale],
   );
+  const archiveFilterOptions = useMemo(
+    () => [
+      {
+        value: "open" as const,
+        name: t("Unarchived"),
+        hint: "is:open",
+        aliases: SIDEBAR_ARCHIVE_FILTER_ALIASES.open,
+      },
+      {
+        value: "archived" as const,
+        name: t("Archived"),
+        hint: "is:archived",
+        aliases: SIDEBAR_ARCHIVE_FILTER_ALIASES.archived,
+      },
+    ],
+    [locale],
+  );
   const selectedTags = useMemo(
     () =>
       selectedTagIds.map((id) => {
@@ -923,10 +945,16 @@ export function Sidebar({
     [selectedTagIds, tags, locale],
   );
   const tagToken = useMemo(() => readSidebarTagToken(searchQuery), [searchQuery]);
-  const freeTextQuery = tagToken ? tagToken.before : searchQuery;
+  const statusToken = useMemo(() => readSidebarStatusToken(searchQuery), [searchQuery]);
+  const activeToken = statusToken ?? tagToken;
+  const freeTextQuery = activeToken ? activeToken.before : searchQuery;
   const searching = freeTextQuery.trim().length > 0;
-  const filtering = searching || selectedTagIds.length > 0;
-  const tagSuggestionsOpen = searchOpen && tagSearchFocused && tagToken !== null;
+  const filtering = searching || selectedTagIds.length > 0 || showArchived;
+  const tagSuggestionsOpen =
+    searchOpen && searchSuggestionsFocused && tagToken !== null && statusToken === null;
+  const statusSuggestionsOpen =
+    searchOpen && searchSuggestionsFocused && statusToken !== null;
+  const suggestionsOpen = tagSuggestionsOpen || statusSuggestionsOpen;
   const tagSuggestions = useMemo(() => {
     if (!tagSuggestionsOpen || !tagToken) return [];
     const terms = tagToken.term
@@ -940,29 +968,59 @@ export function Sidebar({
       return terms.every((term) => haystack.includes(term));
     });
   }, [tagFilterOptions, tagSuggestionsOpen, tagToken, selectedTagIds]);
-  const activeTagSuggestion = tagSuggestions.length
-    ? Math.min(activeTagIndex, tagSuggestions.length - 1)
+  const statusSuggestions = useMemo(() => {
+    if (!statusSuggestionsOpen || !statusToken) return [];
+    const terms = statusToken.term
+      .toLocaleLowerCase()
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    return archiveFilterOptions.filter((option) => {
+      const haystack = `${option.value}\n${option.name}\n${option.aliases.join("\n")}`.toLocaleLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }, [archiveFilterOptions, statusSuggestionsOpen, statusToken]);
+  const suggestionCount = statusSuggestionsOpen
+    ? statusSuggestions.length
+    : tagSuggestions.length;
+  const activeSuggestion = suggestionCount
+    ? Math.min(activeSuggestionIndex, suggestionCount - 1)
     : 0;
   useEffect(() => {
-    setActiveTagIndex(0);
-  }, [tagToken?.term, tagSuggestionsOpen, selectedTagIds.length]);
+    if (statusSuggestionsOpen && statusToken && !statusToken.term.trim()) {
+      const current = archiveFilterOptions.findIndex(
+        (option) => option.value === (showArchived ? "archived" : "open"),
+      );
+      setActiveSuggestionIndex(current >= 0 ? current : 0);
+      return;
+    }
+    setActiveSuggestionIndex(0);
+  }, [
+    archiveFilterOptions,
+    selectedTagIds.length,
+    showArchived,
+    statusSuggestionsOpen,
+    statusToken,
+    suggestionsOpen,
+    tagToken?.term,
+  ]);
   useEffect(() => {
-    if (!tagSuggestionsOpen) return;
+    if (!suggestionsOpen) return;
     const node = tagSuggestionsRef.current?.querySelector<HTMLElement>(
-      `[data-tag-index="${activeTagSuggestion}"]`,
+      `[data-suggestion-index="${activeSuggestion}"]`,
     );
     node?.scrollIntoView({ block: "nearest" });
-  }, [activeTagSuggestion, tagSuggestionsOpen, tagSuggestions.length]);
+  }, [activeSuggestion, suggestionsOpen, suggestionCount]);
   useEffect(() => {
-    if (!tagSuggestionsOpen) return;
+    if (!suggestionsOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node | null;
       if (target && searchContainerRef.current?.contains(target)) return;
-      setTagSearchFocused(false);
+      setSearchSuggestionsFocused(false);
     };
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [tagSuggestionsOpen]);
+  }, [suggestionsOpen]);
 
   const addTagFilter = useCallback((tagId: string) => {
     setSelectedTagIds((current) => addSelectedTag(current, tagId));
@@ -970,17 +1028,59 @@ export function Sidebar({
       const token = readSidebarTagToken(current);
       return token ? token.before.trimEnd() : current;
     });
-    setActiveTagIndex(0);
+    setActiveSuggestionIndex(0);
     searchInputRef.current?.focus();
   }, []);
   const removeTagFilter = useCallback((tagId: string) => {
     setSelectedTagIds((current) => current.filter((id) => id !== tagId));
     searchInputRef.current?.focus();
   }, []);
+  const chooseArchiveFilter = useCallback(
+    (scope: SidebarArchiveScope) => {
+      onShowArchivedChange(scope === "archived");
+      setSearchQuery((current) => {
+        const token = readSidebarStatusToken(current);
+        return token ? token.before.trimEnd() : current;
+      });
+      setActiveSuggestionIndex(0);
+      searchInputRef.current?.focus();
+    },
+    [onShowArchivedChange],
+  );
+  const clearArchiveFilter = useCallback(() => {
+    onShowArchivedChange(false);
+    searchInputRef.current?.focus();
+  }, [onShowArchivedChange]);
+  const clearSearchFilters = useCallback(() => {
+    setSearchQuery("");
+    setSelectedTagIds([]);
+    setActiveSuggestionIndex(0);
+    if (showArchived) onShowArchivedChange(false);
+  }, [onShowArchivedChange, showArchived]);
   const handleSearchChange = useCallback(
     (next: string, composing = false) => {
       if (!composing && /\s$/.test(next)) {
-        const token = readSidebarTagToken(next.replace(/\s+$/, ""));
+        const trimmed = next.replace(/\s+$/, "");
+        const statusToken = readSidebarStatusToken(trimmed);
+        if (statusToken) {
+          const term = statusToken.term.trim().toLocaleLowerCase();
+          if (!term) {
+            setSearchQuery(statusToken.before.trimEnd());
+            return;
+          }
+          const scope = parseSidebarArchiveFilter(term);
+          if (scope) {
+            onShowArchivedChange(scope === "archived");
+            setSearchQuery(statusToken.before.trimEnd());
+            setActiveSuggestionIndex(0);
+            return;
+          }
+          // Keep an unmatched `is:` token active while the user narrows the
+          // archive filter suggestions.
+          setSearchQuery(statusToken.before + statusToken.prefix + statusToken.term);
+          return;
+        }
+        const token = readSidebarTagToken(trimmed);
         if (token) {
           const term = token.term.toLocaleLowerCase();
           if (!term) {
@@ -1003,7 +1103,7 @@ export function Sidebar({
           if (picked) {
             setSelectedTagIds((current) => addSelectedTag(current, picked.id));
             setSearchQuery(token.before.trimEnd());
-            setActiveTagIndex(0);
+            setActiveSuggestionIndex(0);
             return;
           }
           // Keep the trailing tag token active while the user is still
@@ -1014,15 +1114,34 @@ export function Sidebar({
       }
       setSearchQuery(next);
     },
-    [tagFilterOptions, selectedTagIds],
+    [onShowArchivedChange, tagFilterOptions, selectedTagIds],
   );
   const openTagPicker = useCallback(() => {
     if (readSidebarTagToken(searchQuery)) {
       searchInputRef.current?.focus();
       return;
     }
-    const needsSpace = searchQuery.length > 0 && !/\s$/.test(searchQuery);
-    const next = `${searchQuery}${needsSpace ? " " : ""}#`;
+    const status = readSidebarStatusToken(searchQuery);
+    const base = status ? status.before : searchQuery;
+    const needsSpace = base.length > 0 && !/\s$/.test(base);
+    const next = `${base}${needsSpace ? " " : ""}#`;
+    setSearchQuery(next);
+    window.requestAnimationFrame(() => {
+      const input = searchInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(next.length, next.length);
+    });
+  }, [searchQuery]);
+  const openStatusPicker = useCallback(() => {
+    if (readSidebarStatusToken(searchQuery)) {
+      searchInputRef.current?.focus();
+      return;
+    }
+    const tag = readSidebarTagToken(searchQuery);
+    const base = tag ? tag.before : searchQuery;
+    const needsSpace = base.length > 0 && !/\s$/.test(base);
+    const next = `${base}${needsSpace ? " " : ""}is:`;
     setSearchQuery(next);
     window.requestAnimationFrame(() => {
       const input = searchInputRef.current;
@@ -1368,6 +1487,21 @@ export function Sidebar({
             <div className="sidebar-search-box">
               <Search size={13} className="sidebar-search-icon" aria-hidden="true" />
               <div className="sidebar-search-entry">
+                {showArchived ? (
+                  <span className="sidebar-search-tag sidebar-search-status-chip">
+                    <Archive size={11} aria-hidden="true" />
+                    <span className="sidebar-search-tag-name">{t("Archived")}</span>
+                    <button
+                      type="button"
+                      className="sidebar-search-tag-remove"
+                      aria-label={t("Remove archive filter")}
+                      data-tooltip={t("Remove archive filter")}
+                      onClick={clearArchiveFilter}
+                    >
+                      <X size={10} aria-hidden="true" />
+                    </button>
+                  </span>
+                ) : null}
                 {selectedTags.map((tag) => (
                   <span
                     key={tag.id}
@@ -1410,18 +1544,18 @@ export function Sidebar({
                   spellCheck={false}
                   role="combobox"
                   aria-autocomplete="list"
-                  aria-expanded={tagSuggestionsOpen}
-                  aria-controls={tagSuggestionsOpen ? "sidebar-tag-suggestions" : undefined}
+                  aria-expanded={suggestionsOpen}
+                  aria-controls={suggestionsOpen ? "sidebar-tag-suggestions" : undefined}
                   aria-activedescendant={
-                    tagSuggestionsOpen && tagSuggestions.length
-                      ? `sidebar-tag-option-${activeTagSuggestion}`
+                    suggestionsOpen && suggestionCount
+                      ? `sidebar-search-option-${activeSuggestion}`
                       : undefined
                   }
-                  onFocus={() => setTagSearchFocused(true)}
+                  onFocus={() => setSearchSuggestionsFocused(true)}
                   onBlur={(event) => {
                     const next = event.relatedTarget as Node | null;
                     if (next && searchContainerRef.current?.contains(next)) return;
-                    if (next) setTagSearchFocused(false);
+                    if (next) setSearchSuggestionsFocused(false);
                   }}
                   onChange={(event) => {
                     const native = event.nativeEvent as InputEvent;
@@ -1430,24 +1564,29 @@ export function Sidebar({
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing) return;
                     if (
-                      tagSuggestionsOpen &&
+                      suggestionsOpen &&
                       (event.key === "ArrowDown" || event.key === "ArrowUp")
                     ) {
                       event.preventDefault();
-                      if (tagSuggestions.length) {
-                        setActiveTagIndex((current) => {
-                          const index = Math.min(current, tagSuggestions.length - 1);
+                      if (suggestionCount) {
+                        setActiveSuggestionIndex((current) => {
+                          const index = Math.min(current, suggestionCount - 1);
                           return event.key === "ArrowDown"
-                            ? (index + 1) % tagSuggestions.length
-                            : (index - 1 + tagSuggestions.length) % tagSuggestions.length;
+                            ? (index + 1) % suggestionCount
+                            : (index - 1 + suggestionCount) % suggestionCount;
                         });
                       }
                       return;
                     }
-                    if (tagSuggestionsOpen && event.key === "Enter" && tagSuggestions.length) {
+                    if (suggestionsOpen && event.key === "Enter" && suggestionCount) {
                       event.preventDefault();
-                      const picked = tagSuggestions[activeTagSuggestion];
-                      if (picked) addTagFilter(picked.id);
+                      if (statusSuggestionsOpen) {
+                        const picked = statusSuggestions[activeSuggestion];
+                        if (picked) chooseArchiveFilter(picked.value);
+                      } else {
+                        const picked = tagSuggestions[activeSuggestion];
+                        if (picked) addTagFilter(picked.id);
+                      }
                       return;
                     }
                     if (event.key !== "Escape") return;
@@ -1455,6 +1594,7 @@ export function Sidebar({
                     event.stopPropagation();
                     if (searchQuery) setSearchQuery("");
                     else if (selectedTagIds.length) setSelectedTagIds([]);
+                    else if (showArchived) onShowArchivedChange(false);
                     else closeSearch();
                   }}
                 />
@@ -1470,15 +1610,25 @@ export function Sidebar({
               >
                 <Tag size={13} />
               </button>
-              {searchQuery || selectedTagIds.length > 0 ? (
+              <button
+                type="button"
+                className={`icon-btn sidebar-search-status-btn ${showArchived ? "active" : ""}`}
+                data-tooltip={t("Filter by archive status")}
+                aria-label={t("Filter by archive status")}
+                aria-haspopup="listbox"
+                aria-expanded={statusSuggestionsOpen}
+                onClick={openStatusPicker}
+              >
+                <Archive size={13} />
+              </button>
+              {searchQuery || selectedTagIds.length > 0 || showArchived ? (
                 <button
                   type="button"
                   className="icon-btn"
                   data-tooltip={t("Clear search")}
                   aria-label={t("Clear search")}
                   onClick={() => {
-                    setSearchQuery("");
-                    setSelectedTagIds([]);
+                    clearSearchFilters();
                     searchInputRef.current?.focus();
                   }}
                 >
@@ -1486,27 +1636,66 @@ export function Sidebar({
                 </button>
               ) : null}
             </div>
-            {tagSuggestionsOpen ? (
+            {suggestionsOpen ? (
               <div
                 id="sidebar-tag-suggestions"
                 ref={tagSuggestionsRef}
                 className="sidebar-tag-suggestions"
                 role="listbox"
-                aria-label={t("Filter by tag")}
+                aria-label={
+                  statusSuggestionsOpen
+                    ? t("Filter by archive status")
+                    : t("Filter by tag")
+                }
               >
-                <div className="sidebar-tag-suggestions-head">{t("Filter by tag")}</div>
-                {tagSuggestions.length ? (
+                <div className="sidebar-tag-suggestions-head">
+                  {statusSuggestionsOpen
+                    ? t("Filter by archive status")
+                    : t("Filter by tag")}
+                </div>
+                {statusSuggestionsOpen ? (
+                  statusSuggestions.length ? (
+                    statusSuggestions.map((option, index) => (
+                      <button
+                        key={option.value}
+                        id={`sidebar-search-option-${index}`}
+                        type="button"
+                        role="option"
+                        aria-selected={index === activeSuggestion}
+                        className={`sidebar-tag-option ${index === activeSuggestion ? "active" : ""}`}
+                        data-suggestion-index={index}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setActiveSuggestionIndex(index)}
+                        onClick={() => chooseArchiveFilter(option.value)}
+                      >
+                        <span className="sidebar-tag-option-icon" aria-hidden="true">
+                          {option.value === "archived" ? (
+                            <Archive size={12} />
+                          ) : (
+                            <MessageSquare size={12} />
+                          )}
+                        </span>
+                        <span className="sidebar-tag-option-name">{option.name}</span>
+                        <span className="sidebar-tag-option-hint">{option.hint}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <div className="sidebar-tag-suggestions-empty">
+                      {t("No matching archive filters")}
+                    </div>
+                  )
+                ) : tagSuggestions.length ? (
                   tagSuggestions.map((option, index) => (
                     <button
                       key={option.id}
-                      id={`sidebar-tag-option-${index}`}
+                      id={`sidebar-search-option-${index}`}
                       type="button"
                       role="option"
-                      aria-selected={index === activeTagSuggestion}
-                      className={`sidebar-tag-option ${index === activeTagSuggestion ? "active" : ""}`}
-                      data-tag-index={index}
+                      aria-selected={index === activeSuggestion}
+                      className={`sidebar-tag-option ${index === activeSuggestion ? "active" : ""}`}
+                      data-suggestion-index={index}
                       onMouseDown={(event) => event.preventDefault()}
-                      onMouseEnter={() => setActiveTagIndex(index)}
+                      onMouseEnter={() => setActiveSuggestionIndex(index)}
                       onClick={() => addTagFilter(option.id)}
                     >
                       <span
@@ -1524,16 +1713,6 @@ export function Sidebar({
             ) : null}
           </div>
         ) : null}
-        <div className="sidebar-view-controls">
-          <button
-            type="button"
-            className={`sidebar-filter-chip ${showArchived ? "active" : ""}`}
-            aria-pressed={showArchived}
-            onClick={() => onShowArchivedChange(!showArchived)}
-          >
-            <Archive size={12} /> {showArchived ? t("Showing archived") : t("Show archived")}
-          </button>
-        </div>
 
         <div className="chat-list">
           {standaloneDraft && (
@@ -1547,12 +1726,7 @@ export function Sidebar({
             </div>
           )}
           {groups.length === 0 && !visiblePending ? (
-            filtering ? (
-              <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
-                <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
-                <div>{t("No matching conversations")}</div>
-              </div>
-            ) : showArchived ? (
+            showArchived && !searching && selectedTagIds.length === 0 ? (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
                 <Archive size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
                 <div>{t("No archived conversations")}</div>
@@ -1565,6 +1739,11 @@ export function Sidebar({
                     {t("View active conversations")}
                   </button>
                 </div>
+              </div>
+            ) : filtering ? (
+              <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>
+                <Search size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+                <div>{t("No matching conversations")}</div>
               </div>
             ) : (
               <div style={{ padding: "18px 10px", textAlign: "center", color: "var(--muted-foreground)", fontSize: "calc(12px * var(--ui-font-scale, 1))" }}>

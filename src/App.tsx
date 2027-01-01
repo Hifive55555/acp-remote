@@ -331,9 +331,7 @@ function AppContent({
   const [showConversationTags, setShowConversationTags] = useState(
     () => readPreference("acp-remote-show-conversation-tags") === "1",
   );
-  const [showArchived, setShowArchived] = useState(
-    () => readPreference("acp-remote-show-archived") === "1",
-  );
+  const [showArchived, setShowArchived] = useState(false);
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null);
   const [pluginUpdateCount, setPluginUpdateCount] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(
@@ -1416,7 +1414,6 @@ function AppContent({
   const changeShowArchived = useCallback(
     (next: boolean) => {
       setShowArchived(next);
-      savePreference("acp-remote-show-archived", next ? "1" : "0");
       if (pendingConversationRef.current) return;
       const selectedVisible = selectedId
         ? (() => {

@@ -315,6 +315,43 @@ export function readSidebarTagToken(query: string): {
   };
 }
 
+export type SidebarArchiveScope = "open" | "archived";
+
+export const SIDEBAR_ARCHIVE_FILTER_ALIASES: Record<SidebarArchiveScope, string[]> = {
+  open: ["open", "unarchived", "active", "未归档"],
+  archived: ["archived", "archive", "closed", "close", "已归档", "归档"],
+};
+
+/**
+ * Read a trailing `is:term` qualifier from the sidebar search box. Used for
+ * GitHub-style archive filters such as `is:open` and `is:archived`.
+ */
+export function readSidebarStatusToken(query: string): {
+  before: string;
+  term: string;
+  prefix: string;
+} | null {
+  if (typeof query !== "string" || !query) return null;
+  const match = /(^|\s)(is:)([^\s]*)$/i.exec(query);
+  if (!match) return null;
+  const tokenStart = match.index + match[1].length;
+  return {
+    before: query.slice(0, tokenStart),
+    term: match[3] || "",
+    prefix: match[2],
+  };
+}
+
+/** Resolve an `is:` value (or its alias) to the sidebar archive scope. */
+export function parseSidebarArchiveFilter(value: string): SidebarArchiveScope | null {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  if (!normalized) return null;
+  for (const scope of ["open", "archived"] as const) {
+    if (SIDEBAR_ARCHIVE_FILTER_ALIASES[scope].includes(normalized)) return scope;
+  }
+  return null;
+}
+
 /**
  * Filter the sidebar's conversation list by a user-entered query. Matching is
  * case-insensitive and every whitespace-separated term must appear in the
