@@ -75,6 +75,90 @@ export function pluginCategoryLabel(
   return translate(locale, PLUGIN_CATEGORY_LABEL_KEYS[category]);
 }
 
+export type PluginSourceBadge = {
+  kind: "development" | "official" | "market" | "local";
+  label: string;
+  publisher: string | null;
+};
+
+type PluginSourceInfo = {
+  id?: string | null;
+  source?: string | null;
+  origin?: string | null;
+  development?: unknown;
+  publisher?: { name?: string | null } | null;
+  market?: { official?: boolean } | null;
+};
+
+type PluginMarketSourceInfo = {
+  publisher?: { name?: string | null } | null;
+  official?: boolean;
+} | null | undefined;
+
+function publisherDisplayName(
+  publisher: { name?: string | null } | null | undefined,
+): string | null {
+  const name = typeof publisher?.name === "string" ? publisher.name.trim() : "";
+  return name || null;
+}
+
+/**
+ * Resolve the source badge shown on an installed plugin card. Market installs
+ * display their publisher instead of being mislabeled as local, while local
+ * folders/archives keep the local label. Catalog metadata and the legacy
+ * official.* namespace cover plugins installed before provenance was stored.
+ */
+export function pluginSourceBadge(
+  plugin: PluginSourceInfo,
+  market?: PluginMarketSourceInfo,
+  locale: Locale = getLocale(),
+): PluginSourceBadge {
+  const publisher =
+    publisherDisplayName(plugin.publisher) ?? publisherDisplayName(market?.publisher);
+  if (plugin.development) {
+    return { kind: "development", label: translate(locale, "Development"), publisher };
+  }
+  const origin = typeof plugin.origin === "string" ? plugin.origin : null;
+  if (plugin.source === "official" || origin === "official") {
+    return { kind: "official", label: translate(locale, "Official"), publisher };
+  }
+  if (origin === "development") {
+    return { kind: "development", label: translate(locale, "Development"), publisher };
+  }
+  if (origin === "package" || origin === "local") {
+    return { kind: "local", label: translate(locale, "Local source"), publisher };
+  }
+  const marketInfo = plugin.market ?? null;
+  const legacyOfficialMarket =
+    !origin &&
+    !market &&
+    typeof plugin.id === "string" &&
+    plugin.id.startsWith("official.");
+  if (origin === "market" || market || legacyOfficialMarket) {
+    const official =
+      marketInfo && typeof marketInfo.official === "boolean"
+        ? marketInfo.official
+        : market?.official === true;
+    if (official) {
+      return {
+        kind: "market",
+        label: publisher
+          ? translate(locale, "Official market · {publisher}", { publisher })
+          : translate(locale, "Official market"),
+        publisher,
+      };
+    }
+    return {
+      kind: "market",
+      label: publisher
+        ? translate(locale, "Plugin market · {publisher}", { publisher })
+        : translate(locale, "Plugin market"),
+      publisher,
+    };
+  }
+  return { kind: "local", label: translate(locale, "Local source"), publisher };
+}
+
 /** Normalize tags from a catalog entry, tolerating partial or older metadata. */
 export function getPluginMarketTags(entry: Pick<PluginMarketEntry, "tags">): string[] {
   return Array.isArray(entry.tags)

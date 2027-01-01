@@ -471,6 +471,9 @@ test("local archives require trust, reject unsafe paths, persist and never repla
   assert.equal(manager.list().length, 0);
   const result = await manager.importLocalPlugin(file, options);
   assert.equal(result.ok, true, result.error);
+  assert.equal(manager.list()[0].origin, "package");
+  assert.equal(manager.list()[0].publisher, null);
+  assert.equal(manager.list()[0].market, null);
   assert.equal((await manager.importLocalPlugin(file, options)).ok, false);
   previousHostExit = waitForExit(manager.child);
   await manager.reload();
@@ -478,6 +481,54 @@ test("local archives require trust, reject unsafe paths, persist and never repla
   assert.equal(manager.list()[0].development, undefined);
   assert.equal((await manager.detachLocalPlugin(id)).ok, false);
   assert.equal(existsSync(file), true);
+});
+
+test("plugin installation provenance tolerates legacy state and malformed entries", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "acp-remote-plugin-provenance-"));
+  writePlugin(join(root, "plugins"), "legacy", {
+    id: "user.legacy",
+    name: "Legacy",
+    version: "1.0.0",
+    apiVersion: 1,
+  });
+  writePlugin(join(root, "plugins"), "marketish", {
+    id: "user.marketish",
+    name: "Marketish",
+    version: "1.0.0",
+    apiVersion: 1,
+  });
+  writeFileSync(
+    join(root, "plugins.json"),
+    JSON.stringify({
+      version: 1,
+      enabled: {},
+      installInfo: {
+        "user.legacy": { origin: "unknown" },
+        "user.marketish": {
+          origin: "market",
+          marketUrl: "https://extension.hi55555.cn/index.json",
+          official: true,
+          publisher: { id: "acp-remote", name: "ACP Remote", url: null },
+        },
+      },
+    }),
+  );
+  const manager = new PluginManager({ stateDir: root, hostScriptPath });
+  t.after(() => manager.dispose());
+  manager.load();
+  await manager.waitReady();
+  const byId = new Map(manager.list().map((plugin) => [plugin.id, plugin]));
+  const legacy = byId.get("user.legacy");
+  assert.equal(legacy.origin, "local");
+  assert.equal(legacy.publisher, null);
+  assert.equal(legacy.market, null);
+  const market = byId.get("user.marketish");
+  assert.equal(market.origin, "market");
+  assert.deepEqual(market.publisher, { id: "acp-remote", name: "ACP Remote", url: null });
+  assert.deepEqual(market.market, {
+    url: "https://extension.hi55555.cn/index.json",
+    official: true,
+  });
 });
 
 test("plugin market installs, enables, and updates a plugin from a catalog", async (t) => {
@@ -551,7 +602,13 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   assert.ok(plugin, "plugin is discovered after market install");
   assert.equal(plugin.enabled, true, "fresh market installs are enabled");
   assert.equal(plugin.status, "active");
+  assert.equal(plugin.origin, "market");
+  assert.deepEqual(plugin.publisher, { id: "test", name: "Test Publisher", url: null });
+  assert.deepEqual(plugin.market, { url: server.url, official: false });
   assert.ok(plugin.sidebar.some((item) => item.id === "s"));
+  const persistedInstall = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8"));
+  assert.equal(persistedInstall.installInfo[manifest.id].origin, "market");
+  assert.equal(persistedInstall.installInfo[manifest.id].publisher.name, "Test Publisher");
   const sidebarV1 = await manager.renderSidebar("test.market-plugin", "s", {});
   assert.equal(sidebarV1.ok, true, sidebarV1.error);
   assert.equal(sidebarV1.view.title, "v1");
@@ -582,6 +639,8 @@ test("plugin market installs, enables, and updates a plugin from a catalog", asy
   plugin = manager.list().find((item) => item.id === "test.market-plugin");
   assert.equal(plugin.version, "0.2.0");
   assert.equal(plugin.enabled, true, "updates preserve enablement");
+  assert.equal(plugin.origin, "market");
+  assert.equal(plugin.publisher.name, "Test Publisher");
   const sidebarV2 = await manager.renderSidebar("test.market-plugin", "s", {});
   assert.equal(sidebarV2.ok, true, sidebarV2.error);
   assert.equal(sidebarV2.view.title, "v2");
@@ -764,6 +823,7 @@ test("removing an installed plugin deletes its files but keeps plugin data", asy
   assert.equal(manager.list().some((plugin) => plugin.id === manifest.id), false);
   const persisted = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8"));
   assert.equal(Object.hasOwn(persisted.enabled, manifest.id), false);
+  assert.equal(Object.hasOwn(persisted.installInfo || {}, manifest.id), false);
   assert.deepEqual(manager.getStorage(manifest.id, "prefs"), { theme: "dark" });
   assert.equal(manager.getSecret(manifest.id, "token"), "kept-secret");
 

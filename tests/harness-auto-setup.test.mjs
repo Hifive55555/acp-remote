@@ -153,7 +153,13 @@ function writeExecutable(file, source) {
   return file;
 }
 
-function writeFakeNpm(binDir, logPath, installedVersion = "codex-acp 1.2.3", delayMs = 0) {
+function writeFakeNpm(
+  binDir,
+  logPath,
+  installedVersion = "codex-acp 1.2.3",
+  delayMs = 0,
+  gatePath = null,
+) {
   return writeExecutable(
     join(binDir, "npm"),
     [
@@ -169,6 +175,13 @@ function writeFakeNpm(binDir, logPath, installedVersion = "codex-acp 1.2.3", del
       'if (packages.some((spec) => spec.includes("fail-package"))) { console.error("fake npm failure: fail-package"); process.exit(1); }',
       'const delayMs = ' + JSON.stringify(delayMs) + ';',
       'if (delayMs > 0) { const end = Date.now() + delayMs; while (Date.now() < end) {} }',
+      ...(gatePath
+        ? [
+            `const gatePath = ${JSON.stringify(gatePath)};`,
+            "const gateDeadline = Date.now() + 15000;",
+            "while (!fs.existsSync(gatePath) && Date.now() < gateDeadline) {}",
+          ]
+        : []),
       'const bin = path.join(prefix, "node_modules", ".bin");',
       "fs.mkdirSync(bin, { recursive: true });",
       "for (const spec of packages) {",
@@ -491,6 +504,12 @@ test("Harness auto-setup: detects a local CLI, installs its plugin and ACP adapt
   assert.ok(plugin, "the detected plugin was installed from the market");
   assert.equal(plugin.enabled, true);
   assert.equal(plugin.status, "active", plugin.error || "");
+  assert.equal(plugin.origin, "market");
+  assert.equal(plugin.publisher.name, "Test Publisher");
+  assert.deepEqual(plugin.market, {
+    url: "https://extension.hi55555.cn/index.json",
+    official: true,
+  });
 
   const managedDir = join(home, ".acp-remote", "harness-tools", CODEX_PLUGIN_ID, "codex");
   const managedCommand = join(managedDir, "node_modules", ".bin", "codex-acp");
@@ -559,8 +578,11 @@ test("Harness auto-update: managed tools take priority over an incompatible syst
   const profileId = controller.getSnapshot().activeProfileId;
   const installed = await controller.installPluginFromMarket(CODEX_PLUGIN_ID, {
     confirm: () => true,
+    awaitHarnessDependencies: true,
   });
   assert.equal(installed.ok, true, installed.error);
+  assert.equal(installed.harnessInstalls.length, 1);
+  assert.equal(installed.harnessInstalls[0].ok, true);
   let hostHarness = controller
     .connectionFor(profileId)
     .info.harnesses.find((harness) => harness.id === "codex");
@@ -646,7 +668,9 @@ test("Harness auto-install exposes progress during CLI dependency installation",
     if (running.phase === "preparing" || running.phase === "installing") markSeen();
   });
 
-  const installPromise = controller.installPluginFromMarket(CODEX_PLUGIN_ID, { confirm: () => true });
+  const installed = await controller.installPluginFromMarket(CODEX_PLUGIN_ID, { confirm: () => true });
+  assert.equal(installed.ok, true, installed.error);
+  assert.equal(installed.harnessInstallPending, true);
   await Promise.race([
     seen,
     new Promise((_, reject) => setTimeout(() => reject(new Error("no install progress state observed")), 15000)),
@@ -660,8 +684,9 @@ test("Harness auto-install exposes progress during CLI dependency installation",
   assert.ok(progress.packages.includes("@agentclientprotocol/codex-acp"));
   assert.ok(["queued", "preparing", "installing", "verifying"].includes(progress.phase));
 
-  const installed = await installPromise;
-  assert.equal(installed.ok, true, installed.error);
+  const installs = await controller.waitForPluginHarnessDependencies(CODEX_PLUGIN_ID);
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].ok, true);
   assert.equal(installed.harnessInstalls.length, 1);
   assert.equal(installed.harnessInstalls[0].ok, true);
   const finalSnapshot = controller.getSnapshot();
@@ -669,6 +694,122 @@ test("Harness auto-install exposes progress during CLI dependency installation",
     (finalSnapshot.harnessInstallProgress || []).filter((entry) => entry.status === "installing"),
     [],
   );
+});
+
+test("Harness dependency installation runs in the background without locking unrelated market operations", {
+  skip: process.platform === "win32",
+  timeout: 180000,
+}, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "acp-remote-bg-home-"));
+  const binDir = join(home, "bin");
+  mkdirSync(binDir, { recursive: true });
+  const npmLog = join(home, "npm.log");
+  const gatePath = join(home, "npm-gate");
+  writeFakeNpm(binDir, npmLog, "codex-acp 1.2.3", 0, gatePath);
+  isolateEnv(t, { home, path: binDir });
+  t.after(() => writeFileSync(gatePath, "release"));
+
+  const helperId = "official.helper-tool";
+  const helperManifest = {
+    id: helperId,
+    name: "Helper Tool",
+    version: "1.0.0",
+    description: "Unrelated market plugin",
+    apiVersion: 1,
+    engines: { acpRemote: ">=0.1.0-beta.2" },
+    permissions: [],
+  };
+  const marketDir = mkdtempSync(join(tmpdir(), "acp-remote-bg-market-"));
+  writeMarketIndex(marketDir, [
+    writeMarketPackage(marketDir, CODEX_MANIFEST, CODEX_PLUGIN_SOURCE),
+    writeMarketPackage(marketDir, helperManifest, "export default function activate() {}\n"),
+  ]);
+  const marketUrl = await startMarketServer(marketDir, t);
+
+  const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-bg-state-"));
+  const controller = new Controller({
+    statePath: join(stateDir, "state.json"),
+    hostScriptPath,
+    pluginHostScriptPath,
+    appVersion: "0.1.0",
+  });
+  controller.pluginManager.fetchImpl = (url, options) =>
+    fetch(new URL(new URL(url).pathname, marketUrl), options);
+  controller.load();
+  await controller.pluginManager.waitReady();
+  t.after(() => controller.dispose());
+
+  const connected = await controller.connectProfile({ mode: "local" });
+  assert.equal(connected.ok, true, connected.error);
+
+  let markStarted;
+  const started = new Promise((resolve) => { markStarted = resolve; });
+  controller.on("state", (snapshot) => {
+    if ((snapshot.harnessInstallProgress || []).some(
+      (entry) => entry.pluginId === CODEX_PLUGIN_ID && entry.status === "installing",
+    )) {
+      markStarted();
+    }
+  });
+
+  const firstStart = Date.now();
+  const first = await controller.installPluginFromMarket(CODEX_PLUGIN_ID, { confirm: () => true });
+  assert.equal(first.ok, true, first.error);
+  assert.equal(first.harnessInstallPending, true);
+  assert.ok(
+    Date.now() - firstStart < 10000,
+    "plugin package installation returns before the background npm dependency install finishes",
+  );
+  await Promise.race([
+    started,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("no background dependency progress observed")), 15000)),
+  ]);
+
+  // The gated npm child keeps the Harness dependency install active while an
+  // unrelated plugin is installed and removed through the market flow.
+  const helper = await controller.installPluginFromMarket(helperId, { confirm: () => true });
+  assert.equal(helper.ok, true, helper.error);
+  assert.ok(
+    controller.getSnapshot().plugins.some((plugin) => plugin.id === helperId),
+    "an unrelated plugin installs while Harness dependencies are installing",
+  );
+  assert.ok(
+    (controller.getSnapshot().harnessInstallProgress || []).some(
+      (entry) => entry.pluginId === CODEX_PLUGIN_ID && entry.status === "installing",
+    ),
+    "the background Harness dependency install is still in progress",
+  );
+  writeMarketIndex(marketDir, [
+    writeMarketPackage(marketDir, CODEX_MANIFEST, CODEX_PLUGIN_SOURCE),
+    writeMarketPackage(
+      marketDir,
+      { ...helperManifest, version: "1.1.0" },
+      "export default function activate() {}\n",
+    ),
+  ]);
+  const updated = await controller.updatePluginFromMarket(helperId, { confirm: () => true });
+  assert.equal(updated.ok, true, updated.error);
+  assert.equal(updated.updated, true);
+  assert.equal(
+    controller.getSnapshot().plugins.find((plugin) => plugin.id === helperId).version,
+    "1.1.0",
+    "an unrelated plugin updates while Harness dependencies are installing",
+  );
+  const removed = await controller.removePlugin(helperId, { confirm: () => true });
+  assert.equal(removed.ok, true, removed.error);
+  assert.equal(
+    controller.getSnapshot().plugins.some((plugin) => plugin.id === helperId),
+    false,
+    "an unrelated plugin can be removed while Harness dependencies are installing",
+  );
+
+  writeFileSync(gatePath, "release");
+  const installs = await controller.waitForPluginHarnessDependencies(CODEX_PLUGIN_ID);
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].ok, true);
+  assert.equal(first.harnessInstalls.length, 1);
+  assert.equal(first.harnessInstalls[0].ok, true);
+  assert.deepEqual(controller.getSnapshot().harnessInstallProgress || [], []);
 });
 
 test("Harness auto-install keeps a retryable failure entry with install output", {
@@ -736,6 +877,10 @@ export default function activate(ctx) {
 
   const installed = await controller.installPluginFromMarket(failingId, { confirm: () => true });
   assert.equal(installed.ok, true, installed.error);
+  assert.equal(installed.harnessInstallPending, true);
+  const installs = await controller.waitForPluginHarnessDependencies(failingId);
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].ok, false);
   assert.equal(installed.harnessInstalls.length, 1);
   assert.equal(installed.harnessInstalls[0].ok, false);
 

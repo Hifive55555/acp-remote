@@ -24,6 +24,9 @@ const messages: Record<string, string> = {
   "Invalid configuration": "配置无效",
   Official: "官方",
   "Local source": "本地",
+  "Official market": "官方市场",
+  "Official market · {publisher}": "官方市场 · {publisher}",
+  "Plugin market · {publisher}": "插件市场 · {publisher}",
   "Operation failed": "操作失败",
   "Invalid environment line {line}: expected KEY=value or a comment":
     "环境变量行无效（第 {line} 行）：应使用 KEY=value 或 # 注释",
@@ -153,12 +156,16 @@ const messages: Record<string, string> = {
   "Target directory: {dir}": "目标目录：{dir}",
   "npm is running in the background; this can take a few minutes.":
     "npm 正在后台运行，可能需要几分钟。",
+  "npm is running in the background; other plugins can still be installed, updated, or removed.":
+    "npm 正在后台运行，仍可继续安装、更新或移除其它插件。",
   "Harness CLI dependency installation failed: {label}":
     "Harness CLI 依赖安装失败：{label}",
   "Installation failed": "安装失败",
   "Installation log": "安装日志",
   "Retry installation": "重试安装",
   "Installing {name}…": "正在安装 {name}…",
+  "Other plugin actions are temporarily paused until this installation finishes.":
+    "安装完成前，其它插件操作会暂时停用。",
   "Market is busy while another installation is running.":
     "已有安装任务正在进行，插件市场暂时忙碌。",
   "Preparing {label} on {host}…": "正在 {host} 上准备 {label}…",

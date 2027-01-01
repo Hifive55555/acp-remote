@@ -2100,6 +2100,10 @@ export class Controller extends EventEmitter {
     this.connections = new Map(); // profileId -> runtime connection
     /** Transient automatic Harness CLI dependency installations for the renderer. */
     this.harnessInstallProgress = new Map();
+    /** pluginId -> in-flight automatic Harness dependency install task. */
+    this.harnessInstallTasks = new Map();
+    /** pluginId -> most recent completed dependency install results. */
+    this.harnessInstallResults = new Map();
     /** Transient guided Harness sign-in jobs, keyed by loginId (never persisted). */
     this.harnessAuthJobs = new Map();
     this.runtime = new Map(); // conversationId -> { hostSessionId, turnId, running }
@@ -9040,16 +9044,69 @@ export class Controller extends EventEmitter {
     return this.pluginManager.listPluginMarket();
   }
 
-  async installPluginFromMarket(pluginId, options) {
+  async installPluginFromMarket(pluginId, options = {}) {
     const result = await this.pluginManager.installMarketPlugin(pluginId, options);
     if (result.cancelled) return result;
     await this.syncPluginHarnesses();
     if (result.ok) {
       this.clearHarnessInstallEntries(pluginId);
-      result.harnessInstalls = await this.installPluginHarnessDependencies(pluginId);
     }
     this.emitState();
+    if (result.ok) {
+      // Return as soon as the plugin package itself is installed so the
+      // renderer releases its market busy state. Harness CLI dependency
+      // installation continues in the background and is reported through
+      // harnessInstallProgress (with retryable failure entries).
+      const task = this.startPluginHarnessDependencies(pluginId);
+      if (options?.awaitHarnessDependencies === true) {
+        result.harnessInstalls = await task;
+      } else {
+        result.harnessInstallPending = true;
+        void task.then((installs) => {
+          result.harnessInstalls = installs;
+        });
+      }
+    }
     return result;
+  }
+
+  /**
+   * Deduplicate background dependency installs for one plugin and keep the
+   * promise available to explicit callers such as Harness auto-setup and tests.
+   */
+  startPluginHarnessDependencies(pluginId) {
+    const existing = this.harnessInstallTasks.get(pluginId);
+    if (existing) return existing;
+    this.harnessInstallResults.delete(pluginId);
+    const task = this.installPluginHarnessDependencies(pluginId)
+      .catch((error) => {
+        const message = errorMessage(error);
+        this.pluginManager.emitLog(
+          pluginId,
+          "warn",
+          t("Automatic Harness dependency installation failed: {label}", { label: message }),
+        );
+        return [{ profileId: "", pluginId, harnessId: "", ok: false, error: message }];
+      })
+      .then((installs) => {
+        this.harnessInstallResults.set(pluginId, installs);
+        return installs;
+      })
+      .finally(() => {
+        if (this.harnessInstallTasks.get(pluginId) === task) {
+          this.harnessInstallTasks.delete(pluginId);
+        }
+      });
+    this.harnessInstallTasks.set(pluginId, task);
+    return task;
+  }
+
+  /** Await an in-flight background dependency installation for a plugin. */
+  async waitForPluginHarnessDependencies(pluginId) {
+    if (typeof pluginId !== "string" || !pluginId) return [];
+    const task = this.harnessInstallTasks.get(pluginId);
+    if (task) return await task;
+    return this.harnessInstallResults.get(pluginId) || [];
   }
 
   async updatePluginFromMarket(pluginId, options) {
@@ -9420,7 +9477,9 @@ export class Controller extends EventEmitter {
     const installedPackages = [];
     for (const entry of detected) {
       if (entry.installed) continue;
-      const result = await this.installPluginFromMarket(entry.id);
+      const result = await this.installPluginFromMarket(entry.id, {
+        awaitHarnessDependencies: true,
+      });
       if (result?.ok) {
         installedPlugins.push(entry.id);
         for (const install of result.harnessInstalls || []) {

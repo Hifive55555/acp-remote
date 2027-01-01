@@ -32,6 +32,7 @@ import {
   organizePluginMarket,
   pluginUpdateBatchSummary,
   pluginCategoryLabel,
+  pluginSourceBadge,
   resolveInstalledPlugins,
   type PluginCategoryFilter,
 } from "../lib/plugin-market";
@@ -64,10 +65,6 @@ const STATUS_LABELS: Record<PluginInfo["status"], string> = {
   failed: "Failed to load",
   invalid: "Invalid configuration",
 };
-
-function sourceLabel(source: string): string {
-  return source === "official" ? t("Official") : t("Local source");
-}
 
 function joinNames(items: string[], locale: Locale): string {
   return items.join(locale === "zh-CN" ? "、" : ", ");
@@ -331,7 +328,7 @@ export function PluginSettingsPage({
                   </div>
                 ) : null}
                 <div className="field-hint">
-                  {t("npm is running in the background; this can take a few minutes.")}
+                  {t("npm is running in the background; other plugins can still be installed, updated, or removed.")}
                 </div>
                 {!compact && plugins.some((plugin) => plugin.id === entry.pluginId && plugin.status === "active") ? (
                   <div className="plugin-local-actions">
@@ -788,7 +785,7 @@ export function PluginSettingsPage({
     <>
       <div
         className="field"
-        aria-busy={marketBusyId !== null || batchUpdating || harnessInstallActive || undefined}
+        aria-busy={marketBusyId !== null || batchUpdating || undefined}
         data-plugin-market-state={
           marketError ? "error" : marketLoading || marketPlugins.length === 0 ? "loading" : "ready"
         }
@@ -808,16 +805,21 @@ export function PluginSettingsPage({
           ))}
         </div>
         {harnessInstallStatus()}
-        {marketBusyId && !harnessInstallActive ? (
+        {marketBusyId ? (
           <div className="banner info harness-install-banner" role="status" aria-live="polite">
             <Spinner size={14} />
             <div style={{ flex: 1, minWidth: 0 }}>
-              {t("Installing {name}…", {
-                name:
-                  marketPlugins.find((entry) => entry.id === marketBusyId)?.name ||
-                  plugins.find((plugin) => plugin.id === marketBusyId)?.name ||
-                  marketBusyId,
-              })}
+              <div>
+                {t("Installing {name}…", {
+                  name:
+                    marketPlugins.find((entry) => entry.id === marketBusyId)?.name ||
+                    plugins.find((plugin) => plugin.id === marketBusyId)?.name ||
+                    marketBusyId,
+                })}
+              </div>
+              <div className="field-hint">
+                {t("Other plugin actions are temporarily paused until this installation finishes.")}
+              </div>
             </div>
           </div>
         ) : null}
@@ -886,7 +888,13 @@ export function PluginSettingsPage({
               <strong>{item.name} · {item.installedVersion} → {item.version}</strong>
               <div className="plugin-desc">{item.changelog || item.description}</div>
               {item.incompatibleReason && <div className="plugin-error">{item.incompatibleReason}</div>}
-              <button className="btn sm" type="button" disabled={!item.compatible || batchUpdating || !!marketBusyId || marketLoading}
+              <button className="btn sm" type="button"
+                title={
+                  marketBusyId !== null && marketBusyId !== item.id
+                    ? t("Market is busy while another installation is running.")
+                    : undefined
+                }
+                disabled={!item.compatible || batchUpdating || !!marketBusyId || marketLoading}
                 onClick={() => void runMarketAction(item)}>
                 {marketBusyId === item.id ? <Spinner size={12} /> : null}
                 {t("Update to v{version}", {version:item.version})}
@@ -930,7 +938,7 @@ export function PluginSettingsPage({
       {tab === "installed" && <div
         className="field plugin-settings-section"
         ref={installedSectionRef}
-        aria-busy={marketBusyId !== null || harnessInstallActive || undefined}
+        aria-busy={marketBusyId !== null || undefined}
       >
         <div className="field-label">{t("Installed plugins")}</div>
         {availableUpdates.length > 0 ? (
@@ -987,8 +995,9 @@ export function PluginSettingsPage({
               <>
                 <div className="plugin-grid">
                   {installedPagination.items.map((listing) => {
-                    const { plugin, category, tags } = listing;
+                    const { plugin, market, category, tags } = listing;
                     const dev = plugin.development;
+                    const sourceBadge = pluginSourceBadge(plugin, market, locale);
                     const update = dev ? undefined : updates.get(plugin.id);
                     const updating = marketBusyId === plugin.id;
                     return (
@@ -1001,7 +1010,7 @@ export function PluginSettingsPage({
                             <div className="plugin-title">
                               <span>{plugin.name}</span>
                               <span className="plugin-version">v{plugin.version}</span>
-                              <span className="plugin-source">{dev ? t("Development") : sourceLabel(plugin.source)}</span>
+                              <span className="plugin-source" data-source-kind={sourceBadge.kind}>{sourceBadge.label}</span>
                               <span className="plugin-category-badge">
                                 {pluginCategoryLabel(category, locale)}
                               </span>
@@ -1129,6 +1138,11 @@ export function PluginSettingsPage({
                             <button
                               type="button"
                               className="btn sm update"
+                              title={
+                                marketBusyId !== null && marketBusyId !== plugin.id
+                                  ? t("Market is busy while another installation is running.")
+                                  : undefined
+                              }
                               disabled={
                                 !update.compatible || batchUpdating || marketBusyId !== null || marketLoading
                               }
@@ -1164,6 +1178,11 @@ export function PluginSettingsPage({
                             <button
                               type="button"
                               className="btn sm danger"
+                              title={
+                                marketBusyId !== null
+                                  ? t("Market is busy while another installation is running.")
+                                  : undefined
+                              }
                               disabled={!!busyId || reloading || marketBusyId !== null}
                               onClick={() =>
                                 void runLocalAction(plugin.id, () => api.removePlugin(plugin.id))
@@ -1196,7 +1215,7 @@ export function PluginSettingsPage({
       {tab === "market" && <div
         className="field plugin-settings-section"
         ref={marketSectionRef}
-        aria-busy={marketBusyId !== null || batchUpdating || harnessInstallActive || undefined}
+        aria-busy={marketBusyId !== null || batchUpdating || undefined}
       >
         <div className="plugin-market-head">
           <div>

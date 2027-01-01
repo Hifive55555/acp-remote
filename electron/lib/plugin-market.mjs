@@ -44,7 +44,7 @@ function cleanString(value, max = 4000) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-function normalizePublisher(value) {
+export function normalizePublisher(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const name = cleanString(value.name, 120);
   const url = cleanString(value.url, 500);
