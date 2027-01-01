@@ -17,7 +17,6 @@ export default {
   "Paired computers": "已配对的电脑",
   "Connect the gateway first": "跨网络访问请先连接下方网关",
   "Connect a computer": "连接电脑",
-  "Open conversations": "打开会话列表",
   "Continue on your phone": "在手机上继续对话",
   "No conversations shared yet. Open a workspace on the computer first.": "还没有共享会话，请先在电脑上打开工作区并创建会话。",
   "On the computer, open Settings → Nearby computer sharing and allow pairing and connections.": "在电脑的「设置 → 附近电脑共享」中开启「允许配对与连接」。",

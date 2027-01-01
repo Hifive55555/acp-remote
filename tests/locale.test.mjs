@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_LOCALE,
   intlLocale,
@@ -177,11 +179,6 @@ test("renderer language preferences: follow the system, override it, and restore
   }
 });
 
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { zhCN } from "../src/lib/i18n/zh-CN/index.ts";
-
 test("renderer literal t() keys stay aligned with the zh-CN catalogue", () => {
   const repoRoot = fileURLToPath(new URL("..", import.meta.url));
   const srcRoot = join(repoRoot, "src");
@@ -209,22 +206,7 @@ test("renderer literal t() keys stay aligned with the zh-CN catalogue", () => {
       if (typeof key === "string" && key) keys.add(key);
     }
   }
-  // Keys tracked by the sidebar/archive/tag localization issue (#11) live in
-  // the sidebar catalogue and are excluded here until that fix merges.
-  const trackedElsewhere = new Set([
-    "Conversation archived",
-    "Conversation restored",
-    "Enter comma-separated tags",
-    "Failed to update tags",
-    "Edit tags",
-    "Restore conversation",
-    "Archive conversation",
-    "Delete conversation permanently",
-    "Showing archived",
-    "Show archived",
-    "Untagged",
-  ]);
-  const missing = [...keys].filter((key) => !(key in zhCN) && !trackedElsewhere.has(key)).sort();
+  const missing = [...keys].filter((key) => !(key in zhCN)).sort();
   assert.deepEqual(missing, []);
   // Explicitly pin the onboarding renderer keys from #18.
   for (const key of [
