@@ -12,6 +12,16 @@ import { listSystemFonts } from "./lib/system-fonts.mjs";
 import { createAutomation } from "./lib/automation.mjs";
 import { applyWindowControl, windowStateOf } from "./lib/window-controls.mjs";
 import {
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  WINDOW_STATE_SAVE_DEBOUNCE_MS,
+  captureWindowState,
+  isWaylandSession,
+  readWindowState,
+  resolveWindowPlacement,
+  writeWindowState,
+} from "./lib/window-state.mjs";
+import {
   buildContentSecurityPolicy,
   isAllowedNavigation,
   isHttpUrl,
@@ -74,6 +84,8 @@ let controller = null;
 let mainWindow = null;
 let updateManager = null;
 let draftStore = null;
+/** Electron screen bridge, loaded lazily after app ready (and absent in mocks). */
+let electronScreen = null;
 /** Interface locale resolved from the system language list at startup. */
 let appLocale = "en";
 /** Launch-time ACP_REMOTE_LOCALE override; never overwritten by UI switches. */
@@ -169,12 +181,30 @@ function configureApplicationMenu() {
 }
 
 function createWindow() {
+  const windowStatePath = join(stateDir(), "window-state.json");
+  const savedWindowState = readWindowState(windowStatePath);
+  const wayland = isWaylandSession(process.env, process.platform);
+  let displays = [];
+  let primaryDisplay = null;
+  try {
+    displays = electronScreen?.getAllDisplays?.() ?? [];
+    primaryDisplay = electronScreen?.getPrimaryDisplay?.() ?? null;
+  } catch {
+    /* screen is unavailable before app ready or in headless environments */
+  }
+  const placement = resolveWindowPlacement(savedWindowState, {
+    displays,
+    primary: primaryDisplay,
+    wayland,
+  });
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 880,
+    width: placement.bounds.width,
+    height: placement.bounds.height,
+    ...(typeof placement.bounds.x === "number" ? { x: placement.bounds.x } : {}),
+    ...(typeof placement.bounds.y === "number" ? { y: placement.bounds.y } : {}),
     // Narrow windows show the conversation or one full-width sidebar.
-    minWidth: 320,
-    minHeight: 640,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     show: false,
     title: "ACP Remote",
     icon: windowIcon,
@@ -198,8 +228,49 @@ function createWindow() {
     const contents = mainWindow.webContents;
     contents.setZoomLevel(zoomLevelForAction(contents.getZoomLevel(), action));
   });
+  const persistWindowState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const state = captureWindowState(mainWindow);
+    if (state) writeWindowState(windowStatePath, state);
+  };
+  let windowStateTimer = null;
+  const scheduleWindowStateSave = () => {
+    if (windowStateTimer) clearTimeout(windowStateTimer);
+    windowStateTimer = setTimeout(() => {
+      windowStateTimer = null;
+      persistWindowState();
+    }, WINDOW_STATE_SAVE_DEBOUNCE_MS);
+  };
+  for (const eventName of [
+    "resize",
+    "move",
+    "maximize",
+    "unmaximize",
+    "enter-full-screen",
+    "leave-full-screen",
+  ]) {
+    mainWindow.on(eventName, scheduleWindowStateSave);
+  }
+  mainWindow.on("close", () => {
+    if (windowStateTimer) {
+      clearTimeout(windowStateTimer);
+      windowStateTimer = null;
+    }
+    persistWindowState();
+  });
+  const restoreWindowMode = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (placement.fullscreen) {
+      if (!mainWindow.isFullScreen()) mainWindow.setFullScreen(true);
+    } else if (placement.maximized) {
+      if (!mainWindow.isMaximized()) mainWindow.maximize();
+    }
+  };
   mainWindow.once("ready-to-show", () => {
+    restoreWindowMode();
     mainWindow.show();
+    // Some Linux window managers ignore maximize() before the first show().
+    restoreWindowMode();
     if (pendingPreview) {
       void previewFromArgs(pendingPreview);
       pendingPreview = null;
@@ -231,6 +302,10 @@ function createWindow() {
     mainWindow.loadFile(join(projectRoot, "dist", "index.html"));
   }
   mainWindow.on("closed", () => {
+    if (windowStateTimer) {
+      clearTimeout(windowStateTimer);
+      windowStateTimer = null;
+    }
     mainWindow = null;
   });
 }
@@ -756,6 +831,11 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(async () => {
     appLocale = resolveLocale(systemLanguages());
     setLocale(appLocale);
+    try {
+      electronScreen = (await import("electron")).screen ?? null;
+    } catch {
+      electronScreen = null;
+    }
     // Local hosts and the plugin extension host inherit the resolved locale.
     process.env.ACP_REMOTE_LOCALE = appLocale;
     const automationPort = Number.parseInt(process.env.ACP_REMOTE_AUTOMATION_PORT || "", 10);

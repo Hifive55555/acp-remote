@@ -197,6 +197,11 @@ textarea {
 .app-frame.has-window-titlebar {
   --window-titlebar-height: 38px;
 }
+/* Portaled layers (modals, menus) live under <body>, so mirror the titlebar
+   height there as well. */
+body:has(.app-frame.has-window-titlebar) {
+  --window-titlebar-height: 38px;
+}
 .app-frame > .app-shell {
   flex: 1 1 auto;
   min-height: 0;
@@ -212,7 +217,7 @@ textarea {
 /* Custom desktop window chrome ------------------------------------------- */
 .window-titlebar {
   position: relative;
-  z-index: 45;
+  z-index: 60;
   flex: 0 0 var(--window-titlebar-height, 38px);
   height: var(--window-titlebar-height, 38px);
   display: flex;
@@ -3320,6 +3325,18 @@ textarea {
   padding: 0;
   gap: 0;
   overflow: hidden;
+}
+/* Keep the frameless desktop titlebar (drag region + window controls) clear of
+   modal overlays; dialogs center in the remaining viewport below it. */
+body:has(.app-frame.has-window-titlebar) .modal-overlay {
+  top: var(--window-titlebar-height, 38px);
+}
+body:has(.app-frame.has-window-titlebar) .modal {
+  max-height: calc(100vh - 48px - var(--window-titlebar-height, 38px));
+}
+body:has(.app-frame.has-window-titlebar) .modal.settings {
+  height: min(640px, calc(100vh - 48px - var(--window-titlebar-height, 38px)));
+  max-height: calc(100vh - 48px - var(--window-titlebar-height, 38px));
 }
 .settings-layout {
   display: grid;
