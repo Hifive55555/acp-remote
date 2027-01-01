@@ -1,11 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   beginGitTurnSnapshot,
@@ -20,50 +18,22 @@ import {
   validateWorkspaceGitPayload,
   validateWorkspaceGitTurnDiffPayload,
 } from "../electron/lib/ipc-input.mjs";
-import { startSshd, writeMockHarnessPlugin } from "./helpers.mjs";
+import {
+  cleanupDir,
+  git,
+  initGitRepo,
+  isolateHome,
+  makeGitRepo,
+  startHostRpc,
+  startSshd,
+  waitFor,
+  writeMockHarnessPlugin,
+} from "./helpers.mjs";
 
-function git(root, ...args) {
-  return execFileSync("git", ["-C", root, ...args], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-  });
-}
-
-const cleanupDir = (dir) =>
-  rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
-const waitExit = (child, timeoutMs = 3000) =>
-  new Promise((resolve) => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve();
-    const timer = setTimeout(resolve, timeoutMs);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-
-function initRepo(root) {
-  git(root, "init", "-q");
-  git(root, "symbolic-ref", "HEAD", "refs/heads/main");
-  git(root, "config", "user.name", "Phase Two");
-  git(root, "config", "user.email", "phase2@example.com");
-  git(root, "config", "commit.gpgsign", "false");
-  git(root, "config", "tag.gpgsign", "false");
-  git(root, "config", "core.autocrlf", "false");
-}
-
-async function waitFor(fn, { timeoutMs = 30000, intervalMs = 40 } = {}) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await fn();
-    if (value) return value;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error("waitFor timed out");
-}
+const phase2GitIdentity = { userName: "Phase Two", userEmail: "phase2@example.com" };
 
 async function makeBranchRepo() {
-  const root = await mkdtemp(join(tmpdir(), "acp-git-phase2-refs-"));
-  initRepo(root);
+  const root = makeGitRepo("acp-git-phase2-refs-", phase2GitIdentity);
   writeFileSync(join(root, "a.txt"), "one\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "one");
@@ -202,8 +172,7 @@ test("git phase 2: per-turn snapshots capture working-tree changes without writi
 });
 
 test("git phase 2: controller caches status/refs/log per workspace source+path and bypasses on fresh", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "acp-git-phase2-cache-"));
-  initRepo(root);
+  const root = makeGitRepo("acp-git-phase2-cache-", phase2GitIdentity);
   writeFileSync(join(root, "a.txt"), "one\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "one");
@@ -310,18 +279,13 @@ test("git phase 2: controller caches status/refs/log per workspace source+path a
 });
 
 test("git phase 2: completed turn records exact changes, persists sidecar across restart and cleans up on delete", { timeout: 120000 }, async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "acp-git-phase2-turn-"));
-  initRepo(root);
+  const root = makeGitRepo("acp-git-phase2-turn-", phase2GitIdentity);
   writeFileSync(join(root, "a.txt"), "one\n");
   writeFileSync(join(root, "pre.txt"), "pre\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "base");
   writeFileSync(join(root, "pre.txt"), "pre changed before turn\n");
   const home = mkdtempSync(join(tmpdir(), "acp-git-phase2-home-"));
-  const previousHome = process.env.HOME;
-  const previousUserProfile = process.env.USERPROFILE;
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
   const stateDir = await mkdtemp(join(tmpdir(), "acp-git-phase2-turn-state-"));
   const officialPluginsDir = writeMockHarnessPlugin({
     scenario: "cancelable",
@@ -353,11 +317,8 @@ test("git phase 2: completed turn records exact changes, persists sidecar across
     await cleanupDir(stateDir);
     await cleanupDir(root);
     await cleanupDir(home);
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousUserProfile;
   });
+  isolateHome(t, { home });
   assert.equal((await controller.connectProfile({ mode: "local" })).ok, true);
   const created = await controller.createConversation({
     harnessId: "mock",
@@ -474,7 +435,7 @@ test(
     assert.equal(connected.ok, true, connected.error);
     const workspaceDir = join(sshd.home, "phase2-git-workspace");
     await mkdir(workspaceDir, { recursive: true });
-    initRepo(workspaceDir);
+    initGitRepo(workspaceDir, phase2GitIdentity);
     await writeFile(join(workspaceDir, "server.txt"), "one\n");
     git(workspaceDir, "add", "-A");
     git(workspaceDir, "commit", "-q", "-m", "server base");
@@ -562,76 +523,39 @@ test(
 );
 
 test("git phase 2: host RPC supports refs and turn snapshots and reports new capabilities", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "acp-git-phase2-host-"));
-  initRepo(root);
+  const root = makeGitRepo("acp-git-phase2-host-", phase2GitIdentity);
   writeFileSync(join(root, "a.txt"), "one\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "one");
   git(root, "tag", "v1");
 
-  const hostScript = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
-  const child = spawn(process.execPath, [hostScript], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ACP_REMOTE_LOCALE: "zh-CN" },
-  });
-  const lines = createInterface({ input: child.stdout });
+  const host = startHostRpc({ locale: "zh-CN" });
   t.after(async () => {
-    try {
-      lines.close();
-    } catch {
-      /* ignore */
-    }
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      /* ignore */
-    }
-    await waitExit(child);
+    await host.stop();
     await cleanupDir(root);
   });
-  let nextId = 0;
-  const pending = new Map();
-  lines.on("line", (line) => {
-    let msg;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      return;
-    }
-    const entry = pending.get(msg.id);
-    if (!entry) return;
-    pending.delete(msg.id);
-    if (msg.error) entry.reject(new Error(msg.error.message));
-    else entry.resolve(msg.result);
-  });
-  const request = (method, params) =>
-    new Promise((resolve, reject) => {
-      const id = ++nextId;
-      pending.set(id, { resolve, reject });
-      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
-    });
 
-  const hello = await request("hello", {});
+  const hello = await host.request("hello", {});
   assert.equal(hello.capabilities.workspaceGit, true);
   assert.equal(hello.capabilities.workspaceGitRefs, true);
   assert.equal(hello.capabilities.workspaceGitTurns, true);
-  const refs = await request("workspace.gitRefs", { root });
+  const refs = await host.request("workspace.gitRefs", { root });
   assert.ok(refs.refs.some((ref) => ref.fullName === "refs/heads/main" && ref.current));
   assert.ok(refs.refs.some((ref) => ref.fullName === "refs/tags/v1"));
-  const tagLog = await request("workspace.gitLog", {
+  const tagLog = await host.request("workspace.gitLog", {
     root,
     ref: "refs/tags/v1",
     limit: 10,
   });
   assert.equal(tagLog.commits.length, 1);
-  const begin = await request("workspace.gitTurnBegin", { root });
+  const begin = await host.request("workspace.gitTurnBegin", { root });
   assert.equal(typeof begin.token, "string");
   await writeFile(join(root, "a.txt"), "one\ntwo\n");
-  const finish = await request("workspace.gitTurnFinish", { root, token: begin.token });
+  const finish = await host.request("workspace.gitTurnFinish", { root, token: begin.token });
   assert.equal(finish.fileCount, 1);
   assert.equal(finish.additions, 1);
   assert.match(finish.patch, /\+two/);
-  const discard = await request("workspace.gitTurnDiscard", { token: begin.token });
+  const discard = await host.request("workspace.gitTurnDiscard", { token: begin.token });
   assert.deepEqual(discard, { ok: true, discarded: false });
 });
 

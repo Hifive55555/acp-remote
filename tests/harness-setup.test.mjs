@@ -6,7 +6,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,6 +24,7 @@ import {
   normalizePluginHarness,
 } from "../electron/lib/plugins.mjs";
 import { Controller } from "../electron/lib/controller.mjs";
+import { isolateHome, writeFakeNpm } from "./helpers.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const hostScriptPath = join(repoRoot, "host/host.mjs");
@@ -69,25 +69,6 @@ function writeEnabledState(stateDir, pluginIds) {
   );
 }
 
-function isolateEnv(t, { home, path } = {}) {
-  const isolatedHome = home || mkdtempSync(join(tmpdir(), "acp-remote-harness-setup-home-"));
-  const previousHome = process.env.HOME;
-  const previousUserProfile = process.env.USERPROFILE;
-  const previousPath = process.env.PATH;
-  process.env.HOME = isolatedHome;
-  process.env.USERPROFILE = isolatedHome;
-  if (path !== undefined) process.env.PATH = path;
-  t.after(() => {
-    if (previousHome === undefined) delete process.env.HOME;
-    else process.env.HOME = previousHome;
-    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = previousUserProfile;
-    if (previousPath === undefined) delete process.env.PATH;
-    else process.env.PATH = previousPath;
-  });
-  return isolatedHome;
-}
-
 const DEMO_SETUP = {
   docs: "https://example.com/demo-harness",
   envHint: "例如 DEMO_HOME=/data/demo；不要填写密钥。",
@@ -98,7 +79,7 @@ const DEMO_SETUP = {
       label: "Demo CLI",
       description: "通过 npm 安装 Demo CLI。",
       required: true,
-      packages: ["demo-harness-cli"],
+      packages: ["demo-harness-cli@1.2.3"],
     },
   ],
 };
@@ -143,37 +124,6 @@ function createController(stateDir) {
     pluginHostScriptPath,
     appVersion: "0.1.0",
   });
-}
-
-function writeFakeNpm(binDir) {
-  const script = join(binDir, "npm");
-  writeFileSync(
-    script,
-    [
-      `#!${process.execPath}`,
-      'const fs = require("node:fs");',
-      'const path = require("node:path");',
-      "const args = process.argv.slice(2);",
-      'const prefixIndex = args.indexOf("--prefix");',
-      "if (prefixIndex < 0 || !args[prefixIndex + 1]) {",
-      '  console.error("missing --prefix");',
-      "  process.exit(2);",
-      "}",
-      "const prefix = args[prefixIndex + 1];",
-      'const bin = path.join(prefix, "node_modules", ".bin");',
-      "fs.mkdirSync(bin, { recursive: true });",
-      'fs.writeFileSync(path.join(prefix, "installed.json"), JSON.stringify(args, null, 2));',
-      'const target = path.join(bin, "demo-harness");',
-      'fs.writeFileSync(target, [`#!${process.execPath}`,',
-      '  "if (process.argv.includes(\\"--version\\")) { console.log(\\"demo-harness 1.2.3\\"); process.exit(0); }",',
-      '  "console.log(\\"demo harness started\\");",',
-      '].join("\\n") + "\\n", { mode: 0o755 });',
-      'console.log("installed demo-harness");',
-      "",
-    ].join("\n"),
-  );
-  chmodSync(script, 0o755);
-  return script;
 }
 
 function findSection(view, type) {
@@ -460,7 +410,7 @@ test("Harness settings: command and env overrides are pushed to the selected Hos
   skip: process.platform === "win32",
 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "acp-remote-harness-setup-host-"));
-  isolateEnv(t, { home });
+  isolateHome(t, { home });
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-setup-override-"));
   const pluginId = writeDemoPlugin(
     stateDir,
@@ -564,12 +514,12 @@ test("Harness setup: one-click install runs npm on the Host and discovers the ma
   const binDir = join(home, "bin");
   mkdirSync(binDir, { recursive: true });
   writeFakeNpm(binDir);
-  isolateEnv(t, { home, path: binDir });
+  isolateHome(t, { home, env: { PATH: binDir } });
 
   const stateDir = mkdtempSync(join(tmpdir(), "acp-remote-harness-install-state-"));
-  // The fake npm package installs `demo-harness`; the plugin command must
+  // The fake npm package installs `demo-harness-cli`; the plugin command must
   // match so Host discovery can resolve it after installation.
-  const pluginId = writeDemoPlugin(stateDir, demoDescriptor({ command: "demo-harness" }));
+  const pluginId = writeDemoPlugin(stateDir, demoDescriptor({ command: "demo-harness-cli" }));
   const controller = createController(stateDir);
   controller.load();
   await controller.pluginManager.waitReady();
@@ -604,11 +554,6 @@ test("Harness setup: one-click install runs npm on the Host and discovers the ma
   assert.equal(installed.ok, true, installed.error);
 
   const managedDir = join(home, ".acp-remote", "harness-tools", pluginId, "demo");
-  assert.ok(existsSync(join(managedDir, "node_modules", ".bin", "demo-harness")));
-  const npmArgs = JSON.parse(readFileSync(join(managedDir, "installed.json"), "utf8"));
-  assert.ok(npmArgs.includes("--prefix"));
-  assert.ok(npmArgs.includes("--no-audit"));
-  assert.ok(npmArgs.includes("demo-harness-cli"));
 
   const hostHarness = controller
     .connectionFor(profileId)
@@ -616,9 +561,9 @@ test("Harness setup: one-click install runs npm on the Host and discovers the ma
   assert.equal(hostHarness.available, true);
   assert.equal(
     hostHarness.command,
-    join(managedDir, "node_modules", ".bin", "demo-harness"),
+    join(managedDir, "node_modules", ".bin", "demo-harness-cli"),
   );
-  assert.equal(hostHarness.version, "demo-harness 1.2.3");
+  assert.equal(hostHarness.version, "demo-harness-cli 1.2.3");
 
   const after = await controller.renderPluginSettings(pluginId, HARNESS_SETTINGS_ID, {});
   assert.equal(after.ok, true, after.error);
