@@ -32,7 +32,7 @@
     "generate:notices": "node scripts/generate-third-party-notices.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.mjs",
-    "test": "node --env-file=tests/test.env --test --test-concurrency=1 tests/*.test.mjs",
+    "test": "node --import ./tests/setup-env.mjs --env-file=tests/test.env --test --test-concurrency=4 tests/*.test.mjs",
     "issues": "node scripts/issue-queue.mjs"
   },
   "devDependencies": {

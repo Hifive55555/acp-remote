@@ -213,7 +213,7 @@ test("peer discovery: responder answers a loopback probe", { timeout: 15000 }, a
       selfPeerId: "p_scanner",
       targets: ["127.0.0.1"],
       discoveryPort,
-      timeoutMs: 2000,
+      timeoutMs: 500,
     });
     assert.equal(found.length, 1);
     assert.equal(found[0].peerId, "p_loopback");
@@ -224,7 +224,7 @@ test("peer discovery: responder answers a loopback probe", { timeout: 15000 }, a
       selfPeerId: "p_loopback",
       targets: ["127.0.0.1"],
       discoveryPort,
-      timeoutMs: 1200,
+      timeoutMs: 400,
     });
     assert.deepEqual(self, []);
   } finally {
@@ -254,7 +254,7 @@ test("peer discovery: a peer at the end of a long target list is still found", {
       selfPeerId: "p_scanner",
       targets,
       discoveryPort,
-      timeoutMs: 2000,
+      timeoutMs: 1000,
     });
     assert.equal(found.length, 1);
     assert.equal(found[0].peerId, "p_last");

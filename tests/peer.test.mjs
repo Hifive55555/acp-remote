@@ -18,7 +18,7 @@ import { Controller } from "../electron/lib/controller.mjs";
 const hostScriptPath = fileURLToPath(new URL("../host/host.mjs", import.meta.url));
 const PEER_DEFAULT_PORT = 45872;
 
-async function waitFor(fn, { timeoutMs = 25000, intervalMs = 80 } = {}) {
+async function waitFor(fn, { timeoutMs = 25000, intervalMs = 20 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let last;
   while (Date.now() < deadline) {
@@ -121,8 +121,9 @@ async function enableListening(controller, { port, name, shareMode = "continue",
 async function pairAndConnect({ a, c, discoveryPort, tcpPort, name = "C电脑" }) {
   await enableListening(c, { port: tcpPort, name, shareMode: "read", discoverable: true, discoveryPort });
 
-  // Loopback UDP probe + unicast announce; scan resolves after timeoutMs.
-  const scan = await a.scanPeers({ targets: ["127.0.0.1"], discoveryPort, timeoutMs: 2000 });
+  // Loopback UDP probe + unicast announce; scan resolves after timeoutMs
+  // (500ms leaves room for the 350ms second probe pass).
+  const scan = await a.scanPeers({ targets: ["127.0.0.1"], discoveryPort, timeoutMs: 500 });
   assert.equal(scan.ok, true, scan.error);
   assert.ok(scan.count >= 1, "A discovered C on loopback");
   const found = a.getSnapshot().discoveredPeers.find((entry) => entry.name === name);

@@ -153,6 +153,20 @@ function writeExecutable(file, source) {
   return file;
 }
 
+async function waitForSignal(promise, message, timeoutMs = 15000) {
+  let timer;
+  try {
+    await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function writeFakeNpm(
   binDir,
   logPath,
@@ -174,12 +188,14 @@ function writeFakeNpm(
       'const packages = args.filter((arg, index) => index !== prefixIndex && index !== prefixIndex + 1 && arg !== "install" && !arg.startsWith("--"));',
       'if (packages.some((spec) => spec.includes("fail-package"))) { console.error("fake npm failure: fail-package"); process.exit(1); }',
       'const delayMs = ' + JSON.stringify(delayMs) + ';',
-      'if (delayMs > 0) { const end = Date.now() + delayMs; while (Date.now() < end) {} }',
+      "const sleepCell = new Int32Array(new SharedArrayBuffer(4));",
+      "const sleep = (ms) => Atomics.wait(sleepCell, 0, 0, ms);",
+      "if (delayMs > 0) sleep(delayMs);",
       ...(gatePath
         ? [
             `const gatePath = ${JSON.stringify(gatePath)};`,
             "const gateDeadline = Date.now() + 15000;",
-            "while (!fs.existsSync(gatePath) && Date.now() < gateDeadline) {}",
+            "while (!fs.existsSync(gatePath) && Date.now() < gateDeadline) sleep(10);",
           ]
         : []),
       'const bin = path.join(prefix, "node_modules", ".bin");',
@@ -671,10 +687,7 @@ test("Harness auto-install exposes progress during CLI dependency installation",
   const installed = await controller.installPluginFromMarket(CODEX_PLUGIN_ID, { confirm: () => true });
   assert.equal(installed.ok, true, installed.error);
   assert.equal(installed.harnessInstallPending, true);
-  await Promise.race([
-    seen,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("no install progress state observed")), 15000)),
-  ]);
+  await waitForSignal(seen, "no install progress state observed");
   const progress = observed.at(-1);
   assert.equal(progress.pluginId, CODEX_PLUGIN_ID);
   assert.equal(progress.harnessId, "codex");
@@ -760,10 +773,7 @@ test("Harness dependency installation runs in the background without locking unr
     Date.now() - firstStart < 10000,
     "plugin package installation returns before the background npm dependency install finishes",
   );
-  await Promise.race([
-    started,
-    new Promise((_, reject) => setTimeout(() => reject(new Error("no background dependency progress observed")), 15000)),
-  ]);
+  await waitForSignal(started, "no background dependency progress observed");
 
   // The gated npm child keeps the Harness dependency install active while an
   // unrelated plugin is installed and removed through the market flow.
