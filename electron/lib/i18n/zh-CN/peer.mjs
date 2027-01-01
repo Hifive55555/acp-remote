@@ -33,6 +33,7 @@ export default {
   "Incompatible peer protocol version: {version}": "不兼容的对等协议版本: {version}",
   "Incomplete handshake parameters": "握手参数不完整",
   "Incorrect pairing code": "配对码不正确",
+  "Invalid argument": "无效的参数",
   "Invalid encrypted frame": "无效的加密帧",
   "Invalid handshake verification parameters": "握手校验参数无效",
   "Invalid pairing challenge format": "配对挑战格式无效",
