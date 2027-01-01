@@ -1,4 +1,4 @@
-import { Cpu, Loader2, Mic, Paperclip, Play, Send, Square, Undo2, X } from "lucide-react";
+import { Cpu, ListPlus, Loader2, Mic, Paperclip, Play, Send, Square, Undo2, X } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import { isModelUnsupportedError } from "../../electron/lib/error-info.mjs";
 import type { AcpRemoteBridge } from "../lib/bridge";
@@ -213,6 +213,7 @@ export const Composer = memo(function Composer({
     : null;
   const fileIssue = attachmentIssue(files, caps);
   const running = conversation.status === "running";
+  const thinking = running && !conversation.cancelling;
   const busy = conversation.status === "starting";
   const blocked = !connected || disabled || Boolean(blockedReason);
   const locked = blocked || reading || sending || speechBusy;
@@ -492,7 +493,7 @@ export const Composer = memo(function Composer({
           </div>
         )}
         {suggestions.popup}
-        <div className="composer"
+        <div className={`composer${thinking ? " thinking-active" : ""}`}
           onDragOver={(event) => {
             if (event.dataTransfer.types.includes("Files")) event.preventDefault();
           }}
@@ -747,10 +748,10 @@ export const Composer = memo(function Composer({
                 onMouseDown={android ? (event) => event.preventDefault() : undefined}
                 onClick={() => void submit()}
                 disabled={!canSend}
-                data-tooltip={t("Send")}
-                aria-label={t("Send message")}
+                data-tooltip={running ? t("Queue message") : t("Send")}
+                aria-label={running ? t("Queue message") : t("Send message")}
               >
-                <Send size={14} />
+                {running ? <ListPlus size={14} /> : <Send size={14} />}
               </button>
             )}
           </div>

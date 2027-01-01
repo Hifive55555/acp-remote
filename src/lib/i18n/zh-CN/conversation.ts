@@ -139,6 +139,12 @@ const messages: Record<string, string> = {
   "Stop generating": "停止生成",
   "Send": "发送",
   "Send message": "发送消息",
+  "Queue message": "排队发送",
+  "Thinking indicator light": "思考指示光带",
+  "Slim comet trail": "细流光",
+  "Soft glow trail": "柔光长尾",
+  "Choose the light ring shown around the message box while the model is thinking.":
+    "选择模型思考时环绕输入框的指示光带样式。",
   "Queued ({count})": "排队中（{count}）",
   "Withdraw": "撤回",
   "Withdraw to input": "撤回到输入框",

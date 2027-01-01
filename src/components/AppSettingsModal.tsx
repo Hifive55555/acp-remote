@@ -15,6 +15,8 @@ import { Modal } from "./ui";
 import { Dropdown } from "./Dropdown";
 import { FontPicker } from "./FontPicker";
 import { FONT_SIZE_OPTIONS, normalizeHarnessMarker, type HarnessMarkerStyle } from "../lib/appearance";
+import type { ThinkingIndicatorStyle } from "../lib/thinking-indicator";
+import { ThinkingIndicatorSettings } from "./ThinkingIndicatorSettings";
 import { PeerSettingsPage } from "./PeerSettingsPage";
 import { NetworkSettingsPage } from "./NetworkSettingsPage";
 import { PluginSettingsPage } from "./PluginSettingsPage";
@@ -62,6 +64,8 @@ export function AppSettingsModal({
   onSetFontSize,
   harnessMarker,
   onSetHarnessMarker,
+  thinkingIndicator,
+  onSetThinkingIndicator,
   conversationGroupMode,
   onSetConversationGroupMode,
   showConversationTags,
@@ -93,6 +97,8 @@ export function AppSettingsModal({
   onSetFontSize: (fontSize: number) => void;
   harnessMarker: HarnessMarkerStyle;
   onSetHarnessMarker: (harnessMarker: HarnessMarkerStyle) => void;
+  thinkingIndicator: ThinkingIndicatorStyle;
+  onSetThinkingIndicator: (thinkingIndicator: ThinkingIndicatorStyle) => void;
   conversationGroupMode: ConversationGroupMode;
   onSetConversationGroupMode: (mode: ConversationGroupMode) => void;
   showConversationTags: boolean;
@@ -285,6 +291,10 @@ export function AppSettingsModal({
                     {t("When enabled, tags appear below each conversation in the sidebar. Tag filtering and grouping still work when hidden.")}
                   </div>
                 </div>
+                <ThinkingIndicatorSettings
+                  value={thinkingIndicator}
+                  onChange={onSetThinkingIndicator}
+                />
               </>
             ) : tab === "appearance" ? (
               <>
