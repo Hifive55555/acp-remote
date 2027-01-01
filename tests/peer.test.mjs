@@ -469,26 +469,25 @@ test("peer: continue mode forwards prompts and permission replies after the owne
   const replied = await a.replyPermission(shared.id, requestId, allowOption.optionId);
   assert.equal(replied.ok, true, replied.error);
 
-  const aIdle = await waitFor(() => {
-    const conv = a.getSnapshot().sharedConversations[0];
-    const hasUser = conv?.messages?.some((m) => m.role === "user" && m.text === "hello from A");
-    const hasAssistantText = conv?.messages?.some(
-      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
-    );
-    return conv && conv.status === "idle" && !conv.running && !conv.pendingPermission && hasUser && hasAssistantText
-      ? conv
-      : null;
+  // The guest shows an optimistic prompt/placeholder pair until the owner's
+  // turn result is merged; wait for both sides to converge before comparing.
+  const synced = await waitFor(() => {
+    const aConv = a.getSnapshot().sharedConversations[0];
+    const cConv = c.getSnapshot().conversations.find((item) => item.id === cConvId);
+    const ready = (conv) =>
+      conv &&
+      conv.status === "idle" &&
+      !conv.running &&
+      !conv.pendingPermission &&
+      conv.messages.some((m) => m.role === "user" && m.text === "hello from A") &&
+      conv.messages.some((m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"));
+    if (!ready(aConv) || !ready(cConv)) return null;
+    if (JSON.stringify(aConv.messages.map((m) => m.role)) !== JSON.stringify(cConv.messages.map((m) => m.role))) return null;
+    if (JSON.stringify(assistantBlockTypes(aConv.messages)) !== JSON.stringify(assistantBlockTypes(cConv.messages))) return null;
+    if (sharedText(aConv.messages) !== sharedText(cConv.messages) || !sharedText(cConv.messages).length) return null;
+    return { aConv, cConv };
   });
-  const cIdle = await waitFor(() => {
-    const conv = c.getSnapshot().conversations.find((item) => item.id === cConvId);
-    const hasUser = conv?.messages?.some((m) => m.role === "user" && m.text === "hello from A");
-    const hasAssistantText = conv?.messages?.some(
-      (m) => m.role === "assistant" && (m.blocks || []).some((b) => b.type === "text"),
-    );
-    return conv && conv.status === "idle" && !conv.running && !conv.pendingPermission && hasUser && hasAssistantText
-      ? conv
-      : null;
-  });
+  const { aConv: aIdle, cConv: cIdle } = synced;
 
   // The transcript is owned by C and mirrored identically on A.
   assert.deepEqual(
