@@ -47,6 +47,12 @@ export function PendingConversationView({ api, pending, connected, sending, onSe
     setSessionInfo(null);
   }, [configure]);
 
+  useEffect(() => {
+    if (!pending.initialDraft) return;
+    setDraft(pending.initialDraft);
+    saveDraft(pending.key, pending.initialDraft, "workspace");
+  }, [pending.initialDraft, pending.key]);
+
   const absorbResult = useCallback((result: DraftOptionsResult) => {
     setOptions(result.configOptions ?? []);
     setSessionInfo({

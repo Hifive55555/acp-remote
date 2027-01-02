@@ -1,12 +1,16 @@
 import {gateway,disconnectGateway} from "../gateway/native.mjs";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell } from "electron";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, statSync } from "node:fs";
 import { Controller } from "./lib/controller.mjs";
 import { createUpdateManager } from "./lib/updater.mjs";
 import { classifyError } from "./lib/error-info.mjs";
 import { DraftStore } from "./lib/drafts.mjs";
+import {
+  DEFAULT_PLUGIN_WORKSPACE,
+  preparePluginDevWorkspace,
+} from "./lib/plugin-dev.mjs";
 import { zoomActionForInput, zoomLevelForAction } from "./lib/zoom-shortcuts.mjs";
 import { listSystemFonts } from "./lib/system-fonts.mjs";
 import { createAutomation } from "./lib/automation.mjs";
@@ -607,6 +611,18 @@ function registerIpc() {
     return controller.setPluginEnabled(pluginId, enabled);
   });
   handle("plugin:reload", () => controller.reloadPlugins());
+  handle("plugin:prepareDevelopment", () => preparePluginDevWorkspace({
+    kitPath: process.env.ACP_REMOTE_PLUGIN_KIT || (app.isPackaged
+      ? join(process.resourcesPath, "plugin-kit", "acp-plugin-kit.tar.gz")
+      : join(projectRoot, "plugin-kit", "acp-plugin-kit.tar.gz")),
+    workspaceRoot: process.env.ACP_REMOTE_PLUGIN_WORKSPACE
+      ? resolve(process.env.ACP_REMOTE_PLUGIN_WORKSPACE)
+      : DEFAULT_PLUGIN_WORKSPACE(),
+    mode: app.isPackaged ? "packaged" : "dev",
+    appPath: app.isPackaged ? process.env.APPIMAGE || process.execPath : "",
+    desktopDir: app.isPackaged ? "" : projectRoot,
+    locale: appLocale,
+  }));
   handle("plugin:importLocal", async (kind) => {
     if (kind !== "folder" && kind !== "archive") throw new Error(t("Invalid argument: {label}", { label: "kind" }));
     const folder = kind === "folder";
@@ -913,9 +929,14 @@ if (!hasSingleInstanceLock) {
     // In a packaged app the host script is shipped as an extra resource so it
     // can be executed as a real file (and uploaded over SSH); in development it
     // lives in the project's host/ directory.
+    const officialPluginsDir = app.isPackaged
+      ? join(process.resourcesPath, "official-plugins")
+      : process.env.ACP_LOOPBACK_PREVIEW === "1" || process.env.ACP_WINDOW_TEST === "1"
+        ? join(projectRoot, ".local", "client-plugins")
+        : join(projectRoot, "official-plugins");
     controller = new Controller({
       statePath: join(stateDir(), "state.json"),
-      officialPluginsDir: !app.isPackaged && (process.env.ACP_LOOPBACK_PREVIEW === "1" || process.env.ACP_WINDOW_TEST === "1") ? join(projectRoot, ".local", "client-plugins") : undefined,
+      officialPluginsDir,
       hostScriptPath: app.isPackaged
         ? join(process.resourcesPath, "host", "host.mjs")
         : join(projectRoot, "host", "host.mjs"),

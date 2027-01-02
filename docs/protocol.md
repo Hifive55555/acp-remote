@@ -109,7 +109,7 @@
 
 ### 2.3 Host → 客户端：桥接 RPC（在电脑 A 上执行操作）
 
-Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
+Host 上的 `acp_remote` MCP 工具把实际操作转发给客户端：
 
 ```json
 {"type":"rpc","id":"srv-3","method":"bridge.shell","params":{"bridgeId":"b-...","command":"Get-Location","timeoutMs":60000}}
@@ -264,7 +264,7 @@ Host 上的 `acp_remote_a` MCP 工具把实际操作转发给客户端：
 | 字段 | 类型 | 本版本取值 / 含义 |
 | --- | --- | --- |
 | `localExec.shell` | string | Host 本机默认 shell 名：`bash`（非 Windows）或 `powershell`（Windows）。目前仅声明，不代表 Host 会代客户端执行命令。 |
-| `clientBridge` | boolean | Host 是否支持 `acp_remote_a` 桥接工具（向客户端发 `bridge.*` RPC）。本版本恒为 `true`。 |
+| `clientBridge` | boolean | Host 是否支持 `acp_remote` 桥接工具（向客户端发 `bridge.*` RPC）。本版本恒为 `true`。 |
 | `promptAttachments` | boolean | 仅当 Host 明确返回 `true`，客户端才能发送 `session.prompt.attachments`。可用的附件类型还取决于会话所用的 Harness（见 §4.10）。 |
 | `harnessInstall` | boolean | Host 是否支持 `harness.install`（把 Harness 的 npm 包安装到托管目录）。Host 0.6.0 起恒为 `true`；0.5.0 及更早没有该字段，客户端应按“不支持”处理。 |
 | `harnessAuth` | boolean | Host 是否支持 `harness.auth` / `harness.authInput` / `harness.authCancel`（引导式 Harness 登录任务）。Host 0.8.0 起恒为 `true`；0.7.0 及更早没有该字段，客户端隐藏登录按钮并提示重新连接以更新 Host。 |
@@ -552,7 +552,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
   - `envAllow`（可选）：`"A"`、`"B"`、`"AB"`。Host 只在 `"A"` 时强制“仅 A”：要求 `supportsOnlyA` 为真，否则 `EUNSUPPORTED`；启动前确保 `~/.acp-remote/patches/only-a.yml` 存在；若 Harness 带 `onlyA` 策略，则先展开 `onlyA.args` 中的 `$HOME` / `${HOME}` 再追加，并合并 `onlyA.env`（仅在此分支生效）。Host 不再按 `kind` 特判，也不会自动追加 `--patch`：官方 `official.harness-dsh` 插件在 `onlyA.args` 中显式声明 `--patch $HOME/.acp-remote/patches/only-a.yml`。其它值不会阻止 Harness 使用 B 的原生工具——是否启用桥接由客户端通过 `clientBridge` 决定。
   - `env`（可选）：会话级环境变量对象（用于注入插件 `secrets` 解析结果）。非对象返回 `EINVAL`；键必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，值为字符串/数字/布尔并统一转成字符串，最多 100 项；无效或超额条目被忽略。Host 不记录这些值。
   - `profileId` / `profileRevision` / `credentialRef`（可选）：客户端管理的 Harness Profile 标识、内容修订与共享凭据作用域引用。Host 为每个 Profile 建立隔离的 `~/.acp-remote/profiles/` 配置目录，并通过 `ACP_REMOTE_PROFILE_DIR`、`ACP_REMOTE_PROFILE_REVISION` 传给 Harness；Codex 和 DSH 还会分别在未显式指定时得到 `CODEX_HOME`、`DSH_HOME`。同一 Host、插件和 Harness 之外的 Profile 不共享目录；Codex/DSH 的隔离 Profile 默认仍按 Host、插件和 Harness 共享同一凭据作用域（同一 `credentialRef`），而不是各自保存独立凭据副本。`credentialRef` 是 trim 后 1–200 字符的稳定引用（不含密钥值，不含 NUL/CR/LF），缺省时按该 Harness 作用域的默认引用处理；非法值返回 `EINVAL`；仅当 Host 声明 `capabilities.harnessCredentials === true` 时启用共享凭据作用域。
-  - `clientBridge`（可选，默认 `true`）：是否为本会话启动 `acp_remote_a` 桥接。传 `false` 时（本机会话）不启动 MCP 端点、不发桥接 RPC。
+  - `clientBridge`（可选，默认 `true`）：是否为本会话启动 `acp_remote` 桥接。传 `false` 时（本机会话）不启动 MCP 端点、不发桥接 RPC。
 - **result**：
 
 ```json
@@ -566,7 +566,7 @@ Git 查询类方法要求 Host 声明 `capabilities.workspaceGit === true`（Hos
   "configOptions": [{ "id": "model", "name": "模型", "type": "select", "currentValue": "...", "choices": [] }],
   "profile": { "id": "profile-...", "revision": "a1b2c3d4...", "directory": "/home/user/.acp-remote/profiles/..." },
   "initResult": { "...": "ACP initialize 原始结果" },
-  "bridge": { "id": "b-<uuid>", "tools": ["a_shell", "a_read_file", "a_write_file", "a_list_dir"] }
+  "bridge": { "id": "b-<uuid>", "tools": ["local_shell", "local_read_file", "local_write_file", "local_list_dir"] }
 }
 ```
 
@@ -729,7 +729,7 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 
 - Host 发起的 ACP 请求：
   - `initialize`：`protocolVersion: 1`，`clientCapabilities: {fs:{readTextFile:false,writeTextFile:false}, terminal:false, session:{configOptions:{boolean:{}}, compaction?:{}}, elicitation?:{form:{}}}`（`elicitation` 仅在客户端于 `hello` 声明 `elicitation.form` 时带；`session.compaction` 仅在客户端于 `hello` 声明 `session.compaction` 时带），`clientInfo: {name:"acp-remote", version:"0.8.0"}`；
-  - `session/new`：`{cwd, mcpServers}`（`mcpServers` 里是本会话的 `acp_remote_a` HTTP 端点）；
+  - `session/new`：`{cwd, mcpServers}`（`mcpServers` 里是本会话的 `acp_remote` HTTP 端点）；
   - `session/resume` 或 `session/load`（按 Harness 在 `agentCapabilities` 里声明的能力选择）。Host 在发请求前就设置 ACP 会话 id，`session/load` 在响应前重放的 `session/update` 历史事件会正常转发为 `session.event`；
   - `session/prompt` 发送 `{sessionId, prompt:[...]}`，内容块见 §4.10；响应里的 `usage` 会按 §4.10 归一化后随 `session.prompt` result 返回给客户端。
   - `session.continue` 对声明了 `agentCapabilities._meta["acp-remote.continuation"]` 的 Harness 先发送空 `prompt: []`（见 §4.10.1），不能原生继续时返回 JSON-RPC 错误 `-32010`；未声明原生继续或原生继续不可用时，Host 把客户端提供的继续指令 `text` 构造为普通 `prompt` 发送。
@@ -740,12 +740,12 @@ Host 以子进程方式启动 Harness，通过 stdin/stdout 说 ACP（`jsonrpc: 
 - Harness 发来的请求：`session/request_permission` → 转成 `session.permission` 并等待 `session.permissionReply`；`elicitation/create`（`mode: "form"` 且 schema 合法、大小在上限内）→ 转成 `session.question` 并等待 `session.questionReply`；其余 elicitation 模式或非法 schema 回 JSON-RPC `-32602`；其它服务器请求一律回 JSON-RPC `-32601`（`unsupported: <method>`）。
 - Harness 的 `stderr` 只保留末尾 8000 字符；进程异常退出时附在 `EACP_DISCONNECTED` 的错误消息里（最多 400 字符）。若 stderr 显示 ACP 桥接入口导入或激活失败（例如 DSH 的 `acp-remote-bridge`），Host 立即以 `EACP_BRIDGE` 结束挂起请求并在错误消息中附带精简诊断与处理建议，不再等待完整的 `initialize` 超时；普通请求超时也会在 stderr 存在错误行时附带一条精简诊断。
 
-### 6.2 Host 的 `acp_remote_a` MCP 端点（本机回环 HTTP）
+### 6.2 Host 的 `acp_remote` MCP 端点（本机回环 HTTP）
 
 - 仅当会话 `clientBridge !== false` 时启用；监听 `127.0.0.1` 的随机端口，路径 `/mcp/<bridgeId>`（`bridgeId` 为 `b-<uuid>`），只接受 `POST`；`GET` 返回 405，请求体上限 4 MiB（按字节计，超出返回 413），无效/未知 `bridgeId` 返回 404；JSON 解析失败返回 400 与 JSON-RPC `-32700`；支持 JSON 数组批量请求（结果按请求顺序返回数组），全是通知时返回 202。`DELETE` 撤销该 `bridgeId` 并拒绝该会话仍挂起的桥接 RPC，返回 200；此后该 URL 返回 404。HTTP 服务设置 30 秒头部超时与 35 分钟请求超时；监听失败时 Host 不会缓存失败状态，下次 `session.create` 会重新尝试监听。
 - Host 发往客户端的桥接 RPC 同时挂起数量上限为 256；会话关闭/进程退出/`DELETE` 时该 `bridgeId` 对应的挂起 RPC 立即以错误结束。
 - MCP 方法：`initialize`、`ping`、`tools/list`、`resources/list`、`prompts/list`、`logging/setLevel`、`tools/call`；未知方法返回 JSON-RPC `-32601`。通知（无 `id`）不返回响应体。
-- 工具：`a_shell`（`command`、`timeoutMs?`）、`a_read_file`（`path`、`offset?`、`limit?`）、`a_write_file`（`path`、`content`）、`a_list_dir`（`path?`）；每个工具通过 `bridge.*` RPC 转发给客户端执行，结果包装成 MCP `content: [{type:"text", text}]` + `isError`。
+- 工具：`local_shell`（`command`、`timeoutMs?`）、`local_read_file`（`path`、`offset?`、`limit?`）、`local_write_file`（`path`、`content`）、`local_list_dir`（`path?`）；每个工具通过 `bridge.*` RPC 转发给客户端执行，结果包装成 MCP `content: [{type:"text", text}]` + `isError`。
 
 ## 7. 给未来实现者
 

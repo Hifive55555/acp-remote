@@ -23,8 +23,11 @@
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
     "dev": "node scripts/dev.mjs",
-    "build": "vite build",
+    "build": "node scripts/prepare-plugin-kit.mjs && vite build",
     "pack": "pnpm build && electron-builder",
+    "kit:sync": "node scripts/prepare-plugin-kit.mjs",
+    "kit:check": "node scripts/prepare-plugin-kit.mjs --check",
+    "deploy:windows-node": "node scripts/deploy-windows-node.mjs",
     "sandbox": "node scripts/test-sandbox.mjs",
     "qa": "node scripts/sandbox-ctl.mjs",
     "qa:mock-market": "node scripts/qa-mock-market.mjs",

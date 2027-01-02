@@ -200,7 +200,7 @@ node scripts/build.mjs   # 生成 public/index.json 与 public/packages/*.tar.gz
 
 - **已归档会话的查看/恢复**：SmartRouter 网关只有归档 `DELETE /v1/sessions/:id`，没有列出已归档会话或恢复接口；ACP Remote 无法查看或恢复已归档会话（对话记录仍保留在服务器上）。
 - **ACP 模式（`availableModes` / `session/set_mode`）**：Host 当前只支持 `configOptions`（`session/set_config_option`）；SmartRouter 的权限模式通过配置项表达，不使用 ACP 模式接口，也不发 `current_mode_update`。
-- **A 侧 bridge MCP / `mcpServers`**：SmartRouter 会话运行在 VPS 上，网关没有 MCP 配置接口，`session/new` 的 `mcpServers` 被忽略；A 侧桥接工具（`acp_remote_a` 等）不能用于 SmartRouter 会话，SmartRouter 侧的 MCP 需在 SmartRouter 客户端/网关配置。
+- **A 侧 bridge MCP / `mcpServers`**：SmartRouter 会话运行在 VPS 上，网关没有 MCP 配置接口，`session/new` 的 `mcpServers` 被忽略；A 侧桥接工具（`acp_remote` 等）不能用于 SmartRouter 会话，SmartRouter 侧的 MCP 需在 SmartRouter 客户端/网关配置。
 - **跨 Host 自动镜像与主动推送**：自动镜像/插件内新建关联会话只针对本机 Host；其他 Host 用「新对话」手工创建的 SmartRouter 会话可以被收编并保留 Host/工作区，但不会被自动镜像。外部（手机、其他电脑、SmartRouter 桌面端）的新消息没有主动推送，仍靠侧栏刷新、连接切换、回合结束回写与周期性同步。
 - **ACP 没有对应动作的 SmartRouter 功能**：background tasks、interject、send-now、stop-task、scheduled messages、edit-send 等没有 ACP 对应动作，插件/适配器不提供入口；只能使用 ACP 已有的发送、取消、审批/提问等动作。
 - **权限选项仍只有允许/拒绝**：SmartRouter 协议只支持 `allow` + `message`/`updatedInput`，审批卡片不提供“始终允许”等更细粒度选项。

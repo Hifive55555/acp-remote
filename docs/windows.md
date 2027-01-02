@@ -93,7 +93,7 @@ pnpm dev
 | Windows 本机模式 | ✅ 支持（代码层面） | 客户端自带 Host，发现/启动 Windows 上的 Harness，工作区就是本机目录；无需 SSH |
 | Windows 客户端连接 Linux 服务器 B | ✅ 支持 | 通过系统 OpenSSH 连接；发现 Harness、创建会话、流式回复、工具审批、取消、切换模型 |
 | 文件在 B · 仅 B 环境 | ✅ 支持 | 工作区在 B（默认 `~/.acp-remote/workspaces/<会话 id>`），Harness 只用 B 的原生工具 |
-| 文件在 A（Windows）· 仅 A 环境 | ✅ 支持（Harness 支持 `supportsOnlyA` 时，如 `official.harness-dsh` 提供的 DSH） | 文件在 Windows，命令通过桥接工具在 Windows 上跑；`a_shell` 用 PowerShell，文件工具走 win32 路径校验 |
+| 文件在 A（Windows）· 仅 A 环境 | ✅ 支持（Harness 支持 `supportsOnlyA` 时，如 `official.harness-dsh` 提供的 DSH） | 文件在 Windows，命令通过桥接工具在 Windows 上跑；`local_shell` 用 PowerShell，文件工具走 win32 路径校验 |
 | 文件在 A（Windows）· A+B 共享环境 | ❌ 本分支禁用 | 界面置灰并解释原因，控制器也会明确拒绝；见第四节 |
 | 服务器 B 是 Windows | ❌ 本期不做 | 服务器 B 仍需是 Linux |
 | Android / Web 客户端 | ❌ 本期不做 | 只保留了传输层/协议接口与文档（见 [protocol.md](protocol.md)） |
@@ -103,7 +103,7 @@ pnpm dev
 补充说明：
 
 - **“仅 A 环境”** 依赖 Harness 能隐藏自己的原生工具：DSH（需安装并启用 `official.harness-dsh` 插件，`supportsOnlyA: true`）支持；其余 15 个官方 Harness 插件（`supportsOnlyA: false`，包括 Codex、Claude、Antigravity、Gemini CLI 等）会明确报错，不会悄悄退化成共享环境。只有声明并实现 `onlyA` 策略的插件 Harness 才支持仅 A；Host 不再有 `harnesses.json` 自定义入口。
-- 桥接文件工具（`a_read_file` / `a_write_file` / `a_list_dir`）只处理 UTF-8 文本；单次读取上限 2 MB，`a_shell` 输出超过 60,000 字符会截断。二进制文件、超大文件请用 Harness 在 B 上或另行处理。
+- 桥接文件工具（`local_read_file` / `local_write_file` / `local_list_dir`）只处理 UTF-8 文本；单次读取上限 2 MB，`local_shell` 输出超过 60,000 字符会截断。二进制文件、超大文件请用 Harness 在 B 上或另行处理。
 - 本机模式不启用桥接（`clientBridge: false`），Harness 直接使用同一台机器上的原生工具，因此没有 `a_*` 工具，也没有共享挂载选项。
 
 ## 四、为什么共享挂载在 Windows 上暂不支持
@@ -138,9 +138,9 @@ pnpm dev
 
 ## 五、桥接工具在 Windows 上的行为
 
-“文件在 A · 仅 A 环境”时，运行在 Linux 服务器 B 上的 Harness 会通过 `acp_remote_a` 工具操作 Windows 电脑 A。Host 通过已有的 stdio 连接向客户端发桥接 RPC（协议细节见 [protocol.md](protocol.md) 第 2.3 节）。
+“文件在 A · 仅 A 环境”时，运行在 Linux 服务器 B 上的 Harness 会通过 `acp_remote` 工具操作 Windows 电脑 A。Host 通过已有的 stdio 连接向客户端发桥接 RPC（协议细节见 [protocol.md](protocol.md) 第 2.3 节）。
 
-### 5.1 `a_shell`
+### 5.1 `local_shell`
 
 - Linux 客户端：`bash -lc <command>`。
 - **Windows 客户端**：`powershell.exe -NoLogo -NoProfile -NonInteractive -Command <command>`，工作目录是当前会话的本地工作区，环境变量额外带 `ACP_REMOTE_ON=A`（继承应用进程的环境），窗口隐藏。
@@ -155,7 +155,7 @@ pnpm dev
   ```
 - 正常结束时返回 `exit: <code>`，以及非空的 `--- stdout ---` / `--- stderr ---` 段；输出超过 60,000 字符会截断并注明总长度。
 - 启动失败（例如 PowerShell 不在 PATH）返回 `无法在电脑 A 上启动 powershell.exe: <原因>`。
-- 注意：`a_shell` 只是把工作区设为当前目录，命令本身仍可访问工作区外的位置（与 Linux 上的 `a_shell` 相同）；越界限制只作用于文件工具。
+- 注意：`local_shell` 只是把工作区设为当前目录，命令本身仍可访问工作区外的位置（与 Linux 上的 `local_shell` 相同）；越界限制只作用于文件工具。
 
 **PowerShell 与 bash 的差异（Harness 写命令时需要注意）：**
 
@@ -171,20 +171,20 @@ pnpm dev
 - 中文输出乱码时，可在命令开头设置编码：`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ...`。
 - 执行 `.ps1` 脚本可能被 ExecutionPolicy 拦截；可显式调用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\script.ps1`。
 
-### 5.2 `a_read_file` / `a_write_file` / `a_list_dir`
+### 5.2 `local_read_file` / `local_write_file` / `local_list_dir`
 
-- 均为 UTF-8 文本：`a_read_file` 支持 `offset`（1-based 起始行）与 `limit`，返回带行号文本，最大 2 MB；`a_write_file` 自动创建父目录；`a_list_dir` 每行 `dir <名称>` 或 `file <名称>`。
+- 均为 UTF-8 文本：`local_read_file` 支持 `offset`（1-based 起始行）与 `limit`，返回带行号文本，最大 2 MB；`local_write_file` 自动创建父目录；`local_list_dir` 每行 `dir <名称>` 或 `file <名称>`。
 - 路径相对工作区解析，也可写工作区内的绝对路径。Windows 上：
   - 正确处理 `C:\` 这类盘符路径；**跨盘符**（如工作区在 `C:\Work`、请求 `D:\other`）一律拒绝；
   - 路径比较不区分大小写；
   - `..` 穿越、工作区外的绝对路径会被拒绝，错误文本为 `路径超出工作区范围: <输入>`；访问工作区根目录但工具不允许时会报 `路径不能是工作区根目录`；
-  - `a_read_file` / `a_write_file` / `a_list_dir` 还会用 `realpath` 检查符号链接/目录联接（junction）：解析后落在工作区外时拒绝，错误文本为 `路径通过符号链接超出了工作区范围`。
+  - `local_read_file` / `local_write_file` / `local_list_dir` 还会用 `realpath` 检查符号链接/目录联接（junction）：解析后落在工作区外时拒绝，错误文本为 `路径通过符号链接超出了工作区范围`。
 - 这些判断在 Linux 上通过注入 `platform: "win32"` 的纯函数测试覆盖；真实 Windows 上的 junction/符号链接行为和权限边界仍需真机验证（见第七节）。
 
 ### 5.3 进程清理
 
 - 新建会话的 Harness 若通过 `.cmd`/`.bat` 启动，Host 会经 `cmd.exe /d /s /c` 拉起；普通 `.exe` 直接启动。版本探测（`--version`）也走同一套启动方式，因此 npm 安装的 `.cmd` Harness 同样能显示版本号。
-- `a_shell` 超时会用 `taskkill /pid <pid> /T /F` 杀掉进程树。
+- `local_shell` 超时会用 `taskkill /pid <pid> /T /F` 杀掉进程树。
 - Host 清理 Harness 进程统一使用同一个终止函数：**Windows 上执行 `taskkill /pid <pid> /T /F`（整棵进程树）**，POSIX 上发 `SIGTERM`、1.5 秒后发 `SIGKILL`。以下时机都会触发：
   - 关闭单个会话（`session.close` / 删除对话，以及 `session.create` 失败后的回滚）；
   - Host 整体退出（`bye`、SSH 断开/管道关闭、SIGTERM/SIGINT、stdout 出错）。
@@ -231,13 +231,13 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
 
 ### 4. 在 A 上执行命令/读写文件失败
 
-- **bash 语法报错**：Windows 的 `a_shell` 是 PowerShell，不是 bash；按 5.1 的对照表改写命令。
+- **bash 语法报错**：Windows 的 `local_shell` 是 PowerShell，不是 bash；按 5.1 的对照表改写命令。
 - **`&&` 报错**：Windows PowerShell 5.1 不支持 `&&`；用 `;` 或分开执行。
 - **执行脚本被策略拦截**：显式用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\script.ps1`，或改用 `.cmd`。
 - **中文乱码**：在命令开头设置 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;` 再执行；文件内容本身按 UTF-8 读写。
 - **`命令超时（... ms）`**：确认是否是长命令；可以调大 `timeoutMs`（上限 600000 ms），或拆成多段。超时后客户端已用 `taskkill /pid <pid> /T /F` 杀掉进程树；若仍有残留，按第 8 条排查。
 - **`路径超出工作区范围` / `路径通过符号链接超出了工作区范围`**：请求的路径不在当前会话的本地工作区内；确认工作区目录选对了，且没有从工作区里指向外部的符号链接/junction。如果确认路径合法却被拒，请记录具体路径反馈。
-- **`路径不能是工作区根目录`**：`a_read_file`/`a_write_file` 不允许直接读写工作区根目录，改传工作区内的文件路径。
+- **`路径不能是工作区根目录`**：`local_read_file`/`local_write_file` 不允许直接读写工作区根目录，改传工作区内的文件路径。
 
 ### 5. 共享挂载相关提示
 
@@ -269,7 +269,7 @@ Win32-OpenSSH 的 `ssh.exe` 从 Node（Electron）以管道方式启动时，远
 ### 8. 退出后仍有残留进程
 
 - 先看任务管理器里残留的是 `node`/Harness 还是 `ssh`/`cmd`/`powershell`；关掉应用后等待几秒（Host 会尽力清理）。
-- 本分支在 `a_shell` 超时、单个会话关闭/删除、Host 退出（`bye`/断开/信号）这些路径上都用 `taskkill /pid <pid> /T /F` 清理进程树（见 5.3）。若仍可复现残留，记录操作步骤与进程树反馈。
+- 本分支在 `local_shell` 超时、单个会话关闭/删除、Host 退出（`bye`/断开/信号）这些路径上都用 `taskkill /pid <pid> /T /F` 清理进程树（见 5.3）。若仍可复现残留，记录操作步骤与进程树反馈。
 
 ## 七、如何验证
 
@@ -305,7 +305,7 @@ pnpm test
 - `node --test tests/*.test.mjs`：53 项通过、0 失败、18 项按平台跳过（跳过的是需要 POSIX sshd/bash 的用例）；新增的 `tests/windows-local.test.mjs` 验证了 npm 风格 `.cmd` Harness 的发现、版本探测和本机对话。
 - `tests/bridge-windows.test.mjs`：PowerShell 执行、超时杀进程树（验证孙子进程确实被终止）、junction 越界拒绝。
 - `tests/platform.test.mjs`：真实 win32 `taskkill /T /F` 杀进程树。
-- **跨机器验证**（Windows 客户端 → Linux 服务器 B）：`scripts/win-remote-e2e.mjs` 使用真实控制器完成：SSH 连接与 v2 握手（`protocol: 2`、`clientCapabilities.platform: "win32"`、`mount: false`）；“文件在 B · 仅 B”对话；共享挂载被控制器拒绝；“仅 A 环境”下 `a_shell` 在 Windows 上以 PowerShell 执行且 `a_read_file`/`a_write_file`/`a_list_dir` 正常、越界路径被拒绝。
+- **跨机器验证**（Windows 客户端 → Linux 服务器 B）：`scripts/win-remote-e2e.mjs` 使用真实控制器完成：SSH 连接与 v2 握手（`protocol: 2`、`clientCapabilities.platform: "win32"`、`mount: false`）；“文件在 B · 仅 B”对话；共享挂载被控制器拒绝；“仅 A 环境”下 `local_shell` 在 Windows 上以 PowerShell 执行且 `local_read_file`/`local_write_file`/`local_list_dir` 正常、越界路径被拒绝。
 - 该验证同时发现了上面 2.4 提到的 Win32-OpenSSH 管道挂起问题，并据此加入了“优先 Git ssh + 自检提示”的修复。
 
 ### 7.3 仍建议在真实 Windows 上补充手测的清单
@@ -315,7 +315,7 @@ pnpm test
 1. **全新环境**：装 Node 22+ 与 pnpm → `pnpm install` → `pnpm build` → `pnpm start` 能打开 Electron 窗口（需桌面会话），默认连上本机 localhost。
 2. **本机模式**：使用真实的 Harness（如 DSH，而非 mock）确认在 Windows 上可启动、流式回复、工具审批、文件写入/读取；版本号显示是否正常。
 3. **远程模式**：配好 SSH 别名/手动连接 → 连接 Linux 服务器 B → 显示 Harness 列表 → “文件在 B · 仅 B 环境”对话正常。
-4. **仅 A 环境（DSH）**：Windows 工作区 + 远程 B → `a_shell` 执行 PowerShell 命令（含 `Get-ChildItem`、`$env:`、中文输出、超时）；`a_read_file` / `a_write_file` / `a_list_dir` 正常；超时后任务管理器无残留子进程（客户端走 `taskkill /T /F`）。另观察取消回合或断开连接时正在运行的 `a_shell` 的表现：当前只有超时路径会终止子进程树。
+4. **仅 A 环境（DSH）**：Windows 工作区 + 远程 B → `local_shell` 执行 PowerShell 命令（含 `Get-ChildItem`、`$env:`、中文输出、超时）；`local_read_file` / `local_write_file` / `local_list_dir` 正常；超时后任务管理器无残留子进程（客户端走 `taskkill /T /F`）。另观察取消回合或断开连接时正在运行的 `local_shell` 的表现：当前只有超时路径会终止子进程树。
 5. **共享挂载**：新建会话界面“A 和 B”置灰并显示原因；直接调用控制器创建共享会话被明确拒绝；Linux 客户端连同一个 B 仍能正常共享挂载（回归）。
 6. **OpenSSH 缺失**：在没装 OpenSSH 客户端的环境（或临时改 `ACP_REMOTE_SSH_BIN` 指向不存在路径）下点连接，确认显示中文引导提示；安装后重启应用可连。
 7. **路径边界**：`..`、工作区外绝对路径、跨盘符（`C:` 工作区访问 `D:`）、指向工作区外的符号链接/junction 全部被拒绝；工作区内合法路径正常。

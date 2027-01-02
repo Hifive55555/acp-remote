@@ -330,6 +330,7 @@ function AppContent({
     path: string;
     filesSide?: "A" | "B";
   } | null>(null);
+  const [preselectPrompt, setPreselectPrompt] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [conversationGroupMode, setConversationGroupMode] = useState<ConversationGroupMode>(() => {
@@ -1211,10 +1212,12 @@ function AppContent({
       harnessId?: string | null,
       profileId?: string | null,
       workspace?: { path: string; filesSide?: "A" | "B" } | null,
+      prompt?: string | null,
     ) => {
       setPreselectProfile(profileId ?? null);
       setPreselectHarness(harnessId ?? null);
       setPreselectWorkspace(workspace ?? null);
+      setPreselectPrompt(prompt ?? null);
       setNewConvOpen(true);
     },
     [],
@@ -1228,7 +1231,7 @@ function AppContent({
   }, []);
 
   const prepareConversation = useCallback(
-    (opts: CreateConversationOptions) => {
+    (opts: CreateConversationOptions, initialDraft?: string) => {
       const connection = snapshot.connections.find((item) => item.profileId === opts.profileId) ?? snapshot.connection;
       const harness = connection?.info?.harnesses.find((item) => item.id === opts.harnessId);
       // Some Hosts refresh their Harness list before the plugin-scoped metadata
@@ -1240,8 +1243,10 @@ function AppContent({
       const local = Boolean(connection.local);
       const filesSide = !local && opts.filesSide === "B" ? "B" : "A";
       const workspacePath = filesSide === "B" ? opts.remoteWorkspace : opts.localWorkspace;
+      const key = hostWorkspaceDraftKey(opts);
+      if (initialDraft) saveDraft(key, initialDraft, "workspace");
       showPendingConversation({
-        key: hostWorkspaceDraftKey(opts),
+        key,
         title: opts.title || t("New conversation"),
         profileId: opts.profileId ?? connection.profileId ?? undefined,
         local,
@@ -1250,6 +1255,7 @@ function AppContent({
         workspacePath,
         workspaceName: baseName(workspacePath || "") || t("Untitled workspace"),
         hostName: connection?.info?.hostname || connection?.label || "",
+        initialDraft: initialDraft || undefined,
         pluginId,
         harnessKind: harness?.kind || opts.harnessId,
         harnessName: harness?.name || opts.harnessId,
@@ -1259,6 +1265,20 @@ function AppContent({
     },
     [api, showPendingConversation, snapshot.connection, snapshot.connections],
   );
+
+  const startPluginDevelopment = useCallback(async (): Promise<ActionResult> => {
+    const result = await api.preparePluginDevelopment();
+    if (!result.ok || !result.workspacePath) return result;
+    setSettingsOpen(false);
+    setSettingsPluginId(null);
+    openNewConversation(
+      undefined,
+      undefined,
+      { path: result.workspacePath, filesSide: "A" },
+      result.prompt ?? null,
+    );
+    return result;
+  }, [api, openNewConversation]);
 
   const sendPendingPrompt = useCallback(async (text: string, attachments?: PromptAttachment[], selections?: DraftOptionSelection[]) => {
     const pending = pendingConversationRef.current;
@@ -2126,6 +2146,7 @@ function AppContent({
             onConnectServer={connectProfile}
             pluginUpdateCount={pluginUpdateCount}
             onPluginUpdateCountChange={setPluginUpdateCount}
+            onStartPluginDevelopment={startPluginDevelopment}
           />
         </Suspense>
       ) : null}
@@ -2196,6 +2217,7 @@ function AppContent({
             preselectProfileId={preselectProfile}
             preselectHarnessId={preselectHarness}
             preselectWorkspace={preselectWorkspace}
+            preselectPrompt={preselectPrompt}
             plugins={snapshot.plugins ?? []}
             api={api}
             onClose={() => setNewConvOpen(false)}

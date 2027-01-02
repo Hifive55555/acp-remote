@@ -82,7 +82,7 @@ Beta10 起，正式远程网关链路已经通过这套抽象运行：`gateway/n
 
 `electron/lib/plugin-host.mjs` 新增服务插件上下文（仍为可信代码模型）：
 
-- `ctx.network`：`identity()`、`signTransportChallenge(providerId, challenge)`、`nodes()`、`localNode()`
+- `ctx.network`：`identity()`、`signTransportChallenge(providerId, challenge)`、`nodes()`、`localNode()`、`reloadTransport(transportId)`
 - `ctx.trust`：`grant()`、`revoke()`、`list()`、`authorize()`、`addIssuer()`
 - `ctx.sessions`：`create()`、`get()`、`list()`、`bind()`、`plan()`、`authorize()`、`invokeCapability()`
 - `ctx.transports.register(provider)`：`start(env)`、`stop()`、`listNodes()`、`dial(remoteNodeId, options, channel)`；`env` 提供 `localNode`、`setNodes(nodes)`、`accept(remoteNodeId)`。
@@ -103,8 +103,9 @@ Beta10 起，正式远程网关链路已经通过这套抽象运行：`gateway/n
 
 ## 3. 示例插件与参考网关
 
-`examples/network-plugins/`：
+`examples/network-plugins/` 保存参考插件，`official-plugins/` 保存随应用发布的官方插件：
 
+- `official-plugins/official.ssh-node-transport`：随桌面应用内置的 SSH Edge Node 传输插件，支持稳定 Node ID、SSH Host Key 校验、动态 endpoint fallback 和 Windows Node Agent。
 - `official.gateway-transport`：WebSocket 网关传输插件。通过 `plugin.json` 的 `transportMain` 把 provider 注册代码放到独立二进制 transport worker；从 `ctx.storage` 的 `config` 读取 `{ url, tenant?, accountToken?, reconnect? }`，连接网关、签名注册、接收设备目录、建立/接受通道并复用 WebSocket（35 字节帧头：18 字节节点 ID + 16 字节 nonce + 1 字节类型 1/2/3）。同一插件同时支持简单桥接和租户模式。
 - `official.node-capabilities`：按 `config.capabilities` 注册 `storage.workspace`、`execution.harness`、`compute.tool`、`terminal.shell` 四种原型能力（内存确定性实现）。
 - `official.fabric-scheduler`：Placement 插件，根据槽位需求（`slot`、`kind`、可选 `capabilityId/preferNodeId`）从节点目录选择节点，优先让不同槽位分布到不同节点。

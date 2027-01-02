@@ -57,7 +57,7 @@ Windows 客户端支持本机模式 + 连接 Linux 服务器 B；可以直接下
 - 需要 Windows 10 22H2 及以上 / Windows 11、Node.js >= 22.12、pnpm 12；在 PowerShell 里执行 `pnpm install`、`pnpm build`、`pnpm start`（开发模式 `pnpm dev`）。
 - **本机模式**：首次连接本机 Host 时，应用会自动检测本机已安装的 Harness 并安装对应官方插件（DSH、Codex、Claude、Antigravity、Gemini CLI 等 16 个，见 [docs/plugins.md](plugins.md) §4.11；Harness 条目全部由插件提供），还会自动安装插件声明且缺失的 npm CLI/ACP 适配器。也可以手动到「设置 → 插件 → 插件市场」安装插件，并在该插件的「Harness 设置」中安装或定位对应 CLI/ACP 适配器（npm 安装的一键安装会装到本机 Host 的 `~/.acp-remote/harness-tools/`；npm 安装的 `.cmd` 包装也可由 Host 自动找到并经 `cmd.exe` 启动）；打开应用默认即连本机 localhost；不需要 SSH、WSL 或管理员权限。
 - **连接远程服务器 B**：需要系统 OpenSSH 客户端（`ssh`，可在“设置 → 应用 → 可选功能”安装 OpenSSH 客户端）；缺失时应用会按当前界面语言给出安装提示。服务器 B 仍需是 Linux（Node.js >= 18）。
-- **桥接工具**：`a_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
+- **桥接工具**：`local_shell` 在 Windows 上通过 PowerShell（`powershell.exe -NoLogo -NoProfile -NonInteractive -Command`）执行，超时会杀掉进程树；文件工具按 Windows 路径规则（盘符、大小写、符号链接/junction）限制在工作区内。
 - **共享挂载（文件在 A + A+B 共享）在 Windows 客户端上暂不支持**；请选“仅 A 环境”（安装并启用 `official.harness-dsh` 后的 DSH，或声明了 `onlyA` 策略的插件 Harness）或“文件在 B · 仅 B 环境”。Linux 客户端保持原有行为。
 
 完整步骤、PowerShell 差异、排错与验证清单见 **[docs/windows.md](windows.md)**；协议与能力协商见 [docs/protocol.md](protocol.md)。

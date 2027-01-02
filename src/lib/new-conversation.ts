@@ -13,6 +13,8 @@ export type PendingConversation = {
   peerId?: string;
   workspaceId?: string;
   hostName: string;
+  /** Prefilled text for a pending draft (for example the plugin-development prompt). */
+  initialDraft?: string;
   pluginId?: string;
   harnessKind: string;
   harnessName: string;

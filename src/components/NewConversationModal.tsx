@@ -71,6 +71,7 @@ export function NewConversationModal({
   preselectProfileId,
   preselectHarnessId,
   preselectWorkspace,
+  preselectPrompt,
   plugins,
   api,
   onClose,
@@ -87,10 +88,11 @@ export function NewConversationModal({
   preselectProfileId?: string | null;
   preselectHarnessId?: string | null;
   preselectWorkspace?: { path: string; filesSide?: "A" | "B" } | null;
+  preselectPrompt?: string | null;
   plugins: PluginInfo[];
   api: AcpRemoteBridge;
   onClose: () => void;
-  onPrepare: (opts: CreateConversationOptions) => void;
+  onPrepare: (opts: CreateConversationOptions, initialDraft?: string) => void;
   onPickDirectory: () => Promise<string | null>;
   onCreated: (id: string) => void;
   onOpenHarnessSettings?: (pluginId?: string) => void;
@@ -290,6 +292,7 @@ export function NewConversationModal({
               envAllow,
               title: title.trim() || undefined,
             },
+      preselectPrompt?.trim() ? preselectPrompt : undefined,
     );
     if (local || filesSide === "A") localStorage.setItem("acp-remote-last-workspace", workspace.trim());
     onClose();

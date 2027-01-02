@@ -4,7 +4,7 @@
 
 **让服务器上的 AI 编程助手直接处理你电脑里的项目。** ACP Remote 是一款 Linux 和 Windows 桌面客户端。你可以在本机运行 DSH、Codex、Claude 等编程助手（Harness），也可以通过 SSH 连接自己的 Linux 服务器。
 
-[下载安装包](https://api.hi55555.cn/dl/acp-remote/) · [GitHub Releases](https://github.com/Hifive55555/acp-remote/releases) · [安装与签名校验](docs/install.md) · [文档目录](docs/README.md)
+[下载安装包](https://api.hi55555.cn/dl/acp-remote/) · [GitHub Releases](https://github.com/Hifive55555/acp-remote/releases) · [新用户入门](docs/getting-started.md) · [安装与签名校验](docs/install.md) · [文档目录](docs/README.md)
 
 ## 开始第一次对话
 
@@ -14,6 +14,10 @@
 4. 按 Harness 自身的提示完成登录或 API 配置，然后选择「新对话」→「Host 会话」，选择 Harness 和项目目录，点击「开始对话」。
 
 所有助手都由插件提供。首次连接本机时，应用会检测已安装的助手，自动安装对应官方插件和缺失的 npm 适配器。安装过程可能执行第三方脚本，请只使用可信的插件市场。远程 Host 需要在远程机器上准备 CLI、Node.js/npm 和登录状态。
+
+## 让 AI 帮你写插件
+
+能打开对话后，进入「设置 → 插件 → 开发者 → 让 AI 帮我做插件」。应用会在 `~/ACP Remote Plugins` 准备工作区（内置插件工具包、开发技能、`AGENTS.md` 和 `acp-remote-plugin` 包装脚本），并打开一条已选好工作区、预填提示词的新对话草稿；修改需求后发送即可让 Agent 编写、运行 `check`/`dev` 测试、请求桌面预览（需要你确认信任目录）并打包。详细步骤见插件工具包内的 `docs/quickstart.md`。
 
 ## 连接自己的服务器
 
@@ -29,6 +33,10 @@
 | 两边的工具都要用 | 电脑 A | A 和 B |
 
 文件在 A 且命令在 B 执行时，B 通过 SSHFS 直接读写同一份文件，**仅 Linux 客户端支持**。「仅 A」需要助手支持，DSH 支持，Codex 目前不支持。详见[工作区与权限](docs/workspaces.md)。
+
+### Windows 执行节点
+
+开发中的 AI Execution Fabric 支持把 Windows 电脑接入为轻量执行节点。AI 会话可以继续运行在 A，同时通过节点能力在 Windows 上处理 PowerShell、工作区文件和受控文档渲染。节点使用持久化 Ed25519 身份，IP 只是可轮换的 SSH endpoint。参考实现、配置方式和当前边界见[节点网络架构](docs/node-network-architecture.md)与[Windows 节点试验场](docs/windows-node.md)。
 
 ## 继续了解
 

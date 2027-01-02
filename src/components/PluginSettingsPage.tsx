@@ -11,6 +11,7 @@ import {
   Puzzle,
   RefreshCw,
   Settings,
+  Sparkles,
   Terminal,
   Trash2,
   Zap,
@@ -166,12 +167,14 @@ export function PluginSettingsPage({
   selectedPluginId,
   onSelectPluginId,
   onPluginUpdateCountChange,
+  onStartPluginDevelopment,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   selectedPluginId: string | null;
   onSelectPluginId: (pluginId: string | null) => void;
   onPluginUpdateCountChange: (count: number) => void;
+  onStartPluginDevelopment?: () => Promise<ActionResult | void>;
 }) {
   const locale = useLocale();
   const plugins = snapshot.plugins ?? [];
@@ -180,6 +183,7 @@ export function PluginSettingsPage({
   const recent = plugins.find(plugin => plugin.id === recentId);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
+  const [preparingDev, setPreparingDev] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [marketPlugins, setMarketPlugins] = useState<PluginMarketEntry[]>([]);
   const recentEntry = marketPlugins.find(entry => entry.id === recentId);
@@ -263,6 +267,20 @@ export function PluginSettingsPage({
       setError(errorMessage(err));
     } finally {
       setReloading(false);
+    }
+  };
+
+  const startPluginDevelopment = async () => {
+    if (preparingDev || !onStartPluginDevelopment) return;
+    setPreparingDev(true);
+    setError(null);
+    try {
+      const result = await onStartPluginDevelopment();
+      if (result && result.ok === false) setError(result.error || t("Operation failed"));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setPreparingDev(false);
     }
   };
 
@@ -1166,7 +1184,29 @@ export function PluginSettingsPage({
           <p className="plugin-dev-warning">
             {t("Plugins run with your account permissions. Only install trusted sources.")}
           </p>
+          <p className="plugin-dev-hint">
+            {t(
+              "Prepare a local workspace with the plugin kit, skill and CLI wrapper, then open a new conversation draft with a prompt you can edit before sending.",
+            )}
+          </p>
           <div className="plugin-local-actions">
+            <button
+              type="button"
+              className="btn sm primary"
+              data-guide="plugin-dev-ai"
+              disabled={preparingDev || !onStartPluginDevelopment}
+              aria-busy={preparingDev || undefined}
+              onClick={() => void startPluginDevelopment()}
+            >
+              {preparingDev ? (
+                <Spinner size={12} />
+              ) : (
+                <Sparkles size={12} aria-hidden="true" />
+              )}
+              {preparingDev
+                ? t("Preparing plugin development workspace…")
+                : t("Let AI build a plugin")}
+            </button>
             <button
               type="button"
               className="btn sm"

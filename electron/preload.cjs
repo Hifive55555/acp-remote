@@ -96,6 +96,7 @@ contextBridge.exposeInMainWorld("acpRemote", {
   setPluginEnabled: (pluginId, enabled) =>
     ipcRenderer.invoke("plugin:setEnabled", { pluginId, enabled }),
   reloadPlugins: () => ipcRenderer.invoke("plugin:reload"),
+  preparePluginDevelopment: () => ipcRenderer.invoke("plugin:prepareDevelopment"),
   importLocalPlugin: (kind) => ipcRenderer.invoke("plugin:importLocal", kind),
   setPluginWatch: (pluginId, enabled) => ipcRenderer.invoke("plugin:setWatch", { pluginId, enabled }),
   detachLocalPlugin: (pluginId) => ipcRenderer.invoke("plugin:detachLocal", { pluginId }),

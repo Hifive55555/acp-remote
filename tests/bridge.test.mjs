@@ -87,7 +87,7 @@ test("host bridge executes A tools inside the client workspace", async () => {
   try {
     const created = await request("session.create", { harnessId: "bridge-test", cwd: workspace });
     assert.ok(created.bridge?.id, "session.create should report a bridge");
-    assert.deepEqual(created.bridge.tools, ["a_shell", "a_read_file", "a_write_file", "a_list_dir"]);
+    assert.deepEqual(created.bridge.tools, ["local_shell", "local_read_file", "local_write_file", "local_list_dir"]);
 
     const turn = await request("session.prompt", { sessionId: created.sessionId, text: "run bridge tools" });
     assert.equal(turn.stopReason, "end_turn");
@@ -99,7 +99,7 @@ test("host bridge executes A tools inside the client workspace", async () => {
     }
     assert.equal(readFileSync(join(workspace, "written-by-agent.txt"), "utf8"), "hello A\n");
     assert.equal(existsSync(join(root, "outside.txt")), true);
-    assert.match(agentText, /tools:a_shell,a_read_file,a_write_file,a_list_dir/);
+    assert.match(agentText, /tools:local_shell,local_read_file,local_write_file,local_list_dir/);
     assert.match(agentText, /from-A:/);
     assert.match(agentText, /escape:.*error:.*超出工作区/);
   } finally {

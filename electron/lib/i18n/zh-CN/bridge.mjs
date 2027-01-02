@@ -13,6 +13,7 @@ export default {
   "File too large ({size} bytes); only text files smaller than 2 MB can be read":
     "文件过大（{size} 字节），只支持读取小于 2 MB 的文本文件",
   "Invalid bridge request": "无效的桥接请求",
+  "Node bridge is not enabled": "节点桥接未启用",
   "Path cannot be the workspace root": "路径不能是工作区根目录",
   "Path escapes the workspace through a symlink": "路径通过符号链接超出了工作区范围",
   "The path changed during validation; please try again": "路径在校验期间发生了变化，请重试",

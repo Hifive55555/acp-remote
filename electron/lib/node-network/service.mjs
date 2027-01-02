@@ -43,13 +43,20 @@ function normalizeCapability(raw, pluginId) {
   const id = typeof raw.id === "string" ? raw.id : "";
   const kind = typeof raw.kind === "string" ? raw.kind : "";
   if (!CAPABILITY_PART_RE.test(id) || !CAPABILITY_PART_RE.test(kind)) return null;
-  return {
+  const normalized = {
     pluginId: typeof raw.pluginId === "string" ? raw.pluginId : pluginId || "",
     id,
     kind,
     title: typeof raw.title === "string" ? raw.title : id,
     description: typeof raw.description === "string" ? raw.description : "",
   };
+  if (typeof raw.version === "string" && raw.version.trim()) normalized.version = raw.version.trim().slice(0, 32);
+  if (isPlainObject(raw.inputSchema)) normalized.inputSchema = clone(raw.inputSchema);
+  if (isPlainObject(raw.outputSchema)) normalized.outputSchema = clone(raw.outputSchema);
+  if (raw.risk === "low" || raw.risk === "medium" || raw.risk === "high") normalized.risk = raw.risk;
+  if (raw.streaming === true) normalized.streaming = true;
+  if (raw.artifact === true) normalized.artifact = true;
+  return normalized;
 }
 
 function normalizeNode(raw, provider = {}) {
@@ -901,6 +908,27 @@ export class NetworkService extends EventEmitter {
     return { active: false, nodes: [] };
   }
 
+  /** Restart one transport after its plugin configuration changed. */
+  async reloadTransport(transportId) {
+    const matches = [...this.providers.entries()].filter(([, provider]) =>
+      !transportId || provider.id === transportId || provider.transportId === transportId,
+    );
+    for (const [key, provider] of matches) {
+      const raw = {
+        pluginId: provider.pluginId,
+        id: provider.id,
+        name: provider.name,
+        description: provider.description,
+        source: provider.source,
+        ...(provider.config ? { config: provider.config } : {}),
+      };
+      await this.stopProvider(key, provider);
+      await this.startProvider(key, raw);
+    }
+    this.emitNodesChanged();
+    return { ok: true, transports: matches.map(([key]) => key) };
+  }
+
   async handlePluginCall(pluginId, method, params) {
     const input = isPlainObject(params) ? params : {};
     switch (method) {
@@ -916,6 +944,8 @@ export class NetworkService extends EventEmitter {
         return { nodes: this.nodes() };
       case "network.localNode":
         return this.localNodeDescriptor();
+      case "network.reloadTransport":
+        return this.reloadTransport(input.transportId);
       case "trust.grant":
         return this.trust.issueGrant(input);
       case "trust.revoke":
@@ -1374,22 +1404,30 @@ export class NetworkService extends EventEmitter {
           channel.on("data", (chunk) => {
             if (settled) return;
             buffer += chunk.toString("utf8");
-            const index = buffer.indexOf("\n");
-            if (index < 0) return;
-            const line = buffer.slice(0, index);
-            let response;
-            try {
-              response = JSON.parse(line);
-            } catch {
-              finish(networkError("EPROTO", `Invalid node RPC response from ${targetNodeId}`));
-              return;
+            while (!settled) {
+              const index = buffer.indexOf("\n");
+              if (index < 0) return;
+              const line = buffer.slice(0, index);
+              buffer = buffer.slice(index + 1);
+              let response;
+              try {
+                response = JSON.parse(line);
+              } catch {
+                finish(networkError("EPROTO", `Invalid node RPC response from ${targetNodeId}`));
+                return;
+              }
+              // Node agents announce their stable identity on every stdio
+              // channel before replying to the first RPC. Discovery already
+              // validated this identity, so the RPC demultiplexer treats the
+              // hello as an out-of-band control message.
+              if (response?.type === "node.hello") continue;
+              if (!response || response.requestId !== requestId) {
+                finish(networkError("EPROTO", "Mismatched node RPC response"));
+                return;
+              }
+              if (response.ok) finish(null, response.result);
+              else finish(networkError(response.code || "ERPC", response.error || "Node RPC failed"));
             }
-            if (!response || response.requestId !== requestId) {
-              finish(networkError("EPROTO", "Mismatched node RPC response"));
-              return;
-            }
-            if (response.ok) finish(null, response.result);
-            else finish(networkError(response.code || "ERPC", response.error || "Node RPC failed"));
           });
           channel.on("error", (error) => finish(error));
           channel.on("close", () => {

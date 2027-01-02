@@ -25,8 +25,16 @@ files:
   # dependency source maps that are useless inside the asar.
   - "!node_modules/**/*.map"
 extraResources:
+  - from: official-plugins
+    to: official-plugins
+  - from: scripts/windows-node-agent.mjs
+    to: windows-node-agent/windows-node-agent.mjs
+  - from: scripts/deploy-windows-node.mjs
+    to: windows-node-agent/deploy-windows-node.mjs
   - from: host/host.mjs
     to: host/host.mjs
+  - from: plugin-kit
+    to: plugin-kit
   - from: build/icon.png
     to: icon.png
   - from: LICENSE

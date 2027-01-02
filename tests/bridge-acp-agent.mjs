@@ -62,19 +62,19 @@ rl.on("line", async (line) => {
       const tools = await mcp("tools/list", {});
       out.push("tools:" + tools.tools.map((t) => t.name).join(","));
       const shell = await mcp("tools/call", {
-        name: "a_shell",
+        name: "local_shell",
         // Works in both bash and PowerShell (the shell selected on Windows).
         arguments: { command: 'node -e "console.log(\'from-A:\' + process.cwd())"' },
       });
       out.push("shell:" + shell.content[0].text);
       const write = await mcp("tools/call", {
-        name: "a_write_file",
+        name: "local_write_file",
         arguments: { path: "written-by-agent.txt", content: "hello A\n" },
       });
       out.push("write:" + write.content[0].text);
-      const read = await mcp("tools/call", { name: "a_read_file", arguments: { path: "written-by-agent.txt" } });
+      const read = await mcp("tools/call", { name: "local_read_file", arguments: { path: "written-by-agent.txt" } });
       out.push("read:" + read.content[0].text);
-      const escape = await mcp("tools/call", { name: "a_read_file", arguments: { path: "../outside.txt" } });
+      const escape = await mcp("tools/call", { name: "local_read_file", arguments: { path: "../outside.txt" } });
       out.push("escape:" + escape.content[0].text);
     }
     send({

@@ -16,7 +16,7 @@ Beta10 的远程表单、会话操作及安卓平台声明见[跨设备会话能
 - **不为每个功能强行拆插件**：内核保留会话与消息日志、持久化/迁移、权限审批、状态管理、插件运行时、Host 协议客户端和基础 UI。官方功能（例如主题、自动标题、SSH 连接）可以逐一做成官方插件来验证接口，但顺序是"先有稳定接口、再迁移功能"。
 - **最小版本里已经落地的部分**：
   - 独立扩展宿主进程（`plugin-host.mjs`），与主进程用换行分隔 JSON 通信；
-  - 插件目录发现：仅用户插件目录（`<stateDir>/plugins/`）；应用不再内置任何插件；
+  - 插件目录发现：先扫描随应用发布的官方插件目录，再扫描用户插件目录（`<stateDir>/plugins/`）；
   - `plugin.json` 清单、API 版本校验、宿主版本范围校验、启停状态持久化；
   - 最小 API：事件订阅 `ctx.on`、清理钩子 `ctx.effect`、日志、会话改名动作 `ctx.conversations.rename`；
   - 核心会话/回合/消息事件；
@@ -91,8 +91,9 @@ Beta10 的远程表单、会话操作及安卓平台声明见[跨设备会话能
 }
 ```
 
-- 插件目录：`<stateDir>/plugins/<插件目录>/plugin.json`（`stateDir` 是应用数据目录，测试时可用 `ACP_REMOTE_STATE_DIR` 隔离）。应用本体不携带插件；插件从插件市场安装到该目录，或由开发者手工放入后重新加载。
+- 插件目录：官方插件位于只读的 `resources/official-plugins/`，用户插件位于 `<stateDir>/plugins/<插件目录>/plugin.json`（`stateDir` 是应用数据目录，测试时可用 `ACP_REMOTE_STATE_DIR` 隔离）。官方插件随应用默认启用，用户插件从插件市场安装到用户目录，或由开发者手工放入后重新加载。
 - 本地开发时，在「设置 → 插件 → 打开插件目录」选择安装目录以外的项目。也可以用桌面程序的 `--preview-plugin=/绝对路径` 参数请求预览，包括应用已经运行时。确认信任后会打开设置页并监听源文件，保存约 300 毫秒后重启共享插件宿主，其他启用的插件也会重载。可暂停监听、查看最近 100 条内存日志或停止调试。退出应用后目录授权失效，源码不会被删除。开发期间按 ID 存储的数据仍会保留。
+- 不想手动准备工具包时，在「设置 → 插件 → 开发者 → 让 AI 帮我做插件」一键开始：应用从安装包内置的 `resources/plugin-kit/acp-plugin-kit.tar.gz`（与 `acp-remote-extensions` 的开发工具包同源，`pnpm kit:sync` 更新）解压出工具包到 `~/ACP Remote Plugins/`，写入 `AGENTS.md` 和 `acp-remote-plugin` / `acp-remote-plugin.cmd` 包装脚本，并打开预选了该工作区、输入框已预填提示词的新对话草稿。包装脚本优先使用 Host 的 ACP Remote 托管 Node.js 运行时，未找到时回退系统 `node`；`open` 命令默认指向当前安装的桌面可执行程序（Linux AppImage/deb、Windows 安装目录或 `ACP_REMOTE_APP`），桌面端仍会弹出原生信任确认。可设置 `ACP_REMOTE_PLUGIN_KIT` / `ACP_REMOTE_PLUGIN_WORKSPACE` 覆盖工具包与工作区路径（测试用）。重复打开会刷新工具包和包装脚本，保留工作区里已有的插件源码。
 - 在「安装插件包」中选择工具包生成的 tar.gz 可持久安装。安装前先停止同 ID 的目录调试。已安装的同名插件不会被覆盖。
 - 从市场或插件包安装的插件可以在「设置 → 插件」的卡片上「移除」：先确认，再停止扩展宿主并删除 `<stateDir>/plugins/<插件目录>`，同时移除启用状态、触发 Harness 重新同步。开发目录只能「停止调试」，不会删除源目录。移除时保留该插件按 ID 存储的数据和密钥，之后重新安装可以继续使用。
 - 清单校验规则：
@@ -721,7 +722,7 @@ export default function activate(ctx) {
 ## 8. 阶段路线
 
 - **Phase 0（前置整理，未做）**：把 `Controller` 对 Host 的调用抽象成会话后端接口；整理统一事件；把连接能力声明从硬编码中抽出。
-- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、Harness 全面插件化（16 个官方 Harness 插件，§4.11）、安装引导与按 Host 配置启动参数（§4.12）、主题插件与设计 token（§4.13）、桌宠（§4.14）、定时任务（§4.15）、插件持久化存储与会话创建/发送能力、表单型新对话来源、插件设置页、启停与重载、静态插件市场客户端、测试。应用不再内置插件。
+- **Phase 1（本版已做最小版）**：独立扩展宿主、清单/版本/生命周期、事件 + 显式动作、插件面板与侧栏插件位、密钥存储、插件贡献 Harness 与适配器包（§4.9）、Harness 全面插件化（16 个官方 Harness 插件，§4.11）、安装引导与按 Host 配置启动参数（§4.12）、主题插件与设计 token（§4.13）、桌宠（§4.14）、定时任务（§4.15）、插件持久化存储与会话创建/发送能力、表单型新对话来源、插件设置页、启停与重载、静态插件市场客户端、只读官方插件目录、测试。
 - **Phase 2**：连接提供者（先 SSH 官方插件）、工具、配置 Schema 表单、声明式 UI 贡献。
 - **Phase 3**：插件市场发布/发布者/签名/审核/权限分级（索引与下载已完成，见 §11）、沙箱 UI 页面、AI 编写插件的模板与校验工具。
 - **独立线**：统一供应商管理（按 §7 确认后立项）。
@@ -791,7 +792,7 @@ export default function activate(ctx) {
 - **更新提醒**：应用启动后后台检查一次插件市场，若有已安装且兼容的插件可更新，会弹出 toast 提醒，并在左侧栏设置按钮、设置页「插件」分页和已安装插件列表中显示可更新标记；在设置页刷新市场或完成安装/更新后同步刷新提醒状态。
 - **兼容性**：检查 `apiVersion` 和 `engines.acpRemote`；不兼容的插件在列表中禁用并显示原因，安装前也会拒绝。
 - **信任**：当前所有插件仍是**可信代码**，安装意味着信任它可以执行本机代码。索引里的 `publisher` 只作展示和预留，尚未做签名验证、审核或权限强制；SHA-256 只保证从索引到下载包的一致性，前提是索引本身通过 HTTPS 获取。
-- **应用不打包插件**：`electron-builder.yml` 不再包含 `plugins/`，`main.mjs` 也不提供内置插件目录；插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库（构建脚本会把 `plugins/*` 打成 `public/packages/*.tar.gz` 并生成 `public/index.json`）。部署到 `extension.hi55555.cn` 时把 `public/` 放到静态目录并配置 HTTPS。
+- **官方与用户插件分层**：`electron-builder.yml` 将 `official-plugins/` 作为只读资源随应用打包，`main.mjs` 在开发和生产环境都提供官方插件目录。插件市场和手工开发插件仍使用独立的 `<stateDir>/plugins/` 目录，插件源码和静态市场内容在独立的 `acp-remote-extensions` 仓库。
 - `official.smartrouter` 0.10.6 与 `official.session-title` 0.2.4 要求 ACP Remote `>=0.1.0-beta.7`（后者使用 `ctx.models.complete` 与设置页 Harness/模型选择，自动标签在旧核心上退回仅标题；`visibleWhen` 等新表单能力要求 Beta12 核心；自动标签仅在首轮写入依赖 `message.completed.firstUserTurn`；0.10.6 同时提供结构化压缩卡片与模型输入模态元数据透传，配合 Beta13 核心按模型限制附件）；`official.theme-common`、`official.theme-dsh`、`official.theme-codex`、`official.theme-new-year` 和 `official.theme-smartrouter` 要求 `>=0.1.0-beta.4`；`official.desktop-pet` 与 `official.schedule` 要求 `>=0.1.0-beta.6`（后者使用 `ctx.pets`、`ctx.storage`、`ctx.conversations.create/send` 与表单 `select`）；`official.quota-commons` 0.1.15 提供凭据设置快捷入口。Beta13 的 `official.harness-codex` 0.4.1、`official.harness-dsh` 0.7.0 与其余 14 个官方 Harness 插件 0.4.0 要求 `>=0.1.0-beta.13`。旧版核心会忽略 `setup` 安装、设置与认证元数据，仍可启动已安装的命令。
 - **手动本地插件**：开发者仍可直接把插件目录放到 `<stateDir>/plugins/` 后点「重新加载」；这些插件默认停用。
 - **发布者字段**：`market.config.json` / `plugin.json` 的 `publisher` 已写入索引，后续可在此扩展发布者身份、签名、审核状态、权限分级和更新回滚策略。

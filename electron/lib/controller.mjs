@@ -3,6 +3,7 @@
 // whose tools run on A, B, or both, and stream ACP events.
 
 import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import { normalizeConversationMarker } from "./conversation-marker.mjs";
 export { readConversationLog, readConversationLogWithStats, serializeConversationLog } from "./history-store.mjs";
 import { arch, homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import { clientCapabilities } from "./platform.mjs";
@@ -1644,14 +1646,16 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
   const credentialRef =
     typeof conv?.harnessCredentialRef === "string" ? conv.harnessCredentialRef.trim() : "";
   const credentialParams = credentialRef ? { credentialRef } : {};
+  const requestedNodeBridge = extra?.nodeBridge === true;
   if (conv.local) {
-    // Localhost: the harness runs on the same machine as the workspace, so it
-    // uses its native tools directly (no bridge, no SSHFS mount).
+    // Localhost: native tools still run on A. When the conversation also
+    // enables execution nodes, expose both MCP planes so the agent can use
+    // `a_*` for A-side transfer/checks and `node_*` for a selected node.
     return {
       harnessId: conv.harnessId,
       cwd: conv.workspaceRemote,
       envAllow: "AB",
-      clientBridge: false,
+      clientBridge: requestedNodeBridge,
       ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
       ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
       ...credentialParams,
@@ -1897,10 +1901,11 @@ function parseToolInput(rawInput) {
  */
 export function prettyToolTitle(title, rawInput) {
   if (typeof title !== "string") return title;
-  if (/a_shell\b/.test(title)) return t("Run commands on computer A");
-  if (/a_read_file\b/.test(title)) return t("Read files on computer A");
-  if (/a_write_file\b/.test(title)) return t("Write files on computer A");
-  if (/a_list_dir\b/.test(title)) return t("List directories on computer A");
+  if (/local_shell\b/.test(title)) return t("Run commands on the local computer");
+  if (/execution_node_shell\b/.test(title)) return t("Run commands on an execution node");
+  if (/local_read_file\b/.test(title)) return t("Read files on the local computer");
+  if (/local_write_file\b/.test(title)) return t("Write files on the local computer");
+  if (/local_list_dir\b/.test(title)) return t("List directories on the local computer");
   if (title === "subagent" || title === "subagent_fork") {
     const input = parseToolInput(rawInput) || {};
     const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -2341,6 +2346,15 @@ function normalizePersistedTurnDiffLocations(raw) {
     locations.push(location);
   }
   return locations;
+}
+
+const CONTROLLER_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+
+function expandUserPath(value) {
+  if (typeof value !== "string") return "";
+  if (value === "~") return homedir();
+  if (value.startsWith("~/")) return join(homedir(), value.slice(2));
+  return value;
 }
 
 export class Controller extends EventEmitter {
@@ -4698,7 +4712,7 @@ export class Controller extends EventEmitter {
       this.emitState();
       const result = await rt.agent.request(
         "session.create",
-        sessionCreateParams(conv, {}, sessionEnv),
+        sessionCreateParams(conv, { nodeBridge: conv.local === true }, sessionEnv),
         120000,
       );
       if (result.profile?.id) {
@@ -4827,7 +4841,11 @@ export class Controller extends EventEmitter {
         try {
           result = await agent.request(
             "session.create",
-            sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }, sessionEnv),
+            sessionCreateParams(
+              conv,
+              { resumeNativeId: conv.nativeSessionId, nodeBridge: conv.local === true },
+              sessionEnv,
+            ),
             SESSION_CREATE_TIMEOUT_MS,
           );
           resumed = true;
@@ -4839,7 +4857,7 @@ export class Controller extends EventEmitter {
       if (!result) {
         result = await agent.request(
           "session.create",
-          sessionCreateParams(conv, {}, sessionEnv),
+          sessionCreateParams(conv, { nodeBridge: conv.local === true }, sessionEnv),
           SESSION_CREATE_TIMEOUT_MS,
         );
       }
@@ -6070,18 +6088,129 @@ export class Controller extends EventEmitter {
   onHostRpc(agent, profileId, msg) {
     const { id, method, params } = msg;
     let workspace = null;
+    let conversation = null;
     const bridgeId = params?.bridgeId;
     for (const conv of this.state.conversations) {
       if (conv.profileId !== profileId) continue;
       const entry = this.runtime.get(conv.id);
       if (entry?.bridgeId && entry.bridgeId === bridgeId) {
         workspace = conv.workspaceLocal;
+        conversation = conv;
         break;
       }
     }
-    handleBridgeRpc(method, params, () => workspace)
+    handleBridgeRpc(
+      method,
+      params,
+      () => workspace,
+      {
+        listNodes: () => this.listExecutionNodes(conversation),
+        invokeNode: (input) => this.invokeNodeCapabilityForConversation(conversation, input),
+      },
+    )
       .then((result) => agent.sendRpcResult(id, result ?? null))
       .catch((error) => agent.sendRpcError(id, error));
+  }
+
+  listExecutionNodes(conversation) {
+    if (!conversation || conversation.local !== true) {
+      throw new Error(t("Execution nodes are available to local conversations only"));
+    }
+    return {
+      nodes: this.network
+        .nodes()
+        .filter((node) => node.id !== this.network.identity.peerId)
+        .map((node) => ({
+          id: node.id,
+          name: node.name,
+          platform: node.platform,
+          enabled: node.enabled !== false,
+          capabilities: (node.capabilities || []).map((capability) => ({
+            pluginId: capability.pluginId,
+            id: capability.id,
+            kind: capability.kind,
+            title: capability.title,
+            description: capability.description,
+            ...(capability.version ? { version: capability.version } : {}),
+            ...(capability.risk ? { risk: capability.risk } : {}),
+            ...(capability.streaming ? { streaming: true } : {}),
+            ...(capability.artifact ? { artifact: true } : {}),
+            ...(capability.inputSchema ? { inputSchema: capability.inputSchema } : {}),
+            ...(capability.outputSchema ? { outputSchema: capability.outputSchema } : {}),
+          })),
+        })),
+    };
+  }
+
+  async invokeNodeCapabilityForConversation(conversation, input) {
+    if (!conversation || conversation.local !== true) {
+      throw new Error(t("Execution nodes are available to local conversations only"));
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new Error(t("Invalid node invocation"));
+    }
+    const nodeId = typeof input.nodeId === "string" ? input.nodeId.trim() : "";
+    const capability = input.capability;
+    if (!nodeId || !capability || typeof capability !== "object" || Array.isArray(capability)) {
+      throw new Error(t("Node id and capability are required"));
+    }
+    if (typeof capability.pluginId !== "string" || typeof capability.id !== "string" || typeof capability.kind !== "string") {
+      throw new Error(t("Invalid node capability reference"));
+    }
+    const node = this.network.nodes().find((entry) => entry.id === nodeId);
+    if (!node || node.id === this.network.identity.peerId) throw new Error(t("Execution node not found"));
+    const served = (node.capabilities || []).some(
+      (entry) =>
+        entry.pluginId === capability.pluginId && entry.id === capability.id && entry.kind === capability.kind,
+    );
+    if (!served) throw new Error(t("Capability is not served by this execution node"));
+    if (node.enabled === false) throw new Error(t("Execution node is offline"));
+    const request = input.request && typeof input.request === "object" && !Array.isArray(input.request)
+      ? input.request
+      : {};
+    let networkSessionId = typeof conversation.networkSessionId === "string" ? conversation.networkSessionId : "";
+    if (networkSessionId) {
+      try {
+        this.network.requireSession(networkSessionId);
+      } catch {
+        networkSessionId = "";
+      }
+    }
+    if (!networkSessionId) {
+      const session = this.network.createSession({
+        title: conversation.title || "ACP Remote conversation",
+        ownerNodeId: this.network.identity.peerId,
+      });
+      networkSessionId = session.id;
+      conversation.networkSessionId = networkSessionId;
+      conversation.updatedAt = nowIso();
+      this.flush();
+    }
+    const slot = `node_${nodeId.slice(2)}_${capability.id}`.slice(0, 64);
+    const session = this.network.requireSession(networkSessionId);
+    const current = session.binding?.slots?.[slot];
+    if (
+      !current ||
+      current.nodeId !== nodeId ||
+      current.pluginId !== capability.pluginId ||
+      current.capabilityId !== capability.id ||
+      current.kind !== capability.kind
+    ) {
+      this.network.applyBinding({
+        sessionId: networkSessionId,
+        principalNodeId: this.network.identity.peerId,
+        slots: {
+          ...(session.binding?.slots || {}),
+          [slot]: {
+            nodeId,
+            pluginId: capability.pluginId,
+            capabilityId: capability.id,
+            kind: capability.kind,
+          },
+        },
+      });
+    }
+    return this.network.invokeCapability(networkSessionId, slot, request, { timeoutMs: input.timeoutMs });
   }
 
   // -------------------------------------------------------------------------
@@ -7492,6 +7621,73 @@ export class Controller extends EventEmitter {
     }
   }
 
+  /** Install or refresh the official Windows execution-node agent over SSH. */
+  async bootstrapWindowsNode(pluginId, input = {}) {
+    if (pluginId !== "official.ssh-node-transport") {
+      throw new Error("Only the official SSH node plugin can bootstrap a Windows execution node");
+    }
+    const host = typeof input.host === "string" ? input.host.trim() : "";
+    const user = typeof input.user === "string" ? input.user.trim() : "";
+    if (!host || !user) throw new Error("SSH host and Windows user are required");
+    const scriptCandidates = [
+      process.resourcesPath ? join(process.resourcesPath, "windows-node-agent", "deploy-windows-node.mjs") : "",
+      join(CONTROLLER_ROOT, "scripts", "deploy-windows-node.mjs"),
+    ].filter(Boolean);
+    const scriptPath = scriptCandidates.find((candidate) => existsSync(candidate));
+    if (!scriptPath) throw new Error("The Windows node deployment helper is not installed");
+    const args = [scriptPath, "--host", host, "--user", user];
+    const addArg = (flag, value) => {
+      if (typeof value === "string" && value.trim()) args.push(flag, expandUserPath(value.trim()));
+    };
+    if (Number(input.port) > 0) args.push("--port", String(Number(input.port)));
+    addArg("--identity-file", input.identityFile);
+    addArg("--known-hosts-file", input.knownHostsFile);
+    addArg("--host-key-alias", input.hostKeyAlias);
+    addArg("--workspace", input.workspace);
+    addArg("--remote-root", input.remoteRoot);
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, args, {
+        cwd: CONTROLLER_ROOT,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const stdout = [];
+      const stderr = [];
+      let settled = false;
+      const finish = (value, error = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const timer = setTimeout(() => {
+        try { child.kill("SIGTERM"); } catch { /* ignore */ }
+        finish(null, new Error("Windows node deployment timed out"));
+      }, 180_000);
+      child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+      child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+      child.once("error", (error) => finish(null, error));
+      child.once("close", (code) => {
+        const output = Buffer.concat(stdout).toString("utf8");
+        const errorOutput = Buffer.concat(stderr).toString("utf8");
+        if (code !== 0) {
+          finish(null, new Error(errorOutput.trim() || output.trim() || `Windows node deployment failed with code ${code}`));
+          return;
+        }
+        const nodeId = output.match(/nodeId:\s*(p_[0-9a-f]{16})/i)?.[1] || "";
+        const publicKey = output.match(/publicKey:\s*([^\s]+)/i)?.[1] || "";
+        if (!nodeId || !publicKey) {
+          finish(null, new Error(`Windows node deployment did not return an identity. Output was:\n${output}`));
+          return;
+        }
+        finish({ ok: true, nodeId, publicKey, stdout: output, stderr: errorOutput });
+      });
+    });
+    return result;
+  }
+
   /**
    * Core calls made by plugins through the extension host. The plugin id is
    * supplied by the host process and is trusted only within the current
@@ -7499,6 +7695,7 @@ export class Controller extends EventEmitter {
    */
   async handlePluginCall(pluginId, method, params) {
     const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+    if (method === "network.bootstrapNode") return this.bootstrapWindowsNode(pluginId, input);
     if (
       (typeof method === "string" && method.startsWith("network.")) ||
       (typeof method === "string" && method.startsWith("trust."))
