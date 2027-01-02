@@ -40,14 +40,24 @@ Agent 第一次启动会生成 Ed25519 身份。以后启动必须复用同一�
 
 ## A 端配置
 
-`official.ssh-node-transport` 现在随桌面应用内置并默认启用。开发环境的源码位于 `official-plugins/official.ssh-node-transport`。打开插件设置页后填写：
+`official.ssh-node-transport` 现在随桌面应用内置并默认启用。开发环境的源码位于 `official-plugins/official.ssh-node-transport`。
 
-- `nodeId`，来自 Agent 的 `node.hello`
-- `publicKey`，用于固定 B 的应用身份
-- 一个或多个 SSH endpoint
-- `knownHostsFile` 或 `hostKeyAlias`，用于固定 SSH host key
+打开插件设置页后，用户只需要填写 SSH host、Windows 用户名和可选的密钥/known-hosts 文件。点击“发现并添加”后，客户端会：
 
-节点 ID 是稳定主键。IP、主机名和端口都是可轮换的 endpoint。插件会优先使用上次成功且身份匹配的 endpoint，再尝试配置中的候选地址。
+1. 通过 SSH 启动 B 上的 Agent hello 探测
+2. 读取 Agent 返回的节点身份、公钥和能力
+3. 自动保存并固定 `nodeId` 与 `publicKey`
+4. 重新连接一次，让后续 capability grant 严格匹配这两个值
+
+配置页维护的是节点注册表，支持添加多个 Windows 节点、为每个节点保存多个 fallback endpoint，以及单独移除节点。IP、主机名和端口都是可轮换的 endpoint。
+
+### Stable node ID 的来源
+
+Windows Agent 第一次启动时生成 Ed25519 密钥，并把它写入 `%USERPROFILE%\\.acp-remote\\windows-node-agent\\identity.json`。以后启动复用这个文件。
+
+`nodeId` 不是 IP，也不是 Windows 用户名。Agent 对公钥的 Base64 编码计算 SHA-256，取前 16 个十六进制字符，再加上 `p_` 前缀。例如 `p_a1088efe4871e19e`。只要 identity 文件不被删除，换 IP、换 DHCP 租约或换显示名称都不会改变节点 ID。
+
+首次添加采用“受 SSH host key 保护的信任首次发现”流程。客户端先完成 `StrictHostKeyChecking=yes` 的 SSH 连接，再把 Agent 返回的公钥写入配置。后续连接会拒绝节点 ID 或公钥变化。若 identity 文件被删除并重新生成，设置页会把它视为新设备，需要用户重新确认。
 
 局域网环境建议在路由器上为 B 的 Wi-Fi MAC 做 DHCP reservation。这个设置改善可达性，但不会代替 Node ID、SSH host key 或 Grant 校验。
 

@@ -1,77 +1,184 @@
 // The transport implementation lives in transport.mjs and is loaded by the
-// dedicated transport worker. This main module keeps the plugin installable by
-// the ordinary plugin host as well.
+// dedicated transport worker. This module owns the user-facing registration
+// flow. Users enter an SSH route once. The first successful agent hello pins
+// the durable node identity automatically, so node IDs and public keys do not
+// need to be copied between terminals and the settings page.
+
+const DEFAULT_AGENT_PATH = "%USERPROFILE%\\.acp-remote\\windows-node-agent.mjs";
+const DEFAULT_STATE_PATH = "%USERPROFILE%\\.acp-remote\\windows-node-agent\\identity.json";
+const DEFAULT_WORKSPACE = "%USERPROFILE%\\ACP Remote Workspace";
+
+function recordConfig(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function configuredNodes(config) {
+  return Array.isArray(config.nodes) ? config.nodes.filter((node) => node && typeof node === "object") : [];
+}
+
+function firstEndpoint(node) {
+  return Array.isArray(node?.endpoints) && node.endpoints[0] && typeof node.endpoints[0] === "object"
+    ? node.endpoints[0]
+    : node || {};
+}
+
+function endpointValues(value, port) {
+  return [...new Set(String(value || "").split(",").map((item) => item.trim()).filter(Boolean))]
+    .map((host) => ({ host, port }));
+}
+
+function nodeKey(node) {
+  return String(node?.nodeId || node?.expectedNodeId || `${node?.user || ""}@${node?.host || ""}`).trim();
+}
+
+function nodeLabel(node) {
+  return String(node?.name || node?.nodeId || node?.expectedNodeId || node?.host || "Windows node");
+}
+
+function formValues(values) {
+  const port = Number(values.port) > 0 ? Number(values.port) : 22;
+  return {
+    name: String(values.name || "Windows node").trim(),
+    host: String(values.host || "").trim(),
+    endpoints: endpointValues(values.endpoints || values.host, port),
+    port,
+    user: String(values.user || "").trim(),
+    identityFile: String(values.identityFile || "").trim(),
+    hostKeyAlias: String(values.hostKeyAlias || "").trim(),
+    knownHostsFile: String(values.knownHostsFile || "").trim(),
+    agentPath: String(values.agentPath || DEFAULT_AGENT_PATH).trim(),
+    statePath: String(values.statePath || DEFAULT_STATE_PATH).trim(),
+    workspace: String(values.workspace || DEFAULT_WORKSPACE).trim(),
+    allowUnsigned: false,
+  };
+}
+
+function nodeList(nodes) {
+  return nodes.map((node) => {
+    const id = nodeKey(node);
+    const endpoint = firstEndpoint(node);
+    const pinned = Boolean(node.expectedNodeId || node.nodeId) && Boolean(node.expectedPublicKey);
+    return {
+      id,
+      title: nodeLabel(node),
+      subtitle: pinned
+        ? `Pinned identity ${node.nodeId || node.expectedNodeId}`
+        : "Identity will be pinned after the first successful connection",
+      meta: `${node.user || ""}@${endpoint.host || node.host || ""}${node.workspace ? ` · ${node.workspace}` : ""}`,
+      action: { id: "remove-node", label: "Remove", values: { nodeKey: id } },
+    };
+  });
+}
+
+async function renderView(ctx) {
+  const config = recordConfig((await ctx.storage.get("config")) || {});
+  const nodes = configuredNodes(config);
+  return {
+    title: "Windows execution nodes",
+    description: "Add Windows computers by SSH route. ACP Remote reads and pins each node's stable identity automatically.",
+    sections: [
+      {
+        type: "notice",
+        tone: "info",
+        text: "The SSH host is only a route. The node ID and public key are learned from the agent and pinned after the first successful connection. DHCP changes do not create a new node.",
+      },
+      {
+        type: "list",
+        title: "Registered nodes",
+        hint: nodes.length ? "Each node can have several fallback endpoints." : "No execution nodes have been added yet.",
+        items: nodeList(nodes),
+      },
+      {
+        type: "form",
+        id: "add-node",
+        title: "Add a Windows computer",
+        hint: "Only SSH host, user and optional key settings are required. Agent paths and the workspace use the managed defaults.",
+        submitLabel: "Discover and add",
+        fields: [
+          { name: "name", label: "Display name", type: "text", value: "Windows node" },
+          { name: "host", label: "SSH host or current IP", type: "text", required: true, placeholder: "windows-host or 10.0.0.25" },
+          { name: "endpoints", label: "Fallback hosts", type: "text", hint: "Comma-separated optional hosts or IP addresses" },
+          { name: "port", label: "SSH port", type: "number", value: "22", min: "1", max: "65535" },
+          { name: "user", label: "Windows user", type: "text", required: true },
+          { name: "identityFile", label: "SSH private key path", type: "text", hint: "Leave empty to use the system OpenSSH defaults" },
+          { name: "knownHostsFile", label: "Known-hosts file", type: "text", hint: "Leave empty to use ~/.ssh/known_hosts" },
+          { name: "workspace", label: "Windows workspace", type: "text", value: DEFAULT_WORKSPACE },
+        ],
+      },
+    ],
+  };
+}
+
+function matchingNode(nodes, beforeIds, entry) {
+  const fresh = nodes.filter((node) => !beforeIds.has(node.id));
+  const pool = fresh.length ? fresh : nodes;
+  if (entry.expectedNodeId) return pool.find((node) => node.id === entry.expectedNodeId) || null;
+  if (pool.length === 1) return pool[0];
+  return pool.find((node) => node.platform === "win32") || null;
+}
+
 export default async function activate(ctx) {
   return ctx.settings.register({
     id: "nodes",
     title: "SSH execution nodes",
-    description: "Configure stable node identities and replaceable SSH endpoint hints.",
+    description: "Register multiple Windows execution nodes with automatic identity discovery.",
     async render() {
-      const config = (await ctx.storage.get("config")) || {};
-      const node = Array.isArray(config.nodes) && config.nodes[0] && typeof config.nodes[0] === "object"
-        ? config.nodes[0]
-        : {};
-      const endpoint = Array.isArray(node.endpoints) && node.endpoints[0] ? node.endpoints[0] : node;
-      return {
-        title: "Windows execution node",
-        description: "The node ID and public key pin the device. IP addresses are only endpoint hints and may change with DHCP.",
-        sections: [{
-          type: "form",
-          id: "node",
-          title: "Connection",
-          hint: "Use the node ID reported by the agent. Configure a DHCP reservation or provide more than one endpoint when the address can change.",
-          submitLabel: "Save and connect",
-          fields: [
-            { name: "name", label: "Display name", type: "text", value: String(node.name || "Windows node") },
-            { name: "nodeId", label: "Stable node ID", type: "text", value: String(node.nodeId || node.expectedNodeId || ""), required: true },
-            { name: "publicKey", label: "Pinned node public key", type: "text", value: String(node.expectedPublicKey || ""), required: true },
-            { name: "host", label: "SSH host or current IP", type: "text", value: String(endpoint.host || node.host || ""), required: true },
-            { name: "endpoints", label: "Fallback endpoints (comma-separated)", type: "text", value: Array.isArray(node.endpoints) ? node.endpoints.map((item) => typeof item === "string" ? item : item?.host).filter(Boolean).join(",") : "" },
-            { name: "port", label: "SSH port", type: "text", value: String(endpoint.port || node.port || 22) },
-            { name: "user", label: "Windows user", type: "text", value: String(node.user || ""), required: true },
-            { name: "identityFile", label: "SSH private key path", type: "text", value: String(node.identityFile || "") },
-            { name: "hostKeyAlias", label: "SSH host key alias", type: "text", value: String(node.hostKeyAlias || "") },
-            { name: "knownHostsFile", label: "SSH known-hosts file", type: "text", value: String(node.knownHostsFile || "") },
-            { name: "agentPath", label: "Agent path on Windows", type: "text", value: String(node.agentPath || "%USERPROFILE%\\.acp-remote\\windows-node-agent.mjs"), required: true },
-            { name: "statePath", label: "Node identity file", type: "text", value: String(node.statePath || "%USERPROFILE%\\.acp-remote\\windows-node-agent\\identity.json"), required: true },
-            { name: "workspace", label: "Node workspace", type: "text", value: String(node.workspace || "%USERPROFILE%\\ACP Remote Workspace"), required: true },
-          ],
-        }],
-      };
+      return renderView(ctx);
     },
     async action(action, input) {
-      if (action?.type !== "submit" && action?.id !== "node" && action?.id !== "save") {
-        return { ok: false, error: "Unknown node settings action" };
+      const config = recordConfig((await ctx.storage.get("config")) || {});
+      const nodes = configuredNodes(config);
+
+      if (action?.id === "remove-node") {
+        const key = String(action?.values?.nodeKey || input?.nodeKey || "").trim();
+        const nextNodes = nodes.filter((node) => nodeKey(node) !== key);
+        await ctx.storage.set("config", { ...config, nodes: nextNodes });
+        await ctx.network.reloadTransport("ssh-node");
+        return { ok: true, message: "Execution node removed." };
       }
-      const values = input?.values && typeof input.values === "object" ? input.values : {};
-      const required = ["nodeId", "publicKey", "host", "user", "agentPath", "statePath", "workspace"];
-      for (const field of required) {
-        if (typeof values[field] !== "string" || !values[field].trim()) return { ok: false, error: `${field} is required` };
+
+      if (action?.type !== "submit" || action?.id !== "add-node") {
+        return { ok: false, error: "Unknown execution-node action" };
       }
-      const config = {
-        nodes: [{
-          name: String(values.name || "Windows node").trim(),
-          nodeId: String(values.nodeId).trim(),
-          expectedNodeId: String(values.nodeId).trim(),
-          expectedPublicKey: String(values.publicKey).trim(),
-          host: String(values.host).trim(),
-          endpoints: [String(values.host).trim(), ...String(values.endpoints || "").split(",").map((item) => item.trim()).filter(Boolean)]
-            .filter((value, index, list) => list.indexOf(value) === index)
-            .map((value) => ({ host: value, port: Number(values.port) > 0 ? Number(values.port) : 22 })),
-          port: Number(values.port) > 0 ? Number(values.port) : 22,
-          user: String(values.user).trim(),
-          identityFile: String(values.identityFile || "").trim(),
-          hostKeyAlias: String(values.hostKeyAlias || "").trim(),
-          knownHostsFile: String(values.knownHostsFile || "").trim(),
-          agentPath: String(values.agentPath).trim(),
-          statePath: String(values.statePath).trim(),
-          workspace: String(values.workspace).trim(),
-          allowUnsigned: false,
-        }],
-      };
-      await ctx.storage.set("config", config);
+
+      const submitted = action?.values && typeof action.values === "object" ? action.values : input?.values;
+      const values = submitted && typeof submitted === "object" ? submitted : {};
+      const entry = formValues(values);
+      if (!entry.host) return { ok: false, error: "SSH host is required" };
+      if (!entry.user) return { ok: false, error: "Windows user is required" };
+
+      const before = await ctx.network.nodes();
+      const beforeIds = new Set(Array.isArray(before?.nodes) ? before.nodes.map((node) => node.id) : []);
+      const sameRoute = nodes.findIndex((node) =>
+        node.user === entry.user && node.host === entry.host && Number(node.port || 22) === entry.port,
+      );
+      const nextNodes = [...nodes];
+      if (sameRoute >= 0) nextNodes[sameRoute] = { ...nextNodes[sameRoute], ...entry };
+      else nextNodes.push(entry);
+      await ctx.storage.set("config", { ...config, nodes: nextNodes });
       await ctx.network.reloadTransport("ssh-node");
-      return { ok: true, message: "Saved. The SSH execution node is reconnecting." };
+
+      const after = await ctx.network.nodes();
+      const discovered = matchingNode(Array.isArray(after?.nodes) ? after.nodes : [], beforeIds, entry);
+      if (!discovered?.id || !discovered?.publicKey) {
+        return {
+          ok: false,
+          error: "SSH connected, but the Windows agent did not return a stable identity. Check the agent installation and try again.",
+        };
+      }
+
+      const pinned = { ...entry, nodeId: discovered.id, expectedNodeId: discovered.id, expectedPublicKey: discovered.publicKey };
+      const finalNodes = [...nextNodes];
+      const index = sameRoute >= 0 ? sameRoute : finalNodes.length - 1;
+      finalNodes[index] = pinned;
+      await ctx.storage.set("config", { ...config, nodes: finalNodes });
+      // Restart once more so every subsequent grant is checked against the
+      // identity learned during this explicit add operation.
+      await ctx.network.reloadTransport("ssh-node");
+      return {
+        ok: true,
+        message: `Added ${nodeLabel(discovered)} and pinned node ID ${discovered.id}.`,
+      };
     },
   });
 }
