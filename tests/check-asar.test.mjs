@@ -29,6 +29,12 @@ const REQUIRED_RESOURCES = [
   "plugin-host/electron/lib/node-network/transport-host.mjs",
   "plugin-host/electron/lib/node-network/gateway-provider.mjs",
   "plugin-host/gateway/vendor/ws/wrapper.mjs",
+  "plugin-kit/acp-plugin-kit.tar.gz",
+  "official-plugins/official.ssh-node-transport/plugin.json",
+  "official-plugins/official.ssh-node-transport/index.mjs",
+  "official-plugins/official.ssh-node-transport/transport.mjs",
+  "windows-node-agent/windows-node-agent.mjs",
+  "windows-node-agent/deploy-windows-node.mjs",
 ];
 
 function tempDir(t, prefix = "acp-asar-test-") {

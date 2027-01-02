@@ -45,6 +45,11 @@ export default {
   "Read files on computer A": "读取电脑 A 上的文件",
   "Write files on computer A": "写入电脑 A 上的文件",
   "List directories on computer A": "列出电脑 A 上的目录",
+  "Run commands on the local computer": "在本机上执行命令",
+  "Read files on the local computer": "在本机上读取文件",
+  "Write files on the local computer": "在本机上写入文件",
+  "List directories on the local computer": "在本机上列出目录",
+  "Run commands on an execution node": "在执行节点上执行命令",
   "Start forked subagent": "启动分叉子代理",
   "Start subagent": "启动子代理",
 

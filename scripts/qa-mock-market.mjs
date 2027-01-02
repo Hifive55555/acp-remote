@@ -52,7 +52,7 @@ try {
     category: "harness",
     tags: ["qa", "mock"],
     apiVersion: 1,
-    engines: { acpRemote: ">=0.1.0-beta.13" },
+    engines: { acpRemote: ">=0.1.0-beta.14" },
     main: "index.mjs",
     permissions: [],
     publisher: {
