@@ -42,7 +42,7 @@ Agent 第一次启动会生成 Ed25519 身份。以后启动必须复用同一�
 
 `official.ssh-node-transport` 现在随桌面应用内置并默认启用。开发环境的源码位于 `official-plugins/official.ssh-node-transport`。
 
-打开插件设置页后，用户只需要填写 SSH host、Windows 用户名和可选的密钥/known-hosts 文件。点击“发现并添加”后，客户端会：
+打开插件设置页后，用户只需要填写 SSH host、Windows 用户名和可选的密钥/known-hosts 文件。点击“连接并添加”后，客户端会在 Agent 已存在时直接发现它。Agent 缺失时，会通过同一条 SSH 连接自动上传官方 Agent，再继续发现流程：
 
 1. 通过 SSH 启动 B 上的 Agent hello 探测
 2. 读取 Agent 返回的节点身份、公钥和能力
