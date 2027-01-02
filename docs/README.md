@@ -5,6 +5,7 @@
 ## 新用户
 
 - [新用户入门](getting-started.md)
+- [Beta14 发布前清单](beta14-release-checklist.md)
 
 ## 安装和连接
 

@@ -34,6 +34,10 @@ import { createSocket } from "node:dgram";
 const DEFAULT_TIMEOUT = 15_000;
 // Keep execution-node discovery separate from peer collaboration discovery.
 const DISCOVERY_PORT = 45_874;
+// Probe the previous node port during the beta14 migration window so an
+// existing agent remains discoverable until the user redeploys it.
+const LEGACY_DISCOVERY_PORT = 45_871;
+const DISCOVERY_PORTS = [DISCOVERY_PORT, LEGACY_DISCOVERY_PORT];
 
 function text(value, fallback = "") {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
@@ -239,7 +243,9 @@ function discoverLanNodes(timeoutMs = 1_200, endpointHints = []) {
           targets.add(broadcast);
         }
       }
-      for (const target of targets) socket.send(payload, DISCOVERY_PORT, target);
+      for (const target of targets) {
+        for (const port of DISCOVERY_PORTS) socket.send(payload, port, target);
+      }
     });
   });
 }

@@ -84,7 +84,7 @@ Windows Agent 第一次启动时生成 Ed25519 密钥，并把它写入 `%USERPR
 | --- | --- | --- |
 | 作用 | 找到可通过 SSH 访问的执行节点 | 找到可以配对和共享会话的 ACP Remote 客户端 |
 | 监听程序 | Windows Node Agent | ACP Remote 客户端的 PeerResponder |
-| UDP 端口 | `45874` | `45871`，端口被占用时可能使用 `45873` |
+| UDP 端口 | `45874`，Beta14 客户端迁移期间也会探测旧端口 `45871` | `45871`，端口被占用时可能使用 `45873` |
 | 数据 | 节点 ID、公钥、SSH 端口、能力清单 | Peer ID、显示名称、Peer TCP 端口、配对公告 |
 | 信任方式 | SSH host key、Node 公钥锁定、短期 Grant | 一次性配对码、Peer 身份、加密连接和共享授权 |
 | 结果 | AI 可以调用节点能力 | 两台 ACP Remote 客户端可以共享工作区、会话和历史 |
