@@ -75,7 +75,7 @@ async function renderView(ctx) {
   const nodes = configuredNodes(config);
   return {
     title: "Windows execution nodes",
-    description: "Add Windows computers by SSH route. ACP Remote reads and pins each node's stable identity automatically.",
+    description: "Add Windows computers by SSH route. ACP Remote can install the official agent, then reads and pins each node's stable identity automatically.",
     sections: [
       {
         type: "notice",
@@ -92,8 +92,8 @@ async function renderView(ctx) {
         type: "form",
         id: "add-node",
         title: "Add a Windows computer",
-        hint: "Only SSH host, user and optional key settings are required. Agent paths and the workspace use the managed defaults.",
-        submitLabel: "Discover and add",
+        hint: "Only SSH host, user and optional key settings are required. If the official agent is missing, ACP Remote installs it over SSH. Agent paths and the workspace use managed defaults.",
+        submitLabel: "Connect and add",
         fields: [
           { name: "name", label: "Display name", type: "text", value: "Windows node" },
           { name: "host", label: "SSH host or current IP", type: "text", required: true, placeholder: "windows-host or 10.0.0.25" },
@@ -158,8 +158,29 @@ export default async function activate(ctx) {
       await ctx.storage.set("config", { ...config, nodes: nextNodes });
       await ctx.network.reloadTransport("ssh-node");
 
-      const after = await ctx.network.nodes();
-      const discovered = matchingNode(Array.isArray(after?.nodes) ? after.nodes : [], beforeIds, entry);
+      let after = await ctx.network.nodes();
+      let discovered = matchingNode(Array.isArray(after?.nodes) ? after.nodes : [], beforeIds, entry);
+      if (!discovered?.id && typeof ctx.network.bootstrapNode === "function") {
+        try {
+          const bootstrap = await ctx.network.bootstrapNode(entry);
+          if (bootstrap?.nodeId && bootstrap?.publicKey) {
+            entry.nodeId = bootstrap.nodeId;
+            entry.expectedNodeId = bootstrap.nodeId;
+            entry.expectedPublicKey = bootstrap.publicKey;
+            const bootstrapIndex = sameRoute >= 0 ? sameRoute : nextNodes.length - 1;
+            nextNodes[bootstrapIndex] = entry;
+            await ctx.storage.set("config", { ...config, nodes: nextNodes });
+            await ctx.network.reloadTransport("ssh-node");
+            after = await ctx.network.nodes();
+            discovered = (Array.isArray(after?.nodes) ? after.nodes : []).find((node) => node.id === bootstrap.nodeId) || null;
+          }
+        } catch (error) {
+          return {
+            ok: false,
+            error: `SSH connected but the Windows agent was not ready. ${error?.message || error}`,
+          };
+        }
+      }
       if (!discovered?.id || !discovered?.publicKey) {
         return {
           ok: false,

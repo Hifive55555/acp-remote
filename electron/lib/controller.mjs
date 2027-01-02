@@ -3,6 +3,7 @@
 // whose tools run on A, B, or both, and stream ACP events.
 
 import { createHash, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import { normalizeConversationMarker } from "./conversation-marker.mjs";
 export { readConversationLog, readConversationLogWithStats, serializeConversationLog } from "./history-store.mjs";
 import { arch, homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { HostAgent, ensureHostScript } from "./host-client.mjs";
 import { clientCapabilities } from "./platform.mjs";
@@ -2188,6 +2190,14 @@ const GIT_CACHE_MAX_WORKSPACES = 32;
 const GIT_CACHE_MAX_LOG_PAGES = 24;
 const GIT_TURN_DIFF_MEMORY_MAX = 100;
 const GIT_TURN_DIFF_FILES_KEPT = 50;
+const CONTROLLER_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+function expandUserPath(value) {
+  if (typeof value !== "string") return "";
+  if (value === "~") return homedir();
+  if (value.startsWith("~/")) return join(homedir(), value.slice(2));
+  return value;
+}
 
 export class Controller extends EventEmitter {
   constructor({
@@ -7269,6 +7279,73 @@ export class Controller extends EventEmitter {
     }
   }
 
+  /** Install or refresh the official Windows execution-node agent over SSH. */
+  async bootstrapWindowsNode(pluginId, input = {}) {
+    if (pluginId !== "official.ssh-node-transport") {
+      throw new Error("Only the official SSH node plugin can bootstrap a Windows execution node");
+    }
+    const host = typeof input.host === "string" ? input.host.trim() : "";
+    const user = typeof input.user === "string" ? input.user.trim() : "";
+    if (!host || !user) throw new Error("SSH host and Windows user are required");
+    const scriptCandidates = [
+      process.resourcesPath ? join(process.resourcesPath, "windows-node-agent", "deploy-windows-node.mjs") : "",
+      join(CONTROLLER_ROOT, "scripts", "deploy-windows-node.mjs"),
+    ].filter(Boolean);
+    const scriptPath = scriptCandidates.find((candidate) => existsSync(candidate));
+    if (!scriptPath) throw new Error("The Windows node deployment helper is not installed");
+    const args = [scriptPath, "--host", host, "--user", user];
+    const addArg = (flag, value) => {
+      if (typeof value === "string" && value.trim()) args.push(flag, expandUserPath(value.trim()));
+    };
+    if (Number(input.port) > 0) args.push("--port", String(Number(input.port)));
+    addArg("--identity-file", input.identityFile);
+    addArg("--known-hosts-file", input.knownHostsFile);
+    addArg("--host-key-alias", input.hostKeyAlias);
+    addArg("--workspace", input.workspace);
+    addArg("--remote-root", input.remoteRoot);
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, args, {
+        cwd: CONTROLLER_ROOT,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const stdout = [];
+      const stderr = [];
+      let settled = false;
+      const finish = (value, error = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const timer = setTimeout(() => {
+        try { child.kill("SIGTERM"); } catch { /* ignore */ }
+        finish(null, new Error("Windows node deployment timed out"));
+      }, 180_000);
+      child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
+      child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+      child.once("error", (error) => finish(null, error));
+      child.once("close", (code) => {
+        const output = Buffer.concat(stdout).toString("utf8");
+        const errorOutput = Buffer.concat(stderr).toString("utf8");
+        if (code !== 0) {
+          finish(null, new Error(errorOutput.trim() || output.trim() || `Windows node deployment failed with code ${code}`));
+          return;
+        }
+        const nodeId = output.match(/nodeId:\s*(p_[0-9a-f]{16})/i)?.[1] || "";
+        const publicKey = output.match(/publicKey:\s*([^\s]+)/i)?.[1] || "";
+        if (!nodeId || !publicKey) {
+          finish(null, new Error(`Windows node deployment did not return an identity. Output was:\n${output}`));
+          return;
+        }
+        finish({ ok: true, nodeId, publicKey, stdout: output, stderr: errorOutput });
+      });
+    });
+    return result;
+  }
+
   /**
    * Core calls made by plugins through the extension host. The plugin id is
    * supplied by the host process and is trusted only within the current
@@ -7276,6 +7353,7 @@ export class Controller extends EventEmitter {
    */
   async handlePluginCall(pluginId, method, params) {
     const input = params && typeof params === "object" && !Array.isArray(params) ? params : {};
+    if (method === "network.bootstrapNode") return this.bootstrapWindowsNode(pluginId, input);
     if (
       (typeof method === "string" && method.startsWith("network.")) ||
       (typeof method === "string" && method.startsWith("trust."))

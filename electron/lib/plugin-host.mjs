@@ -761,6 +761,7 @@ function makeContext(state) {
       nodes: () => callCore(id, "network.nodes", {}),
       localNode: () => callCore(id, "network.localNode", {}),
       reloadTransport: (transportId) => callCore(id, "network.reloadTransport", { transportId }),
+      bootstrapNode: (input) => callCore(id, "network.bootstrapNode", input && typeof input === "object" ? input : {}),
     }),
     trust: Object.freeze({
       grant: (input) =>
