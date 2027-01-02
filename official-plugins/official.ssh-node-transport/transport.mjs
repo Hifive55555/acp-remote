@@ -177,14 +177,14 @@ function verifyExpected(entry, node) {
 }
 
 export default async function activate(ctx) {
-  const stored = (await ctx.storage.get("config")) || {};
-  const config = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
-  const entries = Array.isArray(config.nodes) ? config.nodes.map(normalizeEntry).filter(Boolean) : [];
-  const resolved = (await ctx.storage.get("resolvedEndpoints")) || {};
   const identity = await ctx.network.identity();
   const discovered = new Map();
   const children = new Set();
   let stopped = false;
+  // Configuration can be saved after the transport worker has loaded this
+  // module. Read it when the provider starts so a settings save followed by
+  // network.reloadTransport takes effect without restarting the application.
+  let resolved = {};
   const provider = {
     id: "ssh-node",
     name: "SSH edge-node transport",
@@ -192,6 +192,13 @@ export default async function activate(ctx) {
     async start(env) {
       stopped = false;
       discovered.clear();
+      const stored = (await ctx.storage.get("config")) || {};
+      const config = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+      const entries = Array.isArray(config.nodes) ? config.nodes.map(normalizeEntry).filter(Boolean) : [];
+      const storedResolved = (await ctx.storage.get("resolvedEndpoints")) || {};
+      resolved = storedResolved && typeof storedResolved === "object" && !Array.isArray(storedResolved)
+        ? { ...storedResolved }
+        : {};
       for (const entry of entries) {
         const remembered = resolved[entry.expectedNodeId] || null;
         const candidates = [];
