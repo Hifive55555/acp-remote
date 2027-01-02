@@ -163,7 +163,7 @@ Node ID、SSH host key 和 endpoint 必须分别保存。
 接下来应按垂直切片推进：
 
 1. SSH Node transport 和 endpoint registry
-2. 本地 Harness 的 `acp_remote_nodes` MCP bridge
+2. 本地 Harness 的 `acp_remote` MCP bridge
 3. A 到 B 的 artifact 上传和下载
 4. `document.render` 的真实 Office/渲染器 profile
 5. 任务状态、流式输出、取消和审计
