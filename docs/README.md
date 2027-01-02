@@ -2,6 +2,10 @@
 
 [项目首页](../README.md) · [开发导航](../AGENT/README.md)
 
+## 新用户
+
+- [新用户入门](getting-started.md)
+
 ## 安装和连接
 
 - [安装包、APT 和签名校验](install.md)
@@ -22,6 +26,11 @@
 - [跨设备会话能力、安卓插件与 Beta10 验收](peer-capabilities.md)
 - [Android 语音输入调研与方案](android-voice-input.md)
 - [SmartRouter 项目与隔离设置](smartrouter.md)
+
+## Windows 执行节点
+
+- [Windows 执行节点试验场](windows-node.md)
+- [节点网络架构](node-network-architecture.md)
 
 ## 技术参考
 

@@ -27,7 +27,7 @@ Options:
   --agent-file <path>            local agent file, default next to this script
   --remote-root <path>           remote root, default %USERPROFILE%\\.acp-remote
   --workspace <path>             remote workspace, default %USERPROFILE%\\ACP Remote Workspace
-  --discovery-port <port>        LAN discovery UDP port, default 45871
+  --discovery-port <port>        LAN discovery UDP port, default 45874
   --no-service                   upload the agent without installing the logon service
   --dry-run                      print the SSH/SCP plan without changing B
   --no-hello                     upload only, skip identity enrollment
@@ -143,7 +143,7 @@ async function main() {
   if (!existsSync(localAgent)) throw new Error(`Agent file does not exist: ${localAgent}`);
   const root = values.remote_root || "%USERPROFILE%\\.acp-remote";
   const workspace = values.workspace || "%USERPROFILE%\\ACP Remote Workspace";
-  const discoveryPort = Number(values.discovery_port || 45871);
+  const discoveryPort = Number(values.discovery_port || 45874);
   const uploadName = `.acp-remote-node-agent-${process.pid}-${Date.now()}.mjs`;
   const base = commandArgs(values);
 
@@ -192,6 +192,7 @@ async function main() {
       "$taskAction = New-ScheduledTaskAction -Execute $nodeExe -Argument $taskArgs",
       "$taskTrigger = New-ScheduledTaskTrigger -AtLogOn",
       "Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Force | Out-Null",
+      "Get-NetFirewallRule -DisplayName 'ACP Remote Node Discovery' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue",
       `New-NetFirewallRule -DisplayName 'ACP Remote Node Discovery' -Direction Inbound -Protocol UDP -LocalPort ${discoveryPort} -Action Allow -Profile Any -ErrorAction SilentlyContinue | Out-Null`,
       "$startup = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'",
       "New-Item -ItemType Directory -Force $startup | Out-Null",

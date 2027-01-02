@@ -13,7 +13,52 @@ function recordConfig(value) {
 }
 
 function configuredNodes(config) {
-  return Array.isArray(config.nodes) ? config.nodes.filter((node) => node && typeof node === "object") : [];
+  const nodes = Array.isArray(config.nodes) ? config.nodes.filter((node) => node && typeof node === "object") : [];
+  const result = [];
+  const indexes = new Map();
+  for (const node of nodes) {
+    const key = nodeIdentityKey(node);
+    const previous = indexes.get(key);
+    if (previous === undefined) {
+      indexes.set(key, result.length);
+      result.push(node);
+    } else {
+      result[previous] = mergeNodeEntries(result[previous], node);
+    }
+  }
+  return result;
+}
+
+function normalizedRoute(node) {
+  const host = String(node?.host || firstEndpoint(node).host || "").trim().toLowerCase();
+  const user = String(node?.user || "").trim().toLowerCase();
+  const port = Number(node?.port || firstEndpoint(node).port || 22) || 22;
+  return `${user}@${host}:${port}`;
+}
+
+function nodeIdentityKey(node) {
+  const stable = String(node?.nodeId || node?.expectedNodeId || "").trim();
+  return stable ? `id:${stable}` : `route:${normalizedRoute(node)}`;
+}
+
+function mergeNodeEntries(previous, next) {
+  const endpoints = [...(Array.isArray(previous?.endpoints) ? previous.endpoints : []), ...(Array.isArray(next?.endpoints) ? next.endpoints : [])];
+  const uniqueEndpoints = [];
+  const seen = new Set();
+  for (const endpoint of endpoints) {
+    const host = String(endpoint?.host || "").trim();
+    if (!host) continue;
+    const port = Number(endpoint?.port || 22) || 22;
+    const key = `${host.toLowerCase()}:${port}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    uniqueEndpoints.push({ ...endpoint, host, port });
+  }
+  const merged = { ...previous, ...next, endpoints: uniqueEndpoints };
+  if (previous?.name && previous.name !== "Windows node" && previous.name !== "Windows Node") {
+    merged.name = previous.name;
+  }
+  return merged;
 }
 
 function firstEndpoint(node) {
@@ -33,6 +78,13 @@ function nodeKey(node) {
 
 function nodeLabel(node) {
   return String(node?.name || node?.nodeId || node?.expectedNodeId || node?.host || "Windows node");
+}
+
+function capabilitySummary(node) {
+  const labels = (Array.isArray(node?.capabilities) ? node.capabilities : [])
+    .map((capability) => capability?.title || capability?.kind || capability?.id)
+    .filter(Boolean);
+  return labels.length ? labels.join(" · ") : "No advertised capabilities";
 }
 
 function formValues(values) {
@@ -73,8 +125,12 @@ function nodeList(nodes) {
 async function renderView(ctx) {
   const config = recordConfig((await ctx.storage.get("config")) || {});
   const nodes = configuredNodes(config);
+  if (Array.isArray(config.nodes) && nodes.length !== config.nodes.length) {
+    await ctx.storage.set("config", { ...config, nodes });
+  }
   const rawDiscovered = await ctx.storage.get("discoveryCandidates");
-  const discovered = Array.isArray(rawDiscovered) ? rawDiscovered : [];
+  const registeredIds = new Set(nodes.flatMap((node) => [node.nodeId, node.expectedNodeId]).filter(Boolean));
+  const discovered = (Array.isArray(rawDiscovered) ? rawDiscovered : []).filter((node) => !registeredIds.has(node?.id));
   return {
     title: "Windows execution nodes",
     description: "Add Windows computers by SSH route. ACP Remote can install the official agent, then reads and pins each node's stable identity automatically.",
@@ -88,7 +144,7 @@ async function renderView(ctx) {
       {
         type: "list",
         title: "Registered nodes",
-        hint: nodes.length ? "Each node can have several fallback endpoints." : "No execution nodes have been added yet.",
+        hint: nodes.length ? "Each node can have several fallback endpoints. Adding the same node again updates it." : "No execution nodes have been added yet.",
         items: nodeList(nodes),
       },
       {
@@ -99,7 +155,7 @@ async function renderView(ctx) {
           id: node.id,
           title: node.name || node.id,
           subtitle: `${node.user || "Windows user"}@${node.host}:${node.port || 22}`,
-          meta: `${node.id} · ${Array.isArray(node.capabilities) ? node.capabilities.length : 0} capabilities`,
+          meta: `${node.id} · ${capabilitySummary(node)}`,
           action: {
             id: "add-discovered-node",
             label: "Add",
@@ -122,13 +178,13 @@ async function renderView(ctx) {
         submitLabel: "Connect and add",
         fields: [
           { name: "name", label: "Display name", type: "text", value: "Windows node" },
-          { name: "host", label: "SSH host or current IP", type: "text", required: true, placeholder: "windows-host or 10.0.0.25" },
-          { name: "endpoints", label: "Fallback hosts", type: "text", hint: "Comma-separated optional hosts or IP addresses" },
+          { name: "host", label: "SSH host or current IP", type: "text", required: true, placeholder: "windows-host or 10.0.0.25", hint: "The address used to open SSH. It is a route hint, not the node identity." },
+          { name: "endpoints", label: "Fallback hosts", type: "text", hint: "Comma-separated alternate addresses for the same computer" },
           { name: "port", label: "SSH port", type: "number", value: "22", min: "1", max: "65535" },
           { name: "user", label: "Windows user", type: "text", required: true },
           { name: "identityFile", label: "SSH private key path", type: "text", hint: "Leave empty to use the system OpenSSH defaults" },
           { name: "knownHostsFile", label: "Known-hosts file", type: "text", hint: "Leave empty to use ~/.ssh/known_hosts" },
-          { name: "workspace", label: "Windows workspace", type: "text", value: DEFAULT_WORKSPACE },
+          { name: "workspace", label: "Windows workspace", type: "text", value: DEFAULT_WORKSPACE, hint: "The root directory used by file and document-rendering capabilities on Windows" },
         ],
       },
     ],
@@ -185,9 +241,13 @@ export default async function activate(ctx) {
 
       const before = await ctx.network.nodes();
       const beforeIds = new Set(Array.isArray(before?.nodes) ? before.nodes.map((node) => node.id) : []);
-      const sameRoute = nodes.findIndex((node) =>
-        node.user === entry.user && node.host === entry.host && Number(node.port || 22) === entry.port,
-      );
+      const submittedIdentity = String(entry.nodeId || entry.expectedNodeId || "").trim();
+      const sameIdentity = submittedIdentity
+        ? nodes.findIndex((node) => nodeIdentityKey(node) === `id:${submittedIdentity}`)
+        : -1;
+      const sameRoute = sameIdentity >= 0
+        ? sameIdentity
+        : nodes.findIndex((node) => normalizedRoute(node) === normalizedRoute(entry));
       const nextNodes = [...nodes];
       if (sameRoute >= 0) nextNodes[sameRoute] = { ...nextNodes[sameRoute], ...entry };
       else nextNodes.push(entry);
@@ -205,7 +265,7 @@ export default async function activate(ctx) {
             entry.expectedPublicKey = bootstrap.publicKey;
             const bootstrapIndex = sameRoute >= 0 ? sameRoute : nextNodes.length - 1;
             nextNodes[bootstrapIndex] = entry;
-            await ctx.storage.set("config", { ...config, nodes: nextNodes });
+            await ctx.storage.set("config", { ...config, nodes: configuredNodes({ nodes: nextNodes }) });
             await ctx.network.reloadTransport("ssh-node");
             after = await ctx.network.nodes();
             discovered = (Array.isArray(after?.nodes) ? after.nodes : []).find((node) => node.id === bootstrap.nodeId) || null;
@@ -225,10 +285,10 @@ export default async function activate(ctx) {
       }
 
       const pinned = { ...entry, nodeId: discovered.id, expectedNodeId: discovered.id, expectedPublicKey: discovered.publicKey };
-      const finalNodes = [...nextNodes];
+      const finalNodes = configuredNodes({ nodes: nextNodes });
       const index = sameRoute >= 0 ? sameRoute : finalNodes.length - 1;
       finalNodes[index] = pinned;
-      await ctx.storage.set("config", { ...config, nodes: finalNodes });
+      await ctx.storage.set("config", { ...config, nodes: configuredNodes({ nodes: finalNodes }) });
       // Restart once more so every subsequent grant is checked against the
       // identity learned during this explicit add operation.
       await ctx.network.reloadTransport("ssh-node");

@@ -32,7 +32,8 @@ import { randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 
 const DEFAULT_TIMEOUT = 15_000;
-const DISCOVERY_PORT = 45_871;
+// Keep execution-node discovery separate from peer collaboration discovery.
+const DISCOVERY_PORT = 45_874;
 
 function text(value, fallback = "") {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;

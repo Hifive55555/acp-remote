@@ -35,7 +35,8 @@ const CAPABILITY_PART_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_AGENT_PATH = join(homedir(), ".acp-remote", "windows-node-agent");
 const DEFAULT_STATE_PATH = join(DEFAULT_AGENT_PATH, "identity.json");
 const DEFAULT_WORKSPACE = join(homedir(), "ACP Remote Workspace");
-const DEFAULT_DISCOVERY_PORT = 45871;
+// Dedicated to execution-node advertisements. Peer collaboration uses 45871.
+const DEFAULT_DISCOVERY_PORT = 45874;
 
 function argValue(name, fallback = null) {
   const index = process.argv.indexOf(name);

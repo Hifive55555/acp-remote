@@ -149,6 +149,8 @@ Node ID、SSH host key 和 endpoint 必须分别保存。
 
 默认策略是路由器 DHCP reservation。应用层随后可以增加 DHCP DNS、mDNS 和签名 UDP discovery。发现公告只能更新 endpoint，不能改变已配对的 Node identity。
 
+执行节点的 UDP discovery 默认使用 `45874`。附近电脑共享使用独立的 Peer discovery 端口 `45871`，两套协议不互相配对，也不共享节点注册表。
+
 ## 当前实现与后续工作
 
 已有实现：
