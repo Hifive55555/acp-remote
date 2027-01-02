@@ -1,0 +1,273 @@
+// Prepare a local plugin-development workspace for an AI conversation.
+//
+// The packaged app ships the plugin developer kit as an extra resource. This
+// module safely extracts that archive into a normal user workspace, writes a
+// workspace-level agent guide and small CLI wrappers that use the managed
+// Node.js runtime and the installed desktop executable for `open`.
+
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { gunzipSync } from "node:zlib";
+
+export const PLUGIN_KIT_DIR = "acp-plugin-kit";
+export const DEFAULT_PLUGIN_WORKSPACE = () => join(homedir(), "ACP Remote Plugins");
+export const PLUGIN_CLI_NAME = "acp-remote-plugin";
+
+const KIT_PREFIX = `${PLUGIN_KIT_DIR}/`;
+const MAX_KIT_FILES = 256;
+const MAX_KIT_UNPACKED = 8 * 1024 * 1024;
+
+function archiveError(message) {
+  return new Error(`Invalid ACP Remote plugin kit: ${message}`);
+}
+
+/** Parse the deterministic USTAR/gzip archive produced by scripts/kit.mjs. */
+export function readKitArchive(bytes) {
+  if (!Buffer.isBuffer(bytes)) throw archiveError("expected archive bytes");
+  let tar;
+  try {
+    tar = gunzipSync(bytes, { maxOutputLength: MAX_KIT_UNPACKED + 2 * 1024 * 1024 });
+  } catch {
+    throw archiveError("not a gzip archive");
+  }
+  const files = new Map();
+  let total = 0;
+  let offset = 0;
+  let count = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) break;
+    const rawName = header.toString("utf8", 0, 100).split("\0")[0];
+    const sizeText = header.toString("ascii", 124, 136).replace(/\0.*$/, "").trim() || "0";
+    const size = Number.parseInt(sizeText, 8);
+    const type = String.fromCharCode(header[156] || 0x30);
+    if (!Number.isSafeInteger(size) || size < 0) throw archiveError("invalid entry size");
+    if (type !== "0" && type !== "\0") throw archiveError("unsupported entry type");
+    offset += 512;
+    if (offset + size > tar.length) throw archiveError("truncated entry");
+    count += 1;
+    if (count > MAX_KIT_FILES) throw archiveError("too many files");
+    total += size;
+    if (total > MAX_KIT_UNPACKED) throw archiveError("archive is too large");
+    const content = Buffer.from(tar.subarray(offset, offset + size));
+    offset += Math.ceil(size / 512) * 512;
+    if (!rawName.startsWith(KIT_PREFIX)) throw archiveError("unexpected archive path");
+    const relative = rawName.slice(KIT_PREFIX.length);
+    if (
+      !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(relative) ||
+      relative.split("/").some((part) => part === "." || part === "..")
+    ) {
+      throw archiveError("unsafe archive path");
+    }
+    if (files.has(relative)) throw archiveError("duplicate archive path");
+    files.set(relative, content);
+  }
+  if (!files.has("scripts/plugin.mjs")) throw archiveError("missing plugin CLI");
+  if (!files.has("skills/acp-remote-plugin/SKILL.md")) throw archiveError("missing plugin skill");
+  return files;
+}
+
+function writeKitDirectory(workspaceRoot, files) {
+  const target = join(workspaceRoot, PLUGIN_KIT_DIR);
+  const temporary = mkdtempSync(join(workspaceRoot, ".acp-plugin-kit-"));
+  try {
+    for (const [relative, content] of files) {
+      const filePath = join(temporary, ...relative.split("/"));
+      mkdirSync(dirname(filePath), { recursive: true });
+      writeFileSync(filePath, content, { mode: 0o644 });
+    }
+    rmSync(target, { recursive: true, force: true });
+    renameSync(temporary, target);
+    return target;
+  } catch (error) {
+    rmSync(temporary, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+function batchValue(value) {
+  return String(value).replace(/%/g, "%%");
+}
+
+function wrapperEnvironment({ mode, appPath, desktopDir }) {
+  if (mode === "dev") {
+    if (!desktopDir || !isAbsolute(desktopDir)) {
+      throw new Error("Plugin development workspace needs the desktop source directory");
+    }
+    return {
+      posix: [
+        "if [ -z \"${ACP_REMOTE_DIR:-}\" ]; then",
+        `  export ACP_REMOTE_DIR=${shellQuote(desktopDir)}`,
+        "fi",
+      ].join("\n"),
+      batch: `if not defined ACP_REMOTE_DIR set "ACP_REMOTE_DIR=${batchValue(desktopDir)}"`,
+    };
+  }
+  if (!appPath || !isAbsolute(appPath)) {
+    throw new Error("Plugin development workspace needs the ACP Remote executable");
+  }
+  return {
+    posix: [
+      "if [ -z \"${ACP_REMOTE_APP:-}\" ]; then",
+      `  export ACP_REMOTE_APP=${shellQuote(appPath)}`,
+      "fi",
+    ].join("\n"),
+    batch: `if not defined ACP_REMOTE_APP set "ACP_REMOTE_APP=${batchValue(appPath)}"`,
+  };
+}
+
+export function wrapperScripts(options) {
+  const environment = wrapperEnvironment(options);
+  const posix = `#!/bin/sh
+# Generated by ACP Remote: runs the bundled plugin CLI with the managed Node.js
+# runtime when available, and points \`open\` at this ACP Remote installation.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -z "\${ACP_REMOTE_NODE:-}" ]; then
+  for candidate in "\${HOME:-}"/.acp-remote/runtimes/node/*/*/bin/node; do
+    [ -x "$candidate" ] || continue
+    ACP_REMOTE_NODE="$candidate"
+  done
+fi
+if [ -z "\${ACP_REMOTE_NODE:-}" ]; then
+  ACP_REMOTE_NODE=$(command -v node 2>/dev/null || true)
+fi
+if [ -z "\${ACP_REMOTE_NODE:-}" ]; then
+  echo "ACP Remote plugin CLI needs Node.js. Open ACP Remote's Harness settings to install the managed runtime, or install Node.js 22.13+." >&2
+  exit 127
+fi
+export ACP_REMOTE_NODE
+${environment.posix}
+exec "$ACP_REMOTE_NODE" "$ROOT/${PLUGIN_KIT_DIR}/scripts/plugin.mjs" "$@"
+`;
+  const batch = `@echo off
+rem Generated by ACP Remote: runs the bundled plugin CLI with the managed Node.js
+rem runtime when available, and points open at this ACP Remote installation.
+setlocal
+set "ROOT=%~dp0"
+set "NODE_BIN=%ACP_REMOTE_NODE%"
+if not defined NODE_BIN (
+  for /d %%V in ("%USERPROFILE%\\.acp-remote\\runtimes\\node\\*") do (
+    for /d %%A in ("%%~V\\*") do (
+      if not defined NODE_BIN if exist "%%~A\\node.exe" set "NODE_BIN=%%~A\\node.exe"
+    )
+  )
+)
+if not defined NODE_BIN (
+  for /f "delims=" %%I in ('where node 2^>nul') do (
+    if not defined NODE_BIN set "NODE_BIN=%%I"
+  )
+)
+if not defined NODE_BIN (
+  echo ACP Remote plugin CLI needs Node.js. Open ACP Remote's Harness settings to install the managed runtime, or install Node.js 22.13+. 1>&2
+  exit /b 127
+)
+${environment.batch}
+"%NODE_BIN%" "%ROOT%${PLUGIN_KIT_DIR}\\scripts\\plugin.mjs" %*
+`;
+  return { posix, batch };
+}
+
+export function agentsGuide() {
+  return `# ACP Remote 插件开发工作区
+
+本目录由 ACP Remote 自动准备。\`${PLUGIN_KIT_DIR}/\` 是随应用提供的插件开发工具包，每次打开都会刷新，请不要修改其中文件；插件源码放在本目录下的独立子目录里。
+
+## 开始之前
+
+1. 阅读 \`${PLUGIN_KIT_DIR}/skills/acp-remote-plugin/SKILL.md\` 和 \`${PLUGIN_KIT_DIR}/sdk/API.md\`，按需查看 \`sdk/index.d.ts\` 与 \`sdk/plugin.schema.json\`。
+2. 使用工作区根目录的 \`./${PLUGIN_CLI_NAME}\`（Windows：\`.\\${PLUGIN_CLI_NAME}.cmd\`）执行插件 CLI。该包装脚本会自动选择 ACP Remote 托管 Node.js 运行时，并设置桌面预览目标，因此不需要系统提前安装 Node.js 或手动设置环境变量。
+3. 常用命令：
+   - \`./${PLUGIN_CLI_NAME} init publisher.slug --template hello|counter|failures\`
+   - \`./${PLUGIN_CLI_NAME} check [插件目录]\`
+   - \`./${PLUGIN_CLI_NAME} dev [插件目录] --event turn.completed --event turn.failed\`
+   - \`./${PLUGIN_CLI_NAME} pack [插件目录]\`
+   - \`./${PLUGIN_CLI_NAME} open [插件目录]\`
+
+## 约定
+
+- 保留 \`plugin.json\` 的 \`id\` 和 \`apiVersion\`；除 \`plugin.json\` 和入口文件外，所有运行时文件都要逐项写进 \`files\`。
+- 先在命令行用 \`check\` 和 \`dev\` 验证逻辑与设置页 JSON，再用 \`open\` 请求桌面预览。\`open\` 后需要用户在 ACP Remote 的原生提示里确认信任该目录；不要代替用户确认。
+- CLI \`dev\` 每次使用新的临时数据；真实会话、Host、密钥、主题/面板渲染和持久化需要在桌面端验证。
+- 插件以当前用户权限运行，不是安全沙箱。不要读取对话正文、上传文件、保存密钥或访问网络，除非用户明确要求并理解影响。
+- 未经用户明确要求，不要上传或发布到插件市场。
+
+English: Read \`${PLUGIN_KIT_DIR}/skills/acp-remote-plugin/SKILL.md\` before coding. Run the CLI through \`./${PLUGIN_CLI_NAME}\` (Windows: \`.\\${PLUGIN_CLI_NAME}.cmd\`) so it resolves the managed Node.js runtime and desktop preview target. Plugins execute trusted local code with user permissions; never accept trust prompts on the user's behalf.
+`;
+}
+
+export function developmentPrompt(locale = "zh-CN") {
+  if (String(locale).toLowerCase().startsWith("zh")) {
+    return [
+      "请阅读本目录的 AGENTS.md 和 acp-plugin-kit/skills/acp-remote-plugin/SKILL.md，然后帮我开发并测试一个 ACP Remote 本地插件。",
+      "使用 `./acp-remote-plugin` 执行插件 CLI（Windows 上使用 `.\\acp-remote-plugin.cmd`）。",
+      "先用 counter 模板创建 `local.counter`（如果已经存在，就保留现有改动并继续检查）：设置页只累计成功回合，失败和取消不计入，不读取对话正文、不联网。",
+      "运行 check，并向 dev 依次注入 `turn.completed`、`turn.failed`、`turn.cancelled`、`turn.completed`，断言设置页显示「已完成 2 个回合」；另测仅失败和取消时为 0。",
+      "测试通过后用 open 请求桌面预览，再运行 pack 并告诉我插件包路径。不要上传市场。",
+      "",
+      "（你可以先在发送前把上面的需求改成自己的想法。）",
+    ].join("\n");
+  }
+  return [
+    "Read AGENTS.md and acp-plugin-kit/skills/acp-remote-plugin/SKILL.md in this folder, then help me build and test a local ACP Remote plugin.",
+    "Run the plugin CLI with `./acp-remote-plugin` (on Windows use `.\\acp-remote-plugin.cmd`).",
+    "First use the counter template to create `local.counter` (if it already exists, keep existing edits and continue checking): the settings page should count only completed turns, ignoring failures and cancellations, without reading conversation text or using the network.",
+    "Run check, then feed dev the events `turn.completed`, `turn.failed`, `turn.cancelled`, `turn.completed` and assert the settings view says `已完成 2 个回合`; also verify that failures and cancellations alone leave the count at 0.",
+    "After the tests pass, request a desktop preview with open, then run pack and tell me the package path. Do not upload to the market.",
+    "",
+    "(You can replace the request above with your own plugin idea before sending.)",
+  ].join("\n");
+}
+
+/**
+ * Extract the bundled kit into `workspaceRoot`, refresh the agent guide and
+ * wrappers, and return the workspace path plus a ready-to-send prompt.
+ */
+export function preparePluginDevWorkspace({
+  kitPath,
+  workspaceRoot,
+  mode = "packaged",
+  appPath = "",
+  desktopDir = "",
+  locale = "zh-CN",
+}) {
+  if (!workspaceRoot || !isAbsolute(workspaceRoot)) {
+    throw new Error("Plugin workspace path must be absolute");
+  }
+  if (!kitPath || !existsSync(kitPath)) {
+    throw new Error(`Plugin development kit is missing: ${kitPath || "(unset)"}`);
+  }
+  const files = readKitArchive(readFileSync(kitPath));
+  mkdirSync(workspaceRoot, { recursive: true });
+  const kitDirectory = writeKitDirectory(workspaceRoot, files);
+  writeFileSync(join(workspaceRoot, "AGENTS.md"), agentsGuide(), { mode: 0o644 });
+  const scripts = wrapperScripts({ mode, appPath, desktopDir });
+  const posixPath = join(workspaceRoot, PLUGIN_CLI_NAME);
+  writeFileSync(posixPath, scripts.posix, { mode: 0o755 });
+  try {
+    chmodSync(posixPath, 0o755);
+  } catch {
+    /* Filesystems without POSIX permissions can still run via sh. */
+  }
+  writeFileSync(join(workspaceRoot, `${PLUGIN_CLI_NAME}.cmd`), scripts.batch, { mode: 0o644 });
+  return {
+    ok: true,
+    workspacePath: workspaceRoot,
+    kitPath: kitDirectory,
+    prompt: developmentPrompt(locale),
+  };
+}

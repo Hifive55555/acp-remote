@@ -21,6 +21,7 @@ const REQUIRED_RESOURCES = [
   "plugin-host/electron/lib/node-network/transport-host.mjs",
   "plugin-host/electron/lib/node-network/gateway-provider.mjs",
   "plugin-host/gateway/vendor/ws/wrapper.mjs",
+  "plugin-kit/acp-plugin-kit.tar.gz",
 ];
 
 function walk(node, prefix = "", out = []) {

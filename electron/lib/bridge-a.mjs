@@ -416,10 +416,11 @@ export async function listDirOnA({ workspace, path }) {
 }
 
 /** Dispatch a Host -> client RPC for a bridged conversation workspace. */
-export async function handleBridgeRpc(method, params, workspaceForBridge) {
+export async function handleBridgeRpc(method, params, workspaceForBridge, nodeBridge = {}) {
   if (!method || typeof method !== "string") throw new Error(t("Invalid bridge request"));
-  const workspace = workspaceForBridge(params?.bridgeId);
-  if (!workspace) throw new Error(t("Bridge workspace not found (the conversation may be closed)"));
+  const needsWorkspace = method.startsWith("bridge.") && !method.startsWith("bridge.node");
+  const workspace = needsWorkspace ? workspaceForBridge(params?.bridgeId) : null;
+  if (needsWorkspace && !workspace) throw new Error(t("Bridge workspace not found (the conversation may be closed)"));
   switch (method) {
     case "bridge.shell":
       return runShellOnA({ workspace, command: params.command, timeoutMs: params.timeoutMs });
@@ -429,6 +430,12 @@ export async function handleBridgeRpc(method, params, workspaceForBridge) {
       return writeFileOnA({ workspace, path: params.path, content: params.content });
     case "bridge.listDir":
       return listDirOnA({ workspace, path: params.path });
+    case "bridge.nodeList":
+      if (typeof nodeBridge.listNodes !== "function") throw new Error(t("Node bridge is not enabled"));
+      return nodeBridge.listNodes(params);
+    case "bridge.nodeInvoke":
+      if (typeof nodeBridge.invokeNode !== "function") throw new Error(t("Node bridge is not enabled"));
+      return nodeBridge.invokeNode(params);
     default:
       throw new Error(t("Unknown bridge method: {method}", { method }));
   }

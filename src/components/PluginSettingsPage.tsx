@@ -8,6 +8,7 @@ import {
   Puzzle,
   RefreshCw,
   Settings,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -120,12 +121,14 @@ export function PluginSettingsPage({
   selectedPluginId,
   onSelectPluginId,
   onPluginUpdateCountChange,
+  onStartPluginDevelopment,
 }: {
   snapshot: AppSnapshot;
   api: AcpRemoteBridge;
   selectedPluginId: string | null;
   onSelectPluginId: (pluginId: string | null) => void;
   onPluginUpdateCountChange: (count: number) => void;
+  onStartPluginDevelopment?: () => Promise<ActionResult | void>;
 }) {
   const locale = useLocale();
   const plugins = snapshot.plugins ?? [];
@@ -134,6 +137,7 @@ export function PluginSettingsPage({
   const recent = plugins.find(plugin => plugin.id === recentId);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
+  const [preparingDev, setPreparingDev] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [marketPlugins, setMarketPlugins] = useState<PluginMarketEntry[]>([]);
   const recentEntry = marketPlugins.find(entry => entry.id === recentId);
@@ -208,6 +212,20 @@ export function PluginSettingsPage({
       setError(errorMessage(err));
     } finally {
       setReloading(false);
+    }
+  };
+
+  const startPluginDevelopment = async () => {
+    if (preparingDev || !onStartPluginDevelopment) return;
+    setPreparingDev(true);
+    setError(null);
+    try {
+      const result = await onStartPluginDevelopment();
+      if (result && result.ok === false) setError(result.error || t("Operation failed"));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setPreparingDev(false);
     }
   };
 
@@ -903,7 +921,7 @@ export function PluginSettingsPage({
           ))}</div>
         </>}
         {tab === "dev" && <>
-        <p>{t("Use Studio on the market website to generate a starter, copy a CLI recipe or prepare an Agent task.")}</p>
+        <p>{t("Prepare a local workspace with the plugin kit, skill and CLI wrapper, then open a new conversation draft with a prompt you can edit before sending.")}</p>
 
         <div className="field-hint">
           {t(
@@ -913,6 +931,14 @@ export function PluginSettingsPage({
         <div className="field-hint">{t("Enable plugins only from sources you trust.")}</div>
         <div className="field-hint">{t("Open a folder to reload on save until you quit, or install a .tar.gz package permanently.")}</div>
         <div className="plugin-local-actions">
+          <button type="button" className="btn sm primary" data-guide="plugin-dev-ai"
+            disabled={preparingDev || !onStartPluginDevelopment}
+            onClick={() => void startPluginDevelopment()}>
+            {preparingDev ? <Spinner size={12} /> : <Sparkles size={12} />}
+            {preparingDev
+              ? t("Preparing plugin development workspace…")
+              : t("Let AI build a plugin")}
+          </button>
           <button type="button" className="btn sm" disabled={!!busyId || reloading}
             onClick={() => void runLocalAction(":folder", () => api.importLocalPlugin("folder"))}>
             <FolderOpen size={12} />{t("Open plugin folder")}

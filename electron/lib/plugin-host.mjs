@@ -760,6 +760,7 @@ function makeContext(state) {
         callCore(id, "network.signTransportChallenge", { providerId, challenge }),
       nodes: () => callCore(id, "network.nodes", {}),
       localNode: () => callCore(id, "network.localNode", {}),
+      reloadTransport: (transportId) => callCore(id, "network.reloadTransport", { transportId }),
     }),
     trust: Object.freeze({
       grant: (input) =>

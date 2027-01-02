@@ -17,6 +17,13 @@ export default {
   "Too many Harness option requests. Try again in a moment.": "Harness 选项请求过多，请稍后重试。",
   "This Harness option is no longer available. Check your settings and try again.": "此 Harness 选项已不可用，请检查设置后重试。",
   "The specified server does not exist": "指定的服务不存在",
+  "Execution nodes are available to local conversations only": "执行节点目前只对本机会话开放",
+  "Invalid node invocation": "无效的节点调用",
+  "Node id and capability are required": "必须提供节点 ID 和能力引用",
+  "Invalid node capability reference": "无效的节点能力引用",
+  "Execution node not found": "找不到执行节点",
+  "Capability is not served by this execution node": "该执行节点没有提供此能力",
+  "Execution node is offline": "执行节点当前离线",
 
   "The Windows client does not yet support sharing computer A's workspace with server B (this requires computer A to provide an SSH/SFTP service); choose \"Only A environment\", or put the workspace on server B.":
     "Windows 客户端暂不支持把电脑 A 的工作区共享给服务器 B（需要电脑 A 提供 SSH/SFTP 服务）；请选择“仅 A 环境”，或把工作区放到服务器 B。",

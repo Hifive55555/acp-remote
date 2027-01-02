@@ -8,6 +8,11 @@ const messages: Record<string, string> = {
   "Plugin details": "插件详情",
   "No updates available.": "暂无可用更新。",
   "Use Studio on the market website to generate a starter, copy a CLI recipe or prepare an Agent task.": "可在市场网站的创作台生成模板、复制命令或准备 Agent 开发任务。",
+  "Prepare a local workspace with the plugin kit, skill and CLI wrapper, then open a new conversation draft with a prompt you can edit before sending.":
+    "准备包含插件工具包、开发技能和 CLI 包装脚本的本地工作区，然后打开一条已预填提示词的新对话草稿，发送前可以修改需求。",
+  "Let AI build a plugin": "让 AI 帮我做插件",
+  "Preparing plugin development workspace…": "正在准备插件开发工作区…",
+  "Demo mode: plugin development is unavailable": "演示模式：无法准备插件开发工作区",
   "Start with a theme": "个性空间",
   "Work smarter": "效率工具",
   "Connect a harness": "接入 Harness",

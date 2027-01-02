@@ -4534,7 +4534,7 @@ export class Controller extends EventEmitter {
       this.emitState();
       const result = await rt.agent.request(
         "session.create",
-        sessionCreateParams(conv, {}, sessionEnv),
+        sessionCreateParams(conv, { nodeBridge: conv.local === true }, sessionEnv),
         120000,
       );
       if (result.profile?.id) {
@@ -4663,7 +4663,11 @@ export class Controller extends EventEmitter {
         try {
           result = await agent.request(
             "session.create",
-            sessionCreateParams(conv, { resumeNativeId: conv.nativeSessionId }, sessionEnv),
+            sessionCreateParams(
+              conv,
+              { resumeNativeId: conv.nativeSessionId, nodeBridge: conv.local === true },
+              sessionEnv,
+            ),
             SESSION_CREATE_TIMEOUT_MS,
           );
           resumed = true;
@@ -4675,7 +4679,7 @@ export class Controller extends EventEmitter {
       if (!result) {
         result = await agent.request(
           "session.create",
-          sessionCreateParams(conv, {}, sessionEnv),
+          sessionCreateParams(conv, { nodeBridge: conv.local === true }, sessionEnv),
           SESSION_CREATE_TIMEOUT_MS,
         );
       }
@@ -5906,18 +5910,129 @@ export class Controller extends EventEmitter {
   onHostRpc(agent, profileId, msg) {
     const { id, method, params } = msg;
     let workspace = null;
+    let conversation = null;
     const bridgeId = params?.bridgeId;
     for (const conv of this.state.conversations) {
       if (conv.profileId !== profileId) continue;
       const entry = this.runtime.get(conv.id);
       if (entry?.bridgeId && entry.bridgeId === bridgeId) {
         workspace = conv.workspaceLocal;
+        conversation = conv;
         break;
       }
     }
-    handleBridgeRpc(method, params, () => workspace)
+    handleBridgeRpc(
+      method,
+      params,
+      () => workspace,
+      {
+        listNodes: () => this.listExecutionNodes(conversation),
+        invokeNode: (input) => this.invokeNodeCapabilityForConversation(conversation, input),
+      },
+    )
       .then((result) => agent.sendRpcResult(id, result ?? null))
       .catch((error) => agent.sendRpcError(id, error));
+  }
+
+  listExecutionNodes(conversation) {
+    if (!conversation || conversation.local !== true) {
+      throw new Error(t("Execution nodes are available to local conversations only"));
+    }
+    return {
+      nodes: this.network
+        .nodes()
+        .filter((node) => node.id !== this.network.identity.peerId)
+        .map((node) => ({
+          id: node.id,
+          name: node.name,
+          platform: node.platform,
+          enabled: node.enabled !== false,
+          capabilities: (node.capabilities || []).map((capability) => ({
+            pluginId: capability.pluginId,
+            id: capability.id,
+            kind: capability.kind,
+            title: capability.title,
+            description: capability.description,
+            ...(capability.version ? { version: capability.version } : {}),
+            ...(capability.risk ? { risk: capability.risk } : {}),
+            ...(capability.streaming ? { streaming: true } : {}),
+            ...(capability.artifact ? { artifact: true } : {}),
+            ...(capability.inputSchema ? { inputSchema: capability.inputSchema } : {}),
+            ...(capability.outputSchema ? { outputSchema: capability.outputSchema } : {}),
+          })),
+        })),
+    };
+  }
+
+  async invokeNodeCapabilityForConversation(conversation, input) {
+    if (!conversation || conversation.local !== true) {
+      throw new Error(t("Execution nodes are available to local conversations only"));
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new Error(t("Invalid node invocation"));
+    }
+    const nodeId = typeof input.nodeId === "string" ? input.nodeId.trim() : "";
+    const capability = input.capability;
+    if (!nodeId || !capability || typeof capability !== "object" || Array.isArray(capability)) {
+      throw new Error(t("Node id and capability are required"));
+    }
+    if (typeof capability.pluginId !== "string" || typeof capability.id !== "string" || typeof capability.kind !== "string") {
+      throw new Error(t("Invalid node capability reference"));
+    }
+    const node = this.network.nodes().find((entry) => entry.id === nodeId);
+    if (!node || node.id === this.network.identity.peerId) throw new Error(t("Execution node not found"));
+    const served = (node.capabilities || []).some(
+      (entry) =>
+        entry.pluginId === capability.pluginId && entry.id === capability.id && entry.kind === capability.kind,
+    );
+    if (!served) throw new Error(t("Capability is not served by this execution node"));
+    if (node.enabled === false) throw new Error(t("Execution node is offline"));
+    const request = input.request && typeof input.request === "object" && !Array.isArray(input.request)
+      ? input.request
+      : {};
+    let networkSessionId = typeof conversation.networkSessionId === "string" ? conversation.networkSessionId : "";
+    if (networkSessionId) {
+      try {
+        this.network.requireSession(networkSessionId);
+      } catch {
+        networkSessionId = "";
+      }
+    }
+    if (!networkSessionId) {
+      const session = this.network.createSession({
+        title: conversation.title || "ACP Remote conversation",
+        ownerNodeId: this.network.identity.peerId,
+      });
+      networkSessionId = session.id;
+      conversation.networkSessionId = networkSessionId;
+      conversation.updatedAt = nowIso();
+      this.flush();
+    }
+    const slot = `node_${nodeId.slice(2)}_${capability.id}`.slice(0, 64);
+    const session = this.network.requireSession(networkSessionId);
+    const current = session.binding?.slots?.[slot];
+    if (
+      !current ||
+      current.nodeId !== nodeId ||
+      current.pluginId !== capability.pluginId ||
+      current.capabilityId !== capability.id ||
+      current.kind !== capability.kind
+    ) {
+      this.network.applyBinding({
+        sessionId: networkSessionId,
+        principalNodeId: this.network.identity.peerId,
+        slots: {
+          ...(session.binding?.slots || {}),
+          [slot]: {
+            nodeId,
+            pluginId: capability.pluginId,
+            capabilityId: capability.id,
+            kind: capability.kind,
+          },
+        },
+      });
+    }
+    return this.network.invokeCapability(networkSessionId, slot, request, { timeoutMs: input.timeoutMs });
   }
 
   // -------------------------------------------------------------------------

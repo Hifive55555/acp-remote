@@ -4204,19 +4204,23 @@ function waitForMount(child, mountPoint, timeoutMs = MOUNT_TIMEOUT_MS) {
 }
 
 // ---------------------------------------------------------------------------
-// Computer-A bridge (MCP over localhost HTTP)
+// Computer-A and execution-node bridge (MCP over localhost HTTP)
 //
 // ACP agents run on this server (B). DSH and codex-acp do not use the ACP
 // client's fs/terminal capabilities, so we hand each session an MCP server
-// whose tools forward work to the desktop client (A) over the existing stdio
-// channel. The agent keeps its native tools on B and also gains tools that
-// run on A.
+// whose tools forward work to the desktop client (A) or to a capability node
+// through the existing stdio channel. The agent keeps its native tools and can
+// opt into the A, node, or combined tool plane per session.
 // ---------------------------------------------------------------------------
 
 const bridge = {
   server: null,
   port: null,
   ids: new Set(),
+  // bridge id -> tool plane enabled for this ACP session. Keeping this in the
+  // Host makes the MCP surface explicit and lets a session opt into A tools,
+  // node tools, or both without changing the ACP protocol.
+  modes: new Map(),
   pending: new Map(),
   nextId: 1,
 };
@@ -4288,6 +4292,74 @@ const A_TOOLS = [
   },
 ];
 
+const NODE_TOOLS = [
+  {
+    name: "node_list",
+    description:
+      "List trusted execution nodes reachable through ACP Remote. A node has a stable identity independent of its current IP address.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "node_shell",
+    description: "Run a PowerShell command on a selected Windows execution node inside its configured workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string", description: "Stable execution node id returned by node_list" },
+        command: { type: "string", description: "PowerShell command" },
+        cwd: { type: "string", description: "Optional path relative to the node workspace" },
+        timeoutMs: { type: "number", description: "Optional timeout in milliseconds" },
+      },
+      required: ["nodeId", "command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "node_read_file",
+    description: "Read a UTF-8 file from a selected execution node workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        path: { type: "string", description: "Path relative to the node workspace" },
+      },
+      required: ["nodeId", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "node_write_file",
+    description: "Write a UTF-8 file into a selected execution node workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        path: { type: "string" },
+        content: { type: "string" },
+      },
+      required: ["nodeId", "path", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "node_render",
+    description:
+      "Render a document on a selected execution node using an allow-listed renderer profile. Use node_write_file first when the source is on computer A.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        nodeId: { type: "string" },
+        profile: { type: "string", description: "Renderer profile configured on the node" },
+        inputPath: { type: "string" },
+        outputPath: { type: "string" },
+        timeoutMs: { type: "number" },
+      },
+      required: ["nodeId", "inputPath"],
+      additionalProperties: false,
+    },
+  },
+];
+
 const MAX_BRIDGE_PENDING = 256;
 
 /** Send a request from the server Host to the desktop client (A). */
@@ -4311,6 +4383,7 @@ function callClient(method, params, timeoutMs = 30000, bridgeId = null) {
 function dropBridge(bridgeId) {
   if (!bridgeId) return;
   bridge.ids.delete(bridgeId);
+  bridge.modes.delete(bridgeId);
   for (const [id, entry] of [...bridge.pending]) {
     if (entry.bridgeId !== bridgeId) continue;
     bridge.pending.delete(id);
@@ -4334,6 +4407,8 @@ async function handleMcpMessage(bridgeId, msg) {
   if (msg.id === undefined || msg.id === null) return null;
   const ok = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
   const err = (code, message) => ({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
+  const mode = bridge.modes.get(bridgeId) || "a";
+  const tools = mode === "node" ? NODE_TOOLS : mode === "both" ? [...A_TOOLS, ...NODE_TOOLS] : A_TOOLS;
   switch (msg.method) {
     case "initialize": {
       const requested =
@@ -4341,13 +4416,13 @@ async function handleMcpMessage(bridgeId, msg) {
       return ok({
         protocolVersion: requested,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "acp-remote-a", version: HOST_VERSION },
+        serverInfo: { name: mode === "a" ? "acp-remote-a" : "acp-remote-fabric", version: HOST_VERSION },
       });
     }
     case "ping":
       return ok({});
     case "tools/list":
-      return ok({ tools: A_TOOLS });
+      return ok({ tools });
     case "resources/list":
       return ok({ resources: [] });
     case "prompts/list":
@@ -4358,8 +4433,17 @@ async function handleMcpMessage(bridgeId, msg) {
       const name = msg.params?.name;
       const args = msg.params?.arguments || {};
       try {
-        const result = await runATool(bridgeId, name, args);
-        return ok({ content: [{ type: "text", text: String(result?.text ?? "") }], isError: Boolean(result?.isError) });
+        const result = mode === "a" || (mode === "both" && typeof name === "string" && name.startsWith("a_"))
+          ? await runATool(bridgeId, name, args)
+          : await runNodeTool(bridgeId, name, args);
+        const text = typeof result?.text === "string"
+          ? result.text
+          : result === undefined
+            ? ""
+            : typeof result === "string"
+              ? result
+              : JSON.stringify(result);
+        return ok({ content: [{ type: "text", text }], isError: Boolean(result?.isError) });
       } catch (error) {
         return ok({
           content: [{ type: "text", text: `error: ${error?.message ? String(error.message) : String(error)}` }],
@@ -4370,6 +4454,51 @@ async function handleMcpMessage(bridgeId, msg) {
     default:
       return err(-32601, `Method not found: ${msg.method}`);
   }
+}
+
+async function runNodeTool(bridgeId, name, args) {
+  if (name === "node_list") return callClient("bridge.nodeList", { bridgeId }, 30000, bridgeId);
+  const nodeId = typeof args.nodeId === "string" ? args.nodeId.trim() : "";
+  if (!nodeId) throw new Error("nodeId is required");
+  if (name === "node_shell") {
+    if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command is required");
+    return callClient("bridge.nodeInvoke", {
+      bridgeId,
+      nodeId,
+      capability: { pluginId: "core.windows-node", id: "terminal", kind: "terminal.shell" },
+      request: { command: args.command, cwd: args.cwd, timeoutMs: args.timeoutMs },
+    }, Math.min(Math.max(Number(args.timeoutMs) || 60000, 1000), 600000) + 15000, bridgeId);
+  }
+  if (name === "node_read_file") {
+    return callClient("bridge.nodeInvoke", {
+      bridgeId,
+      nodeId,
+      capability: { pluginId: "core.windows-node", id: "storage", kind: "storage.workspace" },
+      request: { op: "read", path: args.path },
+    }, 30000, bridgeId);
+  }
+  if (name === "node_write_file") {
+    return callClient("bridge.nodeInvoke", {
+      bridgeId,
+      nodeId,
+      capability: { pluginId: "core.windows-node", id: "storage", kind: "storage.workspace" },
+      request: { op: "write", path: args.path, content: args.content },
+    }, 30000, bridgeId);
+  }
+  if (name === "node_render") {
+    return callClient("bridge.nodeInvoke", {
+      bridgeId,
+      nodeId,
+      capability: { pluginId: "core.windows-node", id: "render", kind: "document.render" },
+      request: {
+        profile: args.profile,
+        inputPath: args.inputPath,
+        outputPath: args.outputPath,
+        timeoutMs: args.timeoutMs,
+      },
+    }, Math.min(Math.max(Number(args.timeoutMs) || 120000, 1000), 600000) + 15000, bridgeId);
+  }
+  throw new Error(`unknown tool: ${name}`);
 }
 
 async function runATool(bridgeId, name, args) {
@@ -7616,7 +7745,10 @@ async function handleRequest(msg) {
         const sessionId = randomUUID();
         // Give the agent a localhost MCP endpoint whose tools execute on the
         // desktop client (computer A) through the existing stdio channel.
-        const useBridge = params.clientBridge !== false;
+        const useClientBridge = params.clientBridge !== false;
+        const useNodeBridge = params.nodeBridge === true;
+        const useBridge = useClientBridge || useNodeBridge;
+        const bridgeMode = useClientBridge && useNodeBridge ? "both" : useNodeBridge ? "node" : "a";
         let bridgeId = null;
         const mcpServers = [];
         if (useBridge) {
@@ -7624,9 +7756,10 @@ async function handleRequest(msg) {
             const port = await startMcpServer();
             bridgeId = `b-${randomUUID()}`;
             bridge.ids.add(bridgeId);
+            bridge.modes.set(bridgeId, bridgeMode);
             mcpServers.push({
               type: "http",
-              name: "acp_remote_a",
+              name: bridgeMode === "a" ? "acp_remote_a" : "acp_remote_fabric",
               url: `http://127.0.0.1:${port}/mcp/${bridgeId}`,
               headers: [],
             });
@@ -7673,7 +7806,13 @@ async function handleRequest(msg) {
               availableCommands,
               availableCommandsVersion: session.availableCommandsVersion,
               initResult: init ?? null,
-              bridge: bridgeId ? { id: bridgeId, tools: A_TOOLS.map((t) => t.name) } : null,
+              bridge: bridgeId
+                ? {
+                    id: bridgeId,
+                    mode: bridgeMode,
+                    tools: (bridgeMode === "node" ? NODE_TOOLS : bridgeMode === "both" ? [...A_TOOLS, ...NODE_TOOLS] : A_TOOLS).map((t) => t.name),
+                  }
+                : null,
               profile: profileDir
                 ? {
                     id: profileId,
@@ -7946,6 +8085,7 @@ function cleanupAndExit(code = 0, { error = null } = {}) {
       /* ignore */
     }
     bridge.ids.clear();
+    bridge.modes.clear();
     for (const entry of bridge.pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(new Error(t("Connection closed")));

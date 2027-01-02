@@ -140,6 +140,11 @@ export type AcpRemoteBridge = {
   revealWorkspaceFile(conversationId: string, path: string): Promise<ActionResult>;
   setPluginEnabled(pluginId: string, enabled: boolean): Promise<ActionResult>;
   reloadPlugins(): Promise<ActionResult>;
+  preparePluginDevelopment(): Promise<ActionResult & {
+    workspacePath?: string;
+    kitPath?: string;
+    prompt?: string;
+  }>;
   importLocalPlugin(kind: "folder" | "archive"): Promise<ActionResult & { pluginId?: string; cancelled?: boolean }>;
   setPluginWatch(pluginId: string, enabled: boolean): Promise<ActionResult>;
   detachLocalPlugin(pluginId: string): Promise<ActionResult>;
@@ -1499,6 +1504,10 @@ export function createDemoBridge(): AcpRemoteBridge {
       return { ok: true };
     },
     reloadPlugins: async () => ({ ok: true }),
+    preparePluginDevelopment: async () => ({
+      ok: false,
+      error: t("Demo mode: plugin development is unavailable"),
+    }),
     importLocalPlugin: async () => ({ ok: false, error: t("Demo mode: plugin installation is unavailable") }),
     setPluginWatch: async () => ({ ok: false }),
     detachLocalPlugin: async () => ({ ok: false }),

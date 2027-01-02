@@ -78,6 +78,7 @@ export function AppSettingsModal({
   onPluginIdChange,
   pluginUpdateCount,
   onPluginUpdateCountChange,
+  onStartPluginDevelopment,
 }: {
   open: boolean;
   onClose: () => void;
@@ -109,6 +110,7 @@ export function AppSettingsModal({
   onPluginIdChange: (pluginId: string | null) => void;
   pluginUpdateCount: number;
   onPluginUpdateCountChange: (count: number) => void;
+  onStartPluginDevelopment?: () => Promise<ActionResult | void>;
 }) {
   const language = useLanguagePreference();
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
@@ -434,6 +436,7 @@ export function AppSettingsModal({
                 selectedPluginId={pluginId}
                 onSelectPluginId={onPluginIdChange}
                 onPluginUpdateCountChange={onPluginUpdateCountChange}
+                onStartPluginDevelopment={onStartPluginDevelopment}
               />
             ) : null}
             {tab === "about" ? (
