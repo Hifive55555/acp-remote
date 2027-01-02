@@ -73,9 +73,12 @@ function nodeList(nodes) {
 async function renderView(ctx) {
   const config = recordConfig((await ctx.storage.get("config")) || {});
   const nodes = configuredNodes(config);
+  const rawDiscovered = await ctx.storage.get("discoveryCandidates");
+  const discovered = Array.isArray(rawDiscovered) ? rawDiscovered : [];
   return {
     title: "Windows execution nodes",
     description: "Add Windows computers by SSH route. ACP Remote can install the official agent, then reads and pins each node's stable identity automatically.",
+    autoRefreshMs: 5_000,
     sections: [
       {
         type: "notice",
@@ -87,6 +90,29 @@ async function renderView(ctx) {
         title: "Registered nodes",
         hint: nodes.length ? "Each node can have several fallback endpoints." : "No execution nodes have been added yet.",
         items: nodeList(nodes),
+      },
+      {
+        type: "list",
+        title: "Nearby computers",
+        hint: discovered.length ? "These announcements are only connection hints. Adding one verifies the SSH host and pins its agent identity." : "No ACP Remote computers were found on the local network.",
+        items: discovered.map((node) => ({
+          id: node.id,
+          title: node.name || node.id,
+          subtitle: `${node.user || "Windows user"}@${node.host}:${node.port || 22}`,
+          meta: `${node.id} · ${Array.isArray(node.capabilities) ? node.capabilities.length : 0} capabilities`,
+          action: {
+            id: "add-discovered-node",
+            label: "Add",
+            values: {
+              nodeId: node.id,
+              publicKey: node.publicKey,
+              name: node.name || "Windows node",
+              host: node.host,
+              port: String(node.port || 22),
+              user: node.user || "",
+            },
+          },
+        })),
       },
       {
         type: "form",
@@ -137,6 +163,9 @@ export default async function activate(ctx) {
         return { ok: true, message: "Execution node removed." };
       }
 
+      if (action?.id === "add-discovered-node") {
+        action = { type: "submit", id: "add-node", values: action.values || {} };
+      }
       if (action?.type !== "submit" || action?.id !== "add-node") {
         return { ok: false, error: "Unknown execution-node action" };
       }
@@ -144,6 +173,13 @@ export default async function activate(ctx) {
       const submitted = action?.values && typeof action.values === "object" ? action.values : input?.values;
       const values = submitted && typeof submitted === "object" ? submitted : {};
       const entry = formValues(values);
+      if (typeof values.nodeId === "string" && values.nodeId.trim()) {
+        entry.nodeId = values.nodeId.trim();
+        entry.expectedNodeId = values.nodeId.trim();
+      }
+      if (typeof values.publicKey === "string" && values.publicKey.trim()) {
+        entry.expectedPublicKey = values.publicKey.trim();
+      }
       if (!entry.host) return { ok: false, error: "SSH host is required" };
       if (!entry.user) return { ok: false, error: "Windows user is required" };
 

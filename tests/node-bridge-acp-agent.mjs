@@ -37,10 +37,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (message.method === "session/prompt") {
     const initialize = await mcp("initialize", { protocolVersion: "2025-06-18", capabilities: {} });
     const listed = await mcp("tools/list", {});
-    const nodes = await mcp("tools/call", { name: "node_list", arguments: {} });
+    const nodes = await mcp("tools/call", { name: "execution_node_list", arguments: {} });
     const node = JSON.parse(nodes.content[0].text).nodes[0];
     const shell = await mcp("tools/call", {
-      name: "node_shell",
+      name: "execution_node_shell",
       arguments: { nodeId: node.id, command: "Write-Output node-ok" },
     });
     const text = [

@@ -54,8 +54,8 @@ const messages: Record<string, string> = {
     "只有电脑 A 上的工具可用（服务器 B 的原生工具已隐藏）。文件与命令都在 A。",
   "Commands run only on Server B. Server B mounts Computer A's workspace via SSHFS (over a reverse tunnel through the existing SSH connection), so both sides see the same files without syncing. Computer A must run sshd and Server B must have sshfs installed.":
     "命令只在服务器 B 上执行。服务器 B 会用 SSHFS 挂载电脑 A 的工作区（经现有 SSH 连接的反向隧道），两侧看到同一份文件，无需同步。需要电脑 A 运行 sshd、服务器 B 安装 sshfs。",
-  "Shared environment: Harness can use B's native tools and the acp_remote_a tools to run commands and read/write files on A. B mounts A's workspace via SSHFS, so both sides see the same files without syncing.":
-    "共享环境：Harness 既能用 B 的原生工具，也有 acp_remote_a 工具可以在 A 上执行命令和读写文件。B 通过 SSHFS 挂载 A 的工作区，两侧看到同一份文件，无需同步。",
+  "Shared environment: Harness can use the remote host's native tools and the acp_remote tools to run commands and read/write files on the local computer. The remote host mounts the local workspace via SSHFS, so both sides see the same files without syncing.":
+    "共享环境：Harness 既能使用远程主机的原生工具，也能通过 acp_remote 工具在本机执行命令和读写文件。远程主机通过 SSHFS 挂载本机工作区，两侧看到同一份文件，无需同步。",
   "Workspace files live directly on Server B and commands run on B; nothing is synced back locally, and Computer A's tools are unavailable.":
     "工作区文件直接放在服务器 B 上，命令也在 B 上执行；不再同步回本地，也没有电脑 A 的工具。",
   "(The current Harness does not support the A-only environment)": "（当前 Harness 不支持仅 A 环境）",

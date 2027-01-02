@@ -569,7 +569,7 @@ export function NewConversationModal({
                     )
                   : filesSide === "A"
                     ? t(
-                        "Shared environment: Harness can use B's native tools and the acp_remote_a tools to run commands and read/write files on A. B mounts A's workspace via SSHFS, so both sides see the same files without syncing.",
+                        "Shared environment: Harness can use the remote host's native tools and the acp_remote tools to run commands and read/write files on the local computer. The remote host mounts the local workspace via SSHFS, so both sides see the same files without syncing.",
                       )
                     : t(
                         "Workspace files live directly on Server B and commands run on B; nothing is synced back locally, and Computer A's tools are unavailable.",

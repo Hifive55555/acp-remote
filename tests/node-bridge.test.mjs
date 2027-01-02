@@ -74,10 +74,10 @@ test("node bridge exposes remote capability tools and routes invocation RPCs", {
       clientBridge: false,
       nodeBridge: true,
     });
-    assert.deepEqual(created.bridge.tools, ["node_list", "node_shell", "node_read_file", "node_write_file", "node_render"]);
+    assert.deepEqual(created.bridge.tools, ["execution_node_list", "execution_node_shell", "execution_node_read_file", "execution_node_write_file", "execution_node_render"]);
     const turn = await request("session.prompt", { sessionId: created.sessionId, text: "use B" });
     assert.equal(turn.stopReason, "end_turn");
-    assert.match(agentText, /tools:node_list,node_shell,node_read_file,node_write_file,node_render/);
+    assert.match(agentText, /tools:execution_node_list,execution_node_shell,execution_node_read_file,execution_node_write_file,execution_node_render/);
     assert.match(agentText, /Windows B/);
     assert.match(agentText, /node-ok/);
   } finally {

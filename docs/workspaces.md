@@ -33,21 +33,21 @@
 
 ## 本机桥接工具
 
-选择「仅 A」或「A 和 B」时，远程助手可通过 `acp_remote_a` 使用下列工具。
+选择「仅 A」或「A 和 B」时，远程助手可通过 `acp_remote` 使用下列工具。
 
 | 工具 | 作用 |
 | --- | --- |
-| `a_shell` | 在电脑 A 上以工作区为当前目录运行 shell 命令（Linux 用 `bash -lc`，Windows 用 PowerShell） |
-| `a_read_file` | 读取电脑 A 上的工作区文件（支持行偏移/行数） |
-| `a_write_file` | 写入/创建电脑 A 上的工作区文件 |
-| `a_list_dir` | 列出电脑 A 上的工作区目录 |
+| `local_shell` | 在电脑 A 上以工作区为当前目录运行 shell 命令（Linux 用 `bash -lc`，Windows 用 PowerShell） |
+| `local_read_file` | 读取电脑 A 上的工作区文件（支持行偏移/行数） |
+| `local_write_file` | 写入/创建电脑 A 上的工作区文件 |
+| `local_list_dir` | 列出电脑 A 上的工作区目录 |
 
-文件工具会检查符号链接解析后的路径。`a_shell` 以工作区为当前目录启动，请在批准前检查命令。
+文件工具会检查符号链接解析后的路径。`local_shell` 以工作区为当前目录启动，请在批准前检查命令。
 
 ## 挂载授权与限制
 
 - 文件在 A 而 B 要用时需要 A 的 sshd 与 TCP 转发（**仅 Linux 客户端**；Windows 客户端不支持该模式）；服务器不开端口到公网（只绑定 B 的 `127.0.0.1`），但 A 每次连接都会临时授权 B 的 `sshfs` 挂载该目录。取消授权可删除 `~/.ssh/authorized_keys` 中带 `acp-remote-sftp` 注释的行。
 - SSHFS 是 SFTP 文件系统，对 A 的延迟敏感（每次元数据/读写都经两段 SSH）；大仓库遍历会比本地慢。
-- “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote_a` 工具的相对路径定位到 A 的工作区）；DSH（`official.harness-dsh` 插件）支持该受限模式，声明并实现 `onlyA` 策略的插件 Harness 也可支持，Codex 会明确拒绝。升级到 Harness 全面插件化的版本后，已有对话需要先安装并启用对应的 Harness 插件（DSH 为 `official.harness-dsh`）才能继续。
+- “文件 A · 仅 A 环境”下 DSH 进程的本地工作目录仍是 B 上的占位目录（模型通过 `acp_remote` 工具的相对路径定位到 A 的工作区）；DSH（`official.harness-dsh` 插件）支持该受限模式，声明并实现 `onlyA` 策略的插件 Harness 也可支持，Codex 会明确拒绝。升级到 Harness 全面插件化的版本后，已有对话需要先安装并启用对应的 Harness 插件（DSH 为 `official.harness-dsh`）才能继续。
 
 - 删除对话会结束远程会话并卸载对应挂载点，不删除 A 或 B 上的实际文件。

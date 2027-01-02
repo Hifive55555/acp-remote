@@ -30,7 +30,7 @@ test("prettyToolTitle describes subagent delegations from tool arguments", () =>
   );
   assert.equal(prettyToolTitle("subagent", { description: "No explicit name" }), "启动子代理：No explicit name");
   assert.equal(prettyToolTitle("subagent", "not json"), "启动子代理");
-  assert.equal(prettyToolTitle("a_shell", { command: "ls" }), "在电脑 A 上执行命令");
+  assert.equal(prettyToolTitle("local_shell", { command: "ls" }), "在本机上执行命令");
   assert.equal(prettyToolTitle("other_tool", { name: "x" }), "other_tool");
 });
 

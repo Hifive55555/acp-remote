@@ -27,9 +27,12 @@
 // core so ordinary plugins never read SSH private keys directly.
 
 import { spawn } from "node:child_process";
-import { homedir } from "node:os";
+import { homedir, networkInterfaces } from "node:os";
+import { randomBytes } from "node:crypto";
+import { createSocket } from "node:dgram";
 
 const DEFAULT_TIMEOUT = 15_000;
+const DISCOVERY_PORT = 45_871;
 
 function text(value, fallback = "") {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
@@ -176,6 +179,66 @@ function verifyExpected(entry, node) {
   }
 }
 
+function discoverLanNodes(timeoutMs = 1_200) {
+  return new Promise((resolve) => {
+    const socket = createSocket("udp4");
+    const nonce = randomBytes(12).toString("hex");
+    const found = new Map();
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch { /* ignore */ }
+      resolve([...found.values()]);
+    };
+    const timer = setTimeout(finish, Math.max(300, timeoutMs));
+    socket.on("error", finish);
+    socket.on("message", (message, remote) => {
+      try {
+        const value = JSON.parse(message.toString("utf8"));
+        const node = value?.node;
+        if (value?.type !== "acp.node.advertisement" || value.version !== 1 || value.nonce !== nonce) return;
+        if (!node?.id || !node?.publicKey || !remote?.address) return;
+        found.set(node.id, {
+          id: node.id,
+          name: node.name || node.id,
+          platform: node.platform || "unknown",
+          publicKey: node.publicKey,
+          user: node.user || "",
+          host: remote.address,
+          port: Number(node.sshPort) > 0 ? Number(node.sshPort) : 22,
+          capabilities: Array.isArray(node.capabilities) ? node.capabilities : [],
+          seenAt: new Date().toISOString(),
+        });
+      } catch {
+        /* Ignore unrelated LAN packets. */
+      }
+    });
+    socket.bind(0, "0.0.0.0", () => {
+      try { socket.setBroadcast(true); } catch { /* ignore */ }
+      const payload = Buffer.from(JSON.stringify({
+        type: "acp.node.discover",
+        version: 1,
+        nonce,
+        replyPort: socket.address().port,
+      }), "utf8");
+      const targets = new Set(["255.255.255.255"]);
+      for (const interfaces of Object.values(networkInterfaces())) {
+        for (const item of interfaces || []) {
+          if (item?.family !== "IPv4" || item.internal || !item.address || !item.netmask) continue;
+          const address = item.address.split(".").map(Number);
+          const mask = item.netmask.split(".").map(Number);
+          if (address.length !== 4 || mask.length !== 4 || address.some((part) => !Number.isInteger(part)) || mask.some((part) => !Number.isInteger(part))) continue;
+          const broadcast = address.map((part, index) => (part & mask[index]) | (255 ^ mask[index])).join(".");
+          targets.add(broadcast);
+        }
+      }
+      for (const target of targets) socket.send(payload, DISCOVERY_PORT, target);
+    });
+  });
+}
+
 export default async function activate(ctx) {
   const identity = await ctx.network.identity();
   const discovered = new Map();
@@ -199,9 +262,13 @@ export default async function activate(ctx) {
       resolved = storedResolved && typeof storedResolved === "object" && !Array.isArray(storedResolved)
         ? { ...storedResolved }
         : {};
+      const discoveredCandidates = await discoverLanNodes();
+      await ctx.storage.set("discoveryCandidates", discoveredCandidates);
       for (const entry of entries) {
         const remembered = resolved[entry.expectedNodeId] || null;
         const candidates = [];
+        const lanCandidate = discoveredCandidates.find((candidate) => candidate.id === entry.expectedNodeId);
+        if (lanCandidate?.host) candidates.push({ host: lanCandidate.host, port: lanCandidate.port || 22 });
         if (remembered?.host) candidates.push({ host: remembered.host, port: remembered.port || 22 });
         for (const endpoint of entry.endpoints) {
           if (!candidates.some((item) => item.host === endpoint.host && item.port === endpoint.port)) {

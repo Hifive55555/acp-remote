@@ -1900,10 +1900,11 @@ function parseToolInput(rawInput) {
  */
 export function prettyToolTitle(title, rawInput) {
   if (typeof title !== "string") return title;
-  if (/a_shell\b/.test(title)) return t("Run commands on computer A");
-  if (/a_read_file\b/.test(title)) return t("Read files on computer A");
-  if (/a_write_file\b/.test(title)) return t("Write files on computer A");
-  if (/a_list_dir\b/.test(title)) return t("List directories on computer A");
+  if (/local_shell\b/.test(title)) return t("Run commands on the local computer");
+  if (/execution_node_shell\b/.test(title)) return t("Run commands on an execution node");
+  if (/local_read_file\b/.test(title)) return t("Read files on the local computer");
+  if (/local_write_file\b/.test(title)) return t("Write files on the local computer");
+  if (/local_list_dir\b/.test(title)) return t("List directories on the local computer");
   if (title === "subagent" || title === "subagent_fork") {
     const input = parseToolInput(rawInput) || {};
     const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -2190,7 +2191,7 @@ const GIT_CACHE_MAX_WORKSPACES = 32;
 const GIT_CACHE_MAX_LOG_PAGES = 24;
 const GIT_TURN_DIFF_MEMORY_MAX = 100;
 const GIT_TURN_DIFF_FILES_KEPT = 50;
-const CONTROLLER_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const CONTROLLER_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
 function expandUserPath(value) {
   if (typeof value !== "string") return "";

@@ -6,7 +6,7 @@
 // harness instances installed on this server, and proxies ACP session events,
 // approval requests and form questions (ACP elicitation) back to the client.
 // Each ACP session also gets a
-// localhost MCP endpoint ("acp_remote_a") whose tools run on the user's own
+// localhost MCP endpoint ("acp_remote") whose tools run on the user's own
 // computer (the desktop client) over the same stdio channel. When files live
 // on A while the harness runs on B, B mounts A's workspace via sshfs through
 // the reverse tunnel opened by the client's SSH connection.
@@ -4225,11 +4225,11 @@ const bridge = {
   nextId: 1,
 };
 
-const A_TOOLS = [
+const LOCAL_TOOLS = [
   {
-    name: "a_shell",
+    name: "local_shell",
     description:
-      "Run a shell command on computer A (bash -lc on Linux/macOS, PowerShell on Windows), the user's own desktop machine " +
+      "Run a shell command on the local computer (bash -lc on Linux/macOS, PowerShell on Windows), the user's own desktop machine " +
       "(the machine running the ACP Remote client), " +
       "with its working directory set to the conversation's local workspace. Use this when a command must run on A " +
       "rather than on this server B. Returns stdout, stderr and the exit code.",
@@ -4247,9 +4247,9 @@ const A_TOOLS = [
     },
   },
   {
-    name: "a_read_file",
+        name: "local_read_file",
     description:
-      "Read a UTF-8 text file on computer A. Paths are relative to the conversation's local workspace on A " +
+      "Read a UTF-8 text file on the local computer. Paths are relative to the conversation's local workspace " +
       "(or an absolute path inside it). This reads the user's real local files, not the copy on server B.",
     inputSchema: {
       type: "object",
@@ -4263,9 +4263,9 @@ const A_TOOLS = [
     },
   },
   {
-    name: "a_write_file",
+        name: "local_write_file",
     description:
-      "Write a UTF-8 text file on computer A inside the conversation's local workspace. " +
+      "Write a UTF-8 text file on the local computer inside the conversation's local workspace. " +
       "Use this to create or replace a file in the user's real local workspace on A.",
     inputSchema: {
       type: "object",
@@ -4278,7 +4278,7 @@ const A_TOOLS = [
     },
   },
   {
-    name: "a_list_dir",
+        name: "local_list_dir",
     description:
       "List entries of a directory on computer A inside the conversation's local workspace. " +
       "Returns names and whether each entry is a directory.",
@@ -4292,20 +4292,20 @@ const A_TOOLS = [
   },
 ];
 
-const NODE_TOOLS = [
+const EXECUTION_NODE_TOOLS = [
   {
-    name: "node_list",
+    name: "execution_node_list",
     description:
       "List trusted execution nodes reachable through ACP Remote. A node has a stable identity independent of its current IP address.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
-    name: "node_shell",
+    name: "execution_node_shell",
     description: "Run a PowerShell command on a selected Windows execution node inside its configured workspace.",
     inputSchema: {
       type: "object",
       properties: {
-        nodeId: { type: "string", description: "Stable execution node id returned by node_list" },
+        nodeId: { type: "string", description: "Stable execution node id returned by execution_node_list" },
         command: { type: "string", description: "PowerShell command" },
         cwd: { type: "string", description: "Optional path relative to the node workspace" },
         timeoutMs: { type: "number", description: "Optional timeout in milliseconds" },
@@ -4315,7 +4315,7 @@ const NODE_TOOLS = [
     },
   },
   {
-    name: "node_read_file",
+    name: "execution_node_read_file",
     description: "Read a UTF-8 file from a selected execution node workspace.",
     inputSchema: {
       type: "object",
@@ -4328,7 +4328,7 @@ const NODE_TOOLS = [
     },
   },
   {
-    name: "node_write_file",
+    name: "execution_node_write_file",
     description: "Write a UTF-8 file into a selected execution node workspace.",
     inputSchema: {
       type: "object",
@@ -4342,9 +4342,9 @@ const NODE_TOOLS = [
     },
   },
   {
-    name: "node_render",
+    name: "execution_node_render",
     description:
-      "Render a document on a selected execution node using an allow-listed renderer profile. Use node_write_file first when the source is on computer A.",
+      "Render a document on a selected execution node using an allow-listed renderer profile. Use execution_node_write_file first when the source is on the local computer.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4408,7 +4408,7 @@ async function handleMcpMessage(bridgeId, msg) {
   const ok = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
   const err = (code, message) => ({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
   const mode = bridge.modes.get(bridgeId) || "a";
-  const tools = mode === "node" ? NODE_TOOLS : mode === "both" ? [...A_TOOLS, ...NODE_TOOLS] : A_TOOLS;
+  const tools = mode === "node" ? EXECUTION_NODE_TOOLS : mode === "both" ? [...LOCAL_TOOLS, ...EXECUTION_NODE_TOOLS] : LOCAL_TOOLS;
   switch (msg.method) {
     case "initialize": {
       const requested =
@@ -4416,7 +4416,7 @@ async function handleMcpMessage(bridgeId, msg) {
       return ok({
         protocolVersion: requested,
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: mode === "a" ? "acp-remote-a" : "acp-remote-fabric", version: HOST_VERSION },
+        serverInfo: { name: "acp-remote", version: HOST_VERSION },
       });
     }
     case "ping":
@@ -4433,9 +4433,9 @@ async function handleMcpMessage(bridgeId, msg) {
       const name = msg.params?.name;
       const args = msg.params?.arguments || {};
       try {
-        const result = mode === "a" || (mode === "both" && typeof name === "string" && name.startsWith("a_"))
-          ? await runATool(bridgeId, name, args)
-          : await runNodeTool(bridgeId, name, args);
+        const result = mode === "a" || (mode === "both" && typeof name === "string" && name.startsWith("local_"))
+          ? await runLocalTool(bridgeId, name, args)
+          : await runExecutionNodeTool(bridgeId, name, args);
         const text = typeof result?.text === "string"
           ? result.text
           : result === undefined
@@ -4456,11 +4456,11 @@ async function handleMcpMessage(bridgeId, msg) {
   }
 }
 
-async function runNodeTool(bridgeId, name, args) {
-  if (name === "node_list") return callClient("bridge.nodeList", { bridgeId }, 30000, bridgeId);
+async function runExecutionNodeTool(bridgeId, name, args) {
+  if (name === "execution_node_list") return callClient("bridge.nodeList", { bridgeId }, 30000, bridgeId);
   const nodeId = typeof args.nodeId === "string" ? args.nodeId.trim() : "";
   if (!nodeId) throw new Error("nodeId is required");
-  if (name === "node_shell") {
+  if (name === "execution_node_shell") {
     if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command is required");
     return callClient("bridge.nodeInvoke", {
       bridgeId,
@@ -4469,7 +4469,7 @@ async function runNodeTool(bridgeId, name, args) {
       request: { command: args.command, cwd: args.cwd, timeoutMs: args.timeoutMs },
     }, Math.min(Math.max(Number(args.timeoutMs) || 60000, 1000), 600000) + 15000, bridgeId);
   }
-  if (name === "node_read_file") {
+  if (name === "execution_node_read_file") {
     return callClient("bridge.nodeInvoke", {
       bridgeId,
       nodeId,
@@ -4477,7 +4477,7 @@ async function runNodeTool(bridgeId, name, args) {
       request: { op: "read", path: args.path },
     }, 30000, bridgeId);
   }
-  if (name === "node_write_file") {
+  if (name === "execution_node_write_file") {
     return callClient("bridge.nodeInvoke", {
       bridgeId,
       nodeId,
@@ -4485,7 +4485,7 @@ async function runNodeTool(bridgeId, name, args) {
       request: { op: "write", path: args.path, content: args.content },
     }, 30000, bridgeId);
   }
-  if (name === "node_render") {
+  if (name === "execution_node_render") {
     return callClient("bridge.nodeInvoke", {
       bridgeId,
       nodeId,
@@ -4501,13 +4501,13 @@ async function runNodeTool(bridgeId, name, args) {
   throw new Error(`unknown tool: ${name}`);
 }
 
-async function runATool(bridgeId, name, args) {
-  if (name === "a_shell") {
+async function runLocalTool(bridgeId, name, args) {
+  if (name === "local_shell") {
     if (typeof args.command !== "string" || !args.command.trim()) throw new Error("command is required");
     const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 60000, 1000), 600000);
     return callClient("bridge.shell", { bridgeId, command: args.command, timeoutMs }, timeoutMs + 10000, bridgeId);
   }
-  if (name === "a_read_file") {
+  if (name === "local_read_file") {
     return callClient(
       "bridge.readFile",
       { bridgeId, path: args.path, offset: args.offset, limit: args.limit },
@@ -4515,10 +4515,10 @@ async function runATool(bridgeId, name, args) {
       bridgeId,
     );
   }
-  if (name === "a_write_file") {
+  if (name === "local_write_file") {
     return callClient("bridge.writeFile", { bridgeId, path: args.path, content: args.content }, 30000, bridgeId);
   }
-  if (name === "a_list_dir") {
+  if (name === "local_list_dir") {
     return callClient("bridge.listDir", { bridgeId, path: args.path ?? "." }, 30000, bridgeId);
   }
   throw new Error(`unknown tool: ${name}`);
@@ -7759,7 +7759,7 @@ async function handleRequest(msg) {
             bridge.modes.set(bridgeId, bridgeMode);
             mcpServers.push({
               type: "http",
-              name: bridgeMode === "a" ? "acp_remote_a" : "acp_remote_fabric",
+              name: "acp_remote",
               url: `http://127.0.0.1:${port}/mcp/${bridgeId}`,
               headers: [],
             });
@@ -7810,7 +7810,7 @@ async function handleRequest(msg) {
                 ? {
                     id: bridgeId,
                     mode: bridgeMode,
-                    tools: (bridgeMode === "node" ? NODE_TOOLS : bridgeMode === "both" ? [...A_TOOLS, ...NODE_TOOLS] : A_TOOLS).map((t) => t.name),
+                    tools: (bridgeMode === "node" ? EXECUTION_NODE_TOOLS : bridgeMode === "both" ? [...LOCAL_TOOLS, ...EXECUTION_NODE_TOOLS] : LOCAL_TOOLS).map((t) => t.name),
                   }
                 : null,
               profile: profileDir

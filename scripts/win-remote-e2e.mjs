@@ -110,7 +110,7 @@ const replyA = await waitFor(() => {
 });
 const textA = replyA.blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
 console.log("bridge reply:", textA);
-assert.match(textA, /tools:a_shell,a_read_file,a_write_file,a_list_dir/);
+assert.match(textA, /tools:local_shell,local_read_file,local_write_file,local_list_dir/);
 assert.match(textA, /from-A:/);
 assert.match(textA, new RegExp(winWorkspace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 assert.match(textA, /escape:.*超出工作区/);

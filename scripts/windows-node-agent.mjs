@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { createSocket } from "node:dgram";
 
 const PROTOCOL = 1;
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
@@ -34,6 +35,7 @@ const CAPABILITY_PART_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const DEFAULT_AGENT_PATH = join(homedir(), ".acp-remote", "windows-node-agent");
 const DEFAULT_STATE_PATH = join(DEFAULT_AGENT_PATH, "identity.json");
 const DEFAULT_WORKSPACE = join(homedir(), "ACP Remote Workspace");
+const DEFAULT_DISCOVERY_PORT = 45871;
 
 function argValue(name, fallback = null) {
   const index = process.argv.indexOf(name);
@@ -43,6 +45,36 @@ function argValue(name, fallback = null) {
 
 function hasArg(name) {
   return process.argv.includes(name);
+}
+
+function startDiscoveryResponder(options, node) {
+  const port = Number(options.discoveryPort) > 0 ? Number(options.discoveryPort) : DEFAULT_DISCOVERY_PORT;
+  const socket = createSocket("udp4");
+  socket.on("error", (error) => log(`LAN discovery stopped: ${error?.message || error}`));
+  socket.on("message", (message, remote) => {
+    let request;
+    try { request = JSON.parse(message.toString("utf8")); } catch { return; }
+    if (!request || request.type !== "acp.node.discover" || request.version !== 1) return;
+    const replyPort = Number(request.replyPort) > 0 ? Number(request.replyPort) : remote.port;
+    const advertisement = {
+      type: "acp.node.advertisement",
+      version: 1,
+      nonce: typeof request.nonce === "string" ? request.nonce : "",
+      node: {
+        id: node.id,
+        name: node.name,
+        platform: node.platform,
+        publicKey: node.publicKey,
+        user: process.env.USERNAME || process.env.USER || "",
+        sshPort: Number(options.sshPort) > 0 ? Number(options.sshPort) : 22,
+        capabilities: node.capabilities,
+      },
+    };
+    const payload = Buffer.from(JSON.stringify(advertisement), "utf8");
+    socket.send(payload, replyPort, remote.address);
+  });
+  socket.bind(port, "0.0.0.0", () => log(`LAN discovery listening on UDP ${port}`));
+  return socket;
 }
 
 function writeMessage(message) {
@@ -328,6 +360,16 @@ function createAgent(options) {
   };
   writeMessage({ type: "node.hello", protocol: PROTOCOL, node });
   if (options.helloOnly) return;
+  if (options.listen) {
+    const discovery = startDiscoveryResponder(options, node);
+    const close = () => {
+      try { discovery.close(); } catch { /* ignore */ }
+      process.exit(0);
+    };
+    process.once("SIGINT", close);
+    process.once("SIGTERM", close);
+    return;
+  }
 
   let closed = false;
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -409,6 +451,9 @@ if (hasArg("--print-id")) {
     trustedSubject,
     renderers,
     helloOnly: hasArg("--hello"),
+    listen: hasArg("--listen"),
+    discoveryPort: Number(argValue("--discovery-port", process.env.ACP_REMOTE_NODE_DISCOVERY_PORT || DEFAULT_DISCOVERY_PORT)),
+    sshPort: Number(argValue("--ssh-port", process.env.ACP_REMOTE_NODE_SSH_PORT || 22)),
     allowUnsigned: hasArg("--allow-unsigned") || process.env.ACP_REMOTE_NODE_ALLOW_UNSIGNED === "1",
   });
 }

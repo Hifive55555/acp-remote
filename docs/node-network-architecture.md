@@ -134,7 +134,7 @@ Agent 首次启动时持久化 Ed25519 应用身份，返回 `node.hello`。后�
 
 首个验证闭环是：
 
-1. A 上的本地 AI 看到 `node_list` 和 `node_render`
+1. A 上的本地 AI 看到 `execution_node_list` 和 `execution_node_render`
 2. MCP 请求进入 Controller
 3. Controller 为当前 conversation 建立 Network Session，并把目标节点能力写入稳定槽位
 4. NetworkService 生成短期 Grant

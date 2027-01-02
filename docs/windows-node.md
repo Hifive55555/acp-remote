@@ -4,7 +4,7 @@
 
 ## 当前闭环
 
-- A 上的本地 Harness 通过 `acp_remote_fabric` MCP 看到 `node_list`、`node_shell`、`node_read_file`、`node_write_file` 和 `node_render`
+- A 上的本地 Harness 通过 `acp_remote` MCP 看到语义化的 execution-node 工具
 - Controller 把调用放进当前 conversation 对应的 Network Session
 - NetworkService 为目标节点绑定能力槽位并签发 60 秒 Grant
 - SSH transport 启动 B 上的 `windows-node-agent.mjs`

@@ -27,6 +27,8 @@ Options:
   --agent-file <path>            local agent file, default next to this script
   --remote-root <path>           remote root, default %USERPROFILE%\\.acp-remote
   --workspace <path>             remote workspace, default %USERPROFILE%\\ACP Remote Workspace
+  --discovery-port <port>        LAN discovery UDP port, default 45871
+  --no-service                   upload the agent without installing the logon service
   --dry-run                      print the SSH/SCP plan without changing B
   --no-hello                     upload only, skip identity enrollment
   --help                         show this help
@@ -42,7 +44,7 @@ function parseArgs(argv) {
     if (item === "--help") return { help: true };
     if (!item.startsWith("--")) throw new Error(`Unexpected argument: ${item}`);
     const key = item.slice(2).replaceAll("-", "_");
-    if (key === "no_hello" || key === "dry_run") {
+    if (key === "no_hello" || key === "dry_run" || key === "no_service") {
       values[key] = true;
       continue;
     }
@@ -141,6 +143,7 @@ async function main() {
   if (!existsSync(localAgent)) throw new Error(`Agent file does not exist: ${localAgent}`);
   const root = values.remote_root || "%USERPROFILE%\\.acp-remote";
   const workspace = values.workspace || "%USERPROFILE%\\ACP Remote Workspace";
+  const discoveryPort = Number(values.discovery_port || 45871);
   const uploadName = `.acp-remote-node-agent-${process.pid}-${Date.now()}.mjs`;
   const base = commandArgs(values);
 
@@ -161,6 +164,7 @@ async function main() {
   const workspaceLiteral = String(workspace).replaceAll("'", "''");
   const uploadLiteral = uploadName.replaceAll("'", "''");
   const remoteScriptParts = [
+    "$ErrorActionPreference = 'Stop'",
     `$root = '${rootLiteral}'`,
     `$workspace = '${workspaceLiteral}'`,
     "$root = [Environment]::ExpandEnvironmentVariables($root)",
@@ -168,15 +172,34 @@ async function main() {
     "$agentDir = Join-Path $root 'windows-node-agent'",
     "$agent = Join-Path $root 'windows-node-agent.mjs'",
     "$state = Join-Path $agentDir 'identity.json'",
-    "$incoming = Join-Path $env:USERPROFILE '${uploadLiteral}'",
+    `$incoming = Join-Path $env:USERPROFILE '${uploadLiteral}'`,
     "New-Item -ItemType Directory -Force $agentDir | Out-Null",
     "New-Item -ItemType Directory -Force $workspace | Out-Null",
+    "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -like ('*' + $agent + '*') -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
     "Move-Item -Force $incoming $agent",
   ];
   if (!values.no_hello) {
     remoteScriptParts.push(
       "$hello = & node $agent --state $state --workspace $workspace --hello",
       "$hello",
+    );
+  }
+  if (!values.no_service) {
+    remoteScriptParts.push(
+      "$nodeExe = (Get-Command node -ErrorAction Stop).Source",
+      "$taskName = 'ACP Remote Windows Node'",
+      `$taskArgs = '\"' + $agent + '\" --state \"' + $state + '\" --workspace \"' + $workspace + '\" --listen --discovery-port ${discoveryPort} --ssh-port ${Number(values.port || 22)}'`,
+      "$taskAction = New-ScheduledTaskAction -Execute $nodeExe -Argument $taskArgs",
+      "$taskTrigger = New-ScheduledTaskTrigger -AtLogOn",
+      "Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -Force | Out-Null",
+      `New-NetFirewallRule -DisplayName 'ACP Remote Node Discovery' -Direction Inbound -Protocol UDP -LocalPort ${discoveryPort} -Action Allow -Profile Any -ErrorAction SilentlyContinue | Out-Null`,
+      "$startup = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'",
+      "New-Item -ItemType Directory -Force $startup | Out-Null",
+      "$launcher = Join-Path $startup 'ACP Remote Windows Node.cmd'",
+      "$launcherText = '@echo off' + [Environment]::NewLine + 'start \"\" \"' + $nodeExe + '\" ' + $taskArgs",
+      "Set-Content -LiteralPath $launcher -Value $launcherText -Encoding ASCII",
+      "Start-Process -FilePath $nodeExe -ArgumentList $taskArgs -WindowStyle Hidden",
+      "Write-Output ('discoveryService: ' + $taskName + '; startupLauncher: ' + $launcher)",
     );
   }
   const remoteScript = remoteScriptParts.join("; ");

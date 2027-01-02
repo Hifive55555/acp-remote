@@ -37,7 +37,7 @@ Android、Web 本期不写任何功能代码，只保留接口和文档。
    Node 的 `spawn` 默认不会执行 `.cmd`，必须经过 `cmd.exe` 转一手，或者在 `.exe`/`.cmd` 里按优先级找一个。不处理的话，Harness 启动会报"找不到文件"或"拒绝访问"。
 
 3. **"在 A 上跑命令"写死了 bash。**
-   桥接工具 `a_shell` 固定用 `bash -lc` 启动（`electron/lib/bridge-a.mjs`），工具描述也这么写。
+   桥接工具 `local_shell` 固定用 `bash -lc` 启动（`electron/lib/bridge-a.mjs`），工具描述也这么写。
    Windows 没有 bash，需要改用 PowerShell（或允许 Git Bash），而且超时杀掉进程时要连带子进程一起结束。
 
 4. **文件共享依赖 A 上有 sshd。**
@@ -53,7 +53,7 @@ Android、Web 本期不写任何功能代码，只保留接口和文档。
 
 6. **结束进程的方式不同。**
    Linux 用信号（SIGTERM/SIGKILL）结束进程；Windows 上 Node 的 `kill` 实际是直接终止，而且默认**只杀直接子进程**，孙子进程会留着。
-   一条 `a_shell` 命令如果起了子进程，超时后可能残留。
+   一条 `local_shell` 命令如果起了子进程，超时后可能残留。
 
 7. **小问题一堆但都不难：**
    状态文件存到 `%APPDATA%`（Electron 会自动处理，只需确认路径显示正确）；
@@ -164,7 +164,7 @@ Web 没有本地文件，就不提供这个实现——上层根据"有没有这
 ### 阶段 2：Windows 客户端基本可用（5–8 天）
 
 - **本机模式**：Host 在 Windows 上跑起来——能发现 `dsh` 等命令、能启动 `.cmd`、能写 only-A 覆盖文件、状态目录正常。
-- **桥接工具**：`a_shell` 在 Windows 用 PowerShell，超时或取消能杀进程树；`a_read_file` 等按平台处理路径。
+- **桥接工具**：`local_shell` 在 Windows 用 PowerShell，超时或取消能杀进程树；`local_read_file` 等按平台处理路径。
 - **远程模式**：检测系统 OpenSSH 客户端；没有就引导安装（系统设置或 winget），并给出说明。用别名/手动连接都能连，反向隧道能拿到端口。
 - **界面**：路径显示、目录选择、换行符、DPI、窗口尺寸、首次启动引导。
 - **共享挂载**：Windows 上先明确不支持，按钮置灰并解释原因，等阶段 3。
@@ -173,7 +173,7 @@ Web 没有本地文件，就不提供这个实现——上层根据"有没有这
 **验收（一台真实 Windows 机器 + 一台 Linux 服务器）：**
 
 1. 本机模式：发现 Harness → 新建对话 → 流式回复 → 审批工具 → 文件读写正常。
-2. 远程模式：连接 B → 新建"文件在 B"对话 → 对话正常；新建"文件在 A · 仅 A 环境"对话（DSH）→ `a_shell` 在 Windows 上执行 PowerShell 命令、读写文件正常。
+2. 远程模式：连接 B → 新建"文件在 B"对话 → 对话正常；新建"文件在 A · 仅 A 环境"对话（DSH）→ `local_shell` 在 Windows 上执行 PowerShell 命令、读写文件正常。
 3. 断开/退出后没有残留的 Host、Harness 或桥接子进程。
 4. 越界路径（`..`、跨盘符、符号链接指向工作区外）全部被拒绝。
 
@@ -310,7 +310,7 @@ Linux 上所有路径都从 `/` 开始，任何两个路径都有共同的根；
 **阶段 2（Windows 客户端基本可用）**
 
 - Host 在 Windows 上运行：命令查找按 `PATH` 分号与 `PATHEXT`（`.COM;.EXE;.BAT;.CMD`）；npm 安装的 `.cmd`/`.bat` 经 `cmd.exe /d /s /c` 启动（含 `--version` 探测）；Harness 进程树在单个会话关闭和 Host 整体退出时用 `taskkill /pid <pid> /T /F` 清理。
-- 桥接工具（`electron/lib/bridge-a.mjs`）：`a_shell` 在非 Windows 平台用 `bash -lc`，在 Windows 用 `powershell.exe -NoLogo -NoProfile -NonInteractive -Command`；超时时终止进程树（Windows 用 `taskkill /T /F`）；文件工具路径校验支持 Windows 盘符、大小写与符号链接/junction 越界（跨盘符拒绝）。
+- 桥接工具（`electron/lib/bridge-a.mjs`）：`local_shell` 在非 Windows 平台用 `bash -lc`，在 Windows 用 `powershell.exe -NoLogo -NoProfile -NonInteractive -Command`；超时时终止进程树（Windows 用 `taskkill /T /F`）；文件工具路径校验支持 Windows 盘符、大小写与符号链接/junction 越界（跨盘符拒绝）。
 - 远程模式：连接前用 `findSshBinary()` 检测系统 `ssh`，缺失时给出中文安装引导（`设置 → 应用 → 可选功能` 安装 OpenSSH 客户端或加入 `PATH`）；支持 `ACP_REMOTE_SSH_BIN` 覆盖 ssh 路径；SSH 参数、别名/手动连接、反向隧道逻辑保持原样。
 - 共享挂载：Windows 客户端上禁用“文件在 A + A+B 共享环境”。新建会话界面把“A 和 B”选项置灰并说明原因，控制器在创建、继续、迁移会话时也按当前界面语言明确拒绝；服务器 B 报告 `capabilities.mount: false`（例如非 Linux 或没装 `sshfs`）时同样提前拦截；Linux 客户端保持原有行为，旧 Host 保持历史行为。
 - 凭据：沿用状态目录里的密钥文件 + 当前用户目录权限，未引入系统凭据库（与计划一致，文档已写明）。
@@ -356,7 +356,7 @@ Linux 上所有路径都从 `/` 开始，任何两个路径都有共同的根；
 1. 源码启动（`pnpm install` / `pnpm build` / `pnpm start`）与 Electron 窗口、DPI/中文显示。
 2. 本机模式：发现 npm 安装的 `.cmd` Harness（含版本号显示）、新建对话、流式回复、工具审批、文件读写。
 3. 远程模式连接 Linux 服务器 B：SSH 别名/手动连接、Harness 列表、“文件在 B · 仅 B 环境”。
-4. “仅 A 环境”（DSH）：PowerShell 命令语义与中文输出、`a_*` 文件工具、超时后无残留进程（`taskkill /T /F` 实际覆盖整棵 `cmd.exe → Harness → 子进程` 树）；另确认取消回合/断开连接对运行中 `a_shell` 的影响（当前只有超时路径会终止子进程树）。
+4. “仅 A 环境”（DSH）：PowerShell 命令语义与中文输出、`a_*` 文件工具、超时后无残留进程（`taskkill /T /F` 实际覆盖整棵 `cmd.exe → Harness → 子进程` 树）；另确认取消回合/断开连接对运行中 `local_shell` 的影响（当前只有超时路径会终止子进程树）。
 5. 路径安全：`..`、跨盘符、工作区外绝对路径、符号链接/junction 越界全部被拒绝。
 6. 共享挂载拦截：界面置灰与控制器拒绝文案；Linux 客户端回归不受影响。
 7. OpenSSH 缺失/安装后的提示与恢复；`ACP_REMOTE_SSH_BIN` 覆盖。
@@ -368,7 +368,7 @@ Linux 上所有路径都从 `/` 开始，任何两个路径都有共同的根；
 
 - 完整测试套件：53 通过 / 0 失败 / 18 按平台跳过；`tests/windows-local.test.mjs`（新增，仅 win32 运行）验证 `.cmd` 包装的 Harness 发现、版本探测、本机对话。
 - 真实 `taskkill /T /F` 杀进程树（孙进程确认退出）、PowerShell 桥接与中文输出、junction 越界拒绝。
-- 跨机器端到端（`scripts/win-remote-e2e.mjs`）：Windows 客户端连 Linux 服务器 B，v2 握手、`clientCapabilities`、文件在 B 对话、共享挂载被明确拒绝、仅 A 环境下 `a_shell` 走 PowerShell 且文件工具正常。
+- 跨机器端到端（`scripts/win-remote-e2e.mjs`）：Windows 客户端连 Linux 服务器 B，v2 握手、`clientCapabilities`、文件在 B 对话、共享挂载被明确拒绝、仅 A 环境下 `local_shell` 走 PowerShell 且文件工具正常。
 
 真机测试发现并已修复的问题：
 
