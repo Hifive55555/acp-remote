@@ -4204,13 +4204,13 @@ function waitForMount(child, mountPoint, timeoutMs = MOUNT_TIMEOUT_MS) {
 }
 
 // ---------------------------------------------------------------------------
-// Computer-A and execution-node bridge (MCP over localhost HTTP)
+// Local-computer and execution-node bridge (MCP over localhost HTTP)
 //
 // ACP agents run on this server (B). DSH and codex-acp do not use the ACP
 // client's fs/terminal capabilities, so we hand each session an MCP server
-// whose tools forward work to the desktop client (A) or to a capability node
+// whose tools forward work to the desktop client or to a capability node
 // through the existing stdio channel. The agent keeps its native tools and can
-// opt into the A, node, or combined tool plane per session.
+// opt into the local, execution-node, or combined tool plane per session.
 // ---------------------------------------------------------------------------
 
 const bridge = {
@@ -4218,8 +4218,8 @@ const bridge = {
   port: null,
   ids: new Set(),
   // bridge id -> tool plane enabled for this ACP session. Keeping this in the
-  // Host makes the MCP surface explicit and lets a session opt into A tools,
-  // node tools, or both without changing the ACP protocol.
+  // Host makes the MCP surface explicit and lets a session opt into local tools,
+  // execution-node tools, or both without changing the ACP protocol.
   modes: new Map(),
   pending: new Map(),
   nextId: 1,
@@ -4407,8 +4407,8 @@ async function handleMcpMessage(bridgeId, msg) {
   if (msg.id === undefined || msg.id === null) return null;
   const ok = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
   const err = (code, message) => ({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
-  const mode = bridge.modes.get(bridgeId) || "a";
-  const tools = mode === "node" ? EXECUTION_NODE_TOOLS : mode === "both" ? [...LOCAL_TOOLS, ...EXECUTION_NODE_TOOLS] : LOCAL_TOOLS;
+  const mode = bridge.modes.get(bridgeId) || "local";
+  const tools = mode === "execution_node" ? EXECUTION_NODE_TOOLS : mode === "both" ? [...LOCAL_TOOLS, ...EXECUTION_NODE_TOOLS] : LOCAL_TOOLS;
   switch (msg.method) {
     case "initialize": {
       const requested =
@@ -4433,7 +4433,7 @@ async function handleMcpMessage(bridgeId, msg) {
       const name = msg.params?.name;
       const args = msg.params?.arguments || {};
       try {
-        const result = mode === "a" || (mode === "both" && typeof name === "string" && name.startsWith("local_"))
+        const result = mode === "local" || (mode === "both" && typeof name === "string" && name.startsWith("local_"))
           ? await runLocalTool(bridgeId, name, args)
           : await runExecutionNodeTool(bridgeId, name, args);
         const text = typeof result?.text === "string"
@@ -7744,11 +7744,11 @@ async function handleRequest(msg) {
         }
         const sessionId = randomUUID();
         // Give the agent a localhost MCP endpoint whose tools execute on the
-        // desktop client (computer A) through the existing stdio channel.
+        // desktop client through the existing stdio channel.
         const useClientBridge = params.clientBridge !== false;
         const useNodeBridge = params.nodeBridge === true;
         const useBridge = useClientBridge || useNodeBridge;
-        const bridgeMode = useClientBridge && useNodeBridge ? "both" : useNodeBridge ? "node" : "a";
+        const bridgeMode = useClientBridge && useNodeBridge ? "both" : useNodeBridge ? "execution_node" : "local";
         let bridgeId = null;
         const mcpServers = [];
         if (useBridge) {
@@ -7810,7 +7810,7 @@ async function handleRequest(msg) {
                 ? {
                     id: bridgeId,
                     mode: bridgeMode,
-                    tools: (bridgeMode === "node" ? EXECUTION_NODE_TOOLS : bridgeMode === "both" ? [...LOCAL_TOOLS, ...EXECUTION_NODE_TOOLS] : LOCAL_TOOLS).map((t) => t.name),
+                    tools: (bridgeMode === "execution_node" ? EXECUTION_NODE_TOOLS : bridgeMode === "both" ? [...LOCAL_TOOLS, ...EXECUTION_NODE_TOOLS] : LOCAL_TOOLS).map((t) => t.name),
                   }
                 : null,
               profile: profileDir

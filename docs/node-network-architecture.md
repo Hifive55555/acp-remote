@@ -117,7 +117,7 @@ Controller 把真实 ACP conversation 绑定到 network session。Host 通过 MC
 
 ```text
 Harness（A）
-  → acp_remote_nodes MCP
+  → acp_remote MCP
   → Controller Remote Capability Broker
   → NetworkService binding / Grant / audit
   → SSH transport
