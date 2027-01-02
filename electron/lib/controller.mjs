@@ -1643,14 +1643,16 @@ function sessionCreateParams(conv, extra = {}, sessionEnv = {}) {
   const credentialRef =
     typeof conv?.harnessCredentialRef === "string" ? conv.harnessCredentialRef.trim() : "";
   const credentialParams = credentialRef ? { credentialRef } : {};
+  const requestedNodeBridge = extra?.nodeBridge === true;
   if (conv.local) {
-    // Localhost: the harness runs on the same machine as the workspace, so it
-    // uses its native tools directly (no bridge, no SSHFS mount).
+    // Localhost: native tools still run on A. When the conversation also
+    // enables execution nodes, expose both MCP planes so the agent can use
+    // `a_*` for A-side transfer/checks and `node_*` for a selected node.
     return {
       harnessId: conv.harnessId,
       cwd: conv.workspaceRemote,
       envAllow: "AB",
-      clientBridge: false,
+      clientBridge: requestedNodeBridge,
       ...(conv.harnessProfileId ? { profileId: conv.harnessProfileId } : {}),
       ...(conv.harnessProfileRevision ? { profileRevision: conv.harnessProfileRevision } : {}),
       ...credentialParams,
