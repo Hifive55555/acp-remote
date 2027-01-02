@@ -8,6 +8,16 @@ pnpm test
 
 测试脚本通过 `tests/setup-env.mjs` 预加载固定 `ACP_REMOTE_LOCALE=zh-CN`（避免父环境变量覆盖 `tests/test.env`），并以 `--test-concurrency=4` 并行运行测试文件。排查单个文件时可先取消该环境变量或显式传入 `ACP_REMOTE_LOCALE=zh-CN` 再执行 `node --env-file=tests/test.env --test <file>`。
 
+## 文档站
+
+用户文档位于 `docs-site/`（VitePress），由 `.github/workflows/docs.yml` 构建并部署到 GitHub Pages（`https://hifive55555.github.io/acp-remote/`）。修改文档后本地检查：
+
+```sh
+cd docs-site
+npm ci
+npm run build
+```
+
 - `tests/vertical.test.mjs`：用临时 sshd（只监听 `127.0.0.1`，独立 `HOME`，不动个人 SSH 配置）连接、发现 mock Harness、创建会话、发送消息、审批工具权限、流式回复。
 - `tests/questions.test.mjs`：ACP form 提问端到端（本机 Host + mock Harness）：`session.question` 转发、提交/跳过/取消、无效内容校验、`$/cancel_request` 收回卡片，以及旧客户端未声明 `elicitation.form` 时不下发提问。
 - `tests/mount.test.mjs`：SFTP 专用密钥的生成与幂等授权；通过 `-R` 反向隧道从 B 访问 A 的 sshd。

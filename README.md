@@ -4,7 +4,7 @@
 
 **让服务器上的 AI 编程助手直接处理你电脑里的项目。** ACP Remote 是一款 Linux 和 Windows 桌面客户端。你可以在本机运行 DSH、Codex、Claude 等编程助手（Harness），也可以通过 SSH 连接自己的 Linux 服务器。
 
-[下载安装包](https://api.hi55555.cn/dl/acp-remote/) · [GitHub Releases](https://github.com/Hifive55555/acp-remote/releases) · [新用户入门](docs/getting-started.md) · [安装与签名校验](docs/install.md) · [文档目录](docs/README.md)
+[使用文档](https://hifive55555.github.io/acp-remote/) · [下载安装包](https://api.hi55555.cn/dl/acp-remote/) · [GitHub Releases](https://github.com/Hifive55555/acp-remote/releases) · [新用户入门](docs/getting-started.md) · [安装与签名校验](docs/install.md) · [文档目录](docs/README.md)
 
 ## 开始第一次对话
 
