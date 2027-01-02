@@ -179,7 +179,7 @@ function verifyExpected(entry, node) {
   }
 }
 
-function discoverLanNodes(timeoutMs = 1_200) {
+function discoverLanNodes(timeoutMs = 1_200, endpointHints = []) {
   return new Promise((resolve) => {
     const socket = createSocket("udp4");
     const nonce = randomBytes(12).toString("hex");
@@ -224,6 +224,10 @@ function discoverLanNodes(timeoutMs = 1_200) {
         replyPort: socket.address().port,
       }), "utf8");
       const targets = new Set(["255.255.255.255"]);
+      for (const hint of endpointHints) {
+        const host = typeof hint === "string" ? hint : hint?.host;
+        if (host) targets.add(host);
+      }
       for (const interfaces of Object.values(networkInterfaces())) {
         for (const item of interfaces || []) {
           if (item?.family !== "IPv4" || item.internal || !item.address || !item.netmask) continue;
@@ -262,7 +266,7 @@ export default async function activate(ctx) {
       resolved = storedResolved && typeof storedResolved === "object" && !Array.isArray(storedResolved)
         ? { ...storedResolved }
         : {};
-      const discoveredCandidates = await discoverLanNodes();
+      const discoveredCandidates = await discoverLanNodes(1_200, entries.flatMap((entry) => entry.endpoints || []));
       await ctx.storage.set("discoveryCandidates", discoveredCandidates);
       for (const entry of entries) {
         const remembered = resolved[entry.expectedNodeId] || null;
