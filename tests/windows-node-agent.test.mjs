@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 
-const AGENT = new URL("../scripts/windows-node-agent.mjs", import.meta.url);
+const AGENT = fileURLToPath(new URL("../scripts/windows-node-agent.mjs", import.meta.url));
 
 function readFirstLine(child) {
   return new Promise((resolve, reject) => {
@@ -33,7 +34,7 @@ function readFirstLine(child) {
 }
 
 function startAgent(statePath, workspace) {
-  return spawn(process.execPath, [AGENT.pathname, "--state", statePath, "--workspace", workspace, "--allow-unsigned", "--hello"], {
+  return spawn(process.execPath, [AGENT, "--state", statePath, "--workspace", workspace, "--allow-unsigned", "--hello"], {
     stdio: ["ignore", "pipe", "pipe"],
   });
 }

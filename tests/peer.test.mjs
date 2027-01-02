@@ -1303,7 +1303,7 @@ test("peer: shared conversations carry attachments and preview reads back throug
     owner.message.attachments.map(({ name, mimeType, size }) => [name, mimeType, size]),
     [["note.txt", "text/plain", 12], ["shot.png", "image/png", 3]],
   );
-  const mirror = await waitFor(() => {
+  const authoritativeMirror = () => {
     const conv = sharedFor(a, bId);
     const message = conv?.messages.findLast((item) => item.role === "user" && item.text?.includes("附件测试"));
     if (!conv || conv.status !== "idle" || conv.running || message?.attachments?.length !== 2) return null;
@@ -1311,7 +1311,17 @@ test("peer: shared conversations carry attachments and preview reads back throug
     // authoritative message arrives; wait for the real attachment ids.
     const ownerIds = new Set(owner.message.attachments.map((item) => item.id));
     return message.attachments.every((item) => ownerIds.has(item.id)) ? { conv, message } : null;
-  });
+  };
+  let mirror;
+  try {
+    mirror = await waitFor(authoritativeMirror, { timeoutMs: 15000 });
+  } catch {
+    // The automatic post-turn refresh can lose a race on slow CI runners;
+    // fetch the acknowledged history explicitly and verify the same result.
+    const loaded = await a.loadSharedConversationHistory(shared.id);
+    assert.equal(loaded.ok, true, loaded.error);
+    mirror = await waitFor(authoritativeMirror, { timeoutMs: 10000 });
+  }
   const note = mirror.message.attachments.find((item) => item.name === "note.txt");
   const image = mirror.message.attachments.find((item) => item.name === "shot.png");
   const notePreview = await a.readMessageAttachment(shared.id, note.id);

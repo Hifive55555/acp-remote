@@ -29,5 +29,9 @@ test("bundled SSH node transport is discovered as an enabled official plugin", a
   assert.equal(plugin.status, "active");
   const transport = manager.listTransportPlugins().find((entry) => entry.id === plugin.id);
   assert.ok(transport);
-  assert.ok(transport.transportMainPath.endsWith("official.ssh-node-transport/transport.mjs"));
+  assert.ok(
+    transport.transportMainPath
+      .replaceAll("\\", "/")
+      .endsWith("official.ssh-node-transport/transport.mjs"),
+  );
 });
